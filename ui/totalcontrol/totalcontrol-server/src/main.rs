@@ -20,6 +20,7 @@ use log::info;
 use totalcontrol_server::backend::{Backend, BlobBackend};
 use totalcontrol_server::core_backend::Device as CoreDevice;
 use totalcontrol_server::http::{self, Device};
+use totalcontrol_server::meter;
 use totalcontrol_server::udp;
 
 const USAGE: &str = "\
@@ -31,6 +32,8 @@ totalcontrol-server — serve one device model to TotalMix Remote
     --id <number>     device id; change it to make a client reload (default: 1)
     --http <addr>     HTTP address (default: 0.0.0.0:7009)
     --udp <addr>      UDP address (default: 0.0.0.0:7009)
+    --meters <path>   replay a captured 264-byte meter frame
+    --reply-port <n>  also send UDP replies to this port of the client
 ";
 
 struct Config {
@@ -40,6 +43,8 @@ struct Config {
     id: u32,
     http: String,
     udp: String,
+    meters: Option<PathBuf>,
+    reply_port: Option<u16>,
 }
 
 impl Config {
@@ -51,6 +56,8 @@ impl Config {
             id: 1,
             http: "0.0.0.0:7009".to_string(),
             udp: "0.0.0.0:7009".to_string(),
+            meters: None,
+            reply_port: None,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -62,6 +69,10 @@ impl Config {
                 "--id" => config.id = value()?.parse().map_err(|_| "bad --id")?,
                 "--http" => config.http = value()?,
                 "--udp" => config.udp = value()?,
+                "--meters" => config.meters = Some(PathBuf::from(value()?)),
+                "--reply-port" => {
+                    config.reply_port = Some(value()?.parse().map_err(|_| "bad --reply-port")?)
+                }
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -135,9 +146,14 @@ fn main() {
         device.name, device.id, config.http, config.udp
     );
 
+    let meter_template = config.meters.as_ref().and_then(|path| {
+        std::fs::read(path)
+            .ok()
+            .filter(|data| data.len() == meter::FRAME_LEN)
+    });
     let udp_backend = Arc::clone(&backend);
     let udp_thread = thread::spawn(move || {
-        if let Err(error) = udp::serve(socket, udp_backend) {
+        if let Err(error) = udp::serve(socket, udp_backend, meter_template, config.reply_port) {
             eprintln!("udp: {error}");
         }
     });

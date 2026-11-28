@@ -45,6 +45,7 @@ static int logfd = -1;
 
 static ssize_t (*real_socket)(int, int, int);
 static int (*real_bind)(int, const struct sockaddr *, socklen_t);
+static int (*real_getsockname)(int, struct sockaddr *, socklen_t *);
 static int (*real_connect)(int, const struct sockaddr *, socklen_t);
 static ssize_t (*real_send)(int, const void *, size_t, int);
 static ssize_t (*real_sendto)(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
@@ -63,6 +64,7 @@ static void init(void) {
     }
     if (!real_socket) real_socket = dlsym(RTLD_NEXT, "socket");
     if (!real_bind) real_bind = dlsym(RTLD_NEXT, "bind");
+    if (!real_getsockname) real_getsockname = dlsym(RTLD_NEXT, "getsockname");
     if (!real_connect) real_connect = dlsym(RTLD_NEXT, "connect");
     if (!real_send) real_send = dlsym(RTLD_NEXT, "send");
     if (!real_sendto) real_sendto = dlsym(RTLD_NEXT, "sendto");
@@ -111,6 +113,8 @@ static size_t msglen(const struct msghdr *msg) {
         for (size_t i = 0; i < msg->msg_iovlen; i++) total += msg->msg_iov[i].iov_len;
     return total;
 }
+
+static void note_udp_recv(int fd, ssize_t got);
 
 static void note_udp_send(int fd, size_t len) {
     if (socket_type(fd) == SOCK_DGRAM)
@@ -198,12 +202,45 @@ int socket(int domain, int type, int protocol) {
     return fd;
 }
 
+int getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
+    init();
+    int r = real_getsockname(fd, addr, len);
+    const char *remap = getenv("TM_BIND_REMAP");
+    if (r == 0 && remap && addr && addr->sa_family == AF_INET && len &&
+        *len >= sizeof(struct sockaddr_in)) {
+        unsigned from = 0, to = 0;
+        if (sscanf(remap, "%u:%u", &from, &to) == 2 &&
+            ntohs(((struct sockaddr_in *)addr)->sin_port) == to) {
+            ((struct sockaddr_in *)addr)->sin_port = htons((unsigned short)from);
+            logmsg("getsockname spoof %u -> %u\n", to, from);
+        }
+    }
+    return r;
+}
+
 int bind(int fd, const struct sockaddr *addr, socklen_t len) {
     init();
-    int r = real_bind(fd, addr, len);
+    const struct sockaddr *use = addr;
+    struct sockaddr_in local;
+    // TM_BIND_REMAP=7010:17010 moves the client's own listen port, so a
+    // server on the same host can keep the configured port.  The client's
+    // datagrams still go to the configured destination.
+    const char *remap = getenv("TM_BIND_REMAP");
+    if (remap && addr && addr->sa_family == AF_INET &&
+        len >= sizeof(struct sockaddr_in)) {
+        unsigned from = 0, to = 0;
+        if (sscanf(remap, "%u:%u", &from, &to) == 2 &&
+            ntohs(((const struct sockaddr_in *)addr)->sin_port) == from) {
+            local = *(const struct sockaddr_in *)addr;
+            local.sin_port = htons((unsigned short)to);
+            use = (const struct sockaddr *)&local;
+            logmsg("bind remap fd=%d %u -> %u\n", fd, from, to);
+        }
+    }
+    int r = real_bind(fd, use, len);
     if (is_target(addr, len) || (addr && addr->sa_family == AF_INET))
         logmsg("bind fd=%d r=%d errno=%d port=%d\n", fd, r, errno,
-             addr && addr->sa_family == AF_INET ? ntohs(((const struct sockaddr_in *)addr)->sin_port) : 0);
+             use && use->sa_family == AF_INET ? ntohs(((const struct sockaddr_in *)use)->sin_port) : 0);
     return r;
 }
 
@@ -299,6 +336,7 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags) {
 ssize_t recv(int fd, void *buf, size_t len, int flags) {
     init();
     ssize_t r = real_recv(fd, buf, len, flags);
+    note_udp_recv(fd, r);
     struct sockaddr_storage ss;
     memset(&ss, 0, sizeof(ss));
     socklen_t sl = sizeof(ss);
@@ -314,14 +352,28 @@ ssize_t recvfrom(int fd, void *buf, size_t len, int flags,
                  struct sockaddr *src, socklen_t *alen) {
     init();
     ssize_t r = real_recvfrom(fd, buf, len, flags, src, alen);
+    note_udp_recv(fd, r);
+    if (r > 0 && src && alen && *alen >= sizeof(struct sockaddr_in) &&
+        src->sa_family == AF_INET && socket_type(fd) == SOCK_DGRAM) {
+        const struct sockaddr_in *in = (const struct sockaddr_in *)src;
+        char text[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &in->sin_addr, text, sizeof(text));
+        logmsg("UDPFROM fd=%d %s:%d\n", fd, text, ntohs(in->sin_port));
+    }
     if (r > 0 && src && alen && is_target(src, *alen))
         log_packet("RECVFROM", fd, src, buf, (size_t)r);
     return r;
 }
 
+static void note_udp_recv(int fd, ssize_t got) {
+    if (got > 0 && socket_type(fd) == SOCK_DGRAM)
+        logmsg("UDPRECV fd=%d len=%zd\n", fd, got);
+}
+
 ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
     init();
     ssize_t r = real_recvmsg(fd, msg, flags);
+    note_udp_recv(fd, r);
     if (r > 0 && msg && is_target((const struct sockaddr *)msg->msg_name, msg->msg_namelen))
         log_packet("RECVMSG", fd, (const struct sockaddr *)msg->msg_name,
                    msg->msg_iovlen ? msg->msg_iov[0].iov_base : NULL,

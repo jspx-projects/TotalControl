@@ -459,9 +459,26 @@ The client sends the HTTP requests on TCP, then a UDP `01` heartbeat and a UDP
 the same key it writes on the TCP control stream. The server replies with
 `09` and starts the meter stream.
 
-The server answers from a dynamic UDP port; one session used 56793 and
-another 64337. The client sends to UDP port 7009 and receives the replies on
-the socket it bound to 7009.
+The registration is acknowledged with `09` and echoed to every client as a
+`0b` delta carrying the same record.  A session without the echo ends after a
+few seconds; the client keeps re-sending the registration until it sees it.
+
+The client binds the host port it is configured for and receives the replies
+on that socket.  The server sends every reply to `<client address>:<host
+port>`, not to the source port of the datagram:
+
+| Direction | Address |
+|---|---|
+| Client to server | `<server>:<host port>` |
+| Server to client | `<client>:<host port>` |
+
+The reply's own source port is free; the capture shows a dynamic port (56793
+and 64337 in two sessions), and a server bound to the host port is accepted
+as well.
+
+A server on the same machine as the client cannot own the host port the
+client binds.  The client's socket and the server's listener would collide,
+and the client reports that it cannot start on the selected port.
 
 ### 6.2 State delta
 
@@ -567,6 +584,7 @@ second. State deltas are asynchronous.
 | Block 5 | Labels | Channel names are in the channel block name records; block 5 holds layout and other strings |
 | State blob latency | — | `?t=all` can lag the mixer; the UDP delta is the live path |
 | Client exit on snapshot load | Client lifecycle | The client process ends after a snapshot load; the server emits no delta and no error before the session ends |
+| Registration record in the state | State blob | The registration `1e 00 00 b0` is echoed in a delta; it is absent from a captured blob, so whether it belongs to the state is open |
 | Writable records | — | Some records are not writable with their state key |
 
 ## 8. Evidence
