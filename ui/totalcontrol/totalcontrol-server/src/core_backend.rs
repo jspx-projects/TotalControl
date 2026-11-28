@@ -5,7 +5,7 @@
 
 use std::io;
 
-use totalcontrol_core::{mock::MockDevice, RmeDevice};
+use totalcontrol_core::{mock::MockDevice, ChannelId, RmeDevice};
 
 use crate::backend::Backend;
 use crate::meter;
@@ -21,6 +21,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
 pub enum Device {
     /// An in-memory UCX, for development and the parity tests.
     Mock(MockDevice),
+    /// A Fireface on the kernel hwdep transport.
+    #[cfg(feature = "alsa")]
+    Fireface(totalcontrol_core::fireface::Fireface),
 }
 
 impl Device {
@@ -29,6 +32,10 @@ impl Device {
         match kind {
             "mock" | "ucx" => MockDevice::open_ucx()
                 .map(Device::Mock)
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
+            #[cfg(feature = "alsa")]
+            "fireface" => totalcontrol_core::fireface::Fireface::open()
+                .map(Device::Fireface)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -41,6 +48,8 @@ impl Device {
     pub fn backend(self) -> Box<dyn Backend> {
         match self {
             Device::Mock(device) => Box::new(CoreBackend::new(device)),
+            #[cfg(feature = "alsa")]
+            Device::Fireface(device) => Box::new(CoreBackend::new(device)),
         }
     }
 }
@@ -62,13 +71,133 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         serialize::serialize(&self.device)
     }
 
-    fn apply(&mut self, _records: &[Record]) -> Vec<Record> {
-        // Writes are the next slice: each record maps onto a device setter.
-        Vec::new()
+    fn apply(&mut self, records: &[Record]) -> Vec<Record> {
+        let mut changed = Vec::new();
+        for (key, value) in records {
+            if self.write(*key, *value) {
+                changed.push((*key, *value));
+            }
+        }
+        changed
     }
 
     fn meters(&mut self) -> [u32; meter::SLOTS] {
-        [0; meter::SLOTS]
+        let mut words = [0u32; meter::SLOTS];
+        if let Some(levels) = self.device.meters() {
+            for (slot, level) in levels.iter().take(20).enumerate() {
+                words[slot] = meter::word(linear_to_db(*level));
+            }
+        }
+        words
+    }
+}
+
+impl<D: RmeDevice + Send> CoreBackend<D> {
+    /// Apply one record to the device.  Returns whether the parameter was
+    /// understood.
+    fn write(&mut self, key: crate::record::Key, value: crate::record::Value) -> bool {
+        use crate::record::value_f32;
+
+        let property = key[0] as u16 | (key[1] as u16) << 8;
+        let element = key[2] as u16 | (key[3] as u16) << 8;
+        let kind = key[3] & 0x7f;
+        let number = value_f32(&value);
+
+        if kind == 0x42 {
+            let channel = (element & 0xff) as usize;
+            match property {
+                0 => {
+                    let _ =
+                        self.device
+                            .set_volume(ChannelId::Output(channel), 0, db_to_linear(number));
+                    true
+                }
+                1 => {
+                    let _ = self.device.set_pan(
+                        ChannelId::Output(channel),
+                        0,
+                        (number * 100.0).clamp(-100.0, 100.0) as i8,
+                    );
+                    true
+                }
+                _ => false,
+            }
+        } else if kind == 0x40 {
+            let source = (element & 0xff) as usize;
+            let dest = (property >> 8) as usize;
+            let field = property & 0xff;
+            let Some(channel) = self.source(source) else {
+                return false;
+            };
+            match field {
+                0 => {
+                    let _ = self
+                        .device
+                        .set_matrix_cell(channel, dest, db_to_linear(number));
+                    true
+                }
+                1 => {
+                    let _ = self.device.set_pair_block_balance(
+                        channel,
+                        dest,
+                        (number * 100.0).clamp(-100.0, 100.0) as i8,
+                    );
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            let block = ((element >> 12) & 0x7) as u8;
+            let channel = ((element >> 4) & 0xff) as usize;
+            let Some(id) = self.channel(block, channel) else {
+                return false;
+            };
+            match (block, property) {
+                (_, 0x0002) => {
+                    let _ = self.device.set_mute(id, number >= 0.5);
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
+    /// The channel id of a source index in the mixer.
+    fn source(&self, index: usize) -> Option<ChannelId> {
+        let inputs = self.device.inputs().len();
+        if index < inputs {
+            Some(ChannelId::Input(index))
+        } else if index - inputs < self.device.playbacks().len() {
+            Some(ChannelId::Playback(index - inputs))
+        } else {
+            None
+        }
+    }
+
+    fn channel(&self, block: u8, index: usize) -> Option<ChannelId> {
+        match block {
+            0 if index < self.device.inputs().len() => Some(ChannelId::Input(index)),
+            1 if index < self.device.playbacks().len() => Some(ChannelId::Playback(index)),
+            2 if index < self.device.outputs().len() => Some(ChannelId::Output(index)),
+            _ => None,
+        }
+    }
+}
+
+/// A dB value as linear gain; the off sentinel is silence.
+pub fn db_to_linear(db: f32) -> f32 {
+    if db <= -300.0 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
+}
+
+fn linear_to_db(linear: f32) -> f32 {
+    if linear <= 0.0 {
+        meter::FLOOR_DB - 1.0
+    } else {
+        20.0 * linear.log10()
     }
 }
 
@@ -84,6 +213,36 @@ mod tests {
         let records = decode_records(&blob);
         assert!(records.len() > 100, "{} records", records.len());
         assert_eq!(blob.len(), records.len() * 8);
+    }
+
+    #[test]
+    fn a_mute_record_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0002, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert_eq!(changed, vec![(key, f32_value(1.0))]);
+        assert!(backend.device().inputs()[0].mute);
+    }
+
+    #[test]
+    fn a_fader_record_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = fader_key(0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        let volume = backend.device().outputs()[0].volume;
+        assert!((volume - 0.501).abs() < 0.01, "{volume}");
+    }
+
+    #[test]
+    fn an_unknown_record_changes_nothing() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let changed = backend.apply(&[([0x09, 0x09, 0x09, 0x09], f32_value(1.0))]);
+        assert!(changed.is_empty());
     }
 
     #[test]

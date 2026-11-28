@@ -102,6 +102,16 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
     };
     let _ = stream.write_all(&response(&body));
     let _ = stream.flush();
+    // The connection that carried the state is the client's control channel:
+    // it stays open until the client closes it, and the client goes offline
+    // when the server closes it.
+    let _ = stream.set_read_timeout(None);
+    let mut sink = [0u8; 256];
+    while let Ok(read) = stream.read(&mut sink) {
+        if read == 0 {
+            break;
+        }
+    }
 }
 
 /// Serve HTTP requests until the process ends.

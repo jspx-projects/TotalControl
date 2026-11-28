@@ -117,6 +117,19 @@ static void note_udp_send(int fd, size_t len) {
         logmsg("UDPSEND fd=%d len=%zu\n", fd, len);
 }
 
+/// The destination port the client is expected to use.
+static unsigned short redirect_from_port(void) {
+    const char *env = getenv("TM_REDIRECT_FROM_PORT");
+    return (unsigned short)(env ? atoi(env) : 7009);
+}
+
+/// Move the address unless the caller keeps the peer address.
+static void redirect_address(struct sockaddr_in *target) {
+    const char *keep = getenv("TM_REDIRECT_KEEP_IP");
+    if (keep && atoi(keep)) return;
+    target->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+}
+
 static const struct sockaddr *redirect_udp(int fd, const struct sockaddr *dest,
                                            socklen_t alen,
                                            struct sockaddr_in *local,
@@ -124,10 +137,11 @@ static const struct sockaddr *redirect_udp(int fd, const struct sockaddr *dest,
     const char *env = getenv("TM_REDIRECT_UDP_PORT");
     if (!env || !dest || alen < sizeof(struct sockaddr_in)) return dest;
     if (dest->sa_family != AF_INET) return dest;
-    if (ntohs(((const struct sockaddr_in *)dest)->sin_port) != 7009) return dest;
+    if (ntohs(((const struct sockaddr_in *)dest)->sin_port) != redirect_from_port())
+        return dest;
     if (socket_type(fd) != SOCK_DGRAM) return dest;
     *local = *(const struct sockaddr_in *)dest;
-    local->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    redirect_address(local);
     local->sin_port = htons((unsigned short)atoi(env));
     *local_len = sizeof(*local);
     return (const struct sockaddr *)local;
@@ -205,11 +219,11 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len) {
         if (use != addr) use_len = local_len;
     } else if (type == SOCK_STREAM && addr && addr->sa_family == AF_INET &&
                len >= sizeof(struct sockaddr_in) &&
-               ntohs(((const struct sockaddr_in *)addr)->sin_port) == 7009) {
+               ntohs(((const struct sockaddr_in *)addr)->sin_port) == redirect_from_port()) {
         const char *port_env = getenv("TM_REDIRECT_TCP_PORT");
         if (port_env) {
             local = *(const struct sockaddr_in *)addr;
-            local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            redirect_address(&local);
             local.sin_port = htons((unsigned short)atoi(port_env));
             use = (const struct sockaddr *)&local;
             use_len = sizeof(local);
