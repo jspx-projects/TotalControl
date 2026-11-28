@@ -12,6 +12,9 @@ pub type Value = [u8; 4];
 /// One parameter: its key and its raw value.
 pub type Record = (Key, Value);
 
+/// The sequence record the client uses to detect a state change.
+pub const SEQUENCE_KEY: Key = [0x00, 0x00, 0x00, 0xd0];
+
 /// Bytes in one record.
 pub const RECORD_LEN: usize = 8;
 

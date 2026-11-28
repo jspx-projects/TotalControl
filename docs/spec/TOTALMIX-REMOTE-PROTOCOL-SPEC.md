@@ -217,8 +217,8 @@ input 2 stored 0 dB in the sweep.
 
 A mixer cell stores a send from a source to a destination. The source is the
 low byte of the element; the destination is the high byte of the property.
-The element is `0x4000 | source` in record group 0 and `0xc000 | source` in
-record group 1.
+The element is `0x4000 | source`, plus the record-group and mono-block bits
+of §4.11.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
@@ -318,6 +318,50 @@ A server matches the client form to the state record by the channel and
 writes that record. A state delta may carry either form; a client applies
 both.
 
+### 4.11 Record groups and mono blocks
+
+The fourth key byte of a mixer record carries two bits:
+
+| Bit | Meaning |
+|---|---|
+| 7 | Record group |
+| 0 | Mono block inside the output pair |
+
+`parity(n)` is the number of set bits of `n` modulo two.
+
+A channel record and an output fader share one rule.  The key is
+`<property> <element>`, the element carries the channel and the block, and
+
+```text
+group = c(block) ^ parity(channel) ^ parity(property)
+```
+
+| Block | `c` | Records |
+|---|---|---|
+| 0 | 1 | Input channel |
+| 1 | 0 | Playback channel |
+| 2 | 0 | Output channel |
+| 4 | 1 | Output fader, kind `0x42` |
+
+For a channel record the channel is `element >> 4` and the element low nibble
+is the record kind.  For an output fader the channel is the element low byte,
+the property is `0` for the volume, `1` for the pan and `2` for property 2,
+and the kind is `0x42 | group << 7`.
+
+A mixer cell has its own rule.  The key is `00 <dest> <src> <kind>`, the
+property low byte is the field (`0` level, `1` pan, `2` property 2) and the
+kind is `0x40 | group << 7 | block`:
+
+```text
+group = parity(src) ^ parity(dest) ^ block ^ parity(field)
+```
+
+A writer computes the key from the parameter; no table is needed.  A reader
+uses the same rule to verify a key it receives.
+
+The rules were checked against 13621 channel and fader records and 5292 cell
+records from eleven state blobs of the same unit, with no mismatch.
+
 ## 5. Control stream
 
 The Remote client writes set frames on the TCP connection and on the UDP
@@ -351,8 +395,8 @@ channel. Each frame starts with an 8-byte header.
 
 The output fader is the one control whose key differs from its state record.
 The control key carries the selected submix destination in the property
-(`0x0e00` for destination 14) and the low record group in the element. The
-state record carries property 0 and the record group of the output channel.
+(`0x0e00` for destination 14). A server matches the write to the state record
+by the channel and takes the record group from §4.11.
 
 The send level and the send pan of a cell use different record groups. The
 control key is the level record of the cell, so its block is `0x40` for one
@@ -415,9 +459,26 @@ The client sends the HTTP requests on TCP, then a UDP `01` heartbeat and a UDP
 the same key it writes on the TCP control stream. The server replies with
 `09` and starts the meter stream.
 
-The server answers from a dynamic UDP port; one session used 56793 and
-another 64337. The client sends to UDP port 7009 and receives the replies on
-the socket it bound to 7009.
+The registration is acknowledged with `09` and echoed to every client as a
+`0b` delta carrying the same record.  A session without the echo ends after a
+few seconds; the client keeps re-sending the registration until it sees it.
+
+The client binds the host port it is configured for and receives the replies
+on that socket.  The server sends every reply to `<client address>:<host
+port>`, not to the source port of the datagram:
+
+| Direction | Address |
+|---|---|
+| Client to server | `<server>:<host port>` |
+| Server to client | `<client>:<host port>` |
+
+The reply's own source port is free; the capture shows a dynamic port (56793
+and 64337 in two sessions), and a server bound to the host port is accepted
+as well.
+
+A server on the same machine as the client cannot own the host port the
+client binds.  The client's socket and the server's listener would collide,
+and the client reports that it cannot start on the selected port.
 
 ### 6.2 State delta
 
@@ -513,7 +574,6 @@ second. State deltas are asynchronous.
 | Meter FX slots | Meter frame | The two FX positions inside each 20-slot bank |
 | Meter rate | — | The client sets the heartbeat rate; a connected capture has no timestamps |
 | TCP command `0x0e` | Control stream | The acknowledgement rule for TCP set frames |
-| Record group | All blocks | The rule that assigns a (channel, property) pair to a group |
 | Playback volume and pan | Playback strip | The playback fader is a matrix send to the selected submix; the playback block has no volume record |
 | Playback low cut, EQ, dynamics, Auto level | Playback strip | No state change; not stored in the playback block |
 | Output delay, reference level, crossfeed | Output strip | Writes produced no state change on the UCX |
@@ -524,6 +584,7 @@ second. State deltas are asynchronous.
 | Block 5 | Labels | Channel names are in the channel block name records; block 5 holds layout and other strings |
 | State blob latency | — | `?t=all` can lag the mixer; the UDP delta is the live path |
 | Client exit on snapshot load | Client lifecycle | The client process ends after a snapshot load; the server emits no delta and no error before the session ends |
+| Registration record in the state | State blob | The registration `1e 00 00 b0` is echoed in a delta; it is absent from a captured blob, so whether it belongs to the state is open |
 | Writable records | — | Some records are not writable with their state key |
 
 ## 8. Evidence

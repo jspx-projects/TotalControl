@@ -98,8 +98,31 @@ impl Session {
     }
 }
 
+/// Send a frame to the peer and, when configured, to the same address on the
+/// client's listen port as well.
+fn send_both(
+    socket: &UdpSocket,
+    frame: &[u8],
+    peer: SocketAddr,
+    reply_port: Option<u16>,
+) -> io::Result<usize> {
+    let target = match reply_port {
+        Some(port) => SocketAddr::new(peer.ip(), port),
+        None => peer,
+    };
+    if target == peer {
+        return socket.send_to(frame, peer);
+    }
+    socket.send_to(frame, target)
+}
+
 /// Serve the UDP channel until the process ends.
-pub fn serve(socket: UdpSocket, backend: Arc<Mutex<Box<dyn Backend>>>) -> io::Result<()> {
+pub fn serve(
+    socket: UdpSocket,
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    meter_template: Option<Vec<u8>>,
+    reply_port: Option<u16>,
+) -> io::Result<()> {
     let mut sessions: HashMap<SocketAddr, Session> = HashMap::new();
     let mut buf = vec![0u8; MAX_DATAGRAM];
     loop {
@@ -124,33 +147,45 @@ pub fn serve(socket: UdpSocket, backend: Arc<Mutex<Box<dyn Backend>>>) -> io::Re
 
         match parsed.command {
             CMD_SET => {
-                let mut records = decode_records(&data[HEADER_LEN..]);
-                records.retain(|(key, _)| !is_session_record(key));
+                // The client registers the session with one record and needs
+                // to see it echoed; the model keeps it so a later state fetch
+                // confirms the registration.
+                let writes = decode_records(&data[HEADER_LEN..]);
                 let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
-                socket.send_to(&ack, peer)?;
-                if records.is_empty() {
+                let sent = send_both(&socket, &ack, peer, reply_port)?;
+                debug!("ack {sent} bytes -> {peer}");
+                if writes.is_empty() {
                     continue;
                 }
                 let changed = match backend.lock() {
-                    Ok(mut backend) => backend.apply_client(&records),
+                    Ok(mut backend) => backend.apply_client(&writes),
                     Err(_) => continue,
                 };
-                debug!("set {} record(s), {} changed", records.len(), changed.len());
+                debug!("set {} record(s), {} changed", writes.len(), changed.len());
                 if !changed.is_empty() {
                     let sequence = session.next_sequence();
                     let body = encode_records(&changed);
                     let delta = frame(CMD_DELTA, session.magic, sequence, &body);
-                    socket.send_to(&delta, peer)?;
+                    send_both(&socket, &delta, peer, reply_port)?;
                 }
             }
             CMD_HEARTBEAT => {
-                let words = match backend.lock() {
-                    Ok(mut backend) => backend.meters(),
-                    Err(_) => continue,
+                let frame = if let Some(template) = &meter_template {
+                    let mut copy = template.clone();
+                    if copy.len() >= 4 {
+                        copy[1..4].copy_from_slice(&session.magic);
+                    }
+                    copy
+                } else {
+                    let words = match backend.lock() {
+                        Ok(mut backend) => backend.meters(),
+                        Err(_) => continue,
+                    };
+                    let body = meter::encode(&words);
+                    frame(CMD_METERS, session.magic, 0, &body)
                 };
-                let body = meter::encode(&words);
-                let frame = frame(CMD_METERS, session.magic, 0, &body);
-                socket.send_to(&frame, peer)?;
+                let sent = send_both(&socket, &frame, peer, reply_port)?;
+                debug!("meters {sent} bytes -> {peer}");
             }
             CMD_DELTA_ACK => {}
             other => debug!("ignored command {other:#04x} from {peer}"),

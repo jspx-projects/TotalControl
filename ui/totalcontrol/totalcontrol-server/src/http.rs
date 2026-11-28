@@ -71,6 +71,12 @@ pub fn response(body: &[u8]) -> Vec<u8> {
 
 /// Answer one request and close the connection.
 fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: Device) {
+    let peer = stream
+        .peer_addr()
+        .map(|addr| addr.to_string())
+        .unwrap_or_else(|_| "?".to_string());
+    let opened = std::time::Instant::now();
+    debug!("conn {peer} open");
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let mut head = Vec::with_capacity(128);
     let mut chunk = [0u8; 256];
@@ -102,6 +108,12 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
     };
     let _ = stream.write_all(&response(&body));
     let _ = stream.flush();
+    // The server closes the connection right after the response, as the
+    // Remote server does; the client reads the body by Content-length.
+    debug!(
+        "conn {peer} done after {:.3}s",
+        opened.elapsed().as_secs_f32()
+    );
 }
 
 /// Serve HTTP requests until the process ends.

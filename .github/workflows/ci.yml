@@ -55,6 +55,7 @@ jobs:
           echo "layout=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-layout/')" >> "$GITHUB_OUTPUT"
           echo "gui=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-gui/')" >> "$GITHUB_OUTPUT"
           echo "tui=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-tui/')" >> "$GITHUB_OUTPUT"
+          echo "server=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-server/')" >> "$GITHUB_OUTPUT"
 
   docs:
     runs-on: ubuntu-24.04
@@ -161,6 +162,26 @@ jobs:
       - name: Build TUI
         run: cargo test -p totalcontrol-tui
 
+  server:
+    needs: changes
+    if: needs.changes.outputs.core == 'true' || needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ui/totalcontrol
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ui/totalcontrol
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev pkg-config
+      - name: Test server
+        run: cargo test -p totalcontrol-server
+
   totalcontrol:
     needs:
       - changes
@@ -170,6 +191,7 @@ jobs:
       - layout
       - gui
       - tui
+      - server
     if: always()
     runs-on: ubuntu-24.04
     steps:

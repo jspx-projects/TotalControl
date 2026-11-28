@@ -7,7 +7,10 @@
 //! unit later.
 
 pub mod backend;
+pub mod core_backend;
 pub mod http;
 pub mod meter;
 pub mod record;
+pub mod serialize;
+pub mod state_map;
 pub mod udp;

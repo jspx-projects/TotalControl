@@ -56,6 +56,12 @@ def main(argv=None) -> None:
             out.write(json.dumps(row) + "\n")
             out.flush()
 
+    def event(conn: int, what: str) -> None:
+        row = {"t": round(time.time(), 6), "conn": conn, "event": what}
+        with lock:
+            out.write(json.dumps(row) + "\n")
+            out.flush()
+
     def pump(src: socket.socket, dst: socket.socket, conn: int,
              direction: str) -> None:
         try:
@@ -68,6 +74,7 @@ def main(argv=None) -> None:
         except OSError:
             pass
         finally:
+            event(conn, f"eof-{direction}")
             try:
                 dst.shutdown(socket.SHUT_WR)
             except OSError:
@@ -83,6 +90,7 @@ def main(argv=None) -> None:
         client, _ = listener.accept()
         counter[0] += 1
         conn = counter[0]
+        event(conn, "open")
         try:
             server = socket.create_connection(target, timeout=5)
             server.settimeout(None)
