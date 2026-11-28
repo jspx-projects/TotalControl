@@ -10,4 +10,5 @@ pub mod backend;
 pub mod http;
 pub mod meter;
 pub mod record;
+pub mod state_map;
 pub mod udp;
