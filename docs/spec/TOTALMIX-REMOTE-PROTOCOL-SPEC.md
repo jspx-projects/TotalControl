@@ -217,8 +217,8 @@ input 2 stored 0 dB in the sweep.
 
 A mixer cell stores a send from a source to a destination. The source is the
 low byte of the element; the destination is the high byte of the property.
-The element is `0x4000 | source` in record group 0 and `0xc000 | source` in
-record group 1.
+The element is `0x4000 | source`, plus the record-group and mono-block bits
+of §4.11.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
@@ -318,6 +318,41 @@ A server matches the client form to the state record by the channel and
 writes that record. A state delta may carry either form; a client applies
 both.
 
+### 4.11 Record groups and mono blocks
+
+The fourth key byte of a mixer record carries two bits:
+
+| Bit | Meaning |
+|---|---|
+| 7 | Record group |
+| 0 | Mono block inside the output pair |
+
+`parity(n)` is the number of set bits of `n` modulo two.  For a mixer cell
+the byte is `0x40 | group << 7 | block`:
+
+| Record | Key |
+|---|---|
+| Cell value | `00 <dest> <src> <kind>` |
+| `dest` | Property high byte |
+| `src` | Element low byte |
+| `field` | Property low byte: `0` level, `1` pan, `2` property 2 |
+| `group` | `parity(src) ^ parity(dest) ^ block ^ parity(field)` |
+
+For an output fader the byte is `0x42 | group << 7`, the property is `0` for
+the volume, `1` for the pan and `2` for property 2, and the element low byte
+is the output channel:
+
+| Fader record | Group |
+|---|---|
+| Volume | `1 ^ parity(channel)` |
+| Pan, property 2 | `parity(channel)` |
+
+A writer computes the key from the parameter; no table is needed.  A reader
+uses the same rule to verify a key it receives.
+
+The rule was checked against 5292 cell records and 285 fader records from
+eleven state blobs of the same unit, with no mismatch.
+
 ## 5. Control stream
 
 The Remote client writes set frames on the TCP connection and on the UDP
@@ -351,8 +386,8 @@ channel. Each frame starts with an 8-byte header.
 
 The output fader is the one control whose key differs from its state record.
 The control key carries the selected submix destination in the property
-(`0x0e00` for destination 14) and the low record group in the element. The
-state record carries property 0 and the record group of the output channel.
+(`0x0e00` for destination 14). A server matches the write to the state record
+by the channel and takes the record group from §4.11.
 
 The send level and the send pan of a cell use different record groups. The
 control key is the level record of the cell, so its block is `0x40` for one
@@ -513,7 +548,6 @@ second. State deltas are asynchronous.
 | Meter FX slots | Meter frame | The two FX positions inside each 20-slot bank |
 | Meter rate | — | The client sets the heartbeat rate; a connected capture has no timestamps |
 | TCP command `0x0e` | Control stream | The acknowledgement rule for TCP set frames |
-| Record group | All blocks | The rule that assigns a (channel, property) pair to a group |
 | Playback volume and pan | Playback strip | The playback fader is a matrix send to the selected submix; the playback block has no volume record |
 | Playback low cut, EQ, dynamics, Auto level | Playback strip | No state change; not stored in the playback block |
 | Output delay, reference level, crossfeed | Output strip | Writes produced no state change on the UCX |
