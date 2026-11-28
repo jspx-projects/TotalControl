@@ -3857,6 +3857,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "totalcontrol-server"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "log",
+ "totalcontrol-core",
+]
+
+[[package]]
 name = "totalcontrol-tui"
 version = "0.1.0"
 dependencies = [

@@ -5,6 +5,7 @@ members = [
     "totalcontrol-tui",
     "totalcontrol-gui",
     "totalcontrol-layout",
+    "totalcontrol-server",
 ]
 
 # The GUI is a retained-mode view rebuilt on every interaction: unoptimized
