@@ -327,31 +327,40 @@ The fourth key byte of a mixer record carries two bits:
 | 7 | Record group |
 | 0 | Mono block inside the output pair |
 
-`parity(n)` is the number of set bits of `n` modulo two.  For a mixer cell
-the byte is `0x40 | group << 7 | block`:
+`parity(n)` is the number of set bits of `n` modulo two.
 
-| Record | Key |
-|---|---|
-| Cell value | `00 <dest> <src> <kind>` |
-| `dest` | Property high byte |
-| `src` | Element low byte |
-| `field` | Property low byte: `0` level, `1` pan, `2` property 2 |
-| `group` | `parity(src) ^ parity(dest) ^ block ^ parity(field)` |
+A channel record and an output fader share one rule.  The key is
+`<property> <element>`, the element carries the channel and the block, and
 
-For an output fader the byte is `0x42 | group << 7`, the property is `0` for
-the volume, `1` for the pan and `2` for property 2, and the element low byte
-is the output channel:
+```text
+group = c(block) ^ parity(channel) ^ parity(property)
+```
 
-| Fader record | Group |
-|---|---|
-| Volume | `1 ^ parity(channel)` |
-| Pan, property 2 | `parity(channel)` |
+| Block | `c` | Records |
+|---|---|---|
+| 0 | 1 | Input channel |
+| 1 | 0 | Playback channel |
+| 2 | 0 | Output channel |
+| 4 | 1 | Output fader, kind `0x42` |
+
+For a channel record the channel is `element >> 4` and the element low nibble
+is the record kind.  For an output fader the channel is the element low byte,
+the property is `0` for the volume, `1` for the pan and `2` for property 2,
+and the kind is `0x42 | group << 7`.
+
+A mixer cell has its own rule.  The key is `00 <dest> <src> <kind>`, the
+property low byte is the field (`0` level, `1` pan, `2` property 2) and the
+kind is `0x40 | group << 7 | block`:
+
+```text
+group = parity(src) ^ parity(dest) ^ block ^ parity(field)
+```
 
 A writer computes the key from the parameter; no table is needed.  A reader
 uses the same rule to verify a key it receives.
 
-The rule was checked against 5292 cell records and 285 fader records from
-eleven state blobs of the same unit, with no mismatch.
+The rules were checked against 13621 channel and fader records and 5292 cell
+records from eleven state blobs of the same unit, with no mismatch.
 
 ## 5. Control stream
 
