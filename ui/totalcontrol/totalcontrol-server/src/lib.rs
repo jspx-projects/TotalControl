@@ -1,0 +1,13 @@
+//! `totalcontrol-server` — the headless device model and its bindings.
+//!
+//! The server owns the state and the meters.  Front-ends are bindings on top:
+//! the Remote client reads the state over HTTP and writes parameters over
+//! UDP, and later OSC and MIDI use the same model.  The device layer is a
+//! trait, so the same server runs against a captured blob today and a real
+//! unit later.
+
+pub mod backend;
+pub mod http;
+pub mod meter;
+pub mod record;
+pub mod udp;
