@@ -175,6 +175,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ui/totalcontrol
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev pkg-config
       - name: Test server
         run: cargo test -p totalcontrol-server
 
