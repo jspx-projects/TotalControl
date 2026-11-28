@@ -9,12 +9,18 @@ use totalcontrol_core::{mock::MockDevice, ChannelId, RmeDevice};
 
 use crate::backend::Backend;
 use crate::meter;
-use crate::record::Record;
+use crate::record::{decode_records, encode_records, f32_value, Record, SEQUENCE_KEY};
 use crate::serialize;
 
 /// A backend over a device that implements [`RmeDevice`].
 pub struct CoreBackend<D: RmeDevice + Send> {
     device: D,
+    /// Records the serializer does not produce yet, taken from a profile of
+    /// the same unit (block 5 and the Control Room).  They are static per
+    /// device.
+    extra: Vec<Record>,
+    /// The sequence record the client uses to detect a state change.
+    sequence: u32,
 }
 
 /// The device a server run opens.
@@ -46,10 +52,15 @@ impl Device {
 
     /// The model behind the device.
     pub fn backend(self) -> Box<dyn Backend> {
+        self.backend_with(Vec::new())
+    }
+
+    /// The model behind the device, with profile records added.
+    pub fn backend_with(self, extra: Vec<Record>) -> Box<dyn Backend> {
         match self {
-            Device::Mock(device) => Box::new(CoreBackend::new(device)),
+            Device::Mock(device) => Box::new(CoreBackend::new(device).with_extra(extra)),
             #[cfg(feature = "alsa")]
-            Device::Fireface(device) => Box::new(CoreBackend::new(device)),
+            Device::Fireface(device) => Box::new(CoreBackend::new(device).with_extra(extra)),
         }
     }
 }
@@ -57,7 +68,17 @@ impl Device {
 impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
-        Self { device }
+        Self {
+            device,
+            extra: Vec::new(),
+            sequence: 1,
+        }
+    }
+
+    /// Add records that the serializer does not yet produce.
+    pub fn with_extra(mut self, extra: Vec<Record>) -> Self {
+        self.extra = extra;
+        self
     }
 
     /// The device model.
@@ -68,7 +89,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn blob(&self) -> Vec<u8> {
-        serialize::serialize(&self.device)
+        let mut records = decode_records(&serialize::serialize(&self.device));
+        records.push((SEQUENCE_KEY, f32_value(self.sequence as f32)));
+        let present: std::collections::HashSet<[u8; 4]> =
+            records.iter().map(|(key, _)| *key).collect();
+        for (key, value) in &self.extra {
+            if !present.contains(key) {
+                records.push((*key, *value));
+            }
+        }
+        records.sort_by(|a, b| a.0.cmp(&b.0));
+        encode_records(&records)
     }
 
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
@@ -77,6 +108,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             if self.write(*key, *value) {
                 changed.push((*key, *value));
             }
+        }
+        if !changed.is_empty() {
+            self.sequence = self.sequence.wrapping_add(1);
         }
         changed
     }

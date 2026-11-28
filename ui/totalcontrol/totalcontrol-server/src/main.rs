@@ -34,6 +34,7 @@ totalcontrol-server — serve one device model to TotalMix Remote
     --udp <addr>      UDP address (default: 0.0.0.0:7009)
     --meters <path>   replay a captured 264-byte meter frame
     --reply-port <n>  also send UDP replies to this port of the client
+    --extra <path>    add records from a profile blob that the serializer omits
 ";
 
 struct Config {
@@ -45,6 +46,7 @@ struct Config {
     udp: String,
     meters: Option<PathBuf>,
     reply_port: Option<u16>,
+    extra: Option<PathBuf>,
 }
 
 impl Config {
@@ -58,6 +60,7 @@ impl Config {
             udp: "0.0.0.0:7009".to_string(),
             meters: None,
             reply_port: None,
+            extra: None,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -73,6 +76,7 @@ impl Config {
                 "--reply-port" => {
                     config.reply_port = Some(value()?.parse().map_err(|_| "bad --reply-port")?)
                 }
+                "--extra" => config.extra = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -95,7 +99,27 @@ fn main() {
         match CoreDevice::open(kind) {
             Ok(device) => {
                 info!("device: {kind}");
-                device.backend()
+                let extra = config
+                    .extra
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .map(|blob| {
+                        // Only the static block 5 table is taken from the
+                        // profile; every live parameter comes from the device.
+                        // The profile supplies the block 5 key set; the
+                        // values are zero because the table is not decoded.
+                        totalcontrol_server::record::decode_records(&blob)
+                            .into_iter()
+                            .filter(|(key, _)| {
+                                let element = key[2] as u16 | (key[3] as u16) << 8;
+                                (element >> 12) & 0x7 == 5
+                            })
+                            .map(|(key, _)| (key, [0u8; 4]))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                info!("profile: {} extra record(s)", extra.len());
+                device.backend_with(extra)
             }
             Err(error) => {
                 eprintln!("cannot open {kind}: {error}");
