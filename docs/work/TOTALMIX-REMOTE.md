@@ -285,7 +285,87 @@ Consequences:
 Do not spend user support time on "run the installer under Wine" until Wine
 implements compression format 4.
 
-### 4.4 Distribution boundary
+### 4.4 Can it be unpacked on Linux?
+
+The compression is standard XPRESS Huffman (Windows format 4), so decoders
+exist:
+
+- `ms-compress` (C++) implements XPRESS Huffman;
+- `dissect.util.compression.lzxpress_huffman` (Python) decodes the same
+  stream layout.
+
+The missing piece is RME's container: the stream offset, the chunking and the
+metadata. The installer has no standard archive wrapper and the stream is not
+at a known offset. A `totalcontrol-remote-unpack` tool would have to locate
+the stream, decode it, verify the `PE32+` client and handle each installer
+version. That is possible but fragile and must be tested per release.
+
+Rules if such a tool ships:
+
+- it operates only on the user's own installer;
+- it never downloads or bundles RME or Microsoft files;
+- it verifies the output (`PE32+`, expected size or version) and refuses a
+  bad extraction;
+- it is versioned per installer and documented as best-effort.
+
+The durable alternatives are a Wine `ntdll` implementation of format 4 or an
+RME portable/ZIP build.
+
+### 4.5 Cabinet proxy (idea, not implemented)
+
+The installer imports three functions from `Cabinet.dll` by ordinal:
+
+| Ordinal | Function |
+|---|---|
+| 40 | `CreateDecompressor` |
+| 43 | `Decompress` |
+| 45 | `CloseDecompressor` |
+
+These are the Windows Compression API. Wine's built-in `cabinet.dll`
+forwards them to `ntdll`, which does not implement format 4. The installer
+does not use the cabinet archive functions (`FDICreate`, `FDICopy`); it uses
+`Cabinet.dll` as the compression entry point.
+
+A proxy `Cabinet.dll` next to the installer implements those three functions
+for `COMPRESSION_FORMAT_XPRESS_HUFF` (4). The installer keeps parsing its own
+container and writing its own files; we only supply the missing codec. This
+avoids patching Wine and avoids matching a Wine build.
+
+Distribution shape:
+
+- our `Cabinet.dll` proxy, built for x86-64;
+- a wrapper that copies it next to the installer, sets
+  `WINEDLLOVERRIDES=Cabinet=n`, runs the official installer, verifies the
+  installed `TotalMixRemote.exe` is `PE32+`, and removes the proxy;
+- no RME or Microsoft binary is shipped.
+
+Build notes:
+
+- Rust `x86_64-pc-windows-gnu` with its self-contained linker, or a small C
+  toolchain;
+- the three exports need their ordinals, so a `.def` file or an equivalent
+  export table is required;
+- the decoder is our code, or a permissively licensed XPRESS Huffman
+  implementation. Do not copy AGPL code into the shipped DLL;
+- the current host has no MinGW, clang or zig, and Rust's `windows-gnu`
+  target still invokes `x86_64-w64-mingw32-gcc` and needs the MinGW import
+  libraries; its self-contained directory holds only `crt2.o` and
+  `dllcrt2.o`. Build the proxy with a downloaded llvm-mingw or zig
+  toolchain, or on a Windows machine with MSVC/MinGW.
+
+Test plan:
+
+1. Clean win64 prefix, proxy next to the RC1 installer,
+   `WINEDLLOVERRIDES=Cabinet=n`.
+2. Click Install; the target directory must receive a `PE32+`
+   `TotalMixRemote.exe`.
+3. Run the copied client against the daemon; the existing setup checks apply.
+4. Re-test after a Wine upgrade and after an RME installer change.
+
+Long-term, implement format 4 in Wine's `ntdll` and upstream it; the proxy is
+the immediate bridge.
+
+### 4.6 Distribution boundary
 
 We cannot distribute Microsoft or RME binaries. The package ships our
 launcher, our shim and our documentation. The user supplies Wine, the RME
