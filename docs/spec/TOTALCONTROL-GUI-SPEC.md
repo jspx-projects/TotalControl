@@ -2389,6 +2389,11 @@ never uses that word: it says **current mix** for the live state, **snapshot**
 for a saved mix inside a workspace, **workspace** for the complete `.tcws`
 configuration, and **device setup** for the unit’s six slots.
 
+The device service owns the startup mismatch. It holds the device, reads the
+pre-connect dump and stores the chosen direction. The dialog is shown by the
+TD tray surface; when TC is the visible window it presents the same dialog on
+TD's behalf. The decision is stored per unit.
+
 The startup mismatch dialog lists the decoded differences as a bullet list.
 On the UCX it appears after the asynchronous pre-connect dump has been
 compared; the window itself is shown first. The comparison covers the mixer,
