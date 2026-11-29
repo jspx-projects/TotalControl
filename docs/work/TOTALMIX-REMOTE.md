@@ -309,9 +309,10 @@ Rules if such a tool ships:
 - it is versioned per installer and documented as best-effort.
 
 The durable alternatives are a Wine `ntdll` implementation of format 4 or an
-RME portable/ZIP build.
+RME portable/ZIP build. The Cabinet proxy in §4.5 is the working path: it
+lets the installer decode its own payload, so no stream offset is needed.
 
-### 4.5 Cabinet proxy (idea, not implemented)
+### 4.5 Cabinet proxy (implemented and verified 2026-11-29)
 
 The installer imports three functions from `Cabinet.dll` by ordinal:
 
@@ -323,47 +324,48 @@ The installer imports three functions from `Cabinet.dll` by ordinal:
 
 These are the Windows Compression API. Wine's built-in `cabinet.dll`
 forwards them to `ntdll`, which does not implement format 4. The installer
-does not use the cabinet archive functions (`FDICreate`, `FDICopy`); it uses
-`Cabinet.dll` as the compression entry point.
+does not use the cabinet archive functions (`FDICreate`, `FDICopy`).
 
-A proxy `Cabinet.dll` next to the installer implements those three functions
-for `COMPRESSION_FORMAT_XPRESS_HUFF` (4). The installer keeps parsing its own
-container and writing its own files; we only supply the missing codec. This
-avoids patching Wine and avoids matching a Wine build.
+A proxy `Cabinet.dll` implements the three functions for
+`COMPRESSION_FORMAT_XPRESS_HUFF` (4). The installer keeps parsing its own
+container and writing its own files; the proxy only supplies the codec.
+
+Verified behaviour:
+
+- `CreateDecompressor(4, NULL, &handle)`: the handle is the **third**
+  argument. The second is the allocator.
+- The first `Decompress` call receives 8,651,908 bytes and asks for
+  29,622,560 bytes. The buffer starts with a 28-byte header
+  (`0a 51 e5 c0 ...`), followed by the XPRESS Huffman stream.
+- The decoded client is byte-identical to the known installed
+  `TotalMixRemote.exe`; the second call decodes the 35,326-byte CHM from
+  27,631 bytes.
+- Placement: `drive_c/windows/system32/Cabinet.dll` in the prefix, with
+  `WINEDLLOVERRIDES=Cabinet=n`. The installer's worker loads the system
+  copy; a proxy only beside the setup executable is not enough.
+- The installer completes a current-user install and writes
+  `TotalMixRemote.exe` and `TotalMixRemote.chm`.
+- Verified in the working `~/.wine` prefix: the installed client is
+  byte-identical to the known client, and the prefix's original
+  `cabinet.dll` is restored afterwards. The prefix stores the built-in
+  under the lowercase name; the wrapper finds it by name and restores the
+  same path.
 
 Distribution shape:
 
-- our `Cabinet.dll` proxy, built for x86-64;
-- a wrapper that copies it next to the installer, sets
-  `WINEDLLOVERRIDES=Cabinet=n`, runs the official installer, verifies the
-  installed `TotalMixRemote.exe` is `PE32+`, and removes the proxy;
+- `tools/tmremote-cabinet/` builds our x86-64 `Cabinet.dll`;
+- `scripts/tm-remote-install.sh` backs up the prefix's `Cabinet.dll`,
+  installs the proxy, runs the official installer with
+  `WINEDLLOVERRIDES=Cabinet=n`, restores the backup and verifies the
+  installed `TotalMixRemote.exe` is `PE32+`;
 - no RME or Microsoft binary is shipped.
 
-Build notes:
+Build: `x86_64-w64-mingw32-gcc -shared -O2 -o Cabinet.dll cabinet.c
+cabinet.def -lkernel32`. The `.def` supplies ordinals 40, 43 and 45.
 
-- Rust `x86_64-pc-windows-gnu` with its self-contained linker, or a small C
-  toolchain;
-- the three exports need their ordinals, so a `.def` file or an equivalent
-  export table is required;
-- the decoder is our code, or a permissively licensed XPRESS Huffman
-  implementation. Do not copy AGPL code into the shipped DLL;
-- the current host has no MinGW, clang or zig, and Rust's `windows-gnu`
-  target still invokes `x86_64-w64-mingw32-gcc` and needs the MinGW import
-  libraries; its self-contained directory holds only `crt2.o` and
-  `dllcrt2.o`. Build the proxy with a downloaded llvm-mingw or zig
-  toolchain, or on a Windows machine with MSVC/MinGW.
-
-Test plan:
-
-1. Clean win64 prefix, proxy next to the RC1 installer,
-   `WINEDLLOVERRIDES=Cabinet=n`.
-2. Click Install; the target directory must receive a `PE32+`
-   `TotalMixRemote.exe`.
-3. Run the copied client against the daemon; the existing setup checks apply.
-4. Re-test after a Wine upgrade and after an RME installer change.
-
-Long-term, implement format 4 in Wine's `ntdll` and upstream it; the proxy is
-the immediate bridge.
+The decoder is our implementation of the XPRESS Huffman format (MS-XCA);
+it uses no AGPL code. Long-term, implement format 4 in Wine's `ntdll` and
+upstream it; the proxy is the immediate bridge.
 
 ### 4.6 Distribution boundary
 
@@ -460,10 +462,16 @@ From a clean machine:
    `WINEPREFIX=$HOME/.wine winetricks -q vkd3d`.
    The built-in `d3d12` fails the client's feature-level query; vkd3d-proton
    provides `d3d12.dll`/`d3d12core.dll` and the native overrides.
-4. Install TotalMix Remote 2.0 on a Windows VM or Windows machine. The
-   2.0 RC installer does not complete under Wine. Copy the installed 64-bit
-   `TotalMixRemote.exe` (and `.chm`) into the prefix; `file` must report
-   `PE32+`.
+4. Build the Cabinet proxy and install the official client in the prefix:
+
+   ```sh
+   make -C tools/tmremote-cabinet
+   scripts/tm-remote-install.sh <SetupTotalMixRemote.exe>
+   ```
+
+   The wrapper places the proxy in the prefix's `system32`, runs the
+   official installer, restores the original DLL and verifies the
+   `PE32+` client. The Windows VM/machine route is only a fallback.
 5. Optional: `WINEPREFIX=$HOME/.wine winetricks -q mfc42` only when running
    the 32-bit installer or the 1.43 client. The 2.0 client does not import it.
 6. Build the server: `cargo build -p totalcontrol-server --features alsa`.
@@ -494,7 +502,8 @@ From a clean machine:
 | 2026-11-29 | Remote 2.0 under Wine, UC interrupt | session registered, meters at about 30/s, fader and linked pair writes reached the unit |
 | 2026-11-29 | Client imports | 12 system DLLs, no VC++ runtime, no CLR, no MFC import |
 | 2026-11-29 | Prefix native DLLs | `d3d12.dll`/`d3d12core.dll` from vkd3d-proton in system32; `mfc42.dll`/`mfc42u.dll` in syswow64; the 2.0 client is 64-bit and does not import MFC |
-| 2026-11-29 | 2.0 RC installer | custom x64 `TMInstaller 2.03`; license RTF scrambled by Wine `richedit`; payload extraction fails on `ntdll` compression format 4 (XPRESS Huffman); native `cabinet.dll` does not help; working method copies the 64-bit exe from Windows |
+| 2026-11-29 | 2.0 RC installer | custom x64 `TMInstaller 2.03`; license RTF scrambled by Wine `richedit`; payload extraction fails on `ntdll` compression format 4 (XPRESS Huffman) |
+| 2026-11-29 | Cabinet proxy | `CreateDecompressor(4, NULL, &handle)`; `Decompress` 8,651,908 → 29,622,560 bytes and 27,631 → 35,326 bytes; installed client byte-identical; original `cabinet.dll` restored |
 | 2026-11-29 | DirectX 12 | Wine built-in `d3d12` fails the feature-level query; vkd3d-proton satisfies it |
 | 2026-11-29 | Tests | core 389, server 58, GUI 539 |
 
