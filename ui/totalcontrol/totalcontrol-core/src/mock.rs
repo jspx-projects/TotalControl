@@ -359,6 +359,14 @@ impl RmeDevice for MockDevice {
         self.profile.output_pair_count()
     }
 
+    fn meters(&self) -> Option<Vec<f32>> {
+        Some(self.input_meters.clone())
+    }
+
+    fn playback_meters(&self) -> Option<Vec<f32>> {
+        Some(self.playback_meters.clone())
+    }
+
     fn protocol_features(&self) -> bool {
         self.protocol_features
     }
@@ -435,6 +443,31 @@ impl RmeDevice for MockDevice {
         &mut self.settings
     }
 
+    fn set_output_volume(&mut self, pair: usize, which: usize, volume: f32) -> Result<(), Error> {
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        if !self.output_linked(pair) {
+            return self.set_volume(
+                ChannelId::Output(if which == 0 { left } else { right }),
+                0,
+                volume,
+            );
+        }
+        if !self.is_uc() {
+            // Balance is a register separate from the two channel levels.
+            self.set_volume(ChannelId::Output(left), 0, volume)?;
+            return self.set_volume(ChannelId::Output(right), 0, volume);
+        }
+        // The UC derives balance from the two channel levels.
+        let (new_left, new_right) = crate::device::linked_output_volumes(
+            volume,
+            self.outputs[left].volume,
+            self.outputs[right].volume,
+            self.outputs[left].balance,
+        );
+        self.set_volume(ChannelId::Output(left), 0, new_left)?;
+        self.set_volume(ChannelId::Output(right), 0, new_right)
+    }
+
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
         let vol = volume.clamp(0.0, 2.0);
         // A pair-level write replaces the custom mono cells for this source
@@ -468,6 +501,24 @@ impl RmeDevice for MockDevice {
                     .get_mut(idx)
                     .ok_or_else(|| Error::InvalidChannel(format!("Output {}", idx)))?;
                 ch.volume = vol;
+                if self.is_uc() && self.output_linked(idx / 2) {
+                    let left = idx & !1;
+                    let right = left | 1;
+                    // Only a pair with both sides audible carries a
+                    // balance.  A zero crossing must not overwrite the
+                    // stored value with an extreme ratio.
+                    if right < self.outputs.len()
+                        && self.outputs[left].volume > 0.0
+                        && self.outputs[right].volume > 0.0
+                    {
+                        let balance = crate::device::output_balance_from_volumes(
+                            self.outputs[left].volume,
+                            self.outputs[right].volume,
+                        );
+                        self.outputs[left].balance = balance;
+                        self.outputs[right].balance = balance;
+                    }
+                }
             }
         }
         Ok(())

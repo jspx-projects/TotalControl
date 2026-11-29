@@ -73,6 +73,10 @@ specification and `docs/TOTALCONTROL-Manual.md` counterpart are updated.
 `docs/spec/` contains authoritative specifications. Write them as reference
 documents for the current implementation, not as a work log.
 
+- Decoding is not finished until the owning specification carries it. Every
+  verified field, key, encoding, frame rule or protocol behaviour goes into
+  `docs/spec/` in the same change, and the owning open-items table is updated
+  with it: a solved row leaves the table, a new question enters it.
 - State **what something is** and how it behaves. Do not describe what it is
   not, what it used to be, or what went wrong before.
 - No history in specifications: no historical notes, retractions,

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Serve the host Fireface to TotalMix Remote.
+#
+# The local client binds 127.0.0.1:PORT and connects to 127.0.0.2:PORT; the
+# daemon therefore binds 127.0.0.2, not the wildcard address.  Set
+# TOTALMIX_HOST_IP to serve a different address to another machine.
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BIN=${TOTALCONTROL_SERVER:-"$ROOT/ui/totalcontrol/target/debug/totalcontrol-server"}
+MODEL=${TOTALMIX_MODEL:-uc}
+PORT=${TOTALMIX_PORT:-7010}
+HOST_IP=${TOTALMIX_HOST_IP:-127.0.0.2}
+# A new id each start makes the client refetch the state and start a fresh
+# UDP session; the backend also starts a new state sequence generation.
+ID=${TOTALMIX_DEVICE_ID:-$(date +%s)}
+
+case "$MODEL" in
+    uc) DEVICE="Fireface UC (1)" ;;
+    ucx) DEVICE="Fireface UCX (1)" ;;
+    *)
+        echo "TOTALMIX_MODEL must be uc or ucx, not '$MODEL'" >&2
+        exit 1
+        ;;
+esac
+
+if [ ! -x "$BIN" ]; then
+    echo "server binary not found: $BIN" >&2
+    echo "build it with: cargo build -p totalcontrol-server (in ui/totalcontrol)" >&2
+    exit 1
+fi
+
+echo "serving $DEVICE on $HOST_IP:$PORT (TCP and UDP)" >&2
+exec "$BIN" \
+    --core fireface --model "$MODEL" \
+    --device "$DEVICE" --id "$ID" \
+    --http "$HOST_IP:$PORT" \
+    --udp "$HOST_IP:$PORT" \
+    "$@"

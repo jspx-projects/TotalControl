@@ -5,7 +5,7 @@
 
 use std::io;
 
-use totalcontrol_core::{mock::MockDevice, ChannelId, RmeDevice};
+use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice};
 
 use crate::backend::Backend;
 use crate::meter;
@@ -21,6 +21,13 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     extra: Vec<Record>,
     /// The sequence record the client uses to detect a state change.
     sequence: u32,
+    /// Control Room External Input runtime state: on, source, gain dB.
+    /// A single set key carries only one of them, so the server keeps the
+    /// rest for the device call.
+    ext_in: (bool, Option<usize>, f32),
+    /// The records last handed to the client, for the device-originated
+    /// delta. `None` until the first poll seeds it.
+    last_state: Option<std::collections::BTreeMap<[u8; 4], [u8; 4]>>,
 }
 
 /// The device a server run opens.
@@ -35,18 +42,49 @@ pub enum Device {
 impl Device {
     /// Open the device named on the command line.
     pub fn open(kind: &str) -> io::Result<Self> {
+        Self::open_model(kind, None)
+    }
+
+    /// Open a Fireface of the requested model.
+    ///
+    /// `model` is `uc`, `ucx` or `auto`; the other kinds ignore it.  A unit
+    /// that does not match is not opened, so a two-unit host serves the
+    /// requested Fireface rather than the first one the kernel enumerates.
+    pub fn open_model(kind: &str, model: Option<&str>) -> io::Result<Self> {
         match kind {
             "mock" | "ucx" => MockDevice::open_ucx()
                 .map(Device::Mock)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             #[cfg(feature = "alsa")]
-            "fireface" => totalcontrol_core::fireface::Fireface::open()
-                .map(Device::Fireface)
-                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
+            "fireface" => {
+                let wanted = match model.unwrap_or("auto") {
+                    "auto" => None,
+                    "uc" => Some(totalcontrol_core::fireface::Model::Uc),
+                    "ucx" => Some(totalcontrol_core::fireface::Model::Ucx),
+                    other => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("unknown Fireface model {other}"),
+                        ))
+                    }
+                };
+                totalcontrol_core::fireface::Fireface::open_model(wanted)
+                    .map(Device::Fireface)
+                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
+            }
             other => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("unknown device {other}"),
             )),
+        }
+    }
+
+    /// The name TotalMix uses for the opened unit.
+    pub fn default_name(&self) -> String {
+        match self {
+            Device::Mock(_) => "Fireface UCX (1)".to_string(),
+            #[cfg(feature = "alsa")]
+            Device::Fireface(device) => format!("{} (1)", device.info().name),
         }
     }
 
@@ -72,6 +110,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             device,
             extra: Vec::new(),
             sequence: 1,
+            ext_in: (false, None, 0.0),
+            last_state: None,
         }
     }
 
@@ -79,6 +119,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     pub fn with_extra(mut self, extra: Vec<Record>) -> Self {
         self.extra = extra;
         self
+    }
+
+    /// The device model, mutably.
+    pub fn device_mut(&mut self) -> &mut D {
+        &mut self.device
     }
 
     /// The device model.
@@ -115,13 +160,57 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         changed
     }
 
+    fn poll_changes(&mut self) -> Vec<Record> {
+        let _ = self.device.poll_events();
+        let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let changed = match &self.last_state {
+            Some(previous) => current
+                .iter()
+                .filter(|(key, value)| previous.get(*key) != Some(*value))
+                .map(|(key, value)| (*key, *value))
+                .collect(),
+            None => Vec::new(),
+        };
+        self.last_state = Some(current);
+        changed
+    }
+
     fn meters(&mut self) -> [u32; meter::SLOTS] {
+        let _ = self.device.poll_events();
         let mut words = [0u32; meter::SLOTS];
-        if let Some(levels) = self.device.meters() {
-            for (slot, level) in levels.iter().take(20).enumerate() {
-                words[slot] = meter::word(linear_to_db(*level));
-            }
+
+        let inputs = self
+            .device
+            .input_meter_readings()
+            .or_else(|| self.device.meters().map(single_reading))
+            .unwrap_or_default();
+        for (slot, (rms, peak, over)) in inputs.iter().take(meter::BANK_SLOTS).enumerate() {
+            words[slot] = meter::word(linear_to_db(*rms), linear_to_db(*peak), *over);
         }
+
+        let playback = self
+            .device
+            .playback_meter_readings()
+            .or_else(|| self.device.playback_meters().map(single_reading))
+            .unwrap_or_default();
+        for (slot, (rms, peak, over)) in playback.iter().take(meter::BANK_SLOTS).enumerate() {
+            words[meter::BANK_SLOTS + slot] =
+                meter::word(linear_to_db(*rms), linear_to_db(*peak), *over);
+        }
+
+        let outputs = self
+            .device
+            .output_meter_readings(true)
+            .or_else(|| self.device.output_meters(true).map(single_reading))
+            .unwrap_or_default();
+        let order = self.device.output_display_order();
+        for (slot, (rms, peak, over)) in outputs.iter().take(meter::BANK_SLOTS).enumerate() {
+            let display = internal_to_display(&order, slot / 2) * 2 + slot % 2;
+            words[2 * meter::BANK_SLOTS + display] =
+                meter::word(linear_to_db(*rms), linear_to_db(*peak), *over);
+        }
+
         words
     }
 }
@@ -138,12 +227,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let number = value_f32(&value);
 
         if kind == 0x42 {
-            let channel = (element & 0xff) as usize;
-            match property {
+            let channel = display_to_internal(&self.device, (element & 0xff) as usize);
+            // The client carries the selected submix in the property high
+            // byte; only the low byte is the field (0 level, 1 pan).
+            let field = property & 0xff;
+            match field {
                 0 => {
-                    let _ =
-                        self.device
-                            .set_volume(ChannelId::Output(channel), 0, db_to_linear(number));
+                    // A linked output pair has one fader.  The device
+                    // applies the same dB offset to both channels, keeps
+                    // the balance across a silent pair, and writes only
+                    // the moved channel when the pair is split.
+                    let volume = db_to_linear(number);
+                    let _ = self
+                        .device
+                        .set_output_volume(channel / 2, channel % 2, volume);
                     true
                 }
                 1 => {
@@ -182,13 +279,123 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         } else {
             let block = ((element >> 12) & 0x7) as u8;
-            let channel = ((element >> 4) & 0xff) as usize;
+            if block == 3 {
+                return self.write_monitor(property, number);
+            }
+            let raw = ((element >> 4) & 0xff) as usize;
+            let channel = if block == 2 {
+                display_to_internal(&self.device, raw)
+            } else {
+                raw
+            };
             let Some(id) = self.channel(block, channel) else {
                 return false;
             };
+            let on = number >= 0.5;
+            let width = number.clamp(-1.0, 1.0);
             match (block, property) {
                 (_, 0x0002) => {
-                    let _ = self.device.set_mute(id, number >= 0.5);
+                    let _ = self.device.set_mute(id, on);
+                    true
+                }
+                (0, 0x0007) => {
+                    if let Some(channel) = self.device.inputs_mut().get_mut(channel) {
+                        channel.phase = on;
+                    }
+                    true
+                }
+                (1, 0x0007) => {
+                    if let Some(channel) = self.device.playbacks_mut().get_mut(channel) {
+                        channel.phase = on;
+                    }
+                    true
+                }
+                (2, 0x0007) => {
+                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
+                        channel.phase_l = on;
+                    }
+                    true
+                }
+                (0, 0x0009) => {
+                    if let Some(channel) = self.device.inputs_mut().get_mut(channel) {
+                        channel.width = width;
+                    }
+                    true
+                }
+                (1, 0x0009) => {
+                    if let Some(channel) = self.device.playbacks_mut().get_mut(channel) {
+                        channel.width = width;
+                    }
+                    true
+                }
+                (2, 0x0009) => {
+                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
+                        channel.width = width;
+                    }
+                    true
+                }
+                (_, 0x000A) => {
+                    match block {
+                        0 => {
+                            if let Some(channel) = self.device.inputs_mut().get_mut(channel) {
+                                channel.pfl = on;
+                            }
+                        }
+                        1 => {
+                            if let Some(channel) = self.device.playbacks_mut().get_mut(channel) {
+                                channel.pfl = on;
+                            }
+                        }
+                        _ => {
+                            if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
+                                channel.pfl = on;
+                            }
+                        }
+                    }
+                    true
+                }
+                (_, 0x000F) => {
+                    match block {
+                        0 => {
+                            if let Some(channel) = self.device.inputs_mut().get_mut(channel) {
+                                channel.record = on;
+                            }
+                        }
+                        1 => {
+                            if let Some(channel) = self.device.playbacks_mut().get_mut(channel) {
+                                channel.record = on;
+                            }
+                        }
+                        _ => {
+                            if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
+                                channel.record = on;
+                            }
+                        }
+                    }
+                    true
+                }
+                (1, 0x0011) => {
+                    if let Some(channel) = self.device.playbacks_mut().get_mut(channel) {
+                        channel.talkback_select = number.round().clamp(-1.0, 127.0) as i8;
+                    }
+                    true
+                }
+                (2, 0x0011) => {
+                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
+                        channel.talkback = on;
+                    }
+                    true
+                }
+                (2, 0x0004) => {
+                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
+                        channel.ref_level = number.round().clamp(0.0, 255.0) as u8;
+                    }
+                    true
+                }
+                (2, 0x0008) => {
+                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
+                        channel.ms_proc = on;
+                    }
                     true
                 }
                 _ => false,
@@ -205,6 +412,57 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             Some(ChannelId::Playback(index - inputs))
         } else {
             None
+        }
+    }
+
+    /// Apply a Control Room (block 3) key.  The keys and their device calls
+    /// are the spec's section 4.8 table.  Keys the device trait cannot drive
+    /// (phones assignment, global mute/solo, talkback) are reported as
+    /// unsupported rather than silently accepted.
+    fn write_monitor(&mut self, property: u16, value: f32) -> bool {
+        let on = value >= 0.5;
+        match property {
+            0x0010 => self.device.set_speaker_b_linked(on).is_ok(),
+            0x0011 => {
+                let pair = monitor_pair(&self.device, value);
+                self.device.set_main_out(pair).is_ok()
+            }
+            0x0012 => {
+                let pair = monitor_pair(&self.device, value);
+                self.device.set_main_out_b(pair).is_ok()
+            }
+            0x0017 => self.device.set_speaker_b(on).is_ok(),
+            0x0019 => {
+                let pair = monitor_pair(&self.device, value);
+                self.device.set_cue_target(pair).is_ok()
+            }
+            0x001a => self.device.set_dim(on).is_ok(),
+            0x001b => {
+                let dim = self.device.settings().dim;
+                self.device.set_dim_with(dim, value).is_ok()
+            }
+            0x001f => self.device.set_main_recall(value).is_ok(),
+            0x0020 => self.device.set_mute_fx(on).is_ok(),
+            0x0022 => self.device.set_mono(on).is_ok(),
+            0x0024 => {
+                self.ext_in.0 = on;
+                self.device
+                    .set_external_input(self.ext_in.0, self.ext_in.1, self.ext_in.2)
+                    .is_ok()
+            }
+            0x0025 => {
+                self.ext_in.1 = (value >= 0.0).then_some(value as usize);
+                self.device
+                    .set_external_input(self.ext_in.0, self.ext_in.1, self.ext_in.2)
+                    .is_ok()
+            }
+            0x0026 => {
+                self.ext_in.2 = value;
+                self.device
+                    .set_external_input(self.ext_in.0, self.ext_in.1, self.ext_in.2)
+                    .is_ok()
+            }
+            _ => false,
         }
     }
 
@@ -225,6 +483,38 @@ pub fn db_to_linear(db: f32) -> f32 {
     } else {
         10f32.powf(db / 20.0)
     }
+}
+
+/// The internal output pair for a Control Room assignment.  The client
+/// sends the TotalMix output channel; the model stores the device pair.
+fn monitor_pair<D: RmeDevice>(device: &D, value: f32) -> Option<usize> {
+    if value < 0.0 {
+        return None;
+    }
+    Some(display_to_internal(device, value as usize) / 2)
+}
+
+/// The Remote client's output channel for a device output channel.
+fn internal_to_display(order: &[usize], internal_pair: usize) -> usize {
+    order
+        .iter()
+        .position(|&pair| pair == internal_pair)
+        .unwrap_or(internal_pair)
+}
+
+/// The device output channel for a Remote client output channel.
+fn display_to_internal<D: RmeDevice>(device: &D, channel: usize) -> usize {
+    let order = device.output_display_order();
+    let pair = order.get(channel / 2).copied().unwrap_or(channel / 2);
+    pair * 2 + channel % 2
+}
+
+/// A backend without a separate peak feed uses one level for both.
+fn single_reading(levels: Vec<f32>) -> Vec<MeterReading> {
+    levels
+        .into_iter()
+        .map(|level| (level, level, false))
+        .collect()
 }
 
 fn linear_to_db(linear: f32) -> f32 {
@@ -258,6 +548,63 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(1.0))]);
         assert_eq!(changed, vec![(key, f32_value(1.0))]);
         assert!(backend.device().inputs()[0].mute);
+    }
+
+    #[test]
+    fn the_output_fader_key_ignores_the_selected_submix() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The client puts the selected submix (14) in the property high byte.
+        let key = [0, 14, 6, 0x42];
+        let changed = backend.apply_client(&[(key, f32_value(-20.0))]);
+        assert_eq!(changed.len(), 1);
+        let volume = backend.device().outputs()[6].volume;
+        assert!((20.0 * volume.log10() + 20.0).abs() < 0.2, "{volume}");
+    }
+
+    #[test]
+    fn a_linked_output_fader_preserves_the_balance() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.device_mut().outputs_mut()[6].volume = 0.5;
+        backend.device_mut().outputs_mut()[7].volume = 0.25;
+        let key = [0, 0, 6, 0x42];
+        let changed = backend.apply_client(&[(key, f32_value(-6.0))]);
+        assert_eq!(changed.len(), 1);
+        let left = backend.device().outputs()[6].volume;
+        let right = backend.device().outputs()[7].volume;
+        assert!((left / right - 2.0).abs() < 1e-3, "{left} {right}");
+        assert!((20.0 * left.log10() + 6.0).abs() < 0.2, "{left}");
+
+        // A fader run to silence and back must restore both sides.  The
+        // right channel used to stay at zero and needed a balance touch.
+        let _ = backend.apply_client(&[(key, f32_value(-200.0))]);
+        assert!(backend.device().outputs()[6].volume < 1e-3);
+        assert!(backend.device().outputs()[7].volume < 1e-3);
+        let _ = backend.apply_client(&[(key, f32_value(0.0))]);
+        let left = backend.device().outputs()[6].volume;
+        let right = backend.device().outputs()[7].volume;
+        assert!(left > 0.0 && right > 0.0, "{left} {right}");
+        assert!((left / right - 2.0).abs() < 1e-2, "{left} {right}");
+    }
+
+    #[test]
+    fn poll_changes_reports_a_device_side_change() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes(); // seed the last state
+        backend.device_mut().outputs_mut()[0].volume = 0.1;
+        let changed = backend.poll_changes();
+        assert!(!changed.is_empty());
+    }
+
+    #[test]
+    fn a_control_room_switch_reaches_the_device() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = [0x22, 0, 0, 0xb0]; // Monitor Mono
+        let changed = backend.apply_client(&[(key, f32_value(1.0))]);
+        assert_eq!(changed.len(), 1);
+        assert!(backend.device().settings().mono);
     }
 
     #[test]

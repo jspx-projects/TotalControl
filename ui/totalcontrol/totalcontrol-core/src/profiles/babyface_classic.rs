@@ -22,30 +22,30 @@ const fn pair(left: &'static str, right: &'static str) -> OutputPairSpec {
 }
 
 const PAIRS: &[OutputPairSpec] = &[
-    pair("AN1", "AN2"),
-    pair("PH3", "PH4"),
-    pair("AS1", "AS2"),
-    pair("ADAT3", "ADAT4"),
-    pair("ADAT5", "ADAT6"),
-    pair("ADAT7", "ADAT8"),
+    pair("AN 1", "AN 2"),
+    pair("PH 3", "PH 4"),
+    pair("AS 1", "AS 2"),
+    pair("ADAT 3", "ADAT 4"),
+    pair("ADAT 5", "ADAT 6"),
+    pair("ADAT 7", "ADAT 8"),
 ];
 
-pub const CHANNELS: ChannelTable = ChannelTable {
-    inputs: &[
-        input("AN1", ChannelType::Mic),
-        input("AN2", ChannelType::Mic),
-        input("AS1", ChannelType::ADAT),
-        input("AS2", ChannelType::ADAT),
-        input("ADAT3", ChannelType::ADAT),
-        input("ADAT4", ChannelType::ADAT),
-        input("ADAT5", ChannelType::ADAT),
-        input("ADAT6", ChannelType::ADAT),
-        input("ADAT7", ChannelType::ADAT),
-        input("ADAT8", ChannelType::ADAT),
+pub const CHANNELS: ChannelTable = crate::channel_table! {
+    inputs: [
+        ("AN 1", Mic),
+        ("AN 2", Mic),
+        ("AS 1", ADAT),
+        ("AS 2", ADAT),
+        ("ADAT 3", ADAT),
+        ("ADAT 4", ADAT),
+        ("ADAT 5", ADAT),
+        ("ADAT 6", ADAT),
+        ("ADAT 7", ADAT),
+        ("ADAT 8", ADAT),
     ],
-    outputs: PAIRS,
-    playback_pairs: PAIRS,
-    output_order: &[0, 1, 2, 3, 4, 5],
+    outputs: (PAIRS),
+    playback: (PAIRS),
+    order: &[0, 1, 2, 3, 4, 5],
 };
 
 const INPUT_OPS: OperationSet = OperationSet::new(

@@ -7,9 +7,37 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::meter;
-use crate::record::{decode_records, encode_records, Key, Record, Value};
+use crate::record::{
+    decode_records, encode_records, f32_value, value_f32, Key, Record, Value, SEQUENCE_KEY,
+};
+use crate::state_map::channel_key;
+
+/// The other channel of a stereo pair for a channel link record.
+///
+/// A link write carries the property and the channel; the host writes both
+/// channels of the pair, as TotalMix FX and the device do.  Without the
+/// mirror the client keeps the pair linked even after an unlink write.
+fn link_pair(key: Key) -> Option<Key> {
+    let property = u16::from_le_bytes([key[0], key[1]]);
+    if property != 0 {
+        return None;
+    }
+    let element = u16::from_le_bytes([key[2], key[3]]);
+    let block = ((element >> 12) & 0x7) as u8;
+    if block > 2 {
+        return None;
+    }
+    let channel = ((element >> 4) & 0xff) as u8;
+    let other = if channel % 2 == 0 {
+        channel.saturating_add(1)
+    } else {
+        channel.saturating_sub(1)
+    };
+    Some(channel_key(block, other, 0, 0))
+}
 
 /// The device behind the server.
 pub trait Backend: Send {
@@ -38,6 +66,15 @@ pub trait Backend: Send {
 
     /// The current meter words, one per slot.
     fn meters(&mut self) -> [u32; meter::SLOTS];
+
+    /// Records that changed on the device since the previous poll.
+    ///
+    /// Device-originated changes (the front panel, another controller) do
+    /// not pass through [`Self::apply`], so the server asks for them and
+    /// pushes a Remote delta.
+    fn poll_changes(&mut self) -> Vec<Record> {
+        Vec::new()
+    }
 }
 
 /// A backend that keeps the state in memory and serves what it is given.
@@ -46,6 +83,27 @@ pub trait Backend: Send {
 /// layer is wired in, and it is the fixture for the tests.
 pub struct BlobBackend {
     records: BTreeMap<Key, Value>,
+    /// The state sequence of this server run.  A new run starts a new
+    /// generation so a restarted server is a new UDP session to the client.
+    sequence: u32,
+    /// The captured blob in its original record order.  The Remote client
+    /// builds its channel list from the order of the records, so a re-sorted
+    /// blob leaves it with a broken layout.  The order is kept until a record
+    /// changes; after that the model is re-encoded in key order.
+    raw: Option<Vec<u8>>,
+}
+
+/// A fresh state sequence for this server run.
+///
+/// The client uses the low 16 bits as the UDP session nonce.  A restart with
+/// the same captured blob must still produce a new nonce, otherwise the
+/// client keeps the old session and never re-handshakes.
+fn startup_sequence(base: u32) -> u32 {
+    let tick = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u32;
+    base.wrapping_add(1 + (tick & 0xffff))
 }
 
 impl BlobBackend {
@@ -53,17 +111,35 @@ impl BlobBackend {
     pub fn empty() -> Self {
         Self {
             records: BTreeMap::new(),
+            sequence: 0,
+            raw: None,
         }
     }
 
     /// Load a state blob from disk.
     pub fn load(path: &Path) -> io::Result<Self> {
-        let blob = std::fs::read(path)?;
+        let mut raw = std::fs::read(path)?;
         let mut records = BTreeMap::new();
-        for (key, value) in decode_records(&blob) {
+        for (key, value) in decode_records(&raw) {
             records.insert(key, value);
         }
-        Ok(Self { records })
+        let base = records
+            .get(&SEQUENCE_KEY)
+            .map(value_f32)
+            .unwrap_or(0.0) as u32;
+        let sequence = startup_sequence(base);
+        records.insert(SEQUENCE_KEY, f32_value(sequence as f32));
+        for off in (0..raw.len().saturating_sub(7)).step_by(8) {
+            if raw[off..off + 4] == SEQUENCE_KEY {
+                raw[off + 4..off + 8].copy_from_slice(&f32_value(sequence as f32));
+                break;
+            }
+        }
+        Ok(Self {
+            records,
+            sequence,
+            raw: Some(raw),
+        })
     }
 
     /// The number of records held.
@@ -79,6 +155,9 @@ impl BlobBackend {
 
 impl Backend for BlobBackend {
     fn blob(&self) -> Vec<u8> {
+        if let Some(raw) = &self.raw {
+            return raw.clone();
+        }
         let records: Vec<Record> = self
             .records
             .iter()
@@ -90,13 +169,27 @@ impl Backend for BlobBackend {
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
         let mut changed = Vec::new();
         for (key, value) in records {
-            match self.records.get(key) {
-                Some(current) if current == value => {}
-                _ => {
-                    self.records.insert(*key, *value);
-                    changed.push((*key, *value));
+            let mut keys = vec![*key];
+            if let Some(other) = link_pair(*key) {
+                keys.push(other);
+            }
+            for key in keys {
+                match self.records.get(&key) {
+                    Some(current) if current == value => {}
+                    _ => {
+                        self.records.insert(key, *value);
+                        changed.push((key, *value));
+                    }
                 }
             }
+        }
+        if !changed.is_empty() {
+            self.raw = None;
+        }
+        if !changed.is_empty() && self.records.contains_key(&SEQUENCE_KEY) {
+            self.sequence = self.sequence.wrapping_add(1);
+            self.records
+                .insert(SEQUENCE_KEY, f32_value(self.sequence as f32));
         }
         changed
     }
@@ -178,5 +271,30 @@ mod tests {
         let backend = backend();
         let key = [0, 0x0a, 8, 0x42];
         assert_eq!(backend.resolve(key), key);
+    }
+
+    #[test]
+    fn a_change_bumps_the_state_sequence() {
+        let mut backend = BlobBackend::empty();
+        backend.apply(&[(SEQUENCE_KEY, f32_value(5.0))]);
+        let before = backend.sequence;
+        backend.apply(&[([0x11, 0, 0, 0xb0], f32_value(1.0))]);
+        assert_eq!(backend.sequence, before.wrapping_add(1));
+    }
+
+    #[test]
+    fn a_link_write_reaches_both_channels() {
+        let left = channel_key(2, 8, 0, 0);
+        let right = channel_key(2, 9, 0, 0);
+        assert_eq!(left, [0, 0, 0x80, 0xa0]);
+        assert_eq!(right, [0, 0, 0x90, 0x20]);
+        let mut backend = BlobBackend::empty();
+        backend.apply(&[
+            (left, f32_value(1.0)),
+            (right, f32_value(1.0)),
+        ]);
+        let changed = backend.apply(&[(left, f32_value(0.0))]);
+        assert!(changed.contains(&(left, f32_value(0.0))));
+        assert!(changed.contains(&(right, f32_value(0.0))));
     }
 }
