@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -105,6 +106,8 @@ struct Session {
     magic: [u8; 3],
     /// The server's own delta counter.
     sequence: u16,
+    /// Last datagram from this peer; a timeout is a client disconnect.
+    last_seen: Instant,
 }
 
 impl Session {
@@ -137,7 +140,11 @@ fn send_reply(socket: &UdpSocket, frame: &[u8], target: SocketAddr) -> io::Resul
 }
 
 /// Send to the reply address and, when different, to the datagram's source.
-fn send_reply_both(socket: &UdpSocket, frame: &[u8], target: SocketAddr, peer: SocketAddr,
+fn send_reply_both(
+    socket: &UdpSocket,
+    frame: &[u8],
+    target: SocketAddr,
+    peer: SocketAddr,
 ) -> io::Result<usize> {
     let sent = send_reply(socket, frame, target)?;
     if target != peer {
@@ -152,12 +159,31 @@ pub fn serve(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     meter_path: Option<PathBuf>,
     reply_port: Option<u16>,
+    save_now: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let mut sessions: HashMap<SocketAddr, Session> = HashMap::new();
     let mut buf = vec![0u8; MAX_DATAGRAM];
     let mut last_poll = Instant::now();
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     loop {
-        let (read, peer) = socket.recv_from(&mut buf)?;
+        let (read, peer) = match socket.recv_from(&mut buf) {
+            Ok(value) => value,
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut =>
+            {
+                let now = Instant::now();
+                let before = sessions.len();
+                sessions.retain(|_, session| {
+                    now.duration_since(session.last_seen) < Duration::from_secs(5)
+                });
+                if sessions.len() != before {
+                    save_now.store(true, Ordering::Relaxed);
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let data = &buf[..read];
         let Some(parsed) = header(data) else {
             warn!("short datagram from {peer}: {read} bytes");
@@ -173,8 +199,10 @@ pub fn serve(
         let session = sessions.entry(peer).or_insert(Session {
             magic: parsed.magic,
             sequence: 0,
+            last_seen: Instant::now(),
         });
         session.magic = parsed.magic;
+        session.last_seen = Instant::now();
         let target = reply_target(peer, reply_port);
 
         match parsed.command {

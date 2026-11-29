@@ -1163,9 +1163,18 @@ pub trait RmeDevice {
         Ok(())
     }
 
+    /// Write the complete mixer state the device cannot report, for use
+    /// after a saved state has been loaded into the model at connect.  The
+    /// UC writes its 666 crosspoints, 18 output levels and loopback bank;
+    /// the default leaves backends with a readable state untouched.
+    fn write_full_mixer(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Sets output pair `pair`'s mute, respecting its link state — same
     /// shape as [`Self::set_output_volume`].
-    fn set_output_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {        let (l, r) = (pair * 2, pair * 2 + 1);
+    fn set_output_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
+        let (l, r) = (pair * 2, pair * 2 + 1);
         if self.output_linked(pair) {
             self.set_mute(ChannelId::Output(l), mute)?;
             self.set_mute(ChannelId::Output(r), mute)?;

@@ -6,6 +6,12 @@ set -euo pipefail
 # The local client binds 127.0.0.1:PORT and connects to 127.0.0.2:PORT; the
 # daemon therefore binds 127.0.0.2, not the wildcard address.  Set
 # TOTALMIX_HOST_IP to serve a different address to another machine.
+#
+# The daemon keeps its live state per unit under
+# <data>/remote/<device>.bin and saves it every minute, on client
+# disconnect and on SIGTERM/SIGINT.  TOTALMIX_STATE seeds that file once;
+# later starts need no seed.  TOTALMIX_EXTRA adds the static block 5
+# records (labels and layout).
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${TOTALCONTROL_SERVER:-"$ROOT/ui/totalcontrol/target/debug/totalcontrol-server"}
@@ -31,10 +37,19 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
+STATE_ARGS=()
+if [ -n "${TOTALMIX_STATE:-}" ]; then
+    STATE_ARGS=(--state "$TOTALMIX_STATE")
+fi
+EXTRA_ARGS=()
+if [ -n "${TOTALMIX_EXTRA:-}" ]; then
+    EXTRA_ARGS=(--extra "$TOTALMIX_EXTRA")
+fi
+
 echo "serving $DEVICE on $HOST_IP:$PORT (TCP and UDP)" >&2
 exec "$BIN" \
     --core fireface --model "$MODEL" \
     --device "$DEVICE" --id "$ID" \
     --http "$HOST_IP:$PORT" \
     --udp "$HOST_IP:$PORT" \
-    "$@"
+    "${STATE_ARGS[@]}" "${EXTRA_ARGS[@]}" "$@"

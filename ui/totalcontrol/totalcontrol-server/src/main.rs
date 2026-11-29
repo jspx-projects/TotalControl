@@ -11,10 +11,11 @@
 
 use std::env;
 use std::net::{TcpListener, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use log::info;
 
@@ -30,7 +31,8 @@ totalcontrol-server — serve one device model to TotalMix Remote
 
     --core <device>   serve a totalcontrol-core device (mock, fireface)
     --model <name>    Fireface model for --core fireface: ucx, uc, auto
-    --state <path>    start from a captured state blob (default: empty model)
+    --state <path>    seed the live state from a captured blob; with --core,
+                      the live state is saved per unit under <data>/remote
     --device <name>   device name in the list (default: the opened unit)
     --id <number>     device id; change it to make a client reload (default: 1)
     --http <addr>     HTTP address (default: 0.0.0.0:7009)
@@ -210,10 +212,104 @@ fn bind_udp_reuse(address: &str) -> std::io::Result<UdpSocket> {
     let target: std::net::SocketAddr = address
         .parse()
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad udp address"))?;
-    let socket = Socket::new(Domain::for_address(target), Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = Socket::new(
+        Domain::for_address(target),
+        Type::DGRAM,
+        Some(Protocol::UDP),
+    )?;
     socket.set_reuse_address(true)?;
     socket.bind(&target.into())?;
     Ok(socket.into())
+}
+
+/// The live state file for one served device.
+fn default_state_path(device_name: &str) -> PathBuf {
+    let mut safe = String::new();
+    for c in device_name.chars() {
+        let ch = if c.is_ascii_alphanumeric() || c == '_' {
+            c
+        } else {
+            '-'
+        };
+        if ch == '-' && safe.ends_with('-') {
+            continue;
+        }
+        safe.push(ch);
+    }
+    let safe = safe.trim_matches('-');
+    let name = if safe.is_empty() { "device" } else { safe };
+    totalcontrol_core::workspace::data_dir()
+        .join("remote")
+        .join(format!("{name}.bin"))
+}
+
+/// Write the live state through a sibling temporary and a rename.
+fn write_state_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as libc::sighandler_t);
+    }
+}
+
+/// Save the live state at most once a minute, immediately on a client
+/// disconnect, and one last time on shutdown.
+fn spawn_state_saver(
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    path: PathBuf,
+    save_now: Arc<AtomicBool>,
+) {
+    thread::spawn(move || {
+        let interval = std::env::var("TOTALCONTROL_STATE_SAVE_SECS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(60));
+        let mut last: Vec<u8> = Vec::new();
+        let mut last_save = Instant::now();
+        loop {
+            let blob = match backend.lock() {
+                Ok(mut backend) => backend.blob(),
+                Err(_) => return,
+            };
+            let dirty = blob != last;
+            let forced = save_now.swap(false, Ordering::Relaxed);
+            if dirty && (forced || last_save.elapsed() >= interval) {
+                match write_state_atomic(&path, &blob) {
+                    Ok(()) => {
+                        last = blob;
+                        last_save = Instant::now();
+                    }
+                    Err(error) => log::warn!("state save failed: {error}"),
+                }
+            }
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                if let Ok(mut backend) = backend.lock() {
+                    let blob = backend.blob();
+                    if blob != last {
+                        let _ = write_state_atomic(&path, &blob);
+                    }
+                }
+                std::process::exit(0);
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
 }
 
 fn main() {
@@ -236,6 +332,7 @@ fn main() {
     }
 
     let mut opened_name: Option<String> = None;
+    let mut state_path: Option<PathBuf> = None;
     let backend: Box<dyn Backend> = if let Some(kind) = &config.core {
         match CoreDevice::open_model(kind, config.model.as_deref()) {
             Ok(device) => {
@@ -260,7 +357,44 @@ fn main() {
                     })
                     .unwrap_or_default();
                 info!("profile: {} extra record(s)", extra.len());
-                device.backend_with(extra)
+                let mut backend = device.backend_with(extra);
+                let served_name = config
+                    .device
+                    .clone()
+                    .or(opened_name.clone())
+                    .unwrap_or_else(|| "Fireface".to_string());
+                let default_path = default_state_path(&served_name);
+                let seed = config.state.clone();
+                let load_path = seed.clone().unwrap_or_else(|| default_path.clone());
+                match std::fs::read(&load_path) {
+                    Ok(blob) => {
+                        let records = totalcontrol_server::record::decode_records(&blob);
+                        let total = records.len();
+                        let changed = backend.load_state(&records);
+                        info!(
+                            "state: {}/{} records from {}",
+                            changed.len(),
+                            total,
+                            load_path.display()
+                        );
+                        backend.write_full_mixer();
+                        if load_path != default_path {
+                            match write_state_atomic(&default_path, &backend.blob()) {
+                                Ok(()) => info!("state: seeded {}", default_path.display()),
+                                Err(error) => log::warn!("state seed failed: {error}"),
+                            }
+                        }
+                        state_path = Some(default_path);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "cannot read state {}: {error}\nPass --state <blob> to seed the daemon state.",
+                            load_path.display()
+                        );
+                        std::process::exit(1);
+                    }
+                }
+                backend
             }
             Err(error) => {
                 eprintln!("cannot open {kind}: {error}");
@@ -286,6 +420,11 @@ fn main() {
         }
     };
     let backend = Arc::new(Mutex::new(backend));
+    let save_now = Arc::new(AtomicBool::new(false));
+    install_signal_handlers();
+    if let Some(path) = state_path {
+        spawn_state_saver(Arc::clone(&backend), path, Arc::clone(&save_now));
+    }
 
     let listener = match TcpListener::bind(&config.http) {
         Ok(listener) => listener,
@@ -335,7 +474,7 @@ fn main() {
     info!("udp replies to client port {}", reply_port.unwrap_or(0));
     let udp_backend = Arc::clone(&backend);
     let udp_thread = thread::spawn(move || {
-        if let Err(error) = udp::serve(socket, udp_backend, meter_path, reply_port) {
+        if let Err(error) = udp::serve(socket, udp_backend, meter_path, reply_port, save_now) {
             eprintln!("udp: {error}");
         }
     });

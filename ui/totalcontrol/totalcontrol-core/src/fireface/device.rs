@@ -5462,6 +5462,15 @@ impl RmeDevice for Fireface {
         self.set_volume(ChannelId::Output(right), 0, new_right)
     }
 
+    fn write_full_mixer(&mut self) -> Result<(), Error> {
+        if !self.is_uc() {
+            return Ok(());
+        }
+        let batch = self.begin_write_batch();
+        let result = self.apply_uc_full_matrix();
+        finish_live_batch(batch, result)
+    }
+
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
         let batch = self.begin_write_batch();
         // Every fader runs to +6 dB, like TotalMix.

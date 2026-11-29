@@ -47,6 +47,21 @@ pub trait Backend: Send {
     /// Apply records and return the ones that actually changed.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 
+    /// Load a saved state into the model and return the records that
+    /// changed.
+    ///
+    /// A saved state stores the *result* of Control Room actions (the
+    /// monitor fader carries its restored level).  Replaying the actions
+    /// would move the fader again, so a load keeps the level records and
+    /// skips the actions that write a level.
+    fn load_state(&mut self, records: &[Record]) -> Vec<Record> {
+        self.apply(records)
+    }
+
+    /// Write the model's complete mixer to the device after a saved state
+    /// has been loaded.  A device with a readable state writes nothing.
+    fn write_full_mixer(&mut self) {}
+
     /// Map a key the client sends onto the state key of the same parameter.
     ///
     /// The output fader is the one parameter whose client key differs from
@@ -123,10 +138,7 @@ impl BlobBackend {
         for (key, value) in decode_records(&raw) {
             records.insert(key, value);
         }
-        let base = records
-            .get(&SEQUENCE_KEY)
-            .map(value_f32)
-            .unwrap_or(0.0) as u32;
+        let base = records.get(&SEQUENCE_KEY).map(value_f32).unwrap_or(0.0) as u32;
         let sequence = startup_sequence(base);
         records.insert(SEQUENCE_KEY, f32_value(sequence as f32));
         for off in (0..raw.len().saturating_sub(7)).step_by(8) {
@@ -289,10 +301,7 @@ mod tests {
         assert_eq!(left, [0, 0, 0x80, 0xa0]);
         assert_eq!(right, [0, 0, 0x90, 0x20]);
         let mut backend = BlobBackend::empty();
-        backend.apply(&[
-            (left, f32_value(1.0)),
-            (right, f32_value(1.0)),
-        ]);
+        backend.apply(&[(left, f32_value(1.0)), (right, f32_value(1.0))]);
         let changed = backend.apply(&[(left, f32_value(0.0))]);
         assert!(changed.contains(&(left, f32_value(0.0))));
         assert!(changed.contains(&(right, f32_value(0.0))));
