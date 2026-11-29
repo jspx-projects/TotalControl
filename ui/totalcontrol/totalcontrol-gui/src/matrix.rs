@@ -741,26 +741,26 @@ mod tests {
         let mut state = crate::app::new(false, None, None);
         state.device = crate::app::DeviceHandle::open_mock_uc();
         let groups = playback_row_groups(&state);
-        assert_eq!(groups[0].label, "AN1/2");
-        assert_eq!(groups[3].label, "Phones 7/8");
+        assert_eq!(groups[0].label, "AN 1/2");
+        assert_eq!(groups[3].label, "PH 7/8");
     }
 
     #[test]
     fn uc_output_footer_labels_follow_the_display_order() {
         let mut state = crate::app::new(false, None, None);
         state.device = crate::app::DeviceHandle::open_mock_uc();
-        assert_eq!(output_pair_label(&state, 0), "AN1/2");
-        assert_eq!(output_pair_label(&state, 2), "AN5/6");
-        assert_eq!(output_pair_label(&state, 3), "Phones 7/8");
+        assert_eq!(output_pair_label(&state, 0), "AN 1/2");
+        assert_eq!(output_pair_label(&state, 2), "AN 5/6");
+        assert_eq!(output_pair_label(&state, 3), "PH 7/8");
     }
 
     #[test]
     fn ucx_output_footer_labels_stay_in_internal_order() {
         let mut state = crate::app::new(false, None, None);
         state.device = crate::app::DeviceHandle::open_mock_ucx();
-        assert_eq!(output_pair_label(&state, 0), "Phones 7/8");
-        assert_eq!(output_pair_label(&state, 1), "AN1/2");
-        assert_eq!(output_pair_label(&state, 2), "AN3/4");
+        assert_eq!(output_pair_label(&state, 0), "PH 7/8");
+        assert_eq!(output_pair_label(&state, 1), "AN 1/2");
+        assert_eq!(output_pair_label(&state, 2), "AN 3/4");
     }
 
     #[test]
@@ -768,9 +768,9 @@ mod tests {
         let mut state = crate::app::new(false, None, None);
         state.device = crate::app::DeviceHandle::open_mock_ucx();
         let groups = playback_row_groups(&state);
-        assert_eq!(groups[0].label, "Phones 7/8");
-        assert_eq!(groups[1].label, "AN1/2");
-        assert_eq!(groups[3].label, "AN5/6");
+        assert_eq!(groups[0].label, "PH 7/8");
+        assert_eq!(groups[1].label, "AN 1/2");
+        assert_eq!(groups[3].label, "AN 5/6");
     }
 
     #[test]

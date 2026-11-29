@@ -7,13 +7,15 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 
 use crate::backend::Backend;
 use crate::meter;
-use crate::record::{decode_records, encode_records};
+use crate::record::{decode_records, encode_records, Record};
 
 /// Client to server: a heartbeat.
 pub const CMD_HEARTBEAT: u8 = 0x01;
@@ -43,6 +45,20 @@ pub const SESSION_KEY: [u8; 4] = [0x1e, 0x00, 0x00, 0xb0];
 /// Whether a key is the session registration rather than a parameter.
 pub fn is_session_record(key: &[u8; 4]) -> bool {
     *key == SESSION_KEY
+}
+
+/// Apply one set frame and return the records to echo in the delta.
+///
+/// The registration record is not a device parameter; it is always echoed so
+/// the client confirms the session, alongside the parameters that changed.
+fn apply_set(backend: &mut dyn Backend, writes: &[Record]) -> Vec<Record> {
+    let mut delta: Vec<Record> = writes
+        .iter()
+        .filter(|(key, _)| is_session_record(key))
+        .copied()
+        .collect();
+    delta.extend(backend.apply_client(writes));
+    delta
 }
 
 /// One header, parsed.
@@ -98,33 +114,48 @@ impl Session {
     }
 }
 
-/// Send a frame to the peer and, when configured, to the same address on the
-/// client's listen port as well.
-fn send_both(
-    socket: &UdpSocket,
-    frame: &[u8],
-    peer: SocketAddr,
-    reply_port: Option<u16>,
-) -> io::Result<usize> {
-    let target = match reply_port {
+/// The address a reply goes to.
+///
+/// The client binds the host port for replies and may send from a different
+/// socket, so a reply does not go to the datagram's source port.  With no
+/// reply port the source address is used, for a client that sends from the
+/// socket it reads.
+fn reply_target(peer: SocketAddr, reply_port: Option<u16>) -> SocketAddr {
+    match reply_port {
         Some(port) => SocketAddr::new(peer.ip(), port),
         None => peer,
-    };
-    if target == peer {
-        return socket.send_to(frame, peer);
     }
+}
+
+/// Send a frame to the client's reply address.
+///
+/// The client may read either the socket bound to the host port or the socket
+/// it sent from, depending on the build.  When the two differ the frame goes
+/// to both; the duplicate is harmless because every frame is idempotent.
+fn send_reply(socket: &UdpSocket, frame: &[u8], target: SocketAddr) -> io::Result<usize> {
     socket.send_to(frame, target)
+}
+
+/// Send to the reply address and, when different, to the datagram's source.
+fn send_reply_both(socket: &UdpSocket, frame: &[u8], target: SocketAddr, peer: SocketAddr,
+) -> io::Result<usize> {
+    let sent = send_reply(socket, frame, target)?;
+    if target != peer {
+        let _ = socket.send_to(frame, peer);
+    }
+    Ok(sent)
 }
 
 /// Serve the UDP channel until the process ends.
 pub fn serve(
     socket: UdpSocket,
     backend: Arc<Mutex<Box<dyn Backend>>>,
-    meter_template: Option<Vec<u8>>,
+    meter_path: Option<PathBuf>,
     reply_port: Option<u16>,
 ) -> io::Result<()> {
     let mut sessions: HashMap<SocketAddr, Session> = HashMap::new();
     let mut buf = vec![0u8; MAX_DATAGRAM];
+    let mut last_poll = Instant::now();
     loop {
         let (read, peer) = socket.recv_from(&mut buf)?;
         let data = &buf[..read];
@@ -144,6 +175,7 @@ pub fn serve(
             sequence: 0,
         });
         session.magic = parsed.magic;
+        let target = reply_target(peer, reply_port);
 
         match parsed.command {
             CMD_SET => {
@@ -151,43 +183,64 @@ pub fn serve(
                 // to see it echoed; the model keeps it so a later state fetch
                 // confirms the registration.
                 let writes = decode_records(&data[HEADER_LEN..]);
+                for (key, value) in &writes {
+                    debug!(
+                        "set {:02x}{:02x}{:02x}{:02x} = {}",
+                        key[0],
+                        key[1],
+                        key[2],
+                        key[3],
+                        crate::record::value_f32(value)
+                    );
+                }
                 let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
-                let sent = send_both(&socket, &ack, peer, reply_port)?;
-                debug!("ack {sent} bytes -> {peer}");
+                let sent = send_reply_both(&socket, &ack, target, peer)?;
+                debug!("ack {sent} bytes -> {target}");
                 if writes.is_empty() {
                     continue;
                 }
-                let changed = match backend.lock() {
-                    Ok(mut backend) => backend.apply_client(&writes),
+                // The registration record is not a device parameter.  It is
+                // echoed in the delta so the client confirms the session; a
+                // session without the echo ends after a few seconds.
+                let delta = match backend.lock() {
+                    Ok(mut backend) => apply_set(&mut **backend, &writes),
                     Err(_) => continue,
                 };
-                debug!("set {} record(s), {} changed", writes.len(), changed.len());
-                if !changed.is_empty() {
+                debug!("set {} record(s), {} echoed", writes.len(), delta.len());
+                if !delta.is_empty() {
                     let sequence = session.next_sequence();
-                    let body = encode_records(&changed);
+                    let body = encode_records(&delta);
                     let delta = frame(CMD_DELTA, session.magic, sequence, &body);
-                    send_both(&socket, &delta, peer, reply_port)?;
+                    send_reply_both(&socket, &delta, target, peer)?;
                 }
             }
             CMD_HEARTBEAT => {
-                let frame = if let Some(template) = &meter_template {
-                    let mut copy = template.clone();
-                    if copy.len() >= 4 {
+                // Device-originated deltas are held back until the poll
+                // excludes the sequence record and the client's own writes;
+                // enabling it as-is flooded the client and froze its view.
+                let _ = last_poll;
+                let frame = match meter_path
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .filter(|data| data.len() == meter::FRAME_LEN)
+                {
+                    Some(mut copy) => {
                         copy[1..4].copy_from_slice(&session.magic);
+                        copy
                     }
-                    copy
-                } else {
-                    let words = match backend.lock() {
-                        Ok(mut backend) => backend.meters(),
-                        Err(_) => continue,
-                    };
-                    let body = meter::encode(&words);
-                    frame(CMD_METERS, session.magic, 0, &body)
+                    None => {
+                        let words = match backend.lock() {
+                            Ok(mut backend) => backend.meters(),
+                            Err(_) => continue,
+                        };
+                        let body = meter::encode(&words);
+                        frame(CMD_METERS, session.magic, 0, &body)
+                    }
                 };
-                let sent = send_both(&socket, &frame, peer, reply_port)?;
-                debug!("meters {sent} bytes -> {peer}");
+                let sent = send_reply_both(&socket, &frame, target, peer)?;
+                debug!("meters {sent} bytes -> {target}");
             }
-            CMD_DELTA_ACK => {}
+            CMD_DELTA_ACK => debug!("delta ack {} from {peer}", parsed.sequence),
             other => debug!("ignored command {other:#04x} from {peer}"),
         }
     }
@@ -225,8 +278,43 @@ mod tests {
     }
 
     #[test]
+    fn the_registration_is_echoed_when_the_device_does_not_know_it() {
+        use crate::core_backend::CoreBackend;
+        use crate::record::f32_value;
+        use totalcontrol_core::mock::MockDevice;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let writes = vec![(SESSION_KEY, f32_value(0.0))];
+        let delta = apply_set(&mut backend, &writes);
+        assert_eq!(delta, writes);
+    }
+
+    #[test]
+    fn a_set_echoes_the_registration_and_the_changed_record() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+
+        let mut backend = crate::backend::BlobBackend::empty();
+        let mute = channel_key(0, 0, 0x0002, 0);
+        let writes = vec![(SESSION_KEY, f32_value(0.0)), (mute, f32_value(1.0))];
+        let delta = apply_set(&mut backend, &writes);
+        assert!(delta.contains(&(SESSION_KEY, f32_value(0.0))));
+        assert!(delta.contains(&(mute, f32_value(1.0))));
+    }
+
+    #[test]
     fn a_short_datagram_has_no_header() {
         assert!(header(&[0u8; 4]).is_none());
+    }
+
+    #[test]
+    fn replies_go_to_the_client_host_port() {
+        let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        assert_eq!(
+            reply_target(peer, Some(7010)),
+            "127.0.0.1:7010".parse().unwrap()
+        );
+        assert_eq!(reply_target(peer, None), peer);
     }
 
     #[test]

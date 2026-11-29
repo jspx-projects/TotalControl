@@ -376,6 +376,67 @@ pub struct OutputPairSpec {
 }
 
 /// One `(model, transport)` profile.
+/// Build a [`ChannelTable`] from one tabular literal.
+///
+/// A row is either a bracketed list or a parenthesised expression that
+/// already yields the row's slice.  Names are the TotalMix FX factory names:
+/// inputs in channel-id order, outputs in device block order, playback in
+/// device order.
+#[macro_export]
+macro_rules! channel_table {
+    (
+        inputs: [ $( ($iname:literal, $itype:ident) ),* $(,)? ],
+        outputs: [ $( ($oleft:literal, $oright:literal) ),* $(,)? ],
+        playback: [ $( ($pleft:literal, $pright:literal) ),* $(,)? ],
+        order: $order:expr $(,)?
+    ) => {
+        $crate::profile::ChannelTable {
+            inputs: &[ $( $crate::profile::InputSpec {
+                name: $iname,
+                channel_type: $crate::channel::ChannelType::$itype,
+            } ),* ],
+            outputs: &[ $( $crate::profile::OutputPairSpec {
+                left: $oleft, right: $oright,
+            } ),* ],
+            playback_pairs: &[ $( $crate::profile::OutputPairSpec {
+                left: $pleft, right: $pright,
+            } ),* ],
+            output_order: $order,
+        }
+    };
+    (
+        inputs: ($inputs:expr),
+        outputs: [ $( ($oleft:literal, $oright:literal) ),* $(,)? ],
+        playback: ($playback:expr),
+        order: $order:expr $(,)?
+    ) => {
+        $crate::profile::ChannelTable {
+            inputs: $inputs,
+            outputs: &[ $( $crate::profile::OutputPairSpec {
+                left: $oleft, right: $oright,
+            } ),* ],
+            playback_pairs: $playback,
+            output_order: $order,
+        }
+    };
+    (
+        inputs: [ $( ($iname:literal, $itype:ident) ),* $(,)? ],
+        outputs: ($outputs:expr),
+        playback: ($playback:expr),
+        order: $order:expr $(,)?
+    ) => {
+        $crate::profile::ChannelTable {
+            inputs: &[ $( $crate::profile::InputSpec {
+                name: $iname,
+                channel_type: $crate::channel::ChannelType::$itype,
+            } ),* ],
+            outputs: $outputs,
+            playback_pairs: $playback,
+            output_order: $order,
+        }
+    };
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct DeviceProfile {
     pub id: ProfileId,

@@ -93,6 +93,12 @@ pub struct InputChannel {
     pub eq: Option<InputEq>,
     pub mute: bool,
     pub solo: bool,
+    /// PFL (pre-fader listen) on the input strip.
+    #[serde(default)]
+    pub pfl: bool,
+    /// Record-enable flag stored in the Remote channel block.
+    #[serde(default)]
+    pub record: bool,
     /// Trim (T), dB on the master curve (-65..+6, see
     /// `RmeDevice::set_trim`) — every hardware input has one (TotalMix
     /// shows a "T" button on all of them, analog and digital alike),
@@ -272,6 +278,11 @@ pub fn default_fx_send_channel_db() -> f32 {
 /// Stereo width centre: +1.0 is full stereo, the no-op value.
 fn default_width() -> f32 {
     1.0
+}
+
+/// The captured output reference-level code.
+fn default_output_ref_level() -> u8 {
+    1
 }
 
 fn default_attack_ms() -> u16 {
@@ -461,8 +472,24 @@ pub struct PlaybackChannel {
     /// the M/S encoder.  Playback has no register, only the matrix.
     #[serde(default)]
     pub ms_proc: bool,
+    /// Phase invert on the playback strip.
+    #[serde(default)]
+    pub phase: bool,
+    /// PFL (pre-fader listen) on the playback strip.
+    #[serde(default)]
+    pub pfl: bool,
+    /// Record-enable flag stored in the Remote channel block.
+    #[serde(default)]
+    pub record: bool,
+    /// Talkback channel selected for this playback strip.  `-1` = none.
+    #[serde(default = "default_talkback_select")]
+    pub talkback_select: i8,
     pub mute: bool,
     pub solo: bool,
+}
+
+fn default_talkback_select() -> i8 {
+    -1
 }
 
 /// A physical hardware output (stereo pair) on the device.
@@ -476,6 +503,21 @@ pub struct OutputChannel {
     /// Master volume for this output as linear gain.  1.0 = 0 dB;
     /// 2.0 = +6 dB is valid on hardware outputs.
     pub volume: f32,
+    /// Reference level code stored in the Remote output block.
+    #[serde(default = "default_output_ref_level")]
+    pub ref_level: u8,
+    /// M/S processing flag stored in the Remote output block.
+    #[serde(default)]
+    pub ms_proc: bool,
+    /// Stereo width, `-1..+1`, stored in the Remote output block.
+    #[serde(default = "default_width")]
+    pub width: f32,
+    /// PFL flag stored in the Remote output block.
+    #[serde(default)]
+    pub pfl: bool,
+    /// Record-enable flag stored in the Remote output block.
+    #[serde(default)]
+    pub record: bool,
     /// Per-output EQ/low cut on hardware whose DSP runs on outputs too
     /// (UCX: every hardware output).  `None` means the output has no EQ.
     #[serde(default)]
@@ -549,6 +591,8 @@ impl InputChannel {
             eq: None,
             mute: false,
             solo: false,
+            pfl: false,
+            record: false,
             trim: 0.0,
             width: 1.0,
             ms_proc: false,
@@ -571,6 +615,10 @@ impl PlaybackChannel {
             trim: 0.0,
             width: 1.0,
             ms_proc: false,
+            phase: false,
+            pfl: false,
+            record: false,
+            talkback_select: default_talkback_select(),
             mute: false,
             solo: false,
         }
@@ -583,6 +631,11 @@ impl OutputChannel {
             id,
             name: name.to_string(),
             volume: 1.0,
+            ref_level: default_output_ref_level(),
+            ms_proc: false,
+            width: default_width(),
+            pfl: false,
+            record: false,
             eq: None,
             loopback: false,
             dynamics: None,

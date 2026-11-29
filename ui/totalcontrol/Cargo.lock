@@ -3862,6 +3862,8 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "log",
+ "serde_json",
+ "socket2",
  "totalcontrol-core",
 ]
 

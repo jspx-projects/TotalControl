@@ -8,13 +8,24 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 
 use crate::backend::Backend;
+use crate::record::decode_records;
+use crate::udp;
 
 /// Bytes of request head the server will read before giving up.
 const MAX_HEAD: usize = 4096;
+
+/// The largest TCP control frame the server will read.
+const MAX_CONTROL: usize = 65535;
+
+/// How long the server waits for the rest of an HTTP request or control
+/// frame.  A client that opens a connection and sends no request must not
+/// hold the thread, and a controls write must not wait for an HTTP header.
+const READ_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// The device the server offers.
 #[derive(Clone, Debug)]
@@ -69,17 +80,114 @@ pub fn response(body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether the first bytes are a TCP control frame rather than HTTP.
+///
+/// A TCP control frame carries the command byte first and the magic bytes
+/// `5a 64 7c` at offsets 1..4.  HTTP starts with an ASCII method.
+fn is_control_frame(head: &[u8]) -> bool {
+    head.len() >= 4 && head[1..4] == [0x5a, 0x64, 0x7c]
+}
+
+/// Read more bytes into `head`, up to `wanted`.
+fn read_more(stream: &mut TcpStream, head: &mut Vec<u8>, wanted: usize, chunk: &mut [u8]) -> bool {
+    while head.len() < wanted {
+        match stream.read(chunk) {
+            Ok(0) => return false,
+            Ok(read) => head.extend_from_slice(&chunk[..read]),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return false,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => return false,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// The control connection stays open while the client sends heartbeats.
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Read and apply TCP control frames until the client closes the connection.
+///
+/// The client keeps the control connection open and sends heartbeats on it.
+/// Closing after the first frame makes the client drop the session after
+/// about one second, so the loop is the session lifetime.
+fn handle_control(
+    stream: &mut TcpStream,
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    head: &mut Vec<u8>,
+    peer: &str,
+    opened: Instant,
+) {
+    let _ = stream.set_read_timeout(Some(CONTROL_TIMEOUT));
+    let mut chunk = [0u8; 2048];
+    let mut frames = 0u32;
+    loop {
+        if !read_more(stream, head, udp::HEADER_LEN, &mut chunk) {
+            break;
+        }
+        let Some(parsed) = udp::header(head) else {
+            break;
+        };
+        let length = parsed.length as usize;
+        if length < udp::HEADER_LEN || length > MAX_CONTROL {
+            warn!("bad control frame length {length} from {peer}");
+            break;
+        }
+        if !read_more(stream, head, length, &mut chunk) {
+            break;
+        }
+        frames = frames.wrapping_add(1);
+        if parsed.command == udp::CMD_SET {
+            let writes = decode_records(&head[udp::HEADER_LEN..length]);
+            if let Ok(mut backend) = backend.lock() {
+                let changed = backend.apply_client(&writes);
+                debug!(
+                    "tcp set {} record(s), {} changed",
+                    writes.len(),
+                    changed.len()
+                );
+            }
+            // Mirror the UDP channel: acknowledge the write so a client that
+            // waits for an ack does not stall.
+            let ack = udp::frame(udp::CMD_ACK, parsed.magic, parsed.sequence, &[]);
+            let _ = stream.write_all(&ack);
+            let _ = stream.flush();
+        } else {
+            debug!(
+                "tcp control cmd {:#04x} seq {} from {peer}",
+                parsed.command, parsed.sequence
+            );
+        }
+        head.drain(..length);
+    }
+    debug!(
+        "conn {peer} control closed after {frames} frame(s), {:.3}s",
+        opened.elapsed().as_secs_f32()
+    );
+}
+
 /// Answer one request and close the connection.
 fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: Device) {
     let peer = stream
         .peer_addr()
         .map(|addr| addr.to_string())
         .unwrap_or_else(|_| "?".to_string());
-    let opened = std::time::Instant::now();
+    let opened = Instant::now();
     debug!("conn {peer} open");
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let mut head = Vec::with_capacity(128);
     let mut chunk = [0u8; 256];
+    if !read_more(&mut stream, &mut head, 4, &mut chunk) {
+        debug!("conn {peer} closed before a request after {:.3}s", opened.elapsed().as_secs_f32());
+        return;
+    }
+    debug!(
+        "conn {peer} first {:02x?}",
+        &head[..head.len().min(8)]
+    );
+    if is_control_frame(&head) {
+        handle_control(&mut stream, &backend, &mut head, &peer, opened);
+        return;
+    }
     while !head.windows(4).any(|window| window == b"\r\n\r\n") && head.len() < MAX_HEAD {
         match stream.read(&mut chunk) {
             Ok(0) => break,
@@ -133,6 +241,13 @@ pub fn serve(listener: TcpListener, backend: Arc<Mutex<Box<dyn Backend>>>, devic
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_frame_is_not_http() {
+        assert!(is_control_frame(&[0x01, 0x5a, 0x64, 0x7c]));
+        assert!(!is_control_frame(b"GET "));
+        assert!(!is_control_frame(&[0x00]));
+    }
 
     #[test]
     fn the_path_drops_the_leading_slash() {

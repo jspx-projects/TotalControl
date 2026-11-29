@@ -22,163 +22,50 @@ use crate::profile::{
     Requirements, RoutingMode,
 };
 
-pub const CHANNELS: ChannelTable = ChannelTable {
-    inputs: &[
-        InputSpec {
-            name: "AN1",
-            channel_type: ChannelType::Mic,
-        },
-        InputSpec {
-            name: "AN2",
-            channel_type: ChannelType::Mic,
-        },
-        InputSpec {
-            name: "AN3",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN4",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN5",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN6",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN7",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "AN8",
-            channel_type: ChannelType::Line,
-        },
-        InputSpec {
-            name: "SPDIF",
-            channel_type: ChannelType::SPDIF,
-        },
-        InputSpec {
-            name: "SPDIF",
-            channel_type: ChannelType::SPDIF,
-        },
-        InputSpec {
-            name: "ADAT 1",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 2",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 3",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 4",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 5",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 6",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 7",
-            channel_type: ChannelType::ADAT,
-        },
-        InputSpec {
-            name: "ADAT 8",
-            channel_type: ChannelType::ADAT,
-        },
+pub const CHANNELS: ChannelTable = crate::channel_table! {
+    inputs: [
+        ("Mic 1", Mic),
+        ("Mic 2", Mic),
+        ("AN 3", Line),
+        ("AN 4", Line),
+        ("AN 5", Line),
+        ("AN 6", Line),
+        ("AN 7", Line),
+        ("AN 8", Line),
+        ("SPDIF L", SPDIF),
+        ("SPDIF R", SPDIF),
+        ("AS 1", ADAT),
+        ("AS 2", ADAT),
+        ("ADAT 3", ADAT),
+        ("ADAT 4", ADAT),
+        ("ADAT 5", ADAT),
+        ("ADAT 6", ADAT),
+        ("ADAT 7", ADAT),
+        ("ADAT 8", ADAT),
     ],
-    outputs: &[
-        OutputPairSpec {
-            left: "Phones 7",
-            right: "Phones 8",
-        },
-        OutputPairSpec {
-            left: "AN1",
-            right: "AN2",
-        },
-        OutputPairSpec {
-            left: "AN3",
-            right: "AN4",
-        },
-        OutputPairSpec {
-            left: "AN5",
-            right: "AN6",
-        },
-        OutputPairSpec {
-            left: "SPDIF",
-            right: "SPDIF",
-        },
-        OutputPairSpec {
-            left: "AS 1",
-            right: "AS 2",
-        },
-        OutputPairSpec {
-            left: "ADAT 3",
-            right: "ADAT 4",
-        },
-        OutputPairSpec {
-            left: "ADAT 5",
-            right: "ADAT 6",
-        },
-        OutputPairSpec {
-            left: "ADAT 7",
-            right: "ADAT 8",
-        },
+    outputs: [
+        ("PH 7", "PH 8"),
+        ("AN 1", "AN 2"),
+        ("AN 3", "AN 4"),
+        ("AN 5", "AN 6"),
+        ("SPDIF L", "SPDIF R"),
+        ("AS 1", "AS 2"),
+        ("ADAT 3", "ADAT 4"),
+        ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
     ],
-    // TotalMix's software-playback row, in device order.  Playback id 0/1
-    // is the first pair (AN1/2); Phones is the fourth pair; the first
-    // optical pair is labelled AS 1/2 because the optical input is SPDIF.
-    playback_pairs: &[
-        OutputPairSpec {
-            left: "AN1",
-            right: "AN2",
-        },
-        OutputPairSpec {
-            left: "AN3",
-            right: "AN4",
-        },
-        OutputPairSpec {
-            left: "AN5",
-            right: "AN6",
-        },
-        OutputPairSpec {
-            left: "Phones 7",
-            right: "Phones 8",
-        },
-        OutputPairSpec {
-            left: "SPDIF",
-            right: "SPDIF",
-        },
-        OutputPairSpec {
-            left: "AS 1",
-            right: "AS 2",
-        },
-        OutputPairSpec {
-            left: "ADAT 3",
-            right: "ADAT 4",
-        },
-        OutputPairSpec {
-            left: "ADAT 5",
-            right: "ADAT 6",
-        },
-        OutputPairSpec {
-            left: "ADAT 7",
-            right: "ADAT 8",
-        },
+    playback: [
+        ("AN 1", "AN 2"),
+        ("AN 3", "AN 4"),
+        ("AN 5", "AN 6"),
+        ("PH 7", "PH 8"),
+        ("SPDIF L", "SPDIF R"),
+        ("AS 1", "AS 2"),
+        ("ADAT 3", "ADAT 4"),
+        ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
     ],
-    // TotalMix's bottom Hardware Outputs row: AN1/2, AN3/4, AN5/6,
-    // Phones 7/8, SPDIF, AS 1/2, ADAT 3/4, ADAT 5/6, ADAT 7/8.
-    output_order: &[1, 2, 3, 0, 4, 5, 6, 7, 8],
+    order: &[1, 2, 3, 0, 4, 5, 6, 7, 8],
 };
 
 const INPUT_OPS: OperationSet = OperationSet::new(
@@ -360,7 +247,7 @@ mod tests {
         let names: Vec<&str> = CHANNELS.playback_pairs.iter().map(|p| p.left).collect();
         assert_eq!(
             names,
-            ["AN1", "AN3", "AN5", "Phones 7", "SPDIF", "AS 1", "ADAT 3", "ADAT 5", "ADAT 7"]
+            ["AN 1", "AN 3", "AN 5", "PH 7", "SPDIF L", "AS 1", "ADAT 3", "ADAT 5", "ADAT 7"]
         );
     }
 

@@ -4,53 +4,89 @@
 //! [`crate::state_map`], so the server and the client agree on the key
 //! without a table.
 //!
-//! The mapping covers the channel fields, the channel names, the output
-//! faders and the mixer cells.  Parameters that the model does not carry yet
-//! are listed in [`NOT_SERIALIZED`] and are absent from the blob; the client
+//! The mapping covers the channel fields, the channel names, the EQ and
+//! dynamics values, the output faders and the mixer cells.  Parameters that
+//! the model does not carry, or whose state scale is not established, are
+//! listed in [`NOT_SERIALIZED`] and are absent from the blob; the client
 //! shows their default.
 
-use totalcontrol_core::RmeDevice;
+use totalcontrol_core::channel::{EqBandType, InputEq};
+use totalcontrol_core::{Dynamics, RmeDevice};
 
 use crate::record::{encode_records, f32_value, Record};
 use crate::state_map::{
     cell_key, channel_key, fader_key, BLOCK_INPUT, BLOCK_OUTPUT, BLOCK_PLAYBACK,
 };
 
-/// Parameters the model does not carry yet.
+/// Parameters the model does not carry yet, or whose state scale is open.
 pub const NOT_SERIALIZED: &[&str] = &[
-    "input gain in dB (raw device value)",
-    "input reference level",
-    "EQ bands and dynamics values",
-    "stereo link",
-    "record enable",
     "solo",
-    "width",
+    "phantom power, pad, instrument and AutoSet",
+    "input 0x0010",
+    "output 0x0005",
+    "playback 0x0010",
+    "channel status words 0x0032 and 0x0033",
+    "output delay and crossfeed",
     "Control Room block",
     "block 3 settings",
     "block 5 layout strings",
+    "block 3 and 5 status fields",
 ];
 
+/// Properties shared by the three channel blocks.
+const CHANNEL_LINK: u16 = 0x0000;
+const CHANNEL_FXRETURN: u16 = 0x0003;
+const CHANNEL_PHASE: u16 = 0x0007;
+const CHANNEL_WIDTH: u16 = 0x0009;
+const CHANNEL_PFL: u16 = 0x000a;
+const CHANNEL_RECORD: u16 = 0x000f;
+const CHANNEL_TALKBACK: u16 = 0x0011;
+const OUTPUT_REFLEVEL: u16 = 0x0004;
+const OUTPUT_MS: u16 = 0x0008;
+const OUTPUT_FXSEND: u16 = 0x000b;
+
 /// Input channel properties.
+const INPUT_REFLEVEL: u16 = 0x0004;
+const INPUT_GAIN: u16 = 0x0005;
 const INPUT_MUTE: u16 = 0x0002;
-const INPUT_PHASE: u16 = 0x0007;
 const INPUT_MS: u16 = 0x0008;
 const INPUT_FXSEND: u16 = 0x000b;
-const INPUT_LOWCUT: u16 = 0x0015;
-const INPUT_EQ1_GAIN: u16 = 0x001b;
-const INPUT_DYNAMICS: u16 = 0x0025;
 
 /// Output channel properties.
 const OUTPUT_MUTE: u16 = 0x0002;
 const OUTPUT_FXRETURN: u16 = 0x0003;
 const OUTPUT_PHASE: u16 = 0x0007;
 const OUTPUT_TALKBACK: u16 = 0x0011;
-const OUTPUT_LOWCUT: u16 = 0x0015;
-const OUTPUT_DYNAMICS: u16 = 0x0025;
 
 /// Playback channel properties.
 const PLAYBACK_MUTE: u16 = 0x0002;
 const PLAYBACK_MS: u16 = 0x0008;
 const PLAYBACK_FXSEND: u16 = 0x000b;
+
+/// DSP properties, shared by the input and output channel blocks.
+const DSP_LOWCUT: u16 = 0x0015;
+const DSP_EQ: u16 = 0x0016;
+const DSP_LOWCUT_SLOPE: u16 = 0x0017;
+const DSP_LOWCUT_FREQ: u16 = 0x0018;
+/// Band 1 frequency, Q and gain, then band 2 and band 3.
+const DSP_BAND_FREQ: [u16; 3] = [0x0019, 0x001c, 0x001f];
+const DSP_BAND_Q: [u16; 3] = [0x001a, 0x001d, 0x0020];
+const DSP_BAND_GAIN: [u16; 3] = [0x001b, 0x001e, 0x0021];
+/// Band 1 and band 3 type; band 2 is fixed to Bell.
+const DSP_BAND1_TYPE: u16 = 0x0022;
+const DSP_BAND3_TYPE: u16 = 0x0023;
+const DSP_AUTO_LEVEL: u16 = 0x0024;
+const DSP_DYNAMICS: u16 = 0x0025;
+const DSP_AUTO_MAX_GAIN: u16 = 0x0026;
+const DSP_AUTO_HEADROOM: u16 = 0x0027;
+const DSP_AUTO_RISE: u16 = 0x0028;
+const DSP_GAIN: u16 = 0x0029;
+const DSP_ATTACK: u16 = 0x002a;
+const DSP_RELEASE: u16 = 0x002b;
+const DSP_COMP_THRESHOLD: u16 = 0x002c;
+const DSP_COMP_RATIO: u16 = 0x002d;
+const DSP_EXP_THRESHOLD: u16 = 0x002e;
+const DSP_EXP_RATIO: u16 = 0x002f;
 
 /// Name properties: four records of four ASCII bytes.
 const NAME_PROPERTIES: [u16; 4] = [0x0001, 0x0101, 0x0201, 0x0301];
@@ -74,6 +110,12 @@ fn switch(on: bool) -> [u8; 4] {
 }
 
 fn push_name(records: &mut Vec<Record>, block: u8, channel: u8, name: &str) {
+    // RME sends the name records empty unless the user renamed the channel;
+    // the client then draws its own factory table for the model. Writing our
+    // factory names here makes the 2.0 client misread them, so keep the keys
+    // and leave the value empty until a user-name store exists.
+    let _ = name;
+    let name = "";
     let mut bytes = [0u8; 16];
     for (slot, byte) in name.as_bytes().iter().take(15).enumerate() {
         bytes[slot] = *byte;
@@ -85,13 +127,118 @@ fn push_name(records: &mut Vec<Record>, block: u8, channel: u8, name: &str) {
     }
 }
 
+/// The stereo-link record of one channel pair.
+///
+/// A linked pair carries one record on its left channel.  A split pair
+/// carries a zero on both channels.
+fn push_link(records: &mut Vec<Record>, block: u8, pair: usize, linked: bool, channels: usize) {
+    let left = pair * 2;
+    if left >= channels {
+        return;
+    }
+    records.push((
+        channel_key(block, left as u8, CHANNEL_LINK, 0),
+        switch(linked),
+    ));
+    let right = left + 1;
+    if !linked && right < channels {
+        records.push((
+            channel_key(block, right as u8, CHANNEL_LINK, 0),
+            switch(false),
+        ));
+    }
+}
+
+/// The state code of one EQ band type.
+///
+/// Band 1 exposes Bell and Low Shelf.  Band 2 is fixed to Bell.  Band 3
+/// exposes Bell, High Shelf and Low Pass.  The core model uses `Off` as the
+/// host-side bypass, which the device stores as Bell at 0 dB.
+fn band_type_code(band: usize, kind: EqBandType) -> f32 {
+    match (band, kind) {
+        (0, EqBandType::LowShelf) => 1.0,
+        (2, EqBandType::HighShelf) => 1.0,
+        (2, EqBandType::LowPass) => 2.0,
+        _ => 0.0,
+    }
+}
+
+/// The state code of the low-cut slope: 0..3 = 6/12/18/24 dB per octave.
+fn low_cut_slope_code(db_oct: u8) -> f32 {
+    (db_oct / 6).saturating_sub(1).min(3) as f32
+}
+
+/// The low-cut filter and the three EQ bands of one channel strip.
+fn push_eq(records: &mut Vec<Record>, block: u8, channel: u8, eq: &InputEq) {
+    let key = |property| channel_key(block, channel, property, 0);
+    records.push((key(DSP_LOWCUT), switch(eq.low_cut_enabled)));
+    records.push((key(DSP_EQ), switch(eq.enabled)));
+    records.push((
+        key(DSP_LOWCUT_SLOPE),
+        f32_value(low_cut_slope_code(eq.low_cut_slope_db_oct)),
+    ));
+    records.push((key(DSP_LOWCUT_FREQ), f32_value(eq.low_cut_freq_hz as f32)));
+    for (band, settings) in eq.bands.iter().enumerate() {
+        records.push((key(DSP_BAND_FREQ[band]), f32_value(settings.freq_hz as f32)));
+        records.push((key(DSP_BAND_Q[band]), f32_value(settings.q)));
+        records.push((key(DSP_BAND_GAIN[band]), f32_value(settings.gain_db)));
+    }
+    records.push((
+        key(DSP_BAND1_TYPE),
+        f32_value(band_type_code(0, eq.bands[0].band_type)),
+    ));
+    records.push((
+        key(DSP_BAND3_TYPE),
+        f32_value(band_type_code(2, eq.bands[2].band_type)),
+    ));
+}
+
+/// The compressor, expander and Auto Level values of one channel strip.
+fn push_dynamics(records: &mut Vec<Record>, block: u8, channel: u8, dynamics: &Dynamics) {
+    let key = |property| channel_key(block, channel, property, 0);
+    records.push((key(DSP_AUTO_LEVEL), switch(dynamics.auto_level)));
+    records.push((key(DSP_DYNAMICS), switch(dynamics.on)));
+    records.push((key(DSP_AUTO_MAX_GAIN), f32_value(dynamics.auto_max_gain_db)));
+    records.push((key(DSP_AUTO_HEADROOM), f32_value(dynamics.auto_headroom_db)));
+    records.push((key(DSP_AUTO_RISE), f32_value(dynamics.auto_rise_s)));
+    records.push((key(DSP_GAIN), f32_value(dynamics.gain_db)));
+    // The device stores attack and release as milliseconds plus one.
+    records.push((
+        key(DSP_ATTACK),
+        f32_value(dynamics.attack_ms.saturating_add(1) as f32),
+    ));
+    records.push((
+        key(DSP_RELEASE),
+        f32_value(dynamics.release_ms.saturating_add(1) as f32),
+    ));
+    records.push((
+        key(DSP_COMP_THRESHOLD),
+        f32_value(dynamics.comp_threshold_db),
+    ));
+    records.push((key(DSP_COMP_RATIO), f32_value(dynamics.comp_ratio)));
+    records.push((key(DSP_EXP_THRESHOLD), f32_value(dynamics.exp_threshold_db)));
+    records.push((key(DSP_EXP_RATIO), f32_value(dynamics.exp_ratio)));
+}
+
 /// Serialize the model of `device` into one state blob.
 pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
     let mut records: Vec<Record> = Vec::new();
     let inputs = device.inputs();
     let playbacks = device.playbacks();
     let outputs = device.outputs();
+    // The model stores the output block in device order (Phones first on the
+    // UC/UCX); the Remote client addresses TotalMix's display row.
+    let order = device.output_display_order();
 
+    for pair in 0..(inputs.len() + 1) / 2 {
+        push_link(
+            &mut records,
+            BLOCK_INPUT,
+            pair,
+            device.input_pair_linked(pair),
+            inputs.len(),
+        );
+    }
     for (index, channel) in inputs.iter().enumerate() {
         let n = index as u8;
         push_name(&mut records, BLOCK_INPUT, n, &channel.name);
@@ -100,7 +247,11 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             switch(channel.mute),
         ));
         records.push((
-            channel_key(BLOCK_INPUT, n, INPUT_PHASE, 0),
+            channel_key(BLOCK_INPUT, n, CHANNEL_FXRETURN, 0),
+            f32_value(-65.0),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, CHANNEL_PHASE, 0),
             switch(channel.phase),
         ));
         records.push((
@@ -108,27 +259,58 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             switch(channel.ms_proc),
         ));
         records.push((
+            channel_key(BLOCK_INPUT, n, CHANNEL_WIDTH, 0),
+            f32_value(channel.width),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, CHANNEL_PFL, 0),
+            switch(channel.pfl),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, CHANNEL_RECORD, 0),
+            switch(channel.record),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, CHANNEL_TALKBACK, 0),
+            f32_value(-1.0),
+        ));
+        records.push((
             channel_key(BLOCK_INPUT, n, INPUT_FXSEND, 0),
             f32_value(channel.fx_send_db),
         ));
-        if let Some(eq) = &channel.eq {
+        if let Some(level) = channel.level {
             records.push((
-                channel_key(BLOCK_INPUT, n, INPUT_LOWCUT, 0),
-                switch(eq.low_cut_enabled),
+                channel_key(BLOCK_INPUT, n, INPUT_REFLEVEL, 0),
+                f32_value(level.code() as f32),
             ));
+        } else if channel.ref_level != 0 {
             records.push((
-                channel_key(BLOCK_INPUT, n, INPUT_EQ1_GAIN, 0),
-                f32_value(eq.bands[0].gain_db),
+                channel_key(BLOCK_INPUT, n, INPUT_REFLEVEL, 0),
+                f32_value(channel.ref_level as f32),
             ));
         }
+        // The state carries the raw preamp step (0..65), not dB.
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_GAIN, 0),
+            f32_value(channel.gain.unwrap_or(0) as f32),
+        ));
+        if let Some(eq) = &channel.eq {
+            push_eq(&mut records, BLOCK_INPUT, n, eq);
+        }
         if let Some(dynamics) = &channel.dynamics {
-            records.push((
-                channel_key(BLOCK_INPUT, n, INPUT_DYNAMICS, 0),
-                switch(dynamics.on),
-            ));
+            push_dynamics(&mut records, BLOCK_INPUT, n, dynamics);
         }
     }
 
+    for pair in 0..(playbacks.len() + 1) / 2 {
+        push_link(
+            &mut records,
+            BLOCK_PLAYBACK,
+            pair,
+            device.playback_linked(pair),
+            playbacks.len(),
+        );
+    }
     for (index, channel) in playbacks.iter().enumerate() {
         let n = index as u8;
         push_name(&mut records, BLOCK_PLAYBACK, n, &channel.name);
@@ -137,8 +319,40 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             switch(channel.mute),
         ));
         records.push((
+            channel_key(BLOCK_PLAYBACK, n, CHANNEL_FXRETURN, 0),
+            f32_value(-65.0),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, OUTPUT_REFLEVEL, 0),
+            f32_value(1.0),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, INPUT_GAIN, 0),
+            f32_value(0.0),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, CHANNEL_PHASE, 0),
+            switch(channel.phase),
+        ));
+        records.push((
             channel_key(BLOCK_PLAYBACK, n, PLAYBACK_MS, 0),
             switch(channel.ms_proc),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, CHANNEL_WIDTH, 0),
+            f32_value(channel.width),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, CHANNEL_PFL, 0),
+            switch(channel.pfl),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, CHANNEL_RECORD, 0),
+            switch(channel.record),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, CHANNEL_TALKBACK, 0),
+            f32_value(channel.talkback_select as f32),
         ));
         records.push((
             channel_key(BLOCK_PLAYBACK, n, PLAYBACK_FXSEND, 0),
@@ -146,8 +360,17 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         ));
     }
 
+    for pair in 0..(outputs.len() + 1) / 2 {
+        push_link(
+            &mut records,
+            BLOCK_OUTPUT,
+            internal_to_display(&order, pair),
+            device.output_linked(pair),
+            outputs.len(),
+        );
+    }
     for (index, channel) in outputs.iter().enumerate() {
-        let n = index as u8;
+        let n = (internal_to_display(&order, index / 2) * 2 + index % 2) as u8;
         push_name(&mut records, BLOCK_OUTPUT, n, &channel.name);
         records.push((
             channel_key(BLOCK_OUTPUT, n, OUTPUT_MUTE, 0),
@@ -158,6 +381,30 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             f32_value(channel.fx_return_db),
         ));
         records.push((
+            channel_key(BLOCK_OUTPUT, n, OUTPUT_FXSEND, 0),
+            f32_value(-300.0),
+        ));
+        records.push((
+            channel_key(BLOCK_OUTPUT, n, OUTPUT_REFLEVEL, 0),
+            f32_value(channel.ref_level as f32),
+        ));
+        records.push((
+            channel_key(BLOCK_OUTPUT, n, OUTPUT_MS, 0),
+            switch(channel.ms_proc),
+        ));
+        records.push((
+            channel_key(BLOCK_OUTPUT, n, CHANNEL_WIDTH, 0),
+            f32_value(channel.width),
+        ));
+        records.push((
+            channel_key(BLOCK_OUTPUT, n, CHANNEL_PFL, 0),
+            switch(channel.pfl),
+        ));
+        records.push((
+            channel_key(BLOCK_OUTPUT, n, CHANNEL_RECORD, 0),
+            switch(channel.record),
+        ));
+        records.push((
             channel_key(BLOCK_OUTPUT, n, OUTPUT_TALKBACK, 0),
             switch(channel.talkback),
         ));
@@ -166,16 +413,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             switch(channel.phase_l),
         ));
         if let Some(eq) = &channel.eq {
-            records.push((
-                channel_key(BLOCK_OUTPUT, n, OUTPUT_LOWCUT, 0),
-                switch(eq.low_cut_enabled),
-            ));
+            push_eq(&mut records, BLOCK_OUTPUT, n, eq);
         }
         if let Some(dynamics) = &channel.dynamics {
-            records.push((
-                channel_key(BLOCK_OUTPUT, n, OUTPUT_DYNAMICS, 0),
-                switch(dynamics.on),
-            ));
+            push_dynamics(&mut records, BLOCK_OUTPUT, n, dynamics);
         }
         // The output fader exists for the left channel of each stereo pair.
         if index % 2 == 0 {
@@ -193,6 +434,7 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             &channel.volumes,
             &channel.pans,
             output_blocks,
+            &order,
         );
     }
     let offset = inputs.len();
@@ -203,6 +445,7 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             &channel.volumes,
             &channel.pans,
             output_blocks,
+            &order,
         );
     }
 
@@ -211,17 +454,29 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
     encode_records(&records)
 }
 
+/// The display position of an internal output pair.  The order lists the
+/// device pair shown at each display position; pairs missing from it keep
+/// their device position.
+fn internal_to_display(order: &[usize], internal: usize) -> usize {
+    order
+        .iter()
+        .position(|&pair| pair == internal)
+        .unwrap_or(internal)
+}
+
 fn push_cells(
     records: &mut Vec<Record>,
     src: u8,
     volumes: &[f32],
     pans: &[i8],
     output_blocks: usize,
+    order: &[usize],
 ) {
     for pair in 0..volumes.len().min((output_blocks + 1) / 2) {
         let level = linear_to_db(volumes[pair]);
         let pan = pan_to_unit(pans.get(pair).copied().unwrap_or(0));
-        for block in [pair * 2, pair * 2 + 1] {
+        let display = internal_to_display(order, pair);
+        for block in [display * 2, display * 2 + 1] {
             if block >= output_blocks {
                 continue;
             }
@@ -240,6 +495,41 @@ mod tests {
 
     fn records_of(blob: &[u8]) -> std::collections::BTreeMap<[u8; 4], [u8; 4]> {
         decode_records(blob).into_iter().collect()
+    }
+
+    #[test]
+    fn factory_names_are_left_to_the_client_table() {
+        let mut records = Vec::new();
+        push_name(&mut records, BLOCK_OUTPUT, 0, "OUT AN1");
+        push_name(&mut records, BLOCK_PLAYBACK, 0, "PCM AN1");
+        push_name(&mut records, BLOCK_INPUT, 0, "AN1");
+        let text = |blob: &[Record]| {
+            let map = records_of(&encode_records(blob));
+            let mut out = String::new();
+            for key in [
+                crate::state_map::channel_key(BLOCK_OUTPUT, 0, 0x0001, 0),
+                crate::state_map::channel_key(BLOCK_PLAYBACK, 0, 0x0001, 0),
+                crate::state_map::channel_key(BLOCK_INPUT, 0, 0x0001, 0),
+            ] {
+                let value = map.get(&key).copied().unwrap_or([0; 4]);
+                out.push_str(&String::from_utf8_lossy(&value).trim_end_matches('\0').to_string());
+                out.push('|');
+            }
+            out
+        };
+        assert_eq!(text(&records), "|||");
+    }
+
+    #[test]
+    fn internal_to_display_follows_the_pair_order() {
+        // UCX-style order: display 0 is device pair 1, display 3 is pair 0.
+        let order = [1, 2, 3, 0, 4];
+        assert_eq!(internal_to_display(&order, 0), 3);
+        assert_eq!(internal_to_display(&order, 1), 0);
+        assert_eq!(internal_to_display(&order, 2), 1);
+        assert_eq!(internal_to_display(&order, 3), 2);
+        assert_eq!(internal_to_display(&order, 4), 4);
+        assert_eq!(internal_to_display(&order, 9), 9);
     }
 
     #[test]
@@ -266,6 +556,102 @@ mod tests {
         assert!(records.contains_key(&channel_key(BLOCK_INPUT, 8, INPUT_MUTE, 0)));
         assert!(records.contains_key(&fader_key(0, 0)));
         assert!(records.contains_key(&fader_key(0, 1)));
+    }
+
+    #[test]
+    fn a_linked_pair_writes_one_link_record_and_a_split_pair_two() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let linked = records_of(&serialize(&device));
+        assert_eq!(
+            linked[&channel_key(BLOCK_INPUT, 0, CHANNEL_LINK, 0)],
+            f32_value(1.0)
+        );
+        assert!(!linked.contains_key(&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)));
+        device.set_input_pair_linked(0, false).expect("split");
+        let split = records_of(&serialize(&device));
+        assert_eq!(
+            split[&channel_key(BLOCK_INPUT, 0, CHANNEL_LINK, 0)],
+            f32_value(0.0)
+        );
+        assert_eq!(
+            split[&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)],
+            f32_value(0.0)
+        );
+    }
+
+    #[test]
+    fn the_eq_and_dynamics_values_reach_their_captured_properties() {
+        use totalcontrol_core::channel::EqBand;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.inputs_mut()[0].eq = Some(InputEq {
+            enabled: true,
+            bands: [
+                EqBand {
+                    band_type: EqBandType::LowShelf,
+                    freq_hz: 100,
+                    q: 0.5,
+                    gain_db: -3.0,
+                },
+                EqBand {
+                    band_type: EqBandType::Bell,
+                    freq_hz: 1000,
+                    q: 1.0,
+                    gain_db: -6.0,
+                },
+                EqBand {
+                    band_type: EqBandType::LowPass,
+                    freq_hz: 10_000,
+                    q: 2.0,
+                    gain_db: -9.0,
+                },
+            ],
+            low_cut_freq_hz: 500,
+            low_cut_slope_db_oct: 24,
+            low_cut_enabled: true,
+        });
+        device.inputs_mut()[0].dynamics = Some(Dynamics {
+            on: true,
+            gain_db: 5.0,
+            attack_ms: 50,
+            release_ms: 500,
+            comp_threshold_db: -40.0,
+            comp_ratio: 4.0,
+            exp_threshold_db: -70.0,
+            exp_ratio: 3.0,
+            auto_level: true,
+            auto_max_gain_db: 12.0,
+            auto_headroom_db: 9.0,
+            auto_rise_s: 7.5,
+        });
+        let records = records_of(&serialize(&device));
+        let input = |property| channel_key(BLOCK_INPUT, 0, property, 0);
+        assert_eq!(records[&input(DSP_LOWCUT)], f32_value(1.0));
+        assert_eq!(records[&input(DSP_EQ)], f32_value(1.0));
+        assert_eq!(records[&input(DSP_LOWCUT_SLOPE)], f32_value(3.0));
+        assert_eq!(records[&input(DSP_LOWCUT_FREQ)], f32_value(500.0));
+        // Band 1 properties carry the low band, band 2 the mid, band 3 the high.
+        assert_eq!(records[&input(DSP_BAND_FREQ[0])], f32_value(100.0));
+        assert_eq!(records[&input(DSP_BAND_Q[0])], f32_value(0.5));
+        assert_eq!(records[&input(DSP_BAND_GAIN[0])], f32_value(-3.0));
+        assert_eq!(records[&input(DSP_BAND_FREQ[1])], f32_value(1000.0));
+        assert_eq!(records[&input(DSP_BAND_GAIN[1])], f32_value(-6.0));
+        assert_eq!(records[&input(DSP_BAND_FREQ[2])], f32_value(10_000.0));
+        assert_eq!(records[&input(DSP_BAND_GAIN[2])], f32_value(-9.0));
+        assert_eq!(records[&input(DSP_BAND1_TYPE)], f32_value(1.0));
+        assert_eq!(records[&input(DSP_BAND3_TYPE)], f32_value(2.0));
+        assert_eq!(records[&input(DSP_AUTO_LEVEL)], f32_value(1.0));
+        assert_eq!(records[&input(DSP_DYNAMICS)], f32_value(1.0));
+        assert_eq!(records[&input(DSP_AUTO_MAX_GAIN)], f32_value(12.0));
+        assert_eq!(records[&input(DSP_AUTO_HEADROOM)], f32_value(9.0));
+        assert_eq!(records[&input(DSP_AUTO_RISE)], f32_value(7.5));
+        assert_eq!(records[&input(DSP_GAIN)], f32_value(5.0));
+        assert_eq!(records[&input(DSP_ATTACK)], f32_value(51.0));
+        assert_eq!(records[&input(DSP_RELEASE)], f32_value(501.0));
+        assert_eq!(records[&input(DSP_COMP_THRESHOLD)], f32_value(-40.0));
+        assert_eq!(records[&input(DSP_COMP_RATIO)], f32_value(4.0));
+        assert_eq!(records[&input(DSP_EXP_THRESHOLD)], f32_value(-70.0));
+        assert_eq!(records[&input(DSP_EXP_RATIO)], f32_value(3.0));
     }
 
     #[test]

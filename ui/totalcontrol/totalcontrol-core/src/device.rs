@@ -56,6 +56,44 @@ pub(crate) fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) 
     (left, right)
 }
 
+fn linear_to_db(v: f32) -> f32 {
+    if v <= 0.0 {
+        -200.0
+    } else {
+        20.0 * v.log10()
+    }
+}
+
+fn db_to_linear(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+/// The two channel volumes for a linked pair fader move.
+///
+/// Both sides receive the same dB offset, which preserves the balance. A
+/// silent pair carries no ratio, so the stored balance rebuilds both sides
+/// on the way up instead of leaving the second channel at zero.
+pub(crate) fn linked_output_volumes(
+    target: f32,
+    left: f32,
+    right: f32,
+    balance: i8,
+) -> (f32, f32) {
+    let target = target.clamp(0.0, 2.0);
+    let current = left.max(right);
+    if target <= 0.0 {
+        (0.0, 0.0)
+    } else if current <= 0.0 {
+        output_balance_to_volumes(target, balance)
+    } else {
+        let delta = linear_to_db(target) - linear_to_db(current);
+        (
+            db_to_linear(linear_to_db(left) + delta).clamp(0.0, 2.0),
+            db_to_linear(linear_to_db(right) + delta).clamp(0.0, 2.0),
+        )
+    }
+}
+
 /// Global device-level settings.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceSettings {
@@ -281,6 +319,9 @@ pub struct InputSyncState {
     /// The rate detected at the input, when reported.
     pub rate: Option<u32>,
 }
+
+/// One meter reading: true RMS (linear), peak (linear) and the over flag.
+pub type MeterReading = (f32, f32, bool);
 
 /// A generic RME audio interface.
 ///
@@ -1124,8 +1165,7 @@ pub trait RmeDevice {
 
     /// Sets output pair `pair`'s mute, respecting its link state — same
     /// shape as [`Self::set_output_volume`].
-    fn set_output_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
-        let (l, r) = (pair * 2, pair * 2 + 1);
+    fn set_output_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {        let (l, r) = (pair * 2, pair * 2 + 1);
         if self.output_linked(pair) {
             self.set_mute(ChannelId::Output(l), mute)?;
             self.set_mute(ChannelId::Output(r), mute)?;
@@ -1731,6 +1771,35 @@ pub trait RmeDevice {
     /// once per channel) — a second call in the same tick returns
     /// zeros.
     fn meters(&self) -> Option<Vec<f32>> {
+        None
+    }
+
+    /// Current playback meter levels, one per software playback channel.
+    fn playback_meters(&self) -> Option<Vec<f32>> {
+        None
+    }
+
+    /// Current output meter levels, one per hardware output channel.
+    fn output_meters(&self, post: bool) -> Option<Vec<f32>> {
+        let _ = post;
+        None
+    }
+
+    /// Input meter readings: true RMS, peak and over, one per hardware
+    /// input. `None` when the backend has no separate peak feed; the caller
+    /// then uses [`Self::meters`] for both levels.
+    fn input_meter_readings(&self) -> Option<Vec<MeterReading>> {
+        None
+    }
+
+    /// Playback meter readings, one per software playback channel.
+    fn playback_meter_readings(&self) -> Option<Vec<MeterReading>> {
+        None
+    }
+
+    /// Output meter readings, one per hardware output channel.
+    fn output_meter_readings(&self, post: bool) -> Option<Vec<MeterReading>> {
+        let _ = post;
         None
     }
 }

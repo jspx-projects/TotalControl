@@ -23,8 +23,8 @@ use crate::channel::{
     OutputChannel, PlaybackChannel, Reverb, Sensitivity,
 };
 use crate::device::{
-    output_balance_from_volumes, output_balance_to_volumes, DeviceSettings, InputSyncState,
-    RmeDevice, SyncInput, TalkbackConfig,
+    linked_output_volumes, output_balance_from_volumes, output_balance_to_volumes, DeviceSettings,
+    InputSyncState, MeterReading, RmeDevice, SyncInput, TalkbackConfig,
 };
 use crate::error::Error;
 use crate::scene::{MatrixOverride, Scene};
@@ -5450,20 +5450,14 @@ impl RmeDevice for Fireface {
         }
         // The UC output fader is a pair level; balance is the difference in
         // the two channel volumes.  Move both by the same dB offset so a
-        // fader drag cannot flatten an existing balance.
-        let target = volume.clamp(0.0, 2.0);
-        let current = self.outputs[left].volume.max(self.outputs[right].volume);
-        let (new_left, new_right) = if target <= 0.0 {
-            (0.0, 0.0)
-        } else if current <= 0.0 {
-            (target, target)
-        } else {
-            let delta = linear_db(target) - linear_db(current);
-            (
-                db_to_linear(linear_db(self.outputs[left].volume) + delta).clamp(0.0, 2.0),
-                db_to_linear(linear_db(self.outputs[right].volume) + delta).clamp(0.0, 2.0),
-            )
-        };
+        // fader drag cannot flatten an existing balance, and rebuild the
+        // pair from the stored balance after a silent stretch.
+        let (new_left, new_right) = linked_output_volumes(
+            volume,
+            self.outputs[left].volume,
+            self.outputs[right].volume,
+            self.outputs[left].balance,
+        );
         self.set_volume(ChannelId::Output(left), 0, new_left)?;
         self.set_volume(ChannelId::Output(right), 0, new_right)
     }
@@ -5491,6 +5485,27 @@ impl RmeDevice for Fireface {
                     self.ucx_write_output_volume(idx, v)?;
                 }
                 self.outputs[idx].volume = v;
+                // A UC linked pair stores balance as the ratio of its two
+                // channel volumes.  Keep the derived balance so a later
+                // move out of silence can rebuild both sides.
+                if self.is_uc() && self.output_linked(idx / 2) {
+                    let left = idx & !1;
+                    let right = left | 1;
+                    // Only a pair with both sides audible carries a
+                    // balance.  A zero crossing must not overwrite the
+                    // stored value with an extreme ratio.
+                    if right < self.outputs.len()
+                        && self.outputs[left].volume > 0.0
+                        && self.outputs[right].volume > 0.0
+                    {
+                        let balance = output_balance_from_volumes(
+                            self.outputs[left].volume,
+                            self.outputs[right].volume,
+                        );
+                        self.outputs[left].balance = balance;
+                        self.outputs[right].balance = balance;
+                    }
+                }
                 self.couple_speaker_b(idx, old, v)?;
             }
             ChannelId::Input(idx) => self.apply_input_volume(idx, output, v)?,
@@ -5770,6 +5785,10 @@ impl RmeDevice for Fireface {
                     let (gl, gr) = output_balance_to_volumes(current, pan);
                     self.outputs[left].volume = gl;
                     self.outputs[right].volume = gr;
+                    // The stored balance survives a silent pair so the
+                    // fader can restore both sides on the way up.
+                    self.outputs[left].balance = pan;
+                    self.outputs[right].balance = pan;
                     if self.outputs[left].mute || self.outputs[right].mute {
                         self.output_mute_saved.insert(left, gl);
                         self.output_mute_saved.insert(right, gr);
@@ -8254,6 +8273,57 @@ impl RmeDevice for Fireface {
                     .collect(),
             ),
         }
+    }
+
+    fn playback_meters(&self) -> Option<Vec<f32>> {
+        Fireface::playback_meters(self)
+    }
+
+    fn output_meters(&self, post: bool) -> Option<Vec<f32>> {
+        Fireface::output_meters(self, post)
+    }
+
+    fn input_meter_readings(&self) -> Option<Vec<MeterReading>> {
+        // The UCX `meters()` is the power (RMS) word; the UC `meters()` is
+        // the peak word, so the UC RMS comes from `input_rms_meters()`.
+        let rms = self.input_rms_meters().or_else(|| self.meters())?;
+        let peak = self.input_peaks()?;
+        let over = self.input_ovr();
+        Some(
+            rms.iter()
+                .zip(peak)
+                .enumerate()
+                .map(|(i, (rms, peak))| {
+                    let over = over
+                        .as_ref()
+                        .and_then(|flags| flags.get(i).copied())
+                        .unwrap_or(false);
+                    (*rms, peak, over)
+                })
+                .collect(),
+        )
+    }
+
+    fn playback_meter_readings(&self) -> Option<Vec<MeterReading>> {
+        let rms = Fireface::playback_meters(self)?;
+        let peak = self.playback_peaks()?;
+        Some(
+            rms.into_iter()
+                .zip(peak)
+                .map(|(rms, peak)| (rms, peak, false))
+                .collect(),
+        )
+    }
+
+    fn output_meter_readings(&self, post: bool) -> Option<Vec<MeterReading>> {
+        let rms = Fireface::output_meters(self, post)?;
+        let peak = self.output_peaks(post)?;
+        Some(
+            rms.into_iter()
+                .zip(peak)
+                .map(|(rms, peak)| (rms, peak, false))
+                .collect(),
+        )
     }
 }
 
@@ -12041,6 +12111,24 @@ mod tests {
         // +6 dB = raw 0, -20 dB = raw 26, both on the AN1/2 encoder (4).
         assert!(w.contains(&Write::Vendor(protocol::req::PGA, 0, 4)));
         assert!(w.contains(&Write::Vendor(protocol::req::PGA, 26, 4)));
+    }
+
+    #[test]
+    fn uc_linked_pair_keeps_both_sides_through_silence() {
+        let (mut dev, _writes) = open(Model::Uc);
+        // Phones 7/8 with a deliberate balance: left 0.5, right 0.25.
+        let (left, right) = (6, 7);
+        dev.set_volume(ChannelId::Output(left), 0, 0.5).unwrap();
+        dev.set_volume(ChannelId::Output(right), 0, 0.25).unwrap();
+        // Fader to silence, then back to 0 dB.
+        dev.set_output_volume(3, 0, 0.0).unwrap();
+        assert_eq!(dev.outputs()[left].volume, 0.0);
+        assert_eq!(dev.outputs()[right].volume, 0.0);
+        dev.set_output_volume(3, 0, 1.0).unwrap();
+        let l = dev.outputs()[left].volume;
+        let r = dev.outputs()[right].volume;
+        assert!(l > 0.0 && r > 0.0, "{l} {r}");
+        assert!((l / r - 2.0).abs() < 1e-2, "{l} {r}");
     }
 
     #[test]
