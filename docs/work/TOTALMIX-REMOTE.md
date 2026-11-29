@@ -24,16 +24,15 @@ Verified on 2026-11-29 with the UC on the PC interrupt transport, firmware
 - the client renders the output row in TotalMix display order with the
   factory names.
 
-Known limits on the Remote daemon branch:
+Remote daemon state:
 
-- device-to-client deltas are sent for client writes only; the device poll is
-  held back until the diff excludes the sequence record and the client's own
-  writes. A front-panel change does not reach the client yet.
-- without a restored scene the model starts at its defaults, so the fader and
-  the post-fader VU can disagree with the unit until the first write. The
-  TD-owned scene is the follow-up.
-- a daemon restart under a live client requires quitting and restarting the
-  client; a new device id alone does not restart the UDP session.
+- The device poll is restored: a front-panel change reaches the client. The
+  poll excludes the sequence record and absorbs the client's own writes into
+  its baseline, so a client write is not echoed back.
+- The daemon restores a per-unit state at open and autosaves it; the fader
+  and the unit agree from the first frame.
+- A daemon restart under a live client still requires quitting and restarting
+  the client; a new device id alone does not restart the UDP session.
 
 ## 2. The working setup
 

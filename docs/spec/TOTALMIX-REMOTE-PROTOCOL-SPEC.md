@@ -737,7 +737,9 @@ The server also sends a `0b` delta when the device changes on its own: the
 front panel, another controller or the unit's state stream. It polls the
 device model, compares it with the state last handed out, and sends the
 changed records on a heartbeat, at most every 100 ms. These records use the
-state keys, the same form as the state blob.
+state keys, the same form as the state blob. The poll excludes the sequence
+record and absorbs the client's own writes into its baseline, so a client
+write is not echoed back; a device change on another key is still sent.
 
 ### 6.3 Delta acknowledgement
 

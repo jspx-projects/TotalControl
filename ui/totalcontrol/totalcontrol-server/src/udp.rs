@@ -243,10 +243,23 @@ pub fn serve(
                 }
             }
             CMD_HEARTBEAT => {
-                // Device-originated deltas are held back until the poll
-                // excludes the sequence record and the client's own writes;
-                // enabling it as-is flooded the client and froze its view.
-                let _ = last_poll;
+                // Device-originated changes (front panel, another
+                // controller) do not pass through a client write. Poll the
+                // model and push the diff. The client's own writes are
+                // absorbed into the poll baseline, and the sequence record
+                // is excluded, so the client is not sent its own echo.
+                if last_poll.elapsed() >= Duration::from_millis(100) {
+                    last_poll = Instant::now();
+                    if let Ok(mut backend) = backend.lock() {
+                        let changed = backend.poll_changes();
+                        if !changed.is_empty() {
+                            let sequence = session.next_sequence();
+                            let body = encode_records(&changed);
+                            let delta = frame(CMD_DELTA, session.magic, sequence, &body);
+                            let _ = send_reply_both(&socket, &delta, target, peer);
+                        }
+                    }
+                }
                 let frame = match meter_path
                     .as_ref()
                     .and_then(|path| std::fs::read(path).ok())
