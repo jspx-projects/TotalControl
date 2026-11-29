@@ -246,6 +246,10 @@ chmod 755 "$DEST/TotalMixRemote.exe"
 `file` must report `PE32+ executable` for the copied file. The 2.x client is
 64-bit and belongs in a `win64` prefix.
 
+The working prefix also contains `mfc42.dll` and `mfc42u.dll` in `syswow64`
+from `winetricks -q mfc42`. They are 32-bit; the 2.0 client is 64-bit and
+imports no MFC, so they belong to the installer attempt or the 1.43 client.
+
 #### DirectX 12 requirement
 
 TotalMix Remote 2.x renders through Direct3D 12. Wine's built-in `d3d12.dll`

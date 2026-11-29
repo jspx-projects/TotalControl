@@ -1,0 +1,384 @@
+# TotalMix Remote — master note
+
+Living note, 2026-11-29. This is the single entry point for TotalMix Remote
+work: the working setup, how it was established, how to reproduce it, the
+packaging plan and the open work. The protocol model is authoritative in
+[`../spec/TOTALMIX-REMOTE-PROTOCOL-SPEC.md`](../spec/TOTALMIX-REMOTE-PROTOCOL-SPEC.md);
+this note keeps the operational knowledge around it.
+
+## 1. What works
+
+TotalControl's server (`totalcontrol-server --core fireface`) serves a
+connected Fireface UC to TotalMix Remote 2.0 running under Wine.
+
+Verified on 2026-11-29 with the UC on the PC interrupt transport, firmware
+127, 48 kHz:
+
+- the client lists the device and fetches the state;
+- the UDP session registers (`1e 00 00 b0` echoed in a delta) and stays
+  connected;
+- meter frames stream at about 30 per second;
+- a client fader write reaches the unit; a linked pair moves both sides and
+  keeps its balance;
+- the Control Room block-3 keys run the shared actions;
+- the client renders the output row in TotalMix display order with the
+  factory names.
+
+Known limits on the Remote daemon branch:
+
+- device-to-client deltas are sent for client writes only; the device poll is
+  held back until the diff excludes the sequence record and the client's own
+  writes. A front-panel change does not reach the client yet.
+- without a restored scene the model starts at its defaults, so the fader and
+  the post-fader VU can disagree with the unit until the first write. The
+  TD-owned scene is the follow-up.
+- a daemon restart under a live client requires quitting and restarting the
+  client; a new device id alone does not restart the UDP session.
+
+## 2. The working setup
+
+### 2.1 Hardware
+
+- One Fireface at a time. The UC is in Win mode and bound to
+  `snd-fireface-uc`; the UCX is powered off.
+- If the UC is captured by a Windows VM, detach it from the VM before the
+  Linux driver can own it. The card list then shows the Fireface card.
+- Do not power-cycle or reset the unit during a client session unless the
+  client is restarted afterwards.
+
+### 2.2 Software
+
+| Item | Value |
+|---|---|
+| Wine | 11.21 staging |
+| Wine prefix | `~/.wine`, `win64` |
+| Client | `~/.wine/drive_c/Program Files/RME/TotalMixRemote/TotalMixRemote.exe` |
+| Client build | TotalMix Remote 2.0, 64-bit (`PE32+`) |
+| Graphics | vkd3d-proton `d3d12.dll` + `d3d12core.dll` via `winetricks -q vkd3d` |
+| MFC runtime | `mfc42.dll` + `mfc42u.dll` in `syswow64` via `winetricks -q mfc42` |
+| Server | `ui/totalcontrol/target/debug/totalcontrol-server`, built with `--features alsa` |
+| Shim | `scripts/tm-remote-bind.c`, built to a `.so` and preloaded |
+| Hosts shim | `bwrap` with a generated `/etc/hosts` |
+
+The 2.0 release-candidate installer does not complete under Wine: it leaves a
+non-PE file at the install path and exits without the completion message, and
+the result fails with `Bad format`. The working method installs the client on
+the Windows VM (or a Windows machine) and copies the installed 64-bit
+executable:
+
+```sh
+DEST="$HOME/.wine/drive_c/Program Files/RME/TotalMixRemote"
+mkdir -p "$DEST"
+cp <staged>/TotalMixRemote.exe "$DEST/TotalMixRemote.exe"
+chmod 755 "$DEST/TotalMixRemote.exe"
+file "$DEST/TotalMixRemote.exe"    # must report PE32+
+```
+
+The client needs Direct3D 12. Wine's built-in `d3d12.dll` cannot satisfy the
+feature-level query; the prefix needs vkd3d-proton:
+
+```sh
+WINEPREFIX=$HOME/.wine winetricks -q vkd3d
+```
+
+`mfc42`/`mfc42u` are also present in `syswow64`. They are 32-bit, while the
+2.0 client is 64-bit and imports no MFC; they belong to the installer attempt
+or to the older 1.43 client. The 2.0 client itself runs without them.
+
+The client, Wine, the installer and every Microsoft binary come from the
+user. We do not redistribute them. The full desktop procedure is in
+[`../DEVELOPMENT-TOOLS.md`](../DEVELOPMENT-TOOLS.md).
+
+### 2.3 Start order
+
+1. Start the daemon:
+
+   ```sh
+   scripts/tm-remote-host.sh
+   ```
+
+   It serves `Fireface UC (1)` on `127.0.0.2:7010` (HTTP and UDP) and binds a
+   new device id each start.
+
+2. Verify the HTTP surface:
+
+   ```sh
+   curl -s 'http://127.0.0.2:7010/?t=deviceList'
+   curl -s 'http://127.0.0.2:7010/totalmix/Fireface-UC-(1)?t=all' | wc -c
+   ```
+
+3. Start the client:
+
+   ```sh
+   scripts/tm-remote-client-20.sh
+   ```
+
+4. In the client, Host Connection 1 is `127.0.0.2`, port `7010`, enabled.
+   Remove or disable the other host entries; an unreachable entry blocks the
+   host menu on a connect timeout.
+
+5. The server log shows `set 1e 00 00 b0 = 0`, then `meters`. If `set 1e` is
+   absent, the client is not in a device session; see §7.
+
+For a captured block-5 profile (labels and layout), add
+`--extra <captured-state-blob>` to the server command. The blob is a capture
+kept with the bench data outside the repository; the committed specification
+carries the decoded values.
+
+### 2.4 Device name gate
+
+A Remote client registers only for the device name it saved. A different
+name fetches the state but sends no UDP registration. The UC is served as
+`Fireface UC (1)` and the client is configured for that name. Changing the
+name requires a matching change in the client's saved device list.
+
+### 2.5 Device id and restarts
+
+The server id is the device id in `?t=deviceList`. A new id makes the client
+refetch the state. A fresh client start is what starts the UDP session after
+a daemon restart. Batch server changes; quit the client gracefully, restart
+the server, then start the client.
+
+## 3. The single-port problem
+
+TotalMix Remote uses one configured port for two sockets: it binds that port
+locally and sends to the host on the same port. On one machine the daemon
+and the client cannot both bind the wildcard address.
+
+Use two loopback addresses:
+
+| Side | Address | Role |
+|---|---|---|
+| Daemon | `127.0.0.2:<port>` | HTTP and UDP |
+| Client | `127.0.0.1:<port>` | local bind; connects to `127.0.0.2` |
+
+The client's sending socket has `127.0.0.1` as its source address. The
+daemon must reply to the client's address at the host port, not to the
+datagram source, because the client sends from a different socket than it
+reads.
+
+Different ports on the two sides do not help: the client binds the same
+number it sends to.
+
+### 3.1 Bind shim
+
+`scripts/tm-remote-bind.c` rewrites a wildcard bind on the configured port to
+`127.0.0.1`. It handles IPv4 and IPv6. Build and preload:
+
+```sh
+gcc -shared -fPIC -O2 -o "$XDG_RUNTIME_DIR/tm-remote-bind.so" \
+    scripts/tm-remote-bind.c -ldl
+TOTALMIX_PORT=7010 TOTALMIX_BIND_ADDR=127.0.0.1 \
+LD_PRELOAD="$XDG_RUNTIME_DIR/tm-remote-bind.so" wine "$APP"
+```
+
+`scripts/tm-remote-client.sh` does this, compiles the shim when the source is
+newer, and selects the 2.0 prefix and executable. The shim must match the
+Wine process architecture: a 64-bit Wine needs a 64-bit `.so`, a 32-bit
+prefix needs a 32-bit `.so`.
+
+### 3.2 Reverse DNS
+
+Wine's reverse lookup for the host address can fail and leave the client on
+"Searching for configured host". The launcher runs the client inside a
+`bwrap` mount namespace with a generated `/etc/hosts` that maps the host
+address and the machine name. A numeric `HostName0` avoids the lookup; keep
+`bwrap` as the fallback.
+
+### 3.3 Client preferences
+
+The client stores the connection in:
+
+`~/.wine/drive_c/users/$USER/AppData/Local/TotalMixFX/rme.totalmixremote.preferences.xml`
+
+Relevant keys: `HostName0`, `HostPort`, `Enabled0`. They must be
+`127.0.0.2`, `7010`, `1`. The launcher warns when they differ; a robust
+launcher will update them atomically.
+
+## 4. Wine and DLLs
+
+### 4.1 Verified import set
+
+`TotalMixRemote.exe` imports only Windows system DLLs:
+
+`ADVAPI32`, `COMCTL32`, `COMDLG32`, `dwmapi`, `dxgi`, `GDI32`, `KERNEL32`,
+`SHELL32`, `SHLWAPI`, `USER32`, `WINMM`, `WS2_32`.
+
+There is no VC++ runtime import and no CLR header, so the 2.0 client is not a
+.NET application.
+
+In the working prefix the system DLLs are Wine built-ins. Two native pairs are
+added:
+
+| Pair | Origin | Role |
+|---|---|---|
+| `d3d12.dll`, `d3d12core.dll` (system32) | vkd3d-proton, `winetricks -q vkd3d` | Direct3D 12 for the 2.0 client; required |
+| `mfc42.dll`, `mfc42u.dll` (syswow64) | Microsoft, `winetricks -q mfc42` | 32-bit MFC runtime; the 2.0 client is 64-bit and imports no MFC, so this pair belongs to the installer attempt or the 1.43 client |
+
+The Wine overrides are `*d3d12` = native and `*d3d12core` = native, set by
+winetricks for this prefix only.
+
+The 2.0 client's own import set needs no Microsoft DLLs. The prefix still
+contains the Microsoft MFC pair from the setup. Do not copy a Windows
+`System32` into the prefix.
+
+### 4.2 If a DLL is missing
+
+Measure first:
+
+```sh
+WINEDEBUG=+loaddll wine "$APP" 2>&1 | grep -i 'not found'
+```
+
+Prefer, in order:
+
+1. the official redistributable (VC++ runtime, .NET) installed by its own
+   installer or by `winetricks`;
+2. the redistributable's CAB extracted with `cabextract` or `7z`;
+3. a file from the user's own Windows ISO, extracted without installing:
+
+   ```sh
+   wimlib-imagex extract install.wim 1 --path=Windows/System32/<dll>
+   ```
+
+   For 32-bit DLLs use `Windows/SysWOW64`. `install.esd` is read by a recent
+   `wimlib-imagex`.
+
+Copy only the needed DLL and set that DLL to native. Never replace the whole
+system directory.
+
+### 4.3 Distribution boundary
+
+We cannot distribute Microsoft or RME binaries. The package ships our
+launcher, our shim and our documentation. The user supplies Wine, the RME
+installer and any Microsoft file. A checker may report what is missing; it
+must not download or bundle those files. vkd3d-proton is open source and can
+be a dependency or a bundled component with its licence.
+
+## 5. Installation and packaging plan
+
+The current scripts are developer tools. A distribution needs a hardened
+launcher and a package.
+
+### 5.1 Package contents
+
+- `/usr/bin/totalcontrol-remote` — launcher and `--check`;
+- `/usr/libexec/totalcontrol/tm-remote-bind-<arch>.so` — the shim, built at
+  package build time for x86_64 and i686;
+- a desktop entry and icon;
+- a systemd user unit for the server, or a documented manual start;
+- the manual chapter.
+
+Dependencies: `wine`; `bubblewrap` optional; `vkd3d`/`vkd3d-proton` where the
+distribution provides it. No `gcc` at runtime.
+
+### 5.2 Robust launcher rules
+
+- detect the client's PE architecture and preload the matching shim;
+- update `HostName0`, `HostPort`, `Enabled0` atomically before start;
+- choose a free port pair from 7010 upward and pass the same port to the
+  server and the client;
+- hold a single-instance lock per port;
+- use the numeric host address so reverse DNS is not required; keep `bwrap`
+  as a fallback;
+- handle IPv4 and IPv6 wildcard binds;
+- `--check` reports missing Wine, missing client, missing native DLLs, port
+  conflicts, shim architecture and preference mismatch;
+- clean up the shim and the generated hosts file on exit.
+
+### 5.3 Packaging
+
+Add an RPM and a deb subpackage for the launcher, shim, desktop entry, user
+unit and docs. The server and driver packages are separate. The Remote
+subpackage must not contain Microsoft or RME files. Test it against a 64-bit
+and a 32-bit Wine prefix before release.
+
+## 6. Protocol and decode state
+
+The authoritative model is
+[`../spec/TOTALMIX-REMOTE-PROTOCOL-SPEC.md`](../spec/TOTALMIX-REMOTE-PROTOCOL-SPEC.md).
+The verified points that matter for the setup:
+
+- meter word `[RMS12][peak12][over8]`, `dB = (code - 2048) * 0.1`,
+  `0x030 = -200 dB`, RMS bar sine-normalised;
+- the client registers only for the saved device name;
+- output row in TotalMix display order, model in DSP order;
+- factory name records empty; the client draws its own table;
+- output fader matched by channel with the selected submix;
+- a linked pair fader applies one dB offset to both sides and rebuilds both
+  from the stored balance after silence;
+- Control Room block-3 keys run the shared actions;
+- UDP: `01` heartbeat → `03` meter, `05` set → `09` ack and `0b` delta,
+  `0e` delta ack; replies go to the client's host port.
+
+The open-items table in the specification tracks what remains undecoded.
+
+`tools/tm-meter-decode.c` is the reference decoder for a captured meter
+frame. Captures and state blobs are kept outside the repository; the
+specification records the verified results.
+
+## 7. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Client stays on "Searching for configured host" | Host name or port in the preferences; reverse DNS | Set `HostName0=127.0.0.2`, `HostPort=7010`, `Enabled0=1`; start through the launcher so `bwrap` provides `/etc/hosts` |
+| State loads, but no registration and no meters | Device name mismatch | Serve the exact saved name; check the client's device list |
+| Client online for about a second after a daemon restart, then offline | UDP session not restarted | Quit the client gracefully, restart the daemon, start the client |
+| No `set 1e` in the server log | No device session | Check the device name, id and client start order |
+| Port already in use | Both sides bound the same address | Daemon on `127.0.0.2`, client on `127.0.0.1`; keep the shim loaded; never bind the wildcard |
+| `LD_PRELOAD` ignored | Shim architecture does not match Wine | Build/use the shim for the client's PE architecture |
+| Wrong meter levels or over flags | Meter law or bank order | Use the verified law and output display order |
+| No audio from the phones | Fader level, linked pair, Control Room main out | Check the fader, the pair link, and the main output assignment |
+| Client window disappears | It minimizes to the tray | Restore it from the tray |
+| Wine reports a missing DLL | Missing native runtime | Read `+loaddll`, install the redistributable; ISO extraction is the last resort |
+
+## 8. Reproduction checklist
+
+From a clean machine:
+
+1. Install Wine (the working setup uses 11.21 staging).
+2. Create a 64-bit prefix: `WINEARCH=win64 WINEPREFIX=$HOME/.wine wineboot`.
+3. Install DirectX 12 support:
+   `WINEPREFIX=$HOME/.wine winetricks -q vkd3d`.
+   The built-in `d3d12` fails the client's feature-level query; vkd3d-proton
+   provides `d3d12.dll`/`d3d12core.dll` and the native overrides.
+4. Install TotalMix Remote 2.0 on a Windows VM or Windows machine. The
+   2.0 RC installer does not complete under Wine. Copy the installed 64-bit
+   `TotalMixRemote.exe` (and `.chm`) into the prefix; `file` must report
+   `PE32+`.
+5. Optional: `WINEPREFIX=$HOME/.wine winetricks -q mfc42` only when running
+   the 32-bit installer or the 1.43 client. The 2.0 client does not import it.
+6. Build the server: `cargo build -p totalcontrol-server --features alsa`.
+7. Connect the UC in Win mode and confirm the Fireface card.
+8. Start `scripts/tm-remote-host.sh`; verify `?t=deviceList` and `?t=all`.
+9. Start `scripts/tm-remote-client-20.sh`; verify `set 1e` and meter frames.
+10. Move a fader, verify the unit and the VU; move a linked pair, verify both
+    sides and the balance.
+11. Quit the client gracefully, then stop the daemon.
+
+## 9. Open work
+
+- TD-owned scene: `scene-<unit>.tcscene`, autosave, `get_scene`/`apply_scene`,
+  startup sync. Until it lands, the Remote daemon starts from defaults.
+- Device-to-client deltas: re-enable the poll with a diff that excludes the
+  sequence record and the client's own writes.
+- UCX support and the per-model sync dialog.
+- Remote install chapter and the hardened launcher (§5).
+- RPM and deb subpackage (§5.3).
+- TC cutover: TC keeps its direct device path until the device service is
+  complete; the switch is one change.
+
+## 10. Evidence log
+
+| Date | Check | Result |
+|---|---|---|
+| 2026-11-29 | UC connect capture, TotalMix FX on Windows | 666 `0x12` mixer writes, 22 `0x1a` levels, 30 loopback; EP0 IN only status/serial/firmware; no mixer readback |
+| 2026-11-29 | Remote 2.0 under Wine, UC interrupt | session registered, meters at about 30/s, fader and linked pair writes reached the unit |
+| 2026-11-29 | Client imports | 12 system DLLs, no VC++ runtime, no CLR, no MFC import |
+| 2026-11-29 | Prefix native DLLs | `d3d12.dll`/`d3d12core.dll` from vkd3d-proton in system32; `mfc42.dll`/`mfc42u.dll` in syswow64; the 2.0 client is 64-bit and does not import MFC |
+| 2026-11-29 | 2.0 RC installer | does not complete under Wine; leaves a non-PE file and the result fails with `Bad format`; working method copies the 64-bit exe from Windows |
+| 2026-11-29 | DirectX 12 | Wine built-in `d3d12` fails the feature-level query; vkd3d-proton satisfies it |
+| 2026-11-29 | Tests | core 389, server 58, GUI 539 |
+
+The USB identity, serial numbers, host names, user names and home paths are
+deliberately absent from this note.
