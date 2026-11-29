@@ -2152,9 +2152,9 @@ mod tests {
     fn matrix_input_groups_splits_mic_solo_and_pairs_the_rest() {
         let dev = DeviceHandle::Mock(MockDevice::open().unwrap());
         let groups = matrix_input_groups(&dev);
-        // AN1, AN2 (Mic) each solo; everything else in pairs of 2.
-        assert_eq!(groups[0], ("AN1".to_string(), 0, 1));
-        assert_eq!(groups[1], ("AN2".to_string(), 1, 1));
+        // Mic 1, Mic 2 each solo; everything else in pairs of 2.
+        assert_eq!(groups[0], ("Mic 1".to_string(), 0, 1));
+        assert_eq!(groups[1], ("Mic 2".to_string(), 1, 1));
         assert_eq!(groups[2].1, 2);
         assert_eq!(groups[2].2, 2);
         // Every group after the first two should be a pair (count 2).
