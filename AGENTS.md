@@ -175,6 +175,8 @@ Authoritative files:
   visible state.
 - `docs/spec/TOTALCONTROL-STATE-SPEC.md` — state ownership, current
   workspace, autosave, restore, host settings and layout files.
+- `docs/spec/TOTALCONTROL-SCENE-SPEC.md` — the mixer scene, its default,
+  ownership and persistence.
 - `docs/spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` — profile table, selection,
   host operations, capabilities and scene compatibility.
 - `docs/spec/TOTALCONTROL-OSC-SPEC.md` — OSC 1.96 and Global OSC transport,

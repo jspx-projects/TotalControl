@@ -15,18 +15,27 @@ the mixer model is in
 
 | Term | Meaning |
 |---|---|
-| Current workspace | The complete live workspace for one unit: mixer scene, GUI state, snapshots, layouts, groups and masters. It is the single source of truth for workspace state. |
+| Current workspace | The live GUI workspace for one unit: GUI state, snapshots, layouts, groups and masters. It is the single source of truth for workspace state. The live mixer scene is a separate document. |
 | Explicit workspace | A `.tcws` file the user saves or loads. It has the same schema as the current workspace. |
 | Host settings | Installation and per-unit operational settings that are not workspace state. |
 | GUI layout | The presentation definition: geometry, colours and strip templates, with a global default and optional per-device overrides. |
 | Device state | The unit's own mixer/setup state and its six device setups. It is not a host workspace file. |
-| Scene | The serialised mixer model (`inputs`, `playbacks`, `outputs`, `settings`, matrix overrides). |
+| Scene | The complete mixer state for one unit, defined in [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md). The device service owns the live scene. |
+| Scene file | `scene-<unit-key>.tcscene`, the device service's live scene. |
+| Snapshot | A saved copy of a scene, stored in the workspace. |
+| Device setup | A scene plus the device-held settings, stored in a unit memory slot. |
 
 ## 2. Single source of truth
 
-The current workspace is the only source of workspace state. It holds the
-mixer scene and every durable GUI field. The host settings file and the GUI
-layout document do not duplicate workspace state.
+The current workspace is the only source of workspace state. The live mixer
+scene is the device service's document, defined in
+[`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md); the workspace
+refers to the scene and stores its snapshots. The host settings file and the
+GUI layout document do not duplicate workspace state.
+
+A field that the Remote client can change is scene state, owned by the device
+service. A field that only the TotalControl GUI can change is workspace state.
+No field is live in both.
 
 The former `auto.json`, `gui.json`, `Mix <n>.json` and `Layout <n>.json`
 files are migration inputs only. They are not read or written once the
@@ -49,8 +58,7 @@ The file uses the `.tcws` workspace schema. It contains:
 
 | Field group | Contents |
 |---|---|
-| Scene | The current mixer model. Device-owned Audio Config settings are read from the unit and are not serialized. |
-| Snapshots | The eight Mix slots and their names |
+| Snapshots | The eight Mix slots, their names, their scene copies and the active scene reference |
 | Groups | The four mute/solo/fader groups |
 | Layout slots | The six layout presets and the active slot |
 | Labels | User channel names and "show original names" |
@@ -100,6 +108,10 @@ A clean workspace is not rewritten. At most one write is in flight; a write
 failure leaves the workspace dirty and is retried at the next interval or
 event. The write is atomic and does not run on the audio path.
 
+The live scene has its own autosave, owned by the device service. The scene
+file is written under the rule in the Scene specification. The workspace
+autosave never writes the scene file.
+
 Mock and development sessions use a temporary workspace location and never
 overwrite a real unit's current workspace.
 
@@ -107,12 +119,11 @@ overwrite a real unit's current workspace.
 
 ### 5.1 Application start
 
-The application loads the current workspace for the active unit. The scene
-is applied to the device under the existing startup sync rules (readback,
-mismatch prompt and "Always init the device with TotalControl settings").
-The GUI fields are restored as saved. If no unit is connected at start, the
-last active unit's workspace is loaded and is applied when that unit appears;
-a different unit switches to its own current workspace.
+The device service restores the live scene from its scene file under the
+Scene specification. The application loads the current workspace for the
+active unit and restores the GUI fields as saved. If no unit is connected at
+start, the last active unit's workspace is loaded and is applied when that
+unit appears; a different unit switches to its own current workspace.
 
 If no current workspace exists, the application builds one from the old
 `auto.json`, `gui.json`, `Mix <n>.json` and `Layout <n>.json` state when
@@ -120,31 +131,34 @@ present, then writes it. If none exists, it starts from a new workspace.
 
 If the current workspace is missing or invalid, the migration/default path is
 used and the file is replaced on the next write. If the scene model does not
-match the connected unit, the workspace is not applied to that unit; a new
-workspace is started for the connected unit.
+match the connected unit, the device service rejects it without writing the
+unit and starts from the default scene.
 
 ### 5.2 Device reconnect
 
 A reconnect while the application is running keeps the live in-memory
-workspace. The scene is reapplied to the device under the startup sync rules.
-The current workspace file is not reread, so a file from an earlier save
-cannot replace newer in-memory changes.
+workspace. The device service reapplies its live scene to the device under the
+startup sync rules. The current workspace file is not reread, so a file from
+an earlier save cannot replace newer in-memory changes.
 
 ### 5.3 Device switch
 
 The outgoing unit's workspace is saved first. The incoming unit's current
 workspace is loaded if it exists; otherwise a new workspace is started for
-that unit. Device-specific host settings follow the incoming unit.
+that unit. The device service restores the incoming unit's scene. Device-
+specific host settings follow the incoming unit.
 
 ### 5.4 Workspace load and Save
 
-Loading an explicit workspace saves the outgoing current workspace, applies
-the explicit scene, replaces the GUI state and writes the loaded state to the
-current workspace. A workspace stores the current graph rate. Loading applies
-the stored rate while no stream runs; a running stream keeps its rate.
+Loading an explicit workspace saves the outgoing current workspace, sends the
+workspace's snapshot scene to the device service, replaces the GUI state and
+writes the loaded state to the current workspace. A workspace stores the
+current graph rate. Loading applies the stored rate while no stream runs; a
+running stream keeps its rate.
 
 Save writes the current workspace to the chosen `.tcws` file and to the
-current workspace file.
+current workspace file. A snapshot copies the live scene from the device
+service; it does not read the scene file.
 
 ## 6. Complete GUI state
 
@@ -158,9 +172,10 @@ The current workspace restores the durable GUI state:
 - zoom/UI scale;
 - selected output and split side, quick channel and matrix mono mode;
 - active snapshot and active layout;
-- channel labels and name display;
+- channel-label copies and name display; the live labels are scene state;
 - all groups, master sets and the temporary fader group;
-- Control Room and surround state;
+- Control Room panel state and surround layout; the Control Room mixer
+  settings are scene state;
 - the meter VU fallback release rate.
 
 The following is transient and is not restored:

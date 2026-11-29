@@ -825,6 +825,22 @@ about 30.6 frames per second, one per heartbeat.
 The timestamped capture of a disconnected host ran at about one pair per
 second. State deltas are asynchronous.
 
+### 6.6 Server startup state
+
+The server is the host: it holds the live scene and the client mirrors it.
+The client never supplies the initial state. The scene, its file and its
+default are defined in
+[`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md).
+
+At open the server restores its scene, then writes the complete mixer to the
+unit: every crosspoint, every output level and the loopback bank. A state
+loaded from a saved blob carries the level each Control Room action produced,
+so a load skips the level-moving actions (Recall and Dim) and keeps their
+level records. A client action after the load still runs the action.
+
+Without a scene the server uses the default scene and writes it. The client
+and the unit therefore agree from the first frame.
+
 ## 7. Open items
 
 | Item | Condition | Missing mapping |

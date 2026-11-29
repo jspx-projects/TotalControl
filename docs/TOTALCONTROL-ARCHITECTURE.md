@@ -67,6 +67,7 @@ contradicts a rule revises the rule.
 | `spec/DRIVER-DESIGN.md` | kernel transport contract, URB engines, hwdep ABI, quirks and driver extension |
 | `spec/TOTALCONTROL-GUI-SPEC.md` | layout, controls, panels, gestures, motion and visible state |
 | `spec/TOTALCONTROL-STATE-SPEC.md` | state ownership, current workspace, autosave, restore, host settings and layout files |
+| `spec/TOTALCONTROL-SCENE-SPEC.md` | mixer scene contents, default scene, ownership, persistence and startup sync |
 | `spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` | profile table, selection, host operations, capabilities and scene compatibility |
 | `spec/FIREFFACE-UCX-PROTOCOL-SPEC.md` | Fireface UCX transport, registers, writes and readback |
 | `spec/FIREFFACE-UC-PROTOCOL-SPEC.md` | Fireface UC transport, registers, writes and readback |
@@ -366,29 +367,47 @@ the mixer's channel rows and send matrix. The address space is defined in
 
 ## 9. State, scenes and persistence
 
-The device model is the runtime state. It is captured as a `Scene` — the
-internal name for one mixer state — for:
+The device model is the runtime state. One mixer state is a `Scene`; its
+contents and its default are defined in
+[`spec/TOTALCONTROL-SCENE-SPEC.md`](spec/TOTALCONTROL-SCENE-SPEC.md).
 
-- the current workspace;
-- snapshot slots;
-- undo and redo;
-- host-scene merge after a control change;
-- scene import and export.
+The suite keeps one owner per file and per abstraction:
+
+| Layer | Owner | Storage |
+|---|---|---|
+| Device settings | The unit | Read at connect; written by the device path |
+| Live scene | The device service (TD) | `scene-<unit-key>.tcscene` |
+| Workspace and GUI state | TotalControl (TC) | `.tcws` |
+| Snapshot | TotalControl workspace | Scene copy inside `.tcws` |
+| Device setup | The unit | Unit memory slot |
+
+The device service is the only scene writer. TC never writes the scene file;
+it restores a snapshot by sending the scene to the device service. TC never
+holds the device while TD holds it. A field the Remote client can change is
+scene state. A field only TC can change is workspace state. No field is live
+in both.
+
+The workspace refers to a scene and keeps its snapshots; it does not hold the
+live scene as a second source. An explicit workspace still carries its
+snapshot scenes, so one `.tcws` file remains a portable artifact. The
+workspace remains the source for GUI state: the eight snapshots and their
+names, channel-label copies, the four groups, the six layout slots, the
+mute/solo master sets and the temporary fader group, view and window state,
+Control Room UI state, virtual-surround settings and the host graph quantum.
+The unit's six device setups and the device serial number remain device state.
+
+TotalControl keeps its direct device path until the device service is
+complete. The switch is one change: TC stops opening the device and becomes a
+client of TD. Until then the two never hold the device at the same time, and
+the first TD start imports the TC workspace scene once.
 
 The GUI state model is defined in
 [`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md). The
-current workspace is the live state for one unit and the single source of
-workspace data. It is stored as a `.tcws` file and autosaved while dirty; an
-explicit workspace is a saved copy of the same schema. Host settings hold
-installation and per-unit operational values, while the GUI layout document
-holds the presentation definitions.
+current workspace is the single source of workspace data. It is stored as a
+`.tcws` file and autosaved while dirty; an explicit workspace is a saved copy
+of the same schema. Host settings hold installation and per-unit operational
+values, while the GUI layout document holds the presentation definitions.
 
-A workspace includes the current scene, the eight snapshots and their names,
-channel labels, the four groups, the six layout slots, the mute/solo master
-sets and the temporary fader group, view and window state, Control Room state,
-virtual-surround settings and the sample rate, pitch/varispeed and active Dim
-and Speaker B states. The unit's six device setups and the device serial
-number remain device state.
 
 Factory surround Workspaces are `Workspace` values built in memory and
 applied through the same `apply_workspace` scene path as a `.tcws` file.  They
@@ -406,20 +425,25 @@ dsp_output*0x40 + source`, while the UC uses its existing matrix path.  A
 selected split output channel is stored with its pair and side, so the UI can
 address and display the mono bus rather than both sides of the pair.
 
-Active Talkback, Listenback, External Input, PFL and cue selections are
-workspace state.  A snapshot stores the mixer scene; the workspace also
-stores the active monitoring controls.
+Control Room assignments, the External Input source and the Cue target are
+scene state; the Remote client can change them. Active Talkback and Listenback
+are transient. A snapshot stores the mixer scene; the workspace stores the
+active monitoring controls that are not sent to the unit.
 
-Startup sync compares the saved scene with the device where the backend can
-read state back.  Groups without readback are written from the saved scene.
+Startup sync belongs to the device service. It compares the live scene with
+the unit where the backend can read state back. Groups without readback are
+written from the saved scene. The mismatch dialog is shown by the TD tray
+surface; when TC is the visible window it presents the dialog on TD's behalf,
+but the comparison, the applied choice and the stored policy stay in TD. The
+choice is stored per unit in the host settings.
 
 For the UCX the window is built from the saved scene model without writing the
 device.  The pre-connect dump is requested asynchronously, collected while the
 window opens, and decoded before any scene write.  This keeps dump words and
 scene-write echoes from mixing on the same state stream.  If the decoded state
 matches, the scene is written and startup continues; otherwise the mismatch
-dialog is shown.  The direct device handle stays in the UI until that
-comparison is resolved, then moves to the device service.
+dialog is shown.  The device handle stays in TD; the comparison happens before
+any scene write.
 
 A connect restore leaves output registers that match the pre-connect dump
 unchanged.  A reapply after a runtime rate change or stream restart writes the
