@@ -358,6 +358,13 @@ Distribution shape:
   installs the proxy, runs the official installer with
   `WINEDLLOVERRIDES=Cabinet=n`, restores the backup and verifies the
   installed `TotalMixRemote.exe` is `PE32+`;
+- after the installer, the wrapper removes the host entries that Wine's
+  `winemenubuilder` creates:
+  `~/.local/share/applications/wine/Programs/RME/RME TotalMix Remote.desktop`,
+  `~/Desktop/RME TotalMix Remote.desktop` and
+  `~/Desktop/RME TotalMix Remote.lnk`. They launch Wine directly, without
+  the bind shim or the bwrap hosts file, so the client cannot resolve or
+  bind the host port. The wrapper reinstalls the shim launcher entry.
 - no RME or Microsoft binary is shipped.
 
 Build: `x86_64-w64-mingw32-gcc -shared -O2 -o Cabinet.dll cabinet.c
