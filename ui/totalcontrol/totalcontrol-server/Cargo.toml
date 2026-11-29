@@ -12,6 +12,7 @@ alsa = ["totalcontrol-core/alsa"]
 
 [dependencies]
 totalcontrol-core = { path = "../totalcontrol-core", default-features = false }
+libc = "0.2"
 log = "0.4"
 env_logger = "0.11"
 serde_json = "1"

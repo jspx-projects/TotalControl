@@ -832,14 +832,25 @@ The client never supplies the initial state. The scene, its file and its
 default are defined in
 [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md).
 
-At open the server restores its scene, then writes the complete mixer to the
-unit: every crosspoint, every output level and the loopback bank. A state
+At open the server restores its live state, then writes the complete mixer to
+the unit: every crosspoint, every output level and the loopback bank. A state
 loaded from a saved blob carries the level each Control Room action produced,
 so a load skips the level-moving actions (Recall and Dim) and keeps their
 level records. A client action after the load still runs the action.
 
-Without a scene the server uses the default scene and writes it. The client
-and the unit therefore agree from the first frame.
+The live state is kept per served device name under
+`<data>/remote/<device>.bin`. `--state` seeds that file once and copies it
+there; later starts load it without a flag. The daemon saves at most once a
+minute while the state is dirty, immediately when a client session
+disconnects, and on SIGTERM/SIGINT. Without a state file and without a seed
+the server exits rather than write the empty model. The Total Mixer Reset
+default is the planned zero-configuration seed.
+
+The saved blob is the model serialization plus every seed key the serializer
+does not emit. Those keys (channel status properties, block-3 fields and
+cells outside the model) are kept opaquely. The state is complete relative to
+the client seed, not a decoded TotalMix FX workspace. The client view
+survives a restart; the mapping work for those records remains open.
 
 ## 7. Open items
 
@@ -848,7 +859,7 @@ and the unit therefore agree from the first frame.
 | `?new`, `?level`, `?set` | — | Request parameters and reply |
 | Final meter bank | Meter frame | The bank of 0 or 1 slots and its channel |
 | Meter FX slots | Meter frame | The two FX positions inside each 20-slot bank |
-| Factory names | Name records | The server sends the name records empty and the client draws its model table; user names need a persistent store |
+| Factory names | Name records | The server sends the factory name records empty and the client draws its model table; name records from the seed are preserved in the live state, applying a client rename remains open |
 | Control Room device keys | Block 3 | The phones assignment, global mute/solo and talkback have no device write; the other block-3 keys map to the device |
 | TCP command `0x0e` | Control stream | The acknowledgement rule for TCP set frames |
 | Channel status properties | Channel blocks | `0x0006`, `0x000c`..`0x000e`, `0x0010`, `0x0012`..`0x0014`, `0x0030`, `0x0032`, `0x0033` are constant or change without a mapped control; the meaning of `0x0005` on output and the control behind playback `0x0011` are not established |
@@ -860,6 +871,10 @@ and the unit therefore agree from the first frame.
 | Client exit on snapshot load | Client lifecycle | The client process ends after a snapshot load; the server emits no delta and no error before the session ends |
 | Nonce above 65535 | Handshake | The nonce is the low 16 bits of the state sequence; the behaviour above 65535 is not tested |
 | Writable records | — | Some records are not writable with their state key |
+
+The live state preserves every record the serializer does not emit, including
+the channel status and block-3 rows above. Preservation keeps the client view
+complete; it is not decoding, so those mappings remain open.
 
 ## 8. Evidence
 

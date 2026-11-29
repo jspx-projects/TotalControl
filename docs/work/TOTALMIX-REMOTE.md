@@ -145,6 +145,33 @@ refetch the state. A fresh client start is what starts the UDP session after
 a daemon restart. Batch server changes; quit the client gracefully, restart
 the server, then start the client.
 
+### 2.6 Known state and autosave
+
+The daemon keeps the live state per unit under `<data>/remote/<device>.bin`.
+
+- `--state <blob>` seeds that file once and applies it at open; later starts
+  use the default file without a flag.
+- At open the daemon loads the state, skips the Control Room actions that
+  move a level (Recall and Dim), and writes the complete UC mixer to the
+  unit.
+- Autosave runs at most once a minute while the state is dirty, immediately
+  when a client session disconnects, and on SIGTERM/SIGINT.
+- The saved blob preserves every key from the seed that the serializer does
+  not emit: channel-status records, block-3 Control Room fields and
+  out-of-range cells are kept opaquely. Measured against the captured client
+  seed: 2,541 keys in the seed, 4,929 in the saved state, 0 missing.
+- The intermediate 32 keys the model recognized but did not serialize were
+  block-3 `0x0010`, `0x0011`, `0x0012`, `0x0019`, `0x001b`, `0x0020`,
+  `0x0022`, `0x0024`, `0x0025`, `0x0026`, and matrix cells with property
+  `0x1200`/`0x1201` (block 18, which the UC profile does not expose) for
+  sources 0..10. They are preserved now.
+- The seed is the Remote client state, not a decoded TotalMix FX workspace
+  file. The TotalMix FX workspace XML carries layout and window state; the
+  mixer state is the captured Remote state. The protocol open items list the
+  fields that remain undecoded. The saved file keeps them opaquely so the
+  client view survives, while the device write covers the model's full
+  matrix.
+
 ## 3. The single-port problem
 
 TotalMix Remote uses one configured port for two sockets: it binds that port

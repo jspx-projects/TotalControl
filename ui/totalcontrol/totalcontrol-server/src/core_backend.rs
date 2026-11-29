@@ -9,7 +9,7 @@ use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice};
 
 use crate::backend::Backend;
 use crate::meter;
-use crate::record::{decode_records, encode_records, f32_value, Record, SEQUENCE_KEY};
+use crate::record::{decode_records, encode_records, f32_value, value_f32, Record, SEQUENCE_KEY};
 use crate::serialize;
 
 /// A backend over a device that implements [`RmeDevice`].
@@ -121,6 +121,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self
     }
 
+    /// Keep one record the model does not interpret, replacing an earlier
+    /// value for the same key.
+    fn remember_extra(&mut self, key: [u8; 4], value: [u8; 4]) {
+        if let Some(entry) = self.extra.iter_mut().find(|(existing, _)| *existing == key) {
+            entry.1 = value;
+        } else {
+            self.extra.push((key, value));
+        }
+    }
+
     /// The device model, mutably.
     pub fn device_mut(&mut self) -> &mut D {
         &mut self.device
@@ -156,6 +166,69 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
         if !changed.is_empty() {
             self.sequence = self.sequence.wrapping_add(1);
+        }
+        changed
+    }
+
+    fn write_full_mixer(&mut self) {
+        if let Err(error) = self.device.write_full_mixer() {
+            log::warn!("full mixer write failed: {error}");
+        }
+    }
+
+    fn load_state(&mut self, records: &[Record]) -> Vec<Record> {
+        // A saved state already contains the level each action produced.
+        // Replaying Recall would move the monitor fader to the recall
+        // target, so the action records are skipped and their level
+        // records carry the value.  Dim is kept as a flag without dimming
+        // the saved levels a second time.
+        let mut changed = Vec::new();
+        for (key, value) in records {
+            if *key == SEQUENCE_KEY {
+                continue;
+            }
+            if is_level_action(key) {
+                self.remember_extra(*key, *value);
+                continue;
+            }
+            if self.write(*key, *value) {
+                changed.push((*key, *value));
+            } else {
+                // The model does not interpret this record.  Keep it
+                // opaquely so the saved state is complete relative to the
+                // client seed: the serializer does not emit it, but the
+                // client still expects it.
+                self.remember_extra(*key, *value);
+            }
+        }
+        if !changed.is_empty() {
+            self.sequence = self.sequence.wrapping_add(1);
+        }
+        for (key, value) in records {
+            let element = key[2] as u16 | (key[3] as u16) << 8;
+            let property = key[0] as u16 | (key[1] as u16) << 8;
+            if (element >> 12) & 0x7 == 3 && property == 0x001a {
+                self.device.settings_mut().dim = value_f32(value) >= 0.5;
+            }
+        }
+        // Keep every seed key the serializer does not produce.  Some are
+        // recognized by the model but have no serialized record yet
+        // (Control Room fields, out-of-range cells); others are still
+        // uninterpreted.  The saved state must be a superset of the client
+        // seed, so the client's view survives a restart even before every
+        // field is decoded.
+        let serialized: std::collections::HashSet<[u8; 4]> =
+            decode_records(&serialize::serialize(&self.device))
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect();
+        for (key, value) in records {
+            if *key == SEQUENCE_KEY {
+                continue;
+            }
+            if !serialized.contains(key) {
+                self.remember_extra(*key, *value);
+            }
         }
         changed
     }
@@ -476,6 +549,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 }
 
+/// Whether a state record is a Control Room action that writes a level.
+///
+/// A saved state stores the level the action produced, so loading it must
+/// skip the action and keep the level record.
+fn is_level_action(key: &[u8; 4]) -> bool {
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    if (element >> 12) & 0x7 != 3 {
+        return false;
+    }
+    let property = key[0] as u16 | (key[1] as u16) << 8;
+    matches!(property, 0x001a | 0x001f)
+}
+
 /// A dB value as linear gain; the off sentinel is silence.
 pub fn db_to_linear(db: f32) -> f32 {
     if db <= -300.0 {
@@ -586,6 +672,51 @@ mod tests {
         let right = backend.device().outputs()[7].volume;
         assert!(left > 0.0 && right > 0.0, "{left} {right}");
         assert!((left / right - 2.0).abs() < 1e-2, "{left} {right}");
+    }
+
+    #[test]
+    fn a_state_load_does_not_replay_recall() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let main = [0x11, 0x00, 0x00, 0xb0];
+        let fader = [0x00, 0x00, 0x06, 0xc2];
+        let recall = [0x1f, 0x00, 0x00, 0x30];
+        let records = [
+            (main, f32_value(6.0)),
+            (fader, f32_value(-25.16)),
+            (recall, f32_value(-10.0)),
+        ];
+        let _ = backend.load_state(&records);
+        let level = 20.0 * backend.device().outputs()[6].volume.log10();
+        assert!((level + 25.16).abs() < 0.2, "{level}");
+
+        // A recall the client sends after the load still moves the fader.
+        let _ = backend.apply(&[(recall, f32_value(-10.0))]);
+        let level = 20.0 * backend.device().outputs()[6].volume.log10();
+        assert!((level + 10.0).abs() < 0.2, "{level}");
+    }
+
+    #[test]
+    fn a_state_load_preserves_unmapped_records() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let unknown = [0x30, 0x00, 0x00, 0xb0];
+        let status = [0x06, 0x00, 0x00, 0xa0];
+        let fader = [0x00, 0x00, 0x06, 0xc2];
+        let records = [
+            (unknown, f32_value(18000.0)),
+            (status, f32_value(1.0)),
+            (fader, f32_value(-12.0)),
+        ];
+        let _ = backend.load_state(&records);
+        let blob = crate::record::decode_records(&backend.blob());
+        assert!(blob.iter().any(|(key, value)| *key == unknown
+            && (crate::record::value_f32(value) - 18000.0).abs() < 1e-3));
+        assert!(blob
+            .iter()
+            .any(|(key, value)| *key == status
+                && (crate::record::value_f32(value) - 1.0).abs() < 1e-6));
+        assert!(blob.iter().any(|(key, _)| *key == fader));
     }
 
     #[test]
