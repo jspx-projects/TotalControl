@@ -585,7 +585,8 @@ channel. Each frame starts with an 8-byte header.
 | Offset | Size | Content |
 |---|---|---|
 | 0 | 1 | Command |
-| 1 | 3 | Magic `5a 64 7c` |
+| 1 | 1 | Magic byte `5a` |
+| 2 | 2 | Session nonce |
 | 4 | 2 | Sequence, little-endian |
 | 6 | 2 | Frame length in bytes, little-endian, header included |
 | 8 | n | Body |
@@ -595,6 +596,11 @@ channel. Each frame starts with an 8-byte header.
 | `01` | 8 | — | Heartbeat, sequence 0 |
 | `05` | 16 | Key and binary32 value | Set one parameter |
 | `0e` | 8 | — | Sequence-bearing control frame (§5.2) |
+
+The nonce is chosen by the client for the session; the server echoes it. A
+TCP control frame is recognised by the command byte, not by a fixed magic.
+The server echoes the session registration record (`1e 00 00 b0`) in a delta
+on TCP and UDP; a client that does not receive that echo drops the session.
 
 ### 5.1 Verified writes
 

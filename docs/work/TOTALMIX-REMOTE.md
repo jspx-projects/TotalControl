@@ -140,9 +140,11 @@ name requires a matching change in the client's saved device list.
 ### 2.5 Device id and restarts
 
 The server id is the device id in `?t=deviceList`. A new id makes the client
-refetch the state. A fresh client start is what starts the UDP session after
-a daemon restart. Batch server changes; quit the client gracefully, restart
-the server, then start the client.
+refetch the state. The client's TCP control session is recognised by the
+command byte and its session nonce, and the server echoes the registration
+record; a daemon restart therefore reconnects the client. If a client process
+is stuck offline, quit it fully from the tray and start it again; closing the
+window only hides it.
 
 ### 2.6 Known state and autosave
 
@@ -476,7 +478,7 @@ specification records the verified results.
 |---|---|---|
 | Client stays on "Searching for configured host" | Host name or port in the preferences; reverse DNS | Set `HostName0=127.0.0.2`, `HostPort=7010`, `Enabled0=1`; start through the launcher so `bwrap` provides `/etc/hosts` |
 | State loads, but no registration and no meters | Device name mismatch | Serve the exact saved name; check the client's device list |
-| Client online for about a second after a daemon restart, then offline | UDP session not restarted | Quit the client gracefully, restart the daemon, start the client |
+| Client offline after a daemon restart | Control session not re-registered | Quit the client from the tray and start it again; the server accepts the new session |
 | No `set 1e` in the server log | No device session | Check the device name, id and client start order |
 | Port already in use | Both sides bound the same address | Daemon on `127.0.0.2`, client on `127.0.0.1`; keep the shim loaded; never bind the wildcard |
 | `LD_PRELOAD` ignored | Shim architecture does not match Wine | Build/use the shim for the client's PE architecture |

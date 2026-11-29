@@ -52,7 +52,7 @@ pub fn is_session_record(key: &[u8; 4]) -> bool {
 ///
 /// The registration record is not a device parameter; it is always echoed so
 /// the client confirms the session, alongside the parameters that changed.
-fn apply_set(backend: &mut dyn Backend, writes: &[Record]) -> Vec<Record> {
+pub(crate) fn apply_set(backend: &mut dyn Backend, writes: &[Record]) -> Vec<Record> {
     let mut delta: Vec<Record> = writes
         .iter()
         .filter(|(key, _)| is_session_record(key))
