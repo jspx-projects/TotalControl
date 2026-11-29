@@ -62,9 +62,15 @@ Known limits on the Remote daemon branch:
 
 The 2.0 release-candidate installer does not complete under Wine: it leaves a
 non-PE file at the install path and exits without the completion message, and
-the result fails with `Bad format`. The working method installs the client on
-the Windows VM (or a Windows machine) and copies the installed 64-bit
-executable:
+the result fails with `Bad format`. The failure is not a missing DLL. The
+installer decompresses its payload with Windows compression format 4 (XPRESS
+Huffman); Wine 11.21 reports `RtlGetCompressionWorkSpaceSize format 4 not
+implemented` and the installer exits. The license page is an RTF document
+that Wine's `richedit` renders with `ReadStyleSheet` errors, so its text is
+scrambled. A native `cabinet.dll` does not change either failure.
+
+The working method installs the client on the Windows VM (or a Windows
+machine) and copies the installed 64-bit executable:
 
 ```sh
 DEST="$HOME/.wine/drive_c/Program Files/RME/TotalMixRemote"
@@ -247,7 +253,39 @@ Prefer, in order:
 Copy only the needed DLL and set that DLL to native. Never replace the whole
 system directory.
 
-### 4.3 Distribution boundary
+### 4.3 Why the installer fails under Wine
+
+The 2.0 RC installer is a custom 64-bit `TMInstaller 2.03`. It has no standard
+archive wrapper: no `MSCF`, ZIP or 7z payload was found, and no silent switch
+was found. It calls `Cabinet.dll` and the Windows compression API.
+
+On Wine 11.21 the license page is an RTF rendered by `richedit`; the log shows
+`err:richedit:ReadStyleSheet skipping ...` and the text is scrambled. Clicking
+Install continues to the payload extraction, which fails:
+
+```text
+fixme:ntdll:RtlGetCompressionWorkSpaceSize 0x0004 ...: semi-stub
+fixme:ntdll:RtlGetCompressionWorkSpaceSize format 4 not implemented
+```
+
+Format 4 is XPRESS Huffman. Wine's `ntdll` does not implement it, so the
+installer creates the target directory and exits without writing the client.
+A native x64 `cabinet.dll` from a Windows 11 image was tried in a clean win64
+prefix; it does not change the failure, because the failing call is in
+`ntdll`, not `Cabinet.dll`.
+
+Consequences:
+
+- static extraction from the installer is not a supported path; the payload
+  is not a standard archive and the compressed stream is not identified;
+- the working installation is the Windows VM or a Windows machine;
+- a future Wine release may implement format 4; re-test after a Wine upgrade;
+- an RME portable/ZIP build would remove the barrier.
+
+Do not spend user support time on "run the installer under Wine" until Wine
+implements compression format 4.
+
+### 4.4 Distribution boundary
 
 We cannot distribute Microsoft or RME binaries. The package ships our
 launcher, our shim and our documentation. The user supplies Wine, the RME
@@ -376,7 +414,7 @@ From a clean machine:
 | 2026-11-29 | Remote 2.0 under Wine, UC interrupt | session registered, meters at about 30/s, fader and linked pair writes reached the unit |
 | 2026-11-29 | Client imports | 12 system DLLs, no VC++ runtime, no CLR, no MFC import |
 | 2026-11-29 | Prefix native DLLs | `d3d12.dll`/`d3d12core.dll` from vkd3d-proton in system32; `mfc42.dll`/`mfc42u.dll` in syswow64; the 2.0 client is 64-bit and does not import MFC |
-| 2026-11-29 | 2.0 RC installer | does not complete under Wine; leaves a non-PE file and the result fails with `Bad format`; working method copies the 64-bit exe from Windows |
+| 2026-11-29 | 2.0 RC installer | custom x64 `TMInstaller 2.03`; license RTF scrambled by Wine `richedit`; payload extraction fails on `ntdll` compression format 4 (XPRESS Huffman); native `cabinet.dll` does not help; working method copies the 64-bit exe from Windows |
 | 2026-11-29 | DirectX 12 | Wine built-in `d3d12` fails the feature-level query; vkd3d-proton satisfies it |
 | 2026-11-29 | Tests | core 389, server 58, GUI 539 |
 

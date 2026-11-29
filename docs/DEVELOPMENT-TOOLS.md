@@ -233,8 +233,13 @@ compared on the VM.
 
 The 2.0 release-candidate installer does not complete under Wine: it leaves a
 non-PE file at the install path and exits without the completion message, and
-the resulting client fails with `Bad format`. Install it on the Windows VM
-instead and copy the installed executable through the shared folder:
+the resulting client fails with `Bad format`. The failure is not a missing
+DLL. The installer is a custom 64-bit `TMInstaller 2.03` that decompresses
+its payload with Windows compression format 4 (XPRESS Huffman); Wine 11.21
+logs `RtlGetCompressionWorkSpaceSize format 4 not implemented` and the
+installer exits. The license page is RTF that Wine's `richedit` scrambles. A
+native `cabinet.dll` does not change the failure. Install it on the Windows
+VM instead and copy the installed executable through the shared folder:
 
 ```sh
 DEST="$HOME/.wine/drive_c/Program Files/RME/TotalMixRemote"
