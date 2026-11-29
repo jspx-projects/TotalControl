@@ -166,6 +166,19 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
         if !changed.is_empty() {
             self.sequence = self.sequence.wrapping_add(1);
+            // Absorb the client's own writes into the poll baseline.  The
+            // device-originated delta must not echo them back to the client.
+            // Only the changed keys are updated, so a concurrent device
+            // change on another key is still reported by the next poll.
+            let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+                decode_records(&self.blob()).into_iter().collect();
+            if let Some(previous) = self.last_state.as_mut() {
+                for (key, _) in &changed {
+                    if let Some(value) = current.get(key) {
+                        previous.insert(*key, *value);
+                    }
+                }
+            }
         }
         changed
     }
@@ -230,6 +243,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 self.remember_extra(*key, *value);
             }
         }
+        self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         changed
     }
 
@@ -240,7 +254,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let changed = match &self.last_state {
             Some(previous) => current
                 .iter()
-                .filter(|(key, value)| previous.get(*key) != Some(*value))
+                .filter(|(key, value)| {
+                    **key != SEQUENCE_KEY && previous.get(*key) != Some(*value)
+                })
                 .map(|(key, value)| (*key, *value))
                 .collect(),
             None => Vec::new(),
@@ -717,6 +733,32 @@ mod tests {
             .any(|(key, value)| *key == status
                 && (crate::record::value_f32(value) - 1.0).abs() < 1e-6));
         assert!(blob.iter().any(|(key, _)| *key == fader));
+    }
+
+    #[test]
+    fn a_client_write_is_not_reported_as_a_device_change() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let key = [0, 0, 6, 0xc2];
+        let _ = backend.apply_client(&[(key, f32_value(-6.0))]);
+        let changed = backend.poll_changes();
+        assert!(changed.is_empty(), "{changed:?}");
+    }
+
+    #[test]
+    fn a_device_change_after_a_client_write_is_reported() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let client_key = [0, 0, 6, 0xc2];
+        let _ = backend.apply_client(&[(client_key, f32_value(-6.0))]);
+        backend.device_mut().outputs_mut()[0].volume = 0.1;
+        let changed = backend.poll_changes();
+        assert!(changed
+            .iter()
+            .any(|(key, _)| key[2] == 0 && (key[3] & 0x7f) == 0x42));
+        assert!(!changed.iter().any(|(key, _)| *key == client_key));
     }
 
     #[test]
