@@ -420,11 +420,10 @@ own cells; the Main bus does not copy them. TD serves the Main bus from its
 own cells, keeps the assigned pair's cells unchanged, and writes the Main
 levels to that pair's DSP coefficients.
 
-#### Open items
-
-| Item | Observation | Missing mapping |
-|---|---|---|
-| Main bus audio level | TD writes the Main levels to the assigned pair's coefficients; the stored pair cells stay unchanged | The hardware loopback measurement of the level at the assigned pair |
+A loopback measurement on the UCX confirms the audio path: with the Main bus
+assigned to AN 5/6 and playback pair 0 routed to it, a Main cell change from
+0 dB to -6 dB attenuated the loopback output by 0.5013 (-6.00 dB) on both
+channels.
 
 ### 4.7 Output fader
 

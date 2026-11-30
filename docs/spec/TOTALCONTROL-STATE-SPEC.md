@@ -174,6 +174,11 @@ state exists, the application builds one from the old `auto.json`,
 `gui.json`, `Mix <n>.json` and `Layout <n>.json` state when present, then
 writes it. If none exists, it starts from a new GUI state.
 
+Within one live state, TD applies the pair links before the saved cells,
+pans and levels. A split rewrites the mono pans hard left/right; applying the
+saved cells afterwards leaves the restored mix independent of the record
+order in the file.
+
 If the GUI state is missing or invalid, the migration/default path is used
 and the file is replaced on the next write. If the live state model does not
 match the connected unit, TD rejects it without writing the unit and starts

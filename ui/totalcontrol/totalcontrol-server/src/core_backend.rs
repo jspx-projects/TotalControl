@@ -418,7 +418,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // records carry the value.  Dim is kept as a flag without dimming
         // the saved levels a second time.
         let mut changed = Vec::new();
-        for (key, value) in records {
+        // Apply the pair links first.  A split rewrites the mono pans hard
+        // left/right; the saved pan and cell records must then win, whatever
+        // order the file uses.
+        let mut ordered: Vec<&Record> = records.iter().collect();
+        ordered.sort_by_key(|(key, _)| !is_link_record(key));
+        for (key, value) in ordered {
             if *key == SEQUENCE_KEY {
                 continue;
             }
@@ -1001,6 +1006,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 }
 
+/// Whether a state record is a channel-pair link.
+fn is_link_record(key: &[u8; 4]) -> bool {
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    let property = key[0] as u16 | (key[1] as u16) << 8;
+    property == 0 && (element >> 12) & 0x7 <= 2
+}
+
 /// Destination 0 is the Main Out bus.  The hardware output pairs start at
 /// destination 2, so pair `p` channel `s` is `2 + 2p + s`.
 const HARDWARE_DESTINATION_BASE: usize = 2;
@@ -1315,6 +1327,48 @@ mod tests {
         assert_eq!(blob[&cell_key(0, 0, 0, 1)], f32_value(0.0));
         assert_eq!(blob[&cell_key(0, 0, 1, 0)], f32_value(0.0));
         assert_eq!(blob[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+    }
+
+    /// Hardware loopback check for the Main bus.  Configure the internal
+    /// loopback first (`fireface-hwdep loopback-setup AN5/6 pb1`) and run the
+    /// pattern probe before and after.
+    #[cfg(feature = "alsa")]
+    #[test]
+    #[ignore = "hardware: needs the Fireface and the internal loopback"]
+    fn hardware_main_cell_reaches_the_assigned_pair() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = Device::open_model("fireface", None)
+            .expect("open device")
+            .backend();
+        // Assign AN5/6 (display channel 4 on the UCX) as Main Out.
+        backend.apply(&[([0x11, 0x00, 0x00, 0xb0], f32_value(4.0))]);
+        // Main bus, playback pair 0.  `MAIN_LEVEL_DB` selects the level so a
+        // 0 dB and a -6 dB run can be compared through the same path.
+        let level = std::env::var("MAIN_LEVEL_DB")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .unwrap_or(-6.0);
+        backend.apply(&[(cell_key(0, 0, 0, 1), f32_value(level))]);
+    }
+
+    #[test]
+    fn a_state_load_applies_the_saved_pans_after_the_split() {
+        use crate::record::f32_value;
+        use crate::state_map::{cell_key, channel_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The pan records come first in the file; the split record follows.
+        // The saved pans must still win.
+        let records = vec![
+            (cell_key(0, 2, 1, 0), f32_value(0.0)),
+            (cell_key(0, 4, 1, 0), f32_value(0.0)),
+            (channel_key(0, 0, 0x0000, 0), f32_value(0.0)),
+        ];
+        backend.load_state(&records);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&cell_key(0, 2, 1, 0)], f32_value(0.0));
+        assert_eq!(blob[&cell_key(0, 4, 1, 0)], f32_value(0.0));
     }
 
     #[test]
