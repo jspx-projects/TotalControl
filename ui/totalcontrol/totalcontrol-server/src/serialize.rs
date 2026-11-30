@@ -651,9 +651,28 @@ fn internal_to_display(order: &[usize], internal: usize) -> usize {
         .unwrap_or(internal)
 }
 
+/// The sources that carry mixer cells: every input and playback channel,
+/// with a linked pair represented by its even base channel.
+pub fn cell_sources<D: RmeDevice>(device: &D) -> Vec<(u8, usize)> {
+    let mut sources = Vec::new();
+    for index in 0..device.inputs().len() {
+        if device.input_pair_linked(index / 2) && index % 2 == 1 {
+            continue;
+        }
+        sources.push((BLOCK_SOURCE_INPUT, index));
+    }
+    for index in 0..device.playbacks().len() {
+        if device.playback_linked(index / 2) && index % 2 == 1 {
+            continue;
+        }
+        sources.push((BLOCK_SOURCE_PLAYBACK, index));
+    }
+    sources
+}
+
 /// The source block of a mixer cell: 0 = hardware input, 1 = playback.
-const BLOCK_SOURCE_INPUT: u8 = 0;
-const BLOCK_SOURCE_PLAYBACK: u8 = 1;
+pub const BLOCK_SOURCE_INPUT: u8 = 0;
+pub const BLOCK_SOURCE_PLAYBACK: u8 = 1;
 
 /// Destination 0 is the Main Out bus.  The hardware output pairs start at
 /// destination 2, so pair `p` channel `s` is `2 + 2p + s`.

@@ -416,13 +416,14 @@ phones pair (AN 7/8) is hardware pair 3 at destination 8.
 The Main bus is a separate destination. Every captured state (UC, UCX II and
 UFX) carries the same default cells for it: every hardware input at -65 dB
 and every playback at 0 dB. The output pair assigned as Main Out keeps its
-own cells; the Main bus does not copy them.
+own cells; the Main bus does not copy them. TD serves the Main bus from its
+own cells and keeps the assigned pair's cells unchanged.
 
 #### Open items
 
 | Item | Observation | Missing mapping |
 |---|---|---|
-| Main bus audio path | The Main bus is a separate destination with its own cells. The assigned Main Out pair keeps its own cells as well | How the Main bus reaches the device: whether it overrides or sums with the assigned pair's coefficients |
+| Main bus audio path | The Main bus is a separate destination with its own cells; the assigned Main Out pair keeps its own cells | How the Main bus reaches the device: whether it overrides or sums with the assigned pair's coefficients |
 
 ### 4.7 Output fader
 

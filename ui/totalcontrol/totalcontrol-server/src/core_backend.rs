@@ -29,6 +29,11 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// Exclusive Solo/PFL.
     pfl_mode: bool,
     pfl_exclusive: bool,
+    /// The Main Out bus cells.  Destination 0 is a separate bus with its own
+    /// cells; the hardware pair assigned as Main Out keeps its own.  A key is
+    /// `(source block, source channel, field)`.  Absent keys use the factory
+    /// default: hardware inputs at -65 dB, playbacks at 0 dB.
+    main_cells: std::collections::BTreeMap<(u8, u8, u8), f32>,
     /// The records last handed to the client, for the device-originated
     /// delta. `None` until the first poll seeds it.
     last_state: Option<std::collections::BTreeMap<[u8; 4], [u8; 4]>>,
@@ -117,6 +122,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ext_in: (false, None, 0.0),
             pfl_mode: false,
             pfl_exclusive: false,
+            main_cells: std::collections::BTreeMap::new(),
             last_state: None,
         }
     }
@@ -146,11 +152,74 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     pub fn device(&self) -> &D {
         &self.device
     }
+
+    /// The factory default of one Main bus cell: every hardware input is
+    /// routed at the fader minimum and every playback at unity.  Pan and the
+    /// flag field default to zero.
+    fn main_default(source_block: u8, field: u8) -> f32 {
+        match field {
+            0 if source_block == serialize::BLOCK_SOURCE_INPUT => -65.0,
+            0 => 0.0,
+            _ => 0.0,
+        }
+    }
+
+    /// The value of one Main bus cell.
+    fn main_cell(&self, source_block: u8, source: u8, field: u8) -> f32 {
+        self.main_cells
+            .get(&(source_block, source, field))
+            .copied()
+            .unwrap_or_else(|| Self::main_default(source_block, field))
+    }
+
+    /// Every Main bus record, from the current source set.
+    fn main_records(&self) -> Vec<Record> {
+        let mut records = Vec::new();
+        for (source_block, source) in serialize::cell_sources(&self.device) {
+            for field in 0..3u8 {
+                records.push((
+                    crate::state_map::cell_key(source as u8, 0, field, source_block),
+                    crate::record::f32_value(self.main_cell(source_block, source as u8, field)),
+                ));
+            }
+        }
+        records
+    }
+
+    /// Set one Main bus cell.
+    fn set_main_cell(&mut self, source_block: u8, source: u8, field: u8, value: f32) {
+        self.main_cells
+            .insert((source_block, source, field), value);
+    }
+
+    /// Set every Main bus level, keeping pan and flags untouched.
+    fn set_all_main_levels(&mut self, inputs: f32, playbacks: f32) {
+        for (source_block, source) in serialize::cell_sources(&self.device) {
+            let level = if source_block == serialize::BLOCK_SOURCE_INPUT {
+                inputs
+            } else {
+                playbacks
+            };
+            self.set_main_cell(source_block, source as u8, 0, level);
+        }
+    }
+
+    /// Clear every Main bus cell: level off, pan centre, flags zero.
+    fn clear_main(&mut self) {
+        for (source_block, source) in serialize::cell_sources(&self.device) {
+            self.set_main_cell(source_block, source as u8, 0, -300.0);
+            self.set_main_cell(source_block, source as u8, 1, 0.0);
+            self.set_main_cell(source_block, source as u8, 2, 0.0);
+        }
+    }
 }
 
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn blob(&self) -> Vec<u8> {
         let mut records = decode_records(&serialize::serialize(&self.device));
+        // The Main bus is destination 0.  It is a separate bus and the
+        // server owns it; the device does not serialize it.
+        records.extend(self.main_records());
         records.push(([0x23, 0, 0, 0x30], f32_value(if self.pfl_mode { 1.0 } else { 0.0 })));
         records.push((
             [0x41, 0, 0, 0xb0],
@@ -346,7 +415,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // seed, so the client's view survives a restart even before every
         // field is decoded.
         let serialized: std::collections::HashSet<[u8; 4]> =
-            decode_records(&serialize::serialize(&self.device))
+            decode_records(&self.blob())
                 .into_iter()
                 .map(|(key, _)| key)
                 .collect();
@@ -468,17 +537,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let Some(channel) = self.source(source_block, source) else {
                 return false;
             };
-            // Destination 0 is the Main Out bus; the hardware output pairs
-            // start at destination 2, so pair `p` channel `s` is `2 + 2p + s`.
-            let (pair, side, is_main) = if dest < HARDWARE_DESTINATION_BASE {
-                match self.device.settings().main_out {
-                    Some(pair) => (pair, dest, true),
-                    None => return false,
+            // Destination 0 is the Main bus; it is a separate destination and
+            // does not change the assigned pair's own cells.
+            if dest < HARDWARE_DESTINATION_BASE {
+                let field = property & 0xff;
+                if field > 2 {
+                    return false;
                 }
-            } else {
-                let channel = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
-                (channel / 2, channel % 2, false)
-            };
+                self.set_main_cell(source_block, source as u8, field as u8, number);
+                return true;
+            }
+            // The hardware output pairs start at destination 2, so pair `p`
+            // channel `s` is `2 + 2p + s`.
+            let output = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+            let pair = output / 2;
+            let side = output % 2;
             let block = self.device.matrix_blocks_for_pair(pair)[side];
             let linked = match channel {
                 ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
@@ -502,9 +575,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             match field {
                 0 => {
                     let gain = db_to_linear(number);
-                    if is_main || self.device.output_linked(pair) {
-                        // The Main bus and a linked output pair have one
-                        // pair-level send.
+                    if self.device.output_linked(pair) {
+                        // A linked output pair has one pair-level send.
                         for target in sources {
                             let _ = self.device.set_volume(target, pair, gain);
                         }
@@ -519,7 +591,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 1 => {
                     let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
                     for target in sources {
-                        if is_main || self.device.output_linked(pair) {
+                        if self.device.output_linked(pair) {
                             let _ = self.device.set_pan(target, pair, balance);
                         } else {
                             let _ = self.device.set_pair_block_balance(target, block, balance);
@@ -695,6 +767,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // Clear all submixes.
             1000 => {
                 self.device.clear_all_routings();
+                self.clear_main();
                 true
             }
             // Set all channels mono.
@@ -720,16 +793,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // Straight playback, with or without all inputs to Main Out.
             2000 => {
                 self.straight_playback(false);
+                self.clear_main();
                 true
             }
             3000 => {
                 self.straight_playback(true);
+                self.clear_main();
+                self.set_all_main_levels(-300.0, 0.0);
                 true
             }
-            // Total reset clears the routing.  Effect and name resets are
-            // separate commands.
+            // Total reset restores the factory Main bus defaults.
             5002 | 5003 => {
                 self.device.clear_all_routings();
+                self.main_cells.clear();
                 true
             }
             _ => false,
@@ -1098,6 +1174,12 @@ mod tests {
             .device()
             .matrix_cell(ChannelId::Input(0), 0)
             .is_none());
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            after[&crate::state_map::cell_key(0, 0, 0, 0)],
+            f32_value(-300.0)
+        );
     }
 
     /// Differential check against a captured TotalMix FX state.  Run with
@@ -1165,16 +1247,31 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_on_the_main_destination_writes_the_assigned_pair() {
+    fn the_main_bus_has_the_factory_defaults() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&cell_key(0, 0, 0, 0)], f32_value(-65.0));
+        assert_eq!(blob[&cell_key(0, 0, 0, 1)], f32_value(0.0));
+        assert_eq!(blob[&cell_key(0, 0, 1, 0)], f32_value(0.0));
+        assert_eq!(blob[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_cell_on_the_main_destination_stays_on_the_main_bus() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
-        let mut device = MockDevice::open_ucx().expect("mock opens");
-        device.settings_mut().main_out = Some(1);
-        let mut backend = CoreBackend::new(device);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let key = cell_key(0, 0, 0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
-        assert!(backend.device().volume(ChannelId::Input(0), 1).unwrap() > 0.0);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&key], f32_value(-6.0));
+        assert_eq!(blob[&cell_key(0, 2, 0, 0)], f32_value(-300.0));
+        assert!(backend.device().matrix_cell(ChannelId::Input(0), 0).is_none());
     }
 
     #[test]
