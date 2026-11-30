@@ -60,6 +60,9 @@ pub struct MockDevice {
     /// Per-cell gains written through `set_matrix_cell`, for the split-output
     /// matrix model. The pair volumes remain the defaults.
     matrix_overrides: std::collections::HashMap<(ChannelId, usize), f32>,
+    /// Coefficients written through `set_matrix_coefficient`.  These reach
+    /// the DSP only; they do not change the stored cells.
+    main_coefficients: std::collections::HashMap<(ChannelId, usize), f32>,
     /// Solo state scoped to one output pair (submix).
     soloed_at: std::collections::HashSet<(ChannelId, usize)>,
     /// The actual clock pitch, distinct from the stored host setting
@@ -77,6 +80,11 @@ impl MockDevice {
     /// The actual clock pitch (test accessor), distinct from the saved setting.
     pub fn clock_pitch(&self) -> f32 {
         self.clock_pitch
+    }
+
+    /// The last coefficient written through `set_matrix_coefficient`.
+    pub fn main_coefficient(&self, channel: ChannelId, block: usize) -> Option<f32> {
+        self.main_coefficients.get(&(channel, block)).copied()
     }
 
     /// Whether this in-memory device is the Fireface UC.
@@ -235,6 +243,7 @@ impl MockDevice {
             // anything.
             connected: std::env::var_os("TOTALCONTROL_MOCK_DISCONNECT").is_none(),
             matrix_overrides: std::collections::HashMap::new(),
+            main_coefficients: std::collections::HashMap::new(),
             soloed_at: std::collections::HashSet::new(),
             clock_pitch: 0.0,
         })
@@ -599,6 +608,20 @@ impl RmeDevice for MockDevice {
             return Err(Error::InvalidChannel(format!("output block {block}")));
         }
         self.matrix_overrides
+            .insert((channel, block), gain.clamp(0.0, 2.0));
+        Ok(())
+    }
+
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if block >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        self.main_coefficients
             .insert((channel, block), gain.clamp(0.0, 2.0));
         Ok(())
     }

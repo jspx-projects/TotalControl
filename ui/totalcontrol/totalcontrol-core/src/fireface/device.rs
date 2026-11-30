@@ -5741,6 +5741,33 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if block >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        let gain = gain.clamp(0.0, 2.0);
+        let source = Self::matrix_source_index(channel)
+            .ok_or_else(|| Error::InvalidChannel("output is not a matrix source".into()))?;
+        if !self.is_uc() {
+            let source_kind = match channel {
+                ChannelId::Input(i) => Source::Input(i),
+                ChannelId::Playback(i) => Source::Playback(self.playbacks[i].id),
+                ChannelId::Output(_) => {
+                    return Err(Error::InvalidChannel(
+                        "output is not a matrix source".into(),
+                    ))
+                }
+            };
+            return self.ucx_write_matrix(block as u8, source_kind, gain as f64);
+        }
+        self.uc_write_matrix(block, source, gain)
+    }
+
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
         let batch = self.begin_write_batch();
         let pan = pan.clamp(-100, 100);

@@ -417,13 +417,14 @@ The Main bus is a separate destination. Every captured state (UC, UCX II and
 UFX) carries the same default cells for it: every hardware input at -65 dB
 and every playback at 0 dB. The output pair assigned as Main Out keeps its
 own cells; the Main bus does not copy them. TD serves the Main bus from its
-own cells and keeps the assigned pair's cells unchanged.
+own cells, keeps the assigned pair's cells unchanged, and writes the Main
+levels to that pair's DSP coefficients.
 
 #### Open items
 
 | Item | Observation | Missing mapping |
 |---|---|---|
-| Main bus audio path | The Main bus is a separate destination with its own cells; the assigned Main Out pair keeps its own cells | How the Main bus reaches the device: whether it overrides or sums with the assigned pair's coefficients |
+| Main bus audio level | TD writes the Main levels to the assigned pair's coefficients; the stored pair cells stay unchanged | The hardware loopback measurement of the level at the assigned pair |
 
 ### 4.7 Output fader
 

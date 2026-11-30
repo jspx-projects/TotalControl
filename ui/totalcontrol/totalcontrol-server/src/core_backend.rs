@@ -192,6 +192,47 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .insert((source_block, source, field), value);
     }
 
+    /// Send one Main bus source to the output pair assigned as Main Out.
+    fn apply_main_source(&mut self, source_block: u8, source: usize) {
+        let Some(pair) = self.device.settings().main_out else {
+            return;
+        };
+        let gain = db_to_linear(self.main_cell(source_block, source as u8, 0));
+        let blocks = self.device.matrix_blocks_for_pair(pair);
+        let channel = if source_block == serialize::BLOCK_SOURCE_INPUT {
+            ChannelId::Input(source)
+        } else {
+            ChannelId::Playback(source)
+        };
+        let mut channels = vec![channel];
+        let linked = match channel {
+            ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
+            ChannelId::Playback(i) => self.device.playback_linked(i / 2),
+            ChannelId::Output(_) => false,
+        };
+        if linked {
+            channels = match channel {
+                ChannelId::Input(i) => vec![ChannelId::Input(i & !1), ChannelId::Input(i | 1)],
+                ChannelId::Playback(i) => {
+                    vec![ChannelId::Playback(i & !1), ChannelId::Playback(i | 1)]
+                }
+                ChannelId::Output(_) => channels,
+            };
+        }
+        for channel in channels {
+            for &block in &blocks {
+                let _ = self.device.set_matrix_coefficient(channel, block, gain);
+            }
+        }
+    }
+
+    /// Send every Main bus level to the output pair assigned as Main Out.
+    fn apply_main_to_device(&mut self) {
+        for (source_block, source) in serialize::cell_sources(&self.device) {
+            self.apply_main_source(source_block, source);
+        }
+    }
+
     /// Set every Main bus level, keeping pan and flags untouched.
     fn set_all_main_levels(&mut self, inputs: f32, playbacks: f32) {
         for (source_block, source) in serialize::cell_sources(&self.device) {
@@ -427,6 +468,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 self.remember_extra(*key, *value);
             }
         }
+        // The Main bus cells may have been applied before the assignment in
+        // the saved order; send the final Main mix to the assigned pair now.
+        self.apply_main_to_device();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         changed
     }
@@ -545,6 +589,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     return false;
                 }
                 self.set_main_cell(source_block, source as u8, field as u8, number);
+                if field == 0 {
+                    self.apply_main_source(source_block, source);
+                }
                 return true;
             }
             // The hardware output pairs start at destination 2, so pair `p`
@@ -768,16 +815,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             1000 => {
                 self.device.clear_all_routings();
                 self.clear_main();
+                self.apply_main_to_device();
                 true
             }
             // Set all channels mono.
             4 => {
                 self.set_all_linked(false, false, false);
+                self.apply_main_to_device();
                 true
             }
             // Set all channels stereo.
             5 => {
                 self.set_all_linked(true, true, true);
+                self.apply_main_to_device();
                 true
             }
             // Set inputs mono / outputs stereo.
@@ -788,24 +838,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 for pair in 0..(self.device.outputs().len() + 1) / 2 {
                     let _ = self.device.set_output_linked(pair, true);
                 }
+                self.apply_main_to_device();
                 true
             }
             // Straight playback, with or without all inputs to Main Out.
             2000 => {
                 self.straight_playback(false);
                 self.clear_main();
+                self.apply_main_to_device();
                 true
             }
             3000 => {
                 self.straight_playback(true);
                 self.clear_main();
                 self.set_all_main_levels(-300.0, 0.0);
+                self.apply_main_to_device();
                 true
             }
             // Total reset restores the factory Main bus defaults.
             5002 | 5003 => {
                 self.device.clear_all_routings();
                 self.main_cells.clear();
+                self.apply_main_to_device();
                 true
             }
             _ => false,
@@ -869,7 +923,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x0010 => self.device.set_speaker_b_linked(on).is_ok(),
             0x0011 => {
                 let pair = monitor_pair(&self.device, value);
-                self.device.set_main_out(pair).is_ok()
+                let ok = self.device.set_main_out(pair).is_ok();
+                if ok {
+                    self.apply_main_to_device();
+                }
+                ok
             }
             0x0012 => {
                 let pair = monitor_pair(&self.device, value);
@@ -1257,6 +1315,48 @@ mod tests {
         assert_eq!(blob[&cell_key(0, 0, 0, 1)], f32_value(0.0));
         assert_eq!(blob[&cell_key(0, 0, 1, 0)], f32_value(0.0));
         assert_eq!(blob[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_main_cell_reaches_the_assigned_pair() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.settings_mut().main_out = Some(0);
+        let mut backend = CoreBackend::new(device);
+        let key = cell_key(0, 0, 0, 1);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        let gain = db_to_linear(-6.0);
+        for channel in [ChannelId::Playback(0), ChannelId::Playback(1)] {
+            for block in [0, 1] {
+                let coefficient = backend
+                    .device()
+                    .main_coefficient(channel, block)
+                    .expect("main coefficient written");
+                assert!((coefficient - gain).abs() < 0.001, "{channel:?} block {block}");
+            }
+        }
+    }
+
+    #[test]
+    fn assigning_main_reapplies_the_main_bus() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.settings_mut().main_out = Some(0);
+        let mut backend = CoreBackend::new(device);
+        backend.apply(&[(cell_key(0, 0, 0, 1), f32_value(-6.0))]);
+
+        let assign = [0x11, 0x00, 0x00, 0xb0];
+        backend.apply(&[(assign, f32_value(2.0))]);
+        assert_eq!(backend.device().settings().main_out, Some(1));
+        let coefficient = backend
+            .device()
+            .main_coefficient(ChannelId::Playback(0), 2)
+            .expect("main coefficient on the new pair");
+        assert!((coefficient - db_to_linear(-6.0)).abs() < 0.001);
     }
 
     #[test]

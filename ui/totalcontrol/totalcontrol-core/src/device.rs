@@ -594,6 +594,18 @@ pub trait RmeDevice {
         self.set_volume(channel, block / 2, gain)
     }
 
+    /// Write one matrix coefficient to the device without changing the
+    /// model.  The Main Out bus uses this to reach the output pair assigned
+    /// as Main while that pair keeps its own stored cells.
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        self.set_matrix_cell(channel, block, gain)
+    }
+
     /// The two mono matrix blocks of an output pair.  The default pair
     /// order is block 2p/2p+1; the UCX uses its display/DSP block order.
     fn matrix_blocks_for_pair(&self, pair: usize) -> [usize; 2] {
