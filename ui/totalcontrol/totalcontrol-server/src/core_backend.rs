@@ -192,6 +192,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .insert((source_block, source, field), value);
     }
 
+    /// Apply a Main fader delta to every routed destination of the source.
+    fn apply_main_delta(&mut self, channel: ChannelId, delta: f32) {
+        if delta == 0.0 {
+            return;
+        }
+        for pair in self.device.routed_pairs_for(channel) {
+            let Ok(volume) = self.device.volume(channel, pair) else {
+                continue;
+            };
+            let level = serialize::linear_to_db(volume) + delta;
+            if level <= -300.0 {
+                let _ = self.device.set_volume(channel, pair, 0.0);
+            } else {
+                let _ = self.device.set_volume(channel, pair, db_to_linear(level));
+            }
+        }
+    }
+
     /// Send one Main bus source to the output pair assigned as Main Out.
     fn apply_main_source(&mut self, source_block: u8, source: usize) {
         let Some(pair) = self.device.settings().main_out else {
@@ -592,6 +610,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let field = property & 0xff;
                 if field > 2 {
                     return false;
+                }
+                if field == 0 {
+                    // A Main cell write is the source fader: the same dB
+                    // delta reaches every routed destination of the source.
+                    let old = self.main_cell(source_block, source as u8, 0);
+                    self.apply_main_delta(channel, number - old);
                 }
                 self.set_main_cell(source_block, source as u8, field as u8, number);
                 if field == 0 {
@@ -1369,6 +1393,55 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&cell_key(0, 2, 1, 0)], f32_value(0.0));
         assert_eq!(blob[&cell_key(0, 4, 1, 0)], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_main_cell_delta_reaches_every_routed_pair() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_volume(ChannelId::Input(0), 0, db_to_linear(-20.0))
+            .expect("route pair 0");
+        device
+            .set_volume(ChannelId::Input(0), 1, db_to_linear(-30.0))
+            .expect("route pair 1");
+        device.settings_mut().main_out = Some(0);
+        let mut backend = CoreBackend::new(device);
+        backend.set_main_cell(0, 0, 0, -20.0);
+        let main = cell_key(0, 0, 0, 0);
+        backend.apply(&[(main, f32_value(-10.0))]);
+
+        let pair0 = backend.device().volume(ChannelId::Input(0), 0).unwrap();
+        let pair1 = backend.device().volume(ChannelId::Input(0), 1).unwrap();
+        assert!((serialize::linear_to_db(pair0) - (-10.0)).abs() < 0.01);
+        assert!((serialize::linear_to_db(pair1) - (-20.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_hardware_cell_write_leaves_the_main_cell_alone() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_volume(ChannelId::Input(0), 0, db_to_linear(-20.0))
+            .expect("route pair 0");
+        device
+            .set_volume(ChannelId::Input(0), 1, db_to_linear(-30.0))
+            .expect("route pair 1");
+        device.settings_mut().main_out = Some(0);
+        let mut backend = CoreBackend::new(device);
+        backend.set_main_cell(0, 0, 0, -20.0);
+        let cell = cell_key(0, 4, 0, 0);
+        backend.apply(&[(cell, f32_value(-5.0))]);
+
+        let pair0 = backend.device().volume(ChannelId::Input(0), 0).unwrap();
+        let pair1 = backend.device().volume(ChannelId::Input(0), 1).unwrap();
+        assert!((serialize::linear_to_db(pair0) - (-20.0)).abs() < 0.01);
+        assert!((serialize::linear_to_db(pair1) - (-5.0)).abs() < 0.01);
+        assert!((backend.main_cell(0, 0, 0) - (-20.0)).abs() < 0.01);
     }
 
     #[test]
