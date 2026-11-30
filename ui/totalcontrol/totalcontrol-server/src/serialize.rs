@@ -11,7 +11,7 @@
 //! shows their default.
 
 use totalcontrol_core::channel::{EqBandType, InputEq};
-use totalcontrol_core::{Dynamics, RmeDevice};
+use totalcontrol_core::{ChannelId, Dynamics, RmeDevice};
 
 use crate::record::{encode_records, f32_value, Record};
 use crate::state_map::{
@@ -26,7 +26,7 @@ use crate::state_map::{
 /// record from the seed (`--extra` / the saved state file), so a served
 /// device keeps the complete record set.
 pub const NOT_SERIALIZED: &[&str] = &[
-    "solo",
+    "global solo master",
     "output 0x0005",
     "channel status words 0x0032 and 0x0033",
     "output delay and crossfeed",
@@ -98,6 +98,10 @@ const DSP_EXP_RATIO: u16 = 0x002f;
 
 /// Name properties: four records of four ASCII bytes.
 const NAME_PROPERTIES: [u16; 4] = [0x0001, 0x0101, 0x0201, 0x0301];
+
+/// Solo flag in mixer-cell property 2.  The client writes 64 to solo a
+/// source and 0 to clear it.
+const SOLO_BIT: f32 = 64.0;
 
 /// A linear gain as the dB the state record carries.
 pub fn linear_to_db(linear: f32) -> f32 {
@@ -466,23 +470,28 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
 
     // Mixer cells: one level and one pan per source and output block.
     let output_blocks = outputs.len();
+    let pairs = (output_blocks + 1) / 2;
     for (index, channel) in inputs.iter().enumerate() {
+        let solos = solo_pairs(device, ChannelId::Input(index), pairs);
         push_cells(
             &mut records,
             index as u8,
             &channel.volumes,
             &channel.pans,
+            &solos,
             output_blocks,
             &order,
         );
     }
     let offset = inputs.len();
     for (index, channel) in playbacks.iter().enumerate() {
+        let solos = solo_pairs(device, ChannelId::Playback(index), pairs);
         push_cells(
             &mut records,
             (offset + index) as u8,
             &channel.volumes,
             &channel.pans,
+            &solos,
             output_blocks,
             &order,
         );
@@ -503,11 +512,18 @@ fn internal_to_display(order: &[usize], internal: usize) -> usize {
         .unwrap_or(internal)
 }
 
+fn solo_pairs<D: RmeDevice>(device: &D, channel: ChannelId, pairs: usize) -> Vec<bool> {
+    (0..pairs)
+        .map(|pair| device.solo_at(channel, pair).unwrap_or(false))
+        .collect()
+}
+
 fn push_cells(
     records: &mut Vec<Record>,
     src: u8,
     volumes: &[f32],
     pans: &[i8],
+    solos: &[bool],
     output_blocks: usize,
     order: &[usize],
 ) {
@@ -515,12 +531,19 @@ fn push_cells(
         let level = linear_to_db(volumes[pair]);
         let pan = pan_to_unit(pans.get(pair).copied().unwrap_or(0));
         let display = internal_to_display(order, pair);
+        let solo = solos.get(pair).copied().unwrap_or(false);
         for block in [display * 2, display * 2 + 1] {
             if block >= output_blocks {
                 continue;
             }
             records.push((cell_key(src, block as u8, 0, 0), f32_value(level)));
             records.push((cell_key(src, block as u8, 1, 0), f32_value(pan)));
+            // Cell property 2 is a bitmask; bit 6 is Solo.  The flag sits
+            // on the cells of the soloed submix only.
+            records.push((
+                cell_key(src, block as u8, 2, 0),
+                f32_value(if solo { SOLO_BIT } else { 0.0 }),
+            ));
         }
     }
 }
@@ -626,6 +649,34 @@ mod tests {
             records[&channel_key(BLOCK_INPUT, 2, INPUT_INSTRUMENT, 0)],
             f32_value(1.0)
         );
+    }
+
+    #[test]
+    fn solo_sets_the_cell_bit_only_on_its_submix() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let before = records_of(&serialize(&device));
+        assert_eq!(before[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+
+        device
+            .set_solo_at(ChannelId::Input(0), 1, true)
+            .expect("solo input 0 in pair 1");
+        let on = records_of(&serialize(&device));
+        for dest in 0..device.outputs().len() as u8 {
+            let expected = if dest / 2 == 1 { 64.0 } else { 0.0 };
+            assert_eq!(
+                on[&cell_key(0, dest, 2, 0)],
+                f32_value(expected),
+                "destination {dest}"
+            );
+        }
+        assert_eq!(on[&cell_key(1, 2, 2, 0)], f32_value(0.0));
+
+        device
+            .set_solo_at(ChannelId::Input(0), 1, false)
+            .expect("unsolo input 0");
+        let off = records_of(&serialize(&device));
+        assert_eq!(off[&cell_key(0, 0, 2, 0)], f32_value(0.0));
     }
 
     #[test]

@@ -60,6 +60,8 @@ pub struct MockDevice {
     /// Per-cell gains written through `set_matrix_cell`, for the split-output
     /// matrix model. The pair volumes remain the defaults.
     matrix_overrides: std::collections::HashMap<(ChannelId, usize), f32>,
+    /// Solo state scoped to one output pair (submix).
+    soloed_at: std::collections::HashSet<(ChannelId, usize)>,
     /// The actual clock pitch, distinct from the stored host setting
     /// (`settings.pitch_percent`). `write_pitch_clock` moves this without
     /// touching the saved setting, mirroring the Fireface backend.
@@ -233,6 +235,7 @@ impl MockDevice {
             // anything.
             connected: std::env::var_os("TOTALCONTROL_MOCK_DISCONNECT").is_none(),
             matrix_overrides: std::collections::HashMap::new(),
+            soloed_at: std::collections::HashSet::new(),
             clock_pitch: 0.0,
         })
     }
@@ -656,14 +659,52 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
+        if solo {
+            self.soloed_at.insert((channel, usize::MAX));
+        } else {
+            self.soloed_at.remove(&(channel, usize::MAX));
+        }
+        let any = self.soloed_at.iter().any(|(scoped, _)| *scoped == channel);
         let ch = self.channel_mut(channel)?;
-        *ch.1 = solo;
+        *ch.1 = any;
         Ok(())
     }
 
     fn solo(&self, channel: ChannelId) -> Result<bool, Error> {
         let ch = self.channel(channel)?;
         Ok(*ch.1)
+    }
+
+    fn solo_at(&self, channel: ChannelId, pair: usize) -> Result<bool, Error> {
+        Ok(self.soloed_at.contains(&(channel, usize::MAX))
+            || self.soloed_at.contains(&(channel, pair)))
+    }
+
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        if solo {
+            self.soloed_at.insert((channel, pair));
+        } else {
+            self.soloed_at.remove(&(channel, pair));
+        }
+        let any = self.soloed_at.iter().any(|(scoped, _)| *scoped == channel);
+        match channel {
+            ChannelId::Input(idx) => {
+                if let Some(channel) = self.inputs.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+            ChannelId::Playback(idx) => {
+                if let Some(channel) = self.playbacks.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+            ChannelId::Output(idx) => {
+                if let Some(channel) = self.outputs.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {

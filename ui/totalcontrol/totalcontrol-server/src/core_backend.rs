@@ -448,6 +448,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     );
                     true
                 }
+                2 => {
+                    // Cell property 2 is a bitmask; bit 6 is Solo.  Solo
+                    // is scoped to the destination pair (submix).
+                    let on = (number.round() as i64 & 0x40) != 0;
+                    let _ = self
+                        .device
+                        .set_solo_at(channel, dest / 2, on);
+                    true
+                }
                 _ => false,
             }
         } else {
@@ -766,6 +775,33 @@ mod tests {
         let records = decode_records(&blob);
         assert!(records.len() > 100, "{} records", records.len());
         assert_eq!(blob.len(), records.len() * 8);
+    }
+
+    #[test]
+    fn a_cell_solo_record_solos_the_source() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 2, 2, 0);
+        assert_eq!(key, [0x02, 0x02, 0x00, 0x40]);
+
+        let changed = backend.apply(&[(key, f32_value(64.0))]);
+        assert_eq!(changed, vec![(key, f32_value(64.0))]);
+        assert!(backend
+            .device
+            .solo_at(ChannelId::Input(0), 1)
+            .unwrap());
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&cell_key(0, 2, 2, 0)], f32_value(64.0));
+        assert_eq!(blob[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+
+        let changed = backend.apply(&[(key, f32_value(0.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert!(!backend
+            .device
+            .solo_at(ChannelId::Input(0), 1)
+            .unwrap());
     }
 
     #[test]

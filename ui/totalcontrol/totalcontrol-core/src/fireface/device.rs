@@ -971,6 +971,8 @@ pub struct Fireface {
     settings: DeviceSettings,
     muted: HashSet<ChannelId>,
     soloed: HashSet<ChannelId>,
+    /// Solo state scoped to one output pair (submix): `(channel, pair)`.
+    soloed_at: HashSet<(ChannelId, usize)>,
     /// Saved volumes/pans for a muted input or playback, by submix pair.
     mute_saved: HashMap<ChannelId, (Vec<f32>, Vec<i8>)>,
     /// Saved output fader while the output is muted.
@@ -1480,6 +1482,7 @@ impl Fireface {
             settings,
             muted: HashSet::new(),
             soloed: HashSet::new(),
+            soloed_at: HashSet::new(),
             mute_saved: HashMap::new(),
             output_mute_saved: HashMap::new(),
             mute_fx_saved: None,
@@ -4804,9 +4807,11 @@ impl Fireface {
     /// the current solo set.  The model volume is never changed by solo.
     fn input_send_effective(&self, idx: usize, output: usize) -> f32 {
         let channel = ChannelId::Input(idx);
-        if self.muted.contains(&channel)
-            || (!self.soloed.is_empty() && !self.soloed.contains(&channel))
-        {
+        let pair_soloed = self.soloed_at.iter().any(|(_, pair)| *pair == output);
+        let solo_active = !self.soloed.is_empty() || pair_soloed;
+        let allowed = self.soloed.contains(&channel)
+            || self.soloed_at.contains(&(channel, output));
+        if self.muted.contains(&channel) || (solo_active && !allowed) {
             0.0
         } else {
             self.inputs
@@ -4819,9 +4824,11 @@ impl Fireface {
 
     fn playback_send_effective(&self, idx: usize, output: usize) -> f32 {
         let channel = ChannelId::Playback(idx);
-        if self.muted.contains(&channel)
-            || (!self.soloed.is_empty() && !self.soloed.contains(&channel))
-        {
+        let pair_soloed = self.soloed_at.iter().any(|(_, pair)| *pair == output);
+        let solo_active = !self.soloed.is_empty() || pair_soloed;
+        let allowed = self.soloed.contains(&channel)
+            || self.soloed_at.contains(&(channel, output));
+        if self.muted.contains(&channel) || (solo_active && !allowed) {
             0.0
         } else {
             self.playbacks
@@ -6239,7 +6246,77 @@ impl RmeDevice for Fireface {
     }
 
     fn solo(&self, channel: ChannelId) -> Result<bool, Error> {
-        Ok(self.soloed.contains(&channel))
+        Ok(self.soloed.contains(&channel)
+            || self.soloed_at.iter().any(|(scoped, _)| *scoped == channel))
+    }
+
+    fn solo_at(&self, channel: ChannelId, pair: usize) -> Result<bool, Error> {
+        Ok(self.soloed.contains(&channel) || self.soloed_at.contains(&(channel, pair)))
+    }
+
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        if pair >= PAIRS {
+            return Err(Error::InvalidChannel(format!("submix pair {pair}")));
+        }
+        if matches!(channel, ChannelId::Output(_)) {
+            return self.set_solo(channel, solo);
+        }
+        let targets: Vec<ChannelId> = match channel {
+            ChannelId::Input(idx) if self.input_pair_linked(idx / 2) => {
+                let left = idx & !1;
+                let mut targets = vec![ChannelId::Input(left)];
+                if left + 1 < self.inputs.len() {
+                    targets.push(ChannelId::Input(left + 1));
+                }
+                targets
+            }
+            ChannelId::Playback(idx) if self.playback_linked(idx / 2) => {
+                let left = idx & !1;
+                let mut targets = vec![ChannelId::Playback(left)];
+                if left + 1 < self.playbacks.len() {
+                    targets.push(ChannelId::Playback(left + 1));
+                }
+                targets
+            }
+            other => vec![other],
+        };
+        let _batch = self.begin_write_batch();
+        for target in targets {
+            let was = self.soloed_at.contains(&(target, pair));
+            if was == solo {
+                continue;
+            }
+            if solo {
+                self.soloed_at.insert((target, pair));
+            } else {
+                self.soloed_at.remove(&(target, pair));
+            }
+            let any = self.soloed.contains(&target)
+                || self
+                    .soloed_at
+                    .iter()
+                    .any(|(scoped, _)| *scoped == target);
+            match target {
+                ChannelId::Input(idx) => {
+                    if let Some(channel) = self.inputs.get_mut(idx) {
+                        channel.solo = any;
+                    }
+                }
+                ChannelId::Playback(idx) => {
+                    if let Some(channel) = self.playbacks.get_mut(idx) {
+                        channel.solo = any;
+                    }
+                }
+                ChannelId::Output(_) => {}
+            }
+        }
+        for idx in 0..self.inputs.len() {
+            self.write_input_send(idx, pair)?;
+        }
+        for idx in 0..self.playbacks.len() {
+            self.write_playback_send(idx, pair)?;
+        }
+        Ok(())
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -10492,6 +10569,44 @@ mod tests {
                 matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg && *value != 0))
             }),
             "unsolo restores the non-soloed send"
+        );
+    }
+
+    #[test]
+    fn ucx_solo_is_scoped_to_one_submix() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_playback_volume(1, 0, 0, 0.5).unwrap();
+        dev.set_playback_volume(1, 0, 1, 0.6).unwrap();
+        let pair0 = ucx::output_pair_dsp(0).unwrap() as u8;
+        let pair1 = ucx::output_pair_dsp(1).unwrap() as u8;
+        let reg0 = ucx::matrix_reg(pair0, Source::Playback(dev.playbacks()[2].id));
+        let reg1 = ucx::matrix_reg(pair1, Source::Playback(dev.playbacks()[2].id));
+        writes.lock().unwrap().clear();
+
+        dev.set_solo_at(ChannelId::Playback(0), 0, true).unwrap();
+        assert!(dev.solo_at(ChannelId::Playback(0), 0).unwrap());
+        assert!(!dev.solo_at(ChannelId::Playback(0), 1).unwrap());
+        let written = writes.lock().unwrap().clone();
+        assert!(
+            written.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value == 0))
+            }),
+            "solo silences the other source in its submix"
+        );
+        assert!(
+            !written.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg1 && *value == 0))
+            }),
+            "solo leaves the other submix alone"
+        );
+
+        writes.lock().unwrap().clear();
+        dev.set_solo_at(ChannelId::Playback(0), 0, false).unwrap();
+        assert!(
+            writes.lock().unwrap().iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value != 0))
+            }),
+            "unsolo restores the submix send"
         );
     }
 

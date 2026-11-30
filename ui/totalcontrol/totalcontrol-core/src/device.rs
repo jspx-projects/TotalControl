@@ -767,6 +767,23 @@ pub trait RmeDevice {
     /// Get solo state for a channel.
     fn solo(&self, channel: ChannelId) -> Result<bool, Error>;
 
+    /// Set solo state for a channel in one output pair (submix).
+    ///
+    /// TotalMix solos the current submix only: every other source's send
+    /// into that pair is silenced, while other pairs keep their mix.  The
+    /// default keeps the whole-mixer behaviour for a backend that has no
+    /// per-submix state.
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        let _ = pair;
+        self.set_solo(channel, solo)
+    }
+
+    /// Get the solo state of a channel in one output pair.
+    fn solo_at(&self, channel: ChannelId, pair: usize) -> Result<bool, Error> {
+        let _ = pair;
+        self.solo(channel)
+    }
+
     // ── Preamp controls (input-only: 48V, pad, gain) ────────────────
 
     /// Set 48V phantom power for an input. Errors if the input isn't a

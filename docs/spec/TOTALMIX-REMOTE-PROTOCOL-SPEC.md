@@ -319,11 +319,15 @@ of §4.11.
 |---|---|---|
 | 0 | Send level | dB, -300 = off |
 | 1 | Send pan | -1 … 1 |
-| 2 | Cell property, not identified | 0, and 65600 on one cell |
+| 2 | Cell flag bitmask | Bit 6 (`64`) = Solo; 0 = no solo. Other bits are unmapped; one captured cell carried 65600 |
 
 The level and the pan of one cell are in opposite record groups. A reader
 must search both blocks for both records. Other property bytes exist and are
 not mapped.
+
+The client sets Solo on the cell of the current submix. TD solos the source
+in that destination pair and silences every other source into the same pair.
+Other pairs keep their mix. Bit 6 is set only on the cells of the soloed pair.
 
 ### 4.7 Output fader
 
@@ -352,6 +356,7 @@ The key is the record that the control updates.
 | Input 4 send level | `00 0e 04 40` | Source 4 to destination 14 |
 | Input 5 send level | `00 0e 05 c0` | Source 5 to destination 14 |
 | Input 0 PFL | `0a 00 00 80` | 1 = PFL on |
+| Input 0 solo | `02 02 00 40` | Cell bit 6: 64 = solo on, 0 = off |
 | Output 12 volume | `00 00 0c c2` | Output 12 volume |
 | Output 10 pan | `01 00 0a 42` | Output 10 pan |
 | Main out | `11 00 00 b0` | Monitor main out channel |
@@ -650,6 +655,7 @@ on TCP and UDP; a client that does not receive that echo drops the session.
 | Input mute | `02 00 40 80` | `02 00 40 80` |
 | Input send level | `00 0e 04 40` | `00 0e 04 40` |
 | Input send level, other group | `00 0e 05 c0` | `00 0e 05 c0` |
+| Input solo | `02 02 00 40` (value 64 on, 0 off) | `02 02 00 40` |
 | Output fader | `00 0e 0c 42` | `00 00 0c c2` |
 | Output link | `00 00 c0 20` | `00 00 c0 20` |
 
@@ -956,6 +962,7 @@ without interpreting the device operation.
 | Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable scene state in the scene's `device` section. Clock source, sample rate and pitch are not scene state |
 | Channel status properties | `0x0006`, `0x000c`, `0x0012`, `0x0013`, `0x0030`, `0x0032`, `0x0033` are status or side-effect records. They are not bound to a client control and no client set for them is observed |
 | PFL device write | A Remote set of `0x000a` runs the shared PFL action; the device write is the matrix transition in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
+| Solo device write | A Remote cell property-2 set with bit 6 runs the shared solo action for the cell's source in the cell's destination pair. Every other source into that pair is silenced; other pairs keep their mix. Bit 6 is serialized on the cells of the soloed pair only |
 | Output strip device writes | Phase, reference level, width and Talkback receive route to the UC setters defined in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10. M/S is state-only on the UC |
 | Output volume and pan scope | A fader write to a linked pair writes both channels; a split pair writes one channel (§4.10) |
 | Block 3 | The Control Room fields are the keys of §4.8. The remaining fields are static settings or status; the client does not bind them to controls |
