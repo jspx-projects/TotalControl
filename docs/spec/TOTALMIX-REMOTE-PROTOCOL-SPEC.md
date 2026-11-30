@@ -287,10 +287,12 @@ The input block carries three switch properties:
 
 The key uses the channel rule of §4.11. The value is the switch state.
 
-#### 4.5.3 Constant and unmapped properties
+#### 4.5.3 Status and static properties
 
-These properties have no established meaning. The value column gives every
-value seen across the captures.
+These properties are status or static fields. No client set for them is
+observed in any capture, and the client binds no control to them. The live
+state carries their values from the seed, so a served unit keeps the record
+set it was seeded with.
 
 | Property | Blocks | Captured value |
 |---|---|---|
@@ -298,14 +300,17 @@ value seen across the captures.
 | `0x0005` | 1, 2 | 0; 33 on outputs 8 and 10 |
 | `0x0006` | 0, 1, 2 | 0 |
 | `0x000c` | 0, 1, 2 | 0, and 1 on output 0 in one scene |
+| `0x000d` | 2 | 0 |
+| `0x000e` | 2 | 0 |
 | `0x0012` | 0, 1, 2 | 0 |
 | `0x0013` | 0, 1, 2 | 0 |
+| `0x0014` | 2 | 0 |
 | `0x0030` | 0, 1, 2 | 0 |
 | `0x0032` | 0 | 0 |
 | `0x0033` | 0, 1, 2 | 0 |
 
 The playback block carries 26 properties: the mapped playback properties,
-the name records and the constant properties. It has no EQ or dynamics
+the name records and the status properties. It has no EQ or dynamics
 records; playback DSP is not stored in the playback block.
 
 ### 4.6 Mixer cell
@@ -960,7 +965,7 @@ without interpreting the device operation.
 | Factory names | The client draws factory names from its own table (`AN 1`, `ADAT 1`, …). The server sends empty name records. A user rename writes the four name-chunk records of §4.5.1 |
 | Control Room device keys | The block-3 keys of §4.8 are the Control Room controls. The server runs the shared Control Room action; the device writes are the monitor actions in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
 | Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable scene state in the scene's `device` section. Clock source, sample rate and pitch are not scene state |
-| Channel status properties | `0x0006`, `0x000c`, `0x0012`, `0x0013`, `0x0030`, `0x0032`, `0x0033` are status or side-effect records. They are not bound to a client control and no client set for them is observed |
+| Channel status properties | `0x0005` on playback and output, `0x0006`, `0x000c`, `0x000d`, `0x000e`, `0x0012`, `0x0013`, `0x0014`, `0x0030`, `0x0032` and `0x0033` are status or static records. They are not bound to a client control and no client set for them is observed. The live state carries them from the seed |
 | PFL device write | A Remote set of `0x000a` runs the shared PFL action; the device write is the matrix transition in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
 | Solo device write | A Remote cell property-2 set with bit 6 runs the shared solo action for the cell's source in the cell's destination pair. Every other source into that pair is silenced; other pairs keep their mix. Bit 6 is serialized on the cells of the soloed pair only |
 | Output strip device writes | Phase, reference level, width and Talkback receive route to the UC setters defined in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10. M/S is state-only on the UC |
@@ -999,6 +1004,25 @@ rows above.
 
 No undecoded area changes the frame format, the command set, the sequence
 rules, the retransmission rules, the session behaviour or the timing.
+
+### 7.3 State record coverage
+
+A served unit emits every mapped record from its model and carries the
+remaining records from its seed.
+
+| Record family | Owner |
+|---|---|
+| Channel properties, names, link, reference level, EQ, dynamics | Model |
+| Output faders and mixer cells for the physical outputs | Model |
+| Control Room keys of §4.8 | Model |
+| Solo bits of §4.6 | Model |
+| Status properties of §4.5.3 | Seed |
+| Block 3 static fields | Seed |
+| Block 5 names and preset payload | Seed |
+| Fader property 2 and cells at destination 18 and above | Seed |
+
+Talkback active (`27 00 00 b0`) is a client control whose model state is
+not yet serialized; its record stays in the seed.
 
 ## 8. Evidence
 

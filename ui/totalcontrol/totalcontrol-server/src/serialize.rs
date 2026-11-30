@@ -27,10 +27,10 @@ use crate::state_map::{
 /// device keeps the complete record set.
 pub const NOT_SERIALIZED: &[&str] = &[
     "global solo master",
-    "output 0x0005",
-    "channel status words 0x0032 and 0x0033",
-    "output delay and crossfeed",
-    "remaining block 3 fields",
+    "output status 0x0005",
+    "channel status 0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0014, 0x0030, 0x0032 and 0x0033",
+    "output delay and crossfeed status",
+    "remaining block 3 static fields",
     "block 5 layout strings",
     "block 3 and 5 status fields",
 ];
@@ -139,24 +139,19 @@ fn push_name(records: &mut Vec<Record>, block: u8, channel: u8, name: &str) {
     }
 }
 
-/// The stereo-link record of one channel pair.
+/// The stereo-link records of one channel pair.
 ///
-/// A linked pair carries one record on its left channel.  A split pair
-/// carries a zero on both channels.
+/// The link record is present on both channels: 1 when the pair is linked,
+/// 0 when it is split.
 fn push_link(records: &mut Vec<Record>, block: u8, pair: usize, linked: bool, channels: usize) {
     let left = pair * 2;
-    if left >= channels {
-        return;
-    }
-    records.push((
-        channel_key(block, left as u8, CHANNEL_LINK, 0),
-        switch(linked),
-    ));
-    let right = left + 1;
-    if !linked && right < channels {
+    for channel in [left, left + 1] {
+        if channel >= channels {
+            continue;
+        }
         records.push((
-            channel_key(block, right as u8, CHANNEL_LINK, 0),
-            switch(false),
+            channel_key(block, channel as u8, CHANNEL_LINK, 0),
+            switch(linked),
         ));
     }
 }
@@ -290,17 +285,14 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             channel_key(BLOCK_INPUT, n, INPUT_FXSEND, 0),
             f32_value(channel.fx_send_db),
         ));
-        if let Some(level) = channel.level {
-            records.push((
-                channel_key(BLOCK_INPUT, n, INPUT_REFLEVEL, 0),
-                f32_value(level.code() as f32),
-            ));
-        } else if channel.ref_level != 0 {
-            records.push((
-                channel_key(BLOCK_INPUT, n, INPUT_REFLEVEL, 0),
-                f32_value(channel.ref_level as f32),
-            ));
-        }
+        let ref_level = channel
+            .level
+            .map(|level| level.code() as f32)
+            .unwrap_or(channel.ref_level as f32);
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_REFLEVEL, 0),
+            f32_value(ref_level),
+        ));
         // The state carries the raw preamp step (0..65), not dB.
         records.push((
             channel_key(BLOCK_INPUT, n, INPUT_GAIN, 0),
@@ -652,6 +644,18 @@ mod tests {
     }
 
     #[test]
+    fn every_input_carries_its_reference_level_record() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        let records = records_of(&serialize(&device));
+        for channel in 0..device.inputs().len() {
+            assert!(
+                records.contains_key(&channel_key(BLOCK_INPUT, channel as u8, INPUT_REFLEVEL, 0)),
+                "input {channel} has no reference-level record"
+            );
+        }
+    }
+
+    #[test]
     fn solo_sets_the_cell_bit_only_on_its_submix() {
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
@@ -697,7 +701,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_pair_writes_one_link_record_and_a_split_pair_two() {
+    fn a_pair_writes_its_link_record_on_both_channels() {
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
         let linked = records_of(&serialize(&device));
@@ -705,7 +709,10 @@ mod tests {
             linked[&channel_key(BLOCK_INPUT, 0, CHANNEL_LINK, 0)],
             f32_value(1.0)
         );
-        assert!(!linked.contains_key(&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)));
+        assert_eq!(
+            linked[&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)],
+            f32_value(1.0)
+        );
         device.set_input_pair_linked(0, false).expect("split");
         let split = records_of(&serialize(&device));
         assert_eq!(
