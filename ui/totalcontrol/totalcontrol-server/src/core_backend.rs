@@ -1165,6 +1165,24 @@ mod tests {
     }
 
     #[test]
+    fn a_client_block5_scalar_is_stored_and_restored() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        let key = block5_key(0x001f);
+        let value = f32_value(3.5);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let changed = backend.apply(&[(key, value)]);
+        assert_eq!(changed, vec![(key, value)]);
+        let blob = backend.blob();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = restored.load_state(&decode_records(&blob));
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&restored.blob()).into_iter().collect();
+        assert_eq!(records[&key], value);
+    }
+
+    #[test]
     fn a_client_block5_name_is_stored_and_restored() {
         use crate::serialize::block5_key;
         let key = block5_key(0x0014);
