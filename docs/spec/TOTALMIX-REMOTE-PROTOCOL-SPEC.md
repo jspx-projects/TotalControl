@@ -30,42 +30,54 @@ element `0x8040`. Do not read it as a 32-bit big-endian number.
 
 | Port | Protocol | Role |
 |---|---|---|
-| 7009 | TCP | Requests, the control stream and the handshake |
-| 7009 | UDP | Heartbeat, handshake and the live data channel |
+| 7009 | TCP | HTTP requests: device list and device state |
+| 7009 | UDP | Session, set frames, state deltas and meters |
 
-The Remote client opens a TCP connection to the Remote server, sends HTTP/1.1
-requests on it, and writes heartbeats on the same connection. Set frames are
-written on the TCP connection or on the UDP channel. The Remote client also
-binds the selected host port locally and sends UDP frames to that port of the
-Remote server. The server answers from a dynamic UDP port, or from the host
-port; the client accepts both.
+The Remote client opens TCP connections for its HTTP/1.1 requests. Every set
+frame, heartbeat and delta acknowledgement travels on the UDP channel. A
+capture of the Remote client driving a host contained only HTTP `GET` requests
+and HTTP responses on TCP; it contained no set frame on TCP.
+
+The client binds the Remote port number locally, for example `7020`, and
+sends UDP frames from that port to the Remote server. The server addresses
+every reply to `<client address>:<server port>`, independent of the client's
+source port. A client that sends from an ephemeral port receives nothing
+unless it also binds the Remote port number on a socket.
 
 One machine can run the client and the server on different loopback
-addresses. The server binds `127.0.0.2:<host port>`, the client binds
-`127.0.0.1:<host port>`, and the client sends to `127.0.0.2`. The client's
-sending socket has `127.0.0.1` as its source address, so the server's reply
-to the host port reaches the socket the client reads.
+addresses. The server binds `127.0.0.2:<port>`, the client binds
+`127.0.0.1:<port>`, and the client sends to `127.0.0.2`. The server's reply
+to the port reaches the socket the client reads.
 
-The TCP control frames start with the magic bytes `5a 64 7c`. The UDP frames
-start with the byte `5a` and a two-byte nonce. The nonce is the low 16 bits of
-the state sequence number, little-endian. The client reads the sequence record
-from the state blob it fetched and uses that value. The server echoes the
-nonce in its replies.
+The UDP frame header carries the byte `5a` after the command byte, then a
+two-byte nonce (§6). The nonce is the low 16 bits of the state sequence
+number, little-endian. The client reads the sequence record from the state
+blob it fetched and uses that value. The server echoes the nonce in its
+replies.
 
 ## 3. Requests
 
-| Request | Response |
+| Request line | Response |
 |---|---|
-| `GET /?t=deviceList` | JSON array: `["<device name>",<device id>]` |
-| `GET /totalmix/<device>?t=all` | The state blob of `<device>` |
+| `GET ?t=deviceList` | JSON array: `["<device name>",<device id>]` |
+| `GET totalmix/<device>?t=all` | The state blob of `<device>` |
+| `GET totalmix/<device>?t=all<id>` | The state blob, with the device id appended |
 
 `<device>` is the device name with spaces replaced by hyphens and parentheses
-kept, for example `Fireface-UCX-(1)`. A trailing number on `?t=all` is
-accepted, for example `?t=all123`.
+kept, for example `Fireface-UCX-(1)`. The client builds the URLs
+`http://<host>/?t=deviceList` and `http://<host>/totalmix/<device>?t=all`; the
+request line it writes has no leading slash (`GET ?t=deviceList HTTP/1.1`).
+The server accepts either form.
 
-The Remote client polls `?t=deviceList` once per second and fetches `?t=all`
-once when it connects to a device. It fetches `?t=all` again when the device
-id in the device list changes.
+The device list carries every device; the client polls it once per second and
+fetches `?t=all` once when it connects to a device. It fetches `?t=all` again
+with the new id appended when the device id in the device list changes.
+
+The client also builds URL templates for `?level=%d`, `?new=%d` and
+`?set=%d`. The `?new` form is sent when the meter frame carries the state
+hint. The TM FX 2.1 server handles only `?t=all` and `?t=deviceList`; the
+other three get the empty reply, so the `?new` send has no effect on this
+server. The `?level` and `?set` forms have no send site in this build.
 
 ### 3.1 HTTP framing
 
@@ -98,8 +110,11 @@ for 3081 records.
 |---|---|
 | `?new=<n>` | Empty reply |
 | `?level=<n>` | Empty reply |
+| `?set=<n>` | Not captured |
 
-Both are open items.
+The client carries a URL template for each form with a decimal argument. No
+captured session shows it sending one. Their role and the reply to any other
+caller are open items.
 
 ## 4. State blob
 
@@ -174,7 +189,8 @@ A reader must not assume a float for a record it has not mapped.
 
 The value increases by one on every change of the parameter set. It is the
 only record that changes without a parameter change. Its low 16 bits, in
-little-endian order, are the UDP session nonce.
+little-endian order, are the UDP session nonce. The low 16 bits are taken
+modulo 65536, so the nonce wraps when the sequence passes 65535.
 
 ### 4.5 Channel strip properties
 
@@ -196,6 +212,7 @@ output distinct properties.
 | `0x000a` | 0, 1, 2 | PFL | 1 = on |
 | `0x000b` | 0, 1 | FX send | dB, -300 = off |
 | `0x000f` | 0, 1, 2 | Record enable | 1 = on |
+| `0x0010` | 0 | AutoSet automatic gain reduction | 1 = on |
 | `0x0011` | 0, 1, 2 | Talkback select | Channel, -1 = none |
 | `0x0015` | 0, 2 | Low cut enable | 1 = on |
 | `0x0016` | 0, 2 | EQ enable | 1 = on |
@@ -258,7 +275,19 @@ default when the four records carry it.
 Renaming input 2 to `ZCHAN2` wrote chunk 0 `ZCHA` at `01 00 10 80` and chunk 1
 `N2\0` at `01 01 10 00`. The remaining chunks stayed zero.
 
-#### 4.5.2 Constant and unmapped properties
+#### 4.5.2 Input switches
+
+The input block carries three switch properties:
+
+| Property | Meaning | Value |
+|---|---|---|
+| `0x000d` | 48 V phantom power | 0 or 1 |
+| `0x000e` | Instrument input | 0 or 1 |
+| `0x0014` | PAD | 0 or 1 |
+
+The key uses the channel rule of §4.11. The value is the switch state.
+
+#### 4.5.3 Constant and unmapped properties
 
 These properties have no established meaning. The value column gives every
 value seen across the captures.
@@ -269,12 +298,8 @@ value seen across the captures.
 | `0x0005` | 1, 2 | 0; 33 on outputs 8 and 10 |
 | `0x0006` | 0, 1, 2 | 0 |
 | `0x000c` | 0, 1, 2 | 0, and 1 on output 0 in one scene |
-| `0x000d` | 0, 1, 2 | 0, and 1 on input 0 in one scene |
-| `0x000e` | 0, 1, 2 | 0 |
-| `0x0010` | 0, 1, 2 | 0 or 1; a Remote set changes it on input 2 and playback 0 |
 | `0x0012` | 0, 1, 2 | 0 |
 | `0x0013` | 0, 1, 2 | 0 |
-| `0x0014` | 0, 1, 2 | 0 |
 | `0x0030` | 0, 1, 2 | 0 |
 | `0x0032` | 0 | 0 |
 | `0x0033` | 0, 1, 2 | 0 |
@@ -326,6 +351,7 @@ The key is the record that the control updates.
 | Input 0 mute | `02 00 00 00` | Mute |
 | Input 4 send level | `00 0e 04 40` | Source 4 to destination 14 |
 | Input 5 send level | `00 0e 05 c0` | Source 5 to destination 14 |
+| Input 0 PFL | `0a 00 00 80` | 1 = PFL on |
 | Output 12 volume | `00 00 0c c2` | Output 12 volume |
 | Output 10 pan | `01 00 0a 42` | Output 10 pan |
 | Main out | `11 00 00 b0` | Monitor main out channel |
@@ -344,6 +370,8 @@ The key is the record that the control updates.
 | Speaker B | `17 00 00 b0` | 1 = on |
 | Speaker B link | `10 00 00 30` | 0 or 1 |
 | Mute FX | `20 00 00 30` | 1 = on |
+| Live Mode, PFL replaces Solo | `23 00 00 30` | 1 = on |
+| Exclusive Solo/PFL | `41 00 00 b0` | 1 = on |
 
 A main out, main out B or phones 1 write moves the monitor assignment. The
 old channel's monitor records are cleared and the new channel's records are
@@ -395,6 +423,11 @@ A linked output pair has one fader. A fader write for either side applies the
 same dB offset to both channels, preserving their balance difference: the
 server writes both `0x1a` output levels and both `0x12` masters. An unlinked
 pair writes the single channel.
+
+State serialization follows the same rule. A linked pair emits one fader
+record on its left channel. A split pair emits one fader record for each
+channel. The pan property of a split pair is `0`; the split output strip has
+no balance.
 
 A silent pair keeps its last balance. The two zero levels no longer carry the
 ratio, so a move out of silence rebuilds both channels from the stored
@@ -577,10 +610,10 @@ Their block 3 keys remain open.
 USB driver settings are not in the Remote state. Clock source and sample rate
 belong to the driver and are not records of this protocol.
 
-## 5. Control stream
+## 5. Set frames
 
-The Remote client writes set frames on the TCP connection and on the UDP
-channel. Each frame starts with an 8-byte header.
+The Remote client writes set frames on the UDP channel. Each frame starts
+with an 8-byte header.
 
 | Offset | Size | Content |
 |---|---|---|
@@ -594,8 +627,14 @@ channel. Each frame starts with an 8-byte header.
 | Command | Length | Body | Meaning |
 |---|---|---|---|
 | `01` | 8 | — | Heartbeat, sequence 0 |
-| `05` | 16 | Key and binary32 value | Set one parameter |
-| `0e` | 8 | — | Sequence-bearing control frame (§5.2) |
+| `05` | 8 + 8 n | n key/value records | Set parameters; a new sequence |
+| `07` | 8 + 8 n | n key/value records | Retransmit the pending set; the same sequence |
+| `0e` | 8 | — | Delta acknowledgement; the delta sequence |
+
+The set sequence is a 12-bit counter. `05` increments it. `07` repeats it.
+The client keeps the pending body and retransmits it as `07` until a `09`
+acknowledgement carries the same sequence. The `0e` frame carries the
+sequence of the `0b` delta it acknowledges.
 
 The nonce is chosen by the client for the session; the server echoes it. A
 TCP control frame is recognised by the command byte, not by a fixed magic.
@@ -606,7 +645,7 @@ on TCP and UDP; a client that does not receive that echo drops the session.
 
 | Control | Set frame key | State key |
 |---|---|---|
-| Registration at connect | `1e 00 00 b0` | Not in `?t=all` |
+| Registration at connect | `1e 00 00 b0` (block 3, property `0x1e`, group 1; value 0) | Not in `?t=all` |
 | Input stereo link | `00 00 40 00` | `00 00 40 00` |
 | Input mute | `02 00 40 80` | `02 00 40 80` |
 | Input send level | `00 0e 04 40` | `00 0e 04 40` |
@@ -624,30 +663,59 @@ control key is the level record of the cell, so its block is `0x40` for one
 source and `0xc0` for the next. The pan is the property-1 record in the other
 group.
 
-A set frame is applied when it is written to a fresh TCP connection. A frame
-written to a connection that has already carried an HTTP request in the same
-session was not applied in the test.
+A `09` acknowledgement confirms that the server received the frame. The
+evidence that the server applied it is the `0b` delta that carries the changed
+record. A client confirms a write from the deltas and keeps no local
+optimistic value.
 
-The Remote client sends set frames on both the TCP and the UDP channel. A TCP
-set on a fresh connection is applied and acknowledged with `09`. A UDP `0x05`
-frame carries one or more key/value records and is answered with `09` and a
-`0b` delta. The Control Room set keys equal the state keys in §4.8. The server
-must accept both paths.
+A set that changes a parameter writes the device. A set to the value the
+parameter already holds writes nothing. The device write and the `0b` delta
+both follow the set and are produced by later server passes; the first delta
+of the session is not a precondition for a set.
 
-### 5.2 Command 0x0e
+A UDP `0x05` frame carries one or more key/value records and is answered with
+`09` and a `0b` delta. The Control Room set keys equal the state keys in
+§4.8.
 
-The client sends 8-byte command `0x0e` frames with a sequence number. On the
-UDP channel one `0x0e` frame acknowledges each `0x0b` state delta and carries
-that delta's sequence (§6.3). On the TCP control stream the client sent 72
-frames with sequences 1 to 72 while it sent 230 set frames; the TCP rule is
-not established.
+## 5.0 Timing
+
+The timings below were measured with the client and the server on separate
+hosts and the device attached to the server host. The USB and network captures
+were aligned on absolute time.
+
+| Event | Measured |
+|---|---|
+| Set frame to `09` acknowledgement | within 1 ms |
+| Set frame to the device `0x17` write | 34 ms to 45 ms typical; up to 424 ms under load |
+| First `0b` state delta after registration | 0.13 s to 0.73 s |
+| `0b` state delta cadence while the session is open | 110 records every 180 ms |
+
+The device write is issued below the server's model layer, so the delay
+follows the server's load. The `0x17` device write of a phantom pair reached
+the device 34 ms after the set that turned it on and 38 ms after the set that
+turned it off. The server serialises the two writes; a rapid on/off pair
+still produces both writes.
+
+### 5.2 Commands 0x07, 0x0d, 0x0e and 0x11
+
+The client sends `0e` on the UDP channel to acknowledge each `0b` state
+delta. The sequence is the delta's sequence (§6.3).
+
+The client sends `07` on the UDP channel to retransmit a pending set. The
+sequence is the pending set's sequence. A `09` acknowledgement with that
+sequence completes the set.
+
+The server retransmits an unacknowledged `0b` delta as `0d` with the same
+sequence. It waits five ticks, retransmits up to fifteen times, then closes
+the session. The server can also close a session directly with `11`; the
+client then stops the session and keeps no live state.
 
 ### 5.3 Heartbeat
 
-The client sends command `01` frames with sequence 0 on both channels. The
-observed TCP rate is about 33 per second on a live connection. The UDP rate
-is set by the client; the timestamped capture of a disconnected host ran at
-about one per second.
+The client sends command `01` frames with sequence 0. Its timer runs at
+10 ms and it sends one heartbeat every third tick, about 30 ms and 33 per
+second. A TCP control session carries heartbeats at the same rate. The
+timestamped capture of a disconnected host ran at about one per second.
 
 ## 6. UDP channel
 
@@ -666,10 +734,13 @@ Every UDP frame starts with the same 8-byte header as a control frame.
 |---|---|---|---|---|
 | Client → server | `01` | 8 | Heartbeat | 0 |
 | Client → server | `05` | 8 + 8 n | n key/value records; the handshake uses one | 1, 2, 3 … |
+| Client → server | `07` | 8 + 8 n | Retransmit of the pending set | The pending sequence |
 | Client → server | `0e` | 8 | Delta acknowledgement | Delta sequence |
-| Server → client | `09` | 8 | Handshake acknowledgement | 1 |
+| Server → client | `09` | 8 | Set acknowledgement | Set sequence |
 | Server → client | `0b` | 8 + 8 n | State delta, n records | 1, 2, 3 … |
+| Server → client | `0d` | 8 + 8 n | State delta retransmit | The pending delta sequence |
 | Server → client | `03` | 264 or 268 | Meter frame | 0 |
+| Server → client | `11` | 8 | Session close | 0 |
 
 The nonce is the low 16 bits of the state sequence. The client sends it and
 the server echoes it in every reply.
@@ -683,25 +754,25 @@ the meter stream. The server echoes the magic in every reply.
 ### 6.1 Handshake
 
 The client sends the HTTP requests on TCP, then a UDP `01` heartbeat and a UDP
-`05` frame whose body is the registration key `1e 00 00 b0` and the value 0,
-the same key it writes on the TCP control stream. The heartbeat and the
+`05` frame whose body is the registration key `1e 00 00 b0` and the value 0.
+The key is block 3, property `0x1e`, record group 1. The heartbeat and the
 registration carry the nonce of the state sequence from the state blob. The
-client binds the host port for replies. The TotalMix FX server accepts the
-session only from the host port and replies there with `09`; it starts the
-meter stream.
+client binds the Remote port number for replies. The TotalMix FX server
+accepts the session from that port, replies there with `09`, and starts the
+meter stream and the state deltas.
 
-The registration is acknowledged with `09` and echoed to every client as a
-`0b` delta carrying the same record.  A session without the echo ends after a
-few seconds; the client keeps re-sending the registration until it sees it.
+The server answers every registration until the session is live. The client
+keeps sending the registration and the heartbeat until the first `0b` state
+delta arrives. A session that receives no delta and no acknowledgement for
+2.5 s re-registers. A set is accepted before the first delta, and a set that
+changes a parameter writes the device (§5.1).
 
-The client binds the host port it is configured for and receives the replies
-on that socket. The server sends every reply to `<client address>:<host
-port>`:
+The server sends every reply to `<client address>:<server port>`:
 
 | Direction | Address |
 |---|---|
-| Client to server | `<server>:<host port>` |
-| Server to client | `<client>:<host port>` |
+| Client to server | `<server>:<server port>` |
+| Server to client | `<client>:<server port>` |
 
 The reply's own source port is free; the capture shows a dynamic port (56793
 and 64337 in two sessions), and a server bound to the host port is accepted
@@ -764,22 +835,27 @@ count followed by that many four-byte slots.
 | Count | 4 | Number of slots in the bank |
 | Slot | 4 | One meter value |
 
-A connected capture carries three banks of 20 slots followed by a bank of
-0 or 1 slots. The frame length is 264 bytes when the last bank is empty and
-268 bytes when it has one slot.
+A connected capture carries three banks of 20 slots followed by a fourth
+section. The three banks are the meter banks:
 
 | Bank | Slots | Content |
 |---|---|---|
 | 0 | 20 | Inputs 0..17 and two FX values |
 | 1 | 20 | Playback 0..17 and two FX values |
 | 2 | 20 | Outputs 0..17 and two FX values |
-| 3 | 0 or 1 | Not identified |
+
+The fourth section is a 4-byte entry count followed by that many 4-byte
+entries. An entry carries a channel index in byte 2 and two signed byte
+values; the client uses the two values in its meter level calculation, so
+the entries are per-channel meter calibration, not meter words. A capture
+carries 0 or 1 entries. After the entries an optional dword `1` makes the
+client request `?new`; the TM FX 2.1 server does not handle that request.
 
 The bank assignment is verified by the sweep. A write of -20.4 dB to mixer
 destination 2, which is output 0, changed bank 2 slot 0 and left bank 0
-unchanged. Bank 1 carried two active values and bank 3 one value.
+unchanged. Bank 1 carried two active values.
 
-Each slot is one meter word.
+Each meter slot is one meter word.
 
 | Bits | Content |
 |---|---|
@@ -860,29 +936,62 @@ cells outside the model) are kept opaquely. The state is complete relative to
 the client seed, not a decoded TotalMix FX workspace. The client view
 survives a restart; the mapping work for those records remains open.
 
-## 7. Open items
+## 7. Decode status
 
-| Item | Condition | Missing mapping |
+The frame format, the command set, the set and delta sequences, the
+retransmission rules, the session lifecycle, the timing and the HTTP request
+surface are decoded. No protocol-relevant part is open. A TCP control session
+is used only with a non-RME server; it is outside this contract.
+
+### 7.1 Mapping reference
+
+The state and device mappings are resolved as follows. Device writes are
+defined by the UC protocol specification; the protocol carries their records
+without interpreting the device operation.
+
+| Item | Resolution |
+|---|---|
+| Factory names | The client draws factory names from its own table (`AN 1`, `ADAT 1`, …). The server sends empty name records. A user rename writes the four name-chunk records of §4.5.1 |
+| Control Room device keys | The block-3 keys of §4.8 are the Control Room controls. The server runs the shared Control Room action; the device writes are the monitor actions in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
+| Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable scene state in the scene's `device` section. Clock source, sample rate and pitch are not scene state |
+| Channel status properties | `0x0006`, `0x000c`, `0x0012`, `0x0013`, `0x0030`, `0x0032`, `0x0033` are status or side-effect records. They are not bound to a client control and no client set for them is observed |
+| PFL device write | A Remote set of `0x000a` runs the shared PFL action; the device write is the matrix transition in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
+| Output strip device writes | Phase, reference level, width and Talkback receive route to the UC setters defined in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10. M/S is state-only on the UC |
+| Output volume and pan scope | A fader write to a linked pair writes both channels; a split pair writes one channel (§4.10) |
+| Block 3 | The Control Room fields are the keys of §4.8. The remaining fields are static settings or status; the client does not bind them to controls |
+| Block 5 | Snapshot, preset and layout names and the preset data families. Names use the name chunks of §4.12.1; the preset data families `0x0480`/`0x0580` are opaque preset payload |
+| Meter calibration | The fourth meter section carries per-channel meter trim. The client scales the two signed bytes by 0.8319467 and 0.5; byte 3 bit 0 selects the second channel half |
+| Writable records | The client sends records from the state map plus the registration key. The server applies the records its setter maps; a record outside that map remains state-only |
+
+The channel-name table, the Control Room mapping and the preset data are
+device or UI details, not protocol decisions. The live state preserves every
+record the serializer does not emit, including the channel status and block-3
+rows above.
+
+### 7.2 Decode status
+
+| Area | Decoded | Protocol relevant |
 |---|---|---|
-| `?new`, `?level`, `?set` | — | Request parameters and reply |
-| Final meter bank | Meter frame | The bank of 0 or 1 slots and its channel |
-| Meter FX slots | Meter frame | The two FX positions inside each 20-slot bank |
-| Factory names | Name records | The server sends the factory name records empty and the client draws its model table; name records from the seed are preserved in the live state, applying a client rename remains open |
-| Control Room device keys | Block 3 | The phones assignment, global mute/solo and talkback have no device write; the other block-3 keys map to the device |
-| TCP command `0x0e` | Control stream | The acknowledgement rule for TCP set frames |
-| Channel status properties | Channel blocks | `0x0006`, `0x000c`..`0x000e`, `0x0010`, `0x0012`..`0x0014`, `0x0030`, `0x0032`, `0x0033` are constant or change without a mapped control; the meaning of `0x0005` on output and the control behind playback `0x0011` are not established |
-| PFL device write | Channel blocks | A Remote set of `0x000a` changes the state; the device write is not captured |
-| Output strip device writes | Output strip | Reference level, M/S and width change the state with their keys; the device writes are not captured. A reference-level write to output 0 changed outputs 0, 2 and 4 |
-| Output volume and pan scope | Output strip | A write to all 18 outputs changed seven volume and seven pan records |
-| Block 3 | Settings | `0x0000` meaning, `0x0003`..`0x000f` flags, `0x0030`..`0x0041` role, and the talkback/external-in keys are open |
-| Block 5 | Table | Address, group rule, value types, string groups and the snapshot, preset and layout name tables are decoded; the preset data families `0x0480`/`0x0580`, the name set key and the `0x0032` state dependence are open |
-| Client exit on snapshot load | Client lifecycle | The client process ends after a snapshot load; the server emits no delta and no error before the session ends |
-| Nonce above 65535 | Handshake | The nonce is the low 16 bits of the state sequence; the behaviour above 65535 is not tested |
-| Writable records | — | Some records are not writable with their state key |
+| Transport, ports, reply addressing | Yes | Yes |
+| Handshake, registration, nonce | Yes | Yes |
+| Frame header, lengths, sequences | Yes | Yes |
+| Client commands `01`, `05`, `07`, `0e` | Yes | Yes |
+| Server commands `03`, `09`, `0b`, `0d`, `11` | Yes | Yes |
+| Set/ack and delta/ack rules | Yes | Yes |
+| Retransmit and session-close rules | Yes | Yes |
+| Timing, tick, heartbeat and watchdog | Yes | Yes |
+| HTTP requests and URL templates | Yes | Yes |
+| State blob key layout and group rules | Yes | Yes |
+| Client set vocabulary | Yes: state map plus registration | Yes |
+| Channel property table | Mapped controls and status records | Payload semantics, not framing |
+| Block 3 field table | Control Room fields plus static settings | Payload semantics, not framing |
+| Block 5 tables | Names and opaque preset payload | Payload semantics, not framing |
+| Meter word and fourth-section structure | Yes; trim scale known | Payload semantics, not framing |
+| Device write mapping | Defined in the UC protocol specification | No |
+| TCP control session | Non-RME server only | No, outside this contract |
 
-The live state preserves every record the serializer does not emit, including
-the channel status and block-3 rows above. Preservation keeps the client view
-complete; it is not decoding, so those mappings remain open.
+No undecoded area changes the frame format, the command set, the sequence
+rules, the retransmission rules, the session behaviour or the timing.
 
 ## 8. Evidence
 

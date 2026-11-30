@@ -17,13 +17,17 @@ the mixer model is in
 |---|---|
 | Current workspace | The live GUI workspace for one unit: GUI state, snapshots, layouts, groups and masters. It is the single source of truth for workspace state. The live mixer scene is a separate document. |
 | Explicit workspace | A `.tcws` file the user saves or loads. It has the same schema as the current workspace. |
-| Host settings | Installation and per-unit operational settings that are not workspace state. |
+| Host settings | Installation, transport and per-unit operational settings that are not workspace or scene state. |
 | GUI layout | The presentation definition: geometry, colours and strip templates, with a global default and optional per-device overrides. |
-| Device state | The unit's own mixer/setup state and its six device setups. It is not a host workspace file. |
-| Scene | The complete mixer state for one unit, defined in [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md). The device service owns the live scene. |
+| Device state | The unit's own settings and its six device setups. The unit is the physical owner; it is not a host workspace file. |
+| Scene | The complete live state TD controls and that is meaningful to save and recall: mixer values and the recallable device settings. The device service owns the live scene. |
 | Scene file | `scene-<unit-key>.tcscene`, the device service's live scene. |
+| Device settings | Unit-owned values: preamp gain, 48 V, PAD, Inst, reference levels, clock source, rate and the switch register. The recallable values are in the scene's device section; the unit remains the physical owner. |
+| Device read-back | A transient snapshot of the unit's current settings, read at connect and on a device change, used for comparison and mismatch detection. |
 | Snapshot | A saved copy of a scene, stored in the workspace. |
-| Device setup | A scene plus the device-held settings, stored in a unit memory slot. |
+| Device setup | A scene plus the device-held settings the scene does not carry, stored in a unit memory slot. |
+| Device profile | Static capabilities, ranges and omissions for one model. |
+| Telemetry | Meters, status flags, meter calibration and the state sequence. It is not persisted. |
 
 ## 2. Single source of truth
 
@@ -33,9 +37,37 @@ scene is the device service's document, defined in
 refers to the scene and stores its snapshots. The host settings file and the
 GUI layout document do not duplicate workspace state.
 
-A field that the Remote client can change is scene state, owned by the device
-service. A field that only the TotalControl GUI can change is workspace state.
-No field is live in both.
+A field that TD controls and that is meaningful to save and recall is scene
+state, owned by the device service. This includes the device settings TD
+writes, for example preamp gain and 48 V. The unit remains the physical owner
+of those settings; the scene is the host model and recall copy.
+
+A field that only the TotalControl GUI can change is workspace state. Clock
+source, sample rate and pitch are not scene state; the device specification
+defines whether the unit or the host owns each. Device identity, the six unit
+setups and telemetry are device state. None of these is scene state.
+
+No field is persisted by both the scene and the workspace.
+
+### 2.1 Representations and owners
+
+State has three representations and one persisted host owner per field:
+
+| Representation | Contents | Persisted |
+|---|---|---|
+| The unit | Device settings the unit holds: preamp gain, 48 V, PAD, Inst, references, clock/rate and the six setups | In the unit |
+| Live scene | Every controllable, recallable value: the mixer values and the device settings a scene recalls | Scene file |
+| Device read-back | The unit's current settings, read at connect and on a device change | Transient, for comparison |
+| Host settings | Installation and per-unit operational settings that are not scene, including the host transport rate and mode | Host settings file |
+| Device profile | Static capabilities, ranges and omissions | Profile |
+| Telemetry | Meters, status flags, meter calibration and the state sequence | Not persisted |
+
+The device read-back is ground truth for startup comparison and mismatch
+detection. It is not a second persisted model of the scene. A scene load writes
+the recallable device settings it carries; a scene does not change the clock
+source, the sample rate or the pitch. A scene load recalls preamp gain and
+48 V. A scene that omits the `device` section leaves the unit's device
+settings unchanged.
 
 The former `auto.json`, `gui.json`, `Mix <n>.json` and `Layout <n>.json`
 files are migration inputs only. They are not read or written once the
@@ -61,7 +93,7 @@ The file uses the `.tcws` workspace schema. It contains:
 | Snapshots | The eight Mix slots, their names, their scene copies and the active scene reference |
 | Groups | The four mute/solo/fader groups |
 | Layout slots | The six layout presets and the active slot |
-| Labels | User channel names and "show original names" |
+| Labels | Channel-label copies and "show original names"; the live labels are scene state |
 | Masters | The mute and solo master sets, including suspended state |
 | Temporary group | The `F` membership and its ganged flag |
 | View | View, row mode, sidebar, panels, FX panel, zoom, quick channel, matrix mode |
@@ -69,7 +101,7 @@ The file uses the `.tcws` workspace schema. It contains:
 | Window | Size, position, fullscreen/maximised state and scroll positions |
 | Panels | Open channel panels/flyouts and collapsed strips |
 | Selection | Selected output and split side, focused strip and temporary selection |
-| Monitoring | Control Room settings and assignments |
+| Monitoring | Control Room panel state; the Control Room mixer settings are scene state |
 | Surround | Virtual-surround state |
 | Name | The workspace display name |
 
@@ -138,8 +170,10 @@ unit and starts from the default scene.
 
 A reconnect while the application is running keeps the live in-memory
 workspace. The device service reapplies its live scene to the device under the
-startup sync rules. The current workspace file is not reread, so a file from
-an earlier save cannot replace newer in-memory changes.
+startup sync rules. It reads the unit's settings for the comparison; the
+read-back is transient and does not replace the live scene. The current
+workspace file is not reread, so a file from an earlier save cannot replace
+newer in-memory changes.
 
 ### 5.3 Device switch
 
@@ -313,9 +347,13 @@ Explicit workspaces remain as user-saved copies.
 
 | File | Role | Required |
 |---|---|---|
+| `<data>/scenes/scene-<unit-key>.tcscene` | Live scene for one unit, owned by the device service; includes the recallable device settings | yes |
 | `<data>/workspaces/current-<unit-key>.tcws` | Live workspace for one unit; autosaved | yes |
 | `$XDG_CONFIG_HOME/totalcontrol/host-settings.json` | Global and per-unit operational settings | yes |
 | `$XDG_CONFIG_HOME/totalcontrol/gui-layout.json` | Presentation/layout definitions | no |
 | User `.tcws` files | Explicit workspace saves | no |
 
-The unit's six device setups and its own mixer state remain device state.
+The unit's six device setups and its own settings remain device state. The
+recallable device settings are mirrored in the scene's device section, and the
+device read-back is transient. Clock source, sample rate and pitch are not
+scene state.

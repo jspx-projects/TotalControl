@@ -1,21 +1,21 @@
 # Scene
 
-This specification defines the mixer scene: the complete host-owned mixer
-state for one unit. It is the unit the device service restores and the
-snapshot and workspace refer to. Device settings are separate and are defined
-in [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md) and the device
+This specification defines the scene: the complete state the device service
+restores and the snapshot and workspace refer to. It carries the mixer state
+and the recallable device settings. Device settings are defined in
+[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md) and the device
 protocol specifications.
 
 ## 1. Terms
 
 | Term | Shape | Definition |
 |---|---|---|
-| Scene | JSON object | The complete mixer state for one unit: channels, matrix overrides and mixer settings. |
+| Scene | JSON object | The complete live state TD controls and that is meaningful to save and recall: channels, matrix overrides, mixer settings and the recallable device settings. |
 | Scene file | `scene-<unit-key>.tcscene` | The live scene owned by the device service. |
 | Unit key | `<model>-<serial>` | File-safe identity of one unit. |
 | Snapshot | Scene copy | A saved scene stored by the workspace or the scene service. |
-| Device setup | Unit memory slot | A scene plus the device-held settings, stored in the unit and recallable from its front panel. |
-| Device settings | Unit state | Clock source, rate, preamp gain, reference levels and switches. The unit owns them; a scene does not contain them. |
+| Device setup | Unit memory slot | A scene plus the device-held settings the scene does not carry, stored in the unit and recallable from its front panel. |
+| Device settings | Unit state | Preamp gain, 48 V, PAD, Inst, input and output reference levels, the `0x17` switch register, clock source and rate. The unit owns the physical value. Gain, 48 V, PAD, Inst, references and the switch register are recallable and live in the scene's `device` section; clock source and rate are device state, not scene state. |
 | Device service | Process | The process that holds the device and is the only scene writer. |
 
 ## 2. Contents
@@ -31,6 +31,7 @@ A scene has these top-level fields:
 | `outputs` | Hardware output channels |
 | `matrix_overrides` | Mono matrix cells that the per-pair model cannot express |
 | `settings` | Mixer and Control Room settings |
+| `device` | The recallable device settings: preamp gain, 48 V, PAD, Inst, input and output reference levels, and the `0x17` switch register |
 
 A channel carries its name, level, pan or balance, mute, solo, phase, record,
 PFL, width, EQ, dynamics, FX send or return, loopback, talkback receive, cue,
@@ -45,14 +46,17 @@ block; `gain` is linear.
 
 | Group | Contents |
 |---|---|
-| Control Room | Main Out pair, Speaker B pair, Speaker B link, Speaker B active, Dim and amount, Recall level, Cue target, Mono, Mute FX, External Input, Talkback |
+| Control Room | Main Out pair, Main Out B pair, Phones assignment, Speaker B pair, Speaker B link, Speaker B active, Dim and amount, Recall level, Cue target, Mono, Mute FX, External Input and its channel/gain, Talk channel, Talkback |
 | Effects | Reverb, Echo, width |
 | Links | Input pair links, output pair links |
 | Other | Mixer-wide flags that the model exposes |
 
-Device settings belong to the unit: clock source, sample rate, pitch, preamp
-gain, phantom, PAD, Inst, input and output reference levels, and the `0x17`
-switch register. They are read at connect and written by the device path.
+The scene carries the recallable device settings in its `device` section. The
+unit remains the physical owner of those settings; the scene is the host model
+and recall copy. Clock source, sample rate and pitch are not scene state. A
+scene load writes the recallable device settings it carries, and the device
+read-back is transient. A scene that omits the `device` section leaves the
+unit's device settings unchanged.
 
 ## 3. Default scene
 
@@ -88,12 +92,17 @@ written as off.
 | Scene file | The device service | `scene-<unit-key>.tcscene` |
 | Snapshots | The workspace | `.tcws` scene copies |
 | Workspace and GUI state | TotalControl | `.tcws` |
-| Device settings | The unit | Read at connect |
+| Device settings | The unit | Unit memory; recallable values mirrored in the scene's `device` section |
+| Device read-back | The device service | Transient, for comparison |
+| Device setups | The unit | Unit memory |
 
 The device service is the only scene writer. TotalControl restores a snapshot
 by sending the scene to the device service; it does not write the scene file.
-A field that the Remote client can change is scene state. A field that only
-the TotalControl GUI can change is workspace state. No field is live in both.
+A field that TD controls and that is meaningful to save and recall is scene
+state, including the recallable device settings. A field that only the
+TotalControl GUI can change is workspace state. Clock source, sample rate and
+pitch, device identity, the six setups and telemetry are device state, not
+scene state. No field is persisted by both the scene and the workspace.
 
 ## 5. Persistence
 
@@ -132,4 +141,3 @@ attached.
 |---|---|---|
 | Scene file and API | Device service | The file, the `get_scene`/`apply_scene` interface and the autosave are implemented in the device-service work |
 | Default Control Room values | Model | The exact default assignments for each model are taken from its factory state |
-| Block-3 split | Remote protocol | The fields that are scene state and the fields that are workspace state are listed in the Remote specification |

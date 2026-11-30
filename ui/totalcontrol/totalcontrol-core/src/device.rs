@@ -204,6 +204,27 @@ pub struct DeviceSettings {
     /// [`RmeDevice::set_external_input`].
     #[serde(default)]
     pub external_input: bool,
+    /// Control-room External Input source, as the Remote state carries it.
+    #[serde(default)]
+    pub external_input_channel: Option<usize>,
+    /// Control-room External Input gain in dB.
+    #[serde(default)]
+    pub external_input_gain_db: f32,
+    /// Control-room Recall listening level in dB.
+    #[serde(default = "default_recall_db")]
+    pub recall_db: f32,
+    /// Speaker B follows Main Out level changes.
+    #[serde(default)]
+    pub speaker_b_linked: bool,
+    /// Control-room Cue/PFL target pair, in internal pair order.
+    #[serde(default)]
+    pub cue_target_pair: Option<usize>,
+    /// Control-room talk channel, as the Remote channel value.
+    #[serde(default)]
+    pub talk_channel: Option<usize>,
+    /// Control-room Phones assignment, as the Remote channel value.
+    #[serde(default)]
+    pub phones_out: Option<usize>,
     /// FX send level in dB (-65..0, None = unset). 0 dB = max send.
     /// `Option` so old scenes (no send) stay untouched on apply.
     #[serde(default)]
@@ -279,6 +300,11 @@ fn default_sample_rate() -> u32 {
 /// Serde default for [`DeviceSettings::dim_amount_db`].
 fn default_dim_amount_db() -> f32 {
     -20.0
+}
+
+/// Serde default for [`DeviceSettings::recall_db`].
+fn default_recall_db() -> f32 {
+    -10.0
 }
 
 /// Serde default for [`DeviceSettings::input_link`] (TotalMix's own
@@ -1027,6 +1053,14 @@ pub trait RmeDevice {
         Ok(())
     }
 
+    /// Control-room Talkback switch.
+    fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "Talkback is not supported on this backend".into(),
+        ))
+    }
+
     /// Control-room Speaker B switch.
     fn set_speaker_b(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;
@@ -1586,6 +1620,14 @@ pub trait RmeDevice {
         let _ = (idx, invert);
         Err(Error::InvalidChannel(
             "Output phase is not supported on this backend".into(),
+        ))
+    }
+
+    /// Mark one hardware output as a Talkback receiver.
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        let _ = (output, on);
+        Err(Error::InvalidChannel(
+            "Talkback receive is not supported on this backend".into(),
         ))
     }
 

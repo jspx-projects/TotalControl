@@ -19,16 +19,18 @@ use crate::state_map::{
 };
 
 /// Parameters the model does not carry yet, or whose state scale is open.
+///
+/// The list is a state-map gap, not a protocol gap.  A record in this list
+/// is either a status record that no client control writes, or a control
+/// whose state key is not verified yet.  The live state can still carry the
+/// record from the seed (`--extra` / the saved state file), so a served
+/// device keeps the complete record set.
 pub const NOT_SERIALIZED: &[&str] = &[
     "solo",
-    "phantom power, pad, instrument and AutoSet",
-    "input 0x0010",
     "output 0x0005",
-    "playback 0x0010",
     "channel status words 0x0032 and 0x0033",
     "output delay and crossfeed",
-    "Control Room block",
-    "block 3 settings",
+    "remaining block 3 fields",
     "block 5 layout strings",
     "block 3 and 5 status fields",
 ];
@@ -48,9 +50,15 @@ const OUTPUT_FXSEND: u16 = 0x000b;
 /// Input channel properties.
 const INPUT_REFLEVEL: u16 = 0x0004;
 const INPUT_GAIN: u16 = 0x0005;
+const INPUT_PHANTOM: u16 = 0x000d;
+const INPUT_PAD: u16 = 0x0014;
+const INPUT_INSTRUMENT: u16 = 0x000e;
 const INPUT_MUTE: u16 = 0x0002;
 const INPUT_MS: u16 = 0x0008;
 const INPUT_FXSEND: u16 = 0x000b;
+/// AutoSet automatic gain reduction. Inputs carry the control; playback and
+/// output are status and serialized as zero.
+const INPUT_AUTOSET: u16 = 0x0010;
 
 /// Output channel properties.
 const OUTPUT_MUTE: u16 = 0x0002;
@@ -294,6 +302,22 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             channel_key(BLOCK_INPUT, n, INPUT_GAIN, 0),
             f32_value(channel.gain.unwrap_or(0) as f32),
         ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_PHANTOM, 0),
+            switch(channel.phantom),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_PAD, 0),
+            switch(channel.pad),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_INSTRUMENT, 0),
+            switch(channel.instrument),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_AUTOSET, 0),
+            switch(channel.autoset),
+        ));
         if let Some(eq) = &channel.eq {
             push_eq(&mut records, BLOCK_INPUT, n, eq);
         }
@@ -317,6 +341,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         records.push((
             channel_key(BLOCK_PLAYBACK, n, PLAYBACK_MUTE, 0),
             switch(channel.mute),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, INPUT_AUTOSET, 0),
+            f32_value(0.0),
         ));
         records.push((
             channel_key(BLOCK_PLAYBACK, n, CHANNEL_FXRETURN, 0),
@@ -377,6 +405,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             switch(channel.mute),
         ));
         records.push((
+            channel_key(BLOCK_OUTPUT, n, INPUT_AUTOSET, 0),
+            f32_value(0.0),
+        ));
+        records.push((
             channel_key(BLOCK_OUTPUT, n, OUTPUT_FXRETURN, 0),
             f32_value(channel.fx_return_db),
         ));
@@ -418,10 +450,17 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         if let Some(dynamics) = &channel.dynamics {
             push_dynamics(&mut records, BLOCK_OUTPUT, n, dynamics);
         }
-        // The output fader exists for the left channel of each stereo pair.
-        if index % 2 == 0 {
+        // A linked pair has one fader on its left channel.  A split pair
+        // has one fader for each channel; its output strip has no balance.
+        let linked = device.output_linked(index / 2);
+        if index % 2 == 0 || !linked {
+            let pan = if linked {
+                pan_to_unit(channel.balance)
+            } else {
+                0.0
+            };
             records.push((fader_key(n, 0), f32_value(linear_to_db(channel.volume))));
-            records.push((fader_key(n, 1), f32_value(pan_to_unit(channel.balance))));
+            records.push((fader_key(n, 1), f32_value(pan)));
         }
     }
 
@@ -512,7 +551,11 @@ mod tests {
                 crate::state_map::channel_key(BLOCK_INPUT, 0, 0x0001, 0),
             ] {
                 let value = map.get(&key).copied().unwrap_or([0; 4]);
-                out.push_str(&String::from_utf8_lossy(&value).trim_end_matches('\0').to_string());
+                out.push_str(
+                    &String::from_utf8_lossy(&value)
+                        .trim_end_matches('\0')
+                        .to_string(),
+                );
                 out.push('|');
             }
             out
@@ -556,6 +599,50 @@ mod tests {
         assert!(records.contains_key(&channel_key(BLOCK_INPUT, 8, INPUT_MUTE, 0)));
         assert!(records.contains_key(&fader_key(0, 0)));
         assert!(records.contains_key(&fader_key(0, 1)));
+    }
+
+    #[test]
+    fn input_switches_are_serialized() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.inputs_mut()[0].phantom = true;
+        device.inputs_mut()[0].autoset = true;
+        device.inputs_mut()[2].pad = true;
+        device.inputs_mut()[2].instrument = true;
+        let records = records_of(&serialize(&device));
+        assert_eq!(
+            records[&channel_key(BLOCK_INPUT, 0, INPUT_PHANTOM, 0)],
+            f32_value(1.0)
+        );
+        assert_eq!(
+            records[&channel_key(BLOCK_INPUT, 0, INPUT_AUTOSET, 0)],
+            f32_value(1.0)
+        );
+        assert_eq!(
+            records[&channel_key(BLOCK_INPUT, 2, INPUT_PAD, 0)],
+            f32_value(1.0)
+        );
+        assert_eq!(
+            records[&channel_key(BLOCK_INPUT, 2, INPUT_INSTRUMENT, 0)],
+            f32_value(1.0)
+        );
+    }
+
+    #[test]
+    fn a_linked_output_pair_writes_one_fader_and_a_split_pair_two() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let linked = records_of(&serialize(&device));
+        assert!(linked.contains_key(&fader_key(0, 0)));
+        assert!(linked.contains_key(&fader_key(0, 1)));
+        assert!(!linked.contains_key(&fader_key(1, 0)));
+
+        device.set_output_linked(0, false).expect("split");
+        let split = records_of(&serialize(&device));
+        assert!(split.contains_key(&fader_key(0, 0)));
+        assert!(split.contains_key(&fader_key(1, 0)));
+        assert_eq!(split[&fader_key(0, 1)], f32_value(0.0));
+        assert_eq!(split[&fader_key(1, 1)], f32_value(0.0));
     }
 
     #[test]

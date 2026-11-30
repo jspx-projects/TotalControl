@@ -2356,6 +2356,8 @@ impl Fireface {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
+        self.settings.external_input_channel = source;
+        self.settings.external_input_gain_db = gain_db;
         if let Some(saved) = self.uc_monitor_saved.take() {
             self.uc_monitor_restore(&saved)?;
         }
@@ -2394,6 +2396,8 @@ impl Fireface {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
+        self.settings.external_input_channel = source;
+        self.settings.external_input_gain_db = gain_db;
         if self.is_uc() {
             return self.uc_set_external_input(on, source, gain_db);
         }
@@ -4576,17 +4580,15 @@ impl Fireface {
         if chan < 4 {
             let max = if chan < 2 { 65 } else { 36 };
             let gain = raw.min(max) as u32;
-            // Byte 2 bit 7 marks a stereo pair command.  Without it the
-            // unit moved one mono channel, so only that parity changes.
-            let stereo = data[2] & 0x80 != 0;
-            for target in [chan, if stereo { chan ^ 1 } else { chan }] {
-                if let Some(input) = self.inputs.get_mut(target) {
-                    // Inputs 1/2 report dB; inputs 3/4 report half-dB units,
-                    // which is exactly the model's raw gain representation.
-                    input.gain = Some(gain);
-                }
-                self.device_input_gain.insert(target, gain);
+            // The UC inputs are individual mono channels.  An input event
+            // changes the reported channel; byte 2 bit 7 is not an input
+            // link bit.
+            if let Some(input) = self.inputs.get_mut(chan) {
+                // Inputs 1/2 report dB; inputs 3/4 report half-dB units,
+                // which is exactly the model's raw gain representation.
+                input.gain = Some(gain);
             }
+            self.device_input_gain.insert(chan, gain);
             return;
         }
         if !(4..=21).contains(&chan) {
@@ -4614,6 +4616,23 @@ impl Fireface {
                 output.volume = volume;
             }
             self.device_output_volume.insert(idx ^ 1, volume);
+        }
+        self.uc_update_output_pair_balance(idx);
+    }
+
+    /// Recompute the pair balance from the two output volumes after a
+    /// front-panel event.  A linked mixer strip shows the louder channel as
+    /// its level and the linear amplitude difference as its balance.
+    fn uc_update_output_pair_balance(&mut self, idx: usize) {
+        let left = idx & !1;
+        let right = left | 1;
+        if right < self.outputs.len() {
+            let balance = output_balance_from_volumes(
+                self.outputs[left].volume,
+                self.outputs[right].volume,
+            );
+            self.outputs[left].balance = balance;
+            self.outputs[right].balance = balance;
         }
     }
 
@@ -6536,6 +6555,7 @@ impl RmeDevice for Fireface {
             return Err(Error::InvalidChannel(format!("Main Out pair {pair}")));
         }
         let db = db.clamp(-65.0, 6.0);
+        self.settings.recall_db = db;
         let level = db_to_linear(db);
         let linked_b = if self.speaker_b_linked {
             self.settings.main_b_out.filter(|b| *b != pair)
@@ -6814,6 +6834,7 @@ impl RmeDevice for Fireface {
                 return Err(Error::InvalidChannel(format!("cue target {pair}")));
             }
         }
+        self.settings.cue_target_pair = pair;
         if self.pfl_saved.is_some() {
             self.release_pfl()?;
         }
@@ -6962,6 +6983,7 @@ impl RmeDevice for Fireface {
         // preserves that offset on every later Main or Speaker B move, so no
         // level is written here.
         self.speaker_b_linked = on;
+        self.settings.speaker_b_linked = on;
         Ok(())
     }
 
@@ -7152,6 +7174,14 @@ impl RmeDevice for Fireface {
             }
         }
         Ok(())
+    }
+
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        Fireface::set_talkback_receive(self, output, on)
+    }
+
+    fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_talkback(self, on)
     }
 
     fn set_output_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
@@ -12160,6 +12190,24 @@ mod tests {
     }
 
     #[test]
+    fn uc_front_panel_one_side_updates_the_pair_balance() {
+        let (mut dev, _writes) = open(Model::Uc);
+        dev.outputs_mut()[6].volume = 0.5;
+        dev.outputs_mut()[7].volume = 0.25;
+        // Left only: code 26 = -20 dB.
+        dev.uc_status_event(&[0, 0, 0x1a, 10]);
+        let expected =
+            output_balance_from_volumes(dev.outputs()[6].volume, dev.outputs()[7].volume);
+        assert_eq!(dev.outputs()[6].balance, expected);
+        assert_eq!(dev.outputs()[7].balance, expected);
+
+        // Linked: both sides receive the same level, so the balance is zero.
+        dev.uc_status_event(&[0, 0, 0x9a, 10]);
+        assert_eq!(dev.outputs()[6].balance, 0);
+        assert_eq!(dev.outputs()[7].balance, 0);
+    }
+
+    #[test]
     fn uc_front_panel_event_with_byte3_bit7_is_decoded() {
         let (mut dev, _writes) = open(Model::Uc);
         let idx = uc::output_from_encoder(11, dev.output_order()).unwrap();
@@ -12180,15 +12228,6 @@ mod tests {
         dev.uc_status_event(&[0x9f, 0xb2, 0x15, 0x80]);
         assert_eq!(dev.inputs()[0].gain, Some(21));
         assert_eq!(dev.inputs()[1].gain, before);
-    }
-
-    #[test]
-    fn uc_front_panel_input_stereo_command_moves_both_sides() {
-        let (mut dev, _writes) = open(Model::Uc);
-        // Same level byte with bit 7 set: a stereo pair command.
-        dev.uc_status_event(&[0x9f, 0xb2, 0x95, 0x80]);
-        assert_eq!(dev.inputs()[0].gain, Some(21));
-        assert_eq!(dev.inputs()[1].gain, Some(21));
     }
 
     #[test]

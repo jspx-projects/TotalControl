@@ -862,7 +862,8 @@ assigned to the Control Room is always stereo and never splits.
 
 An unlinked input fader is mono and writes only that input's channel. A
 linked input pair is stereo and its fader writes both channels. The UC's
-front-panel volume events use the same mono/stereo distinction.
+front-panel volume events follow the device's own per-pair link state. The
+device sets and stores that state; the mixer does not control it.
 
 ## 6. The slideout panels
 
@@ -1244,8 +1245,9 @@ restores the previous submix and FX returns.
 `Exclusive Solo/PFL Mode` keeps only one input pair listening at a time. The
 Control Strip's global Solo master shows `F` while a PFL input is active; it
 turns the active PFL inputs off and can bring them back, like the ordinary
-Solo master. Playback and output Solo behave normally. The active PFL inputs
-are stored in a workspace and restored when that workspace is opened.
+Solo master. Playback and input Solo behave normally. Output strips use Cue.
+The active PFL inputs are stored in a workspace and restored when that
+workspace is opened.
 
 ### What is stored where
 

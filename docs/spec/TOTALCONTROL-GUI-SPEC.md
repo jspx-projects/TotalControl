@@ -1705,6 +1705,12 @@ and balance. A split pair keeps two independent volumes; its output strip
 replaces the balance knob with `MONO` regardless of the linked state of the
 input and playback sources.
 
+For an unlinked output pair, the two channel volumes set the display.  The
+pair level is the louder channel.  The balance is
+`(right − left) / max(left, right)` in linear amplitude, in `−1 … 1`;
+positive is right.  A linked event sets both channel volumes equal, so the
+balance is zero.
+
 ## 9. Pan and balance
 
 A split input or software-playback strip exposes pan into a stereo selected

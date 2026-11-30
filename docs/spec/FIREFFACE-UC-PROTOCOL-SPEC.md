@@ -8,7 +8,7 @@ persistence and orchestration are defined in the higher-level specifications.
 ## Contents
 
 - [Terms](#terms)
-- [1. Personalities and interfaces](#1-personalities-and-interfaces)
+- [1. Device modes and interfaces](#1-device-modes-and-interfaces)
 - [2. EP0 request map](#2-ep0-request-map)
 - [3. Matrix and channel words](#3-matrix-and-channel-words)
 - [4. Output level and balance](#4-output-level-and-balance)
@@ -26,8 +26,9 @@ persistence and orchestration are defined in the higher-level specifications.
 
 | Term | Address or shape | Meaning |
 |---|---|---|
-| Personality | — | The USB variant: PC with interrupt audio, or AP with isochronous audio. |
-| Interface | number | A numbered USB interface in the active configuration. |
+| Device mode | `PC` or `AP` | The USB variant.  It selects the audio transport.  Both modes use USB interface 0 for audio. |
+| Transport | `INT` or `ISO` | The USB transfer type on interface 0.  `INT` is interrupt; `ISO` is isochronous. |
+| Interface | number | A numbered USB interface in the active configuration.  Interface 0 is the audio interface in both device modes. |
 | Alternate setting | number | A numbered setting of one interface; it selects an audio packet size. |
 | Endpoint | address and direction | A USB endpoint address and direction. |
 | Packet | — | One USB transfer unit on an endpoint. |
@@ -41,42 +42,47 @@ persistence and orchestration are defined in the higher-level specifications.
 | Host application | — | The vendor mixer application that drives the device. |
 | Profile | — | The `uc_pc` or `uc_ap` entry in the profile table. |
 | Playback endpoint 0 | OUT `0x01` | Carries software playback sample frames at every rate class. |
-| Playback endpoint 1 | OUT `0x03`, IF0 alt 3 | Carries the second half of the playback words at 4x on the PC personality. |
+| Playback endpoint 1 | OUT `0x03`, interface 0 alt 3 | Carries the second half of the playback words at 4x in PC mode. |
 | Capture endpoint 0 | IN `0x82` | Carries input sample frames at every rate class. |
-| Capture endpoint 1 | IN `0x84`, IF0 alt 3 | Carries the second half of the input words at 4x on the PC personality. |
-| Meter endpoint | IF1 IN `0x85` | Carries meter pages. |
-| Status endpoint | IF5 IN `0x8b` on PC; IF4 IN `0x8b` on AP | Carries status frames. |
-| MIDI interface | IF2 | The interface that carries MIDI packets in both directions. |
+| Capture endpoint 1 | IN `0x84`, interface 0 alt 3 | Carries the second half of the input words at 4x in PC mode. |
+| Meter endpoint | interface 1 IN `0x85` | Carries meter pages. |
+| Status endpoint | interface 5 IN `0x8b` on PC; interface 4 IN `0x8b` on AP | Carries status frames. |
+| MIDI interface | interface 2 | The interface that carries MIDI packets in both directions. |
 | MIDI endpoint pair | OUT `0x07`, IN `0x86` | The bulk endpoints of the MIDI interface. |
 | MIDI port | byte 0 bits 7..4 | A logical MIDI port on the endpoint pair; 0 is port 1 and 1 is port 2. |
 | MIDI packet | 4 bytes | One port, one packet code and up to three MIDI bytes. |
 
-## 1. Personalities and interfaces
+## 1. Device modes and interfaces
 
-This section is the overview of the two personalities and their interfaces.
+This section is the overview of the two device modes and their interfaces.
 The transport detail follows in "Device model and USB transport".
 
-### 1.1 Personalities
+The device mode is the USB variant: PC or AP.  The USB interface is a numbered
+interface in the active configuration.  Both device modes use interface 0 for
+audio; the mode selects the transport and the endpoint types on that
+interface.  The device mode and the USB interface are separate concepts.
 
-| Personality | USB IDs | Transport |
+### 1.1 Device modes
+
+| Device mode | USB IDs | Transport |
 |---|---|---|
-| PC | `0424:3fc5`, `2a39:3fc5`, `2a39:3fce` | interrupt IF0 |
-| AP | `0424:3fc6`, `2a39:3fc6` | isochronous IF0 |
+| PC | `0424:3fc5`, `2a39:3fc5`, `2a39:3fce` | `INT` transport, interface 0 |
+| AP | `0424:3fc6`, `2a39:3fc6` | `ISO` transport, interface 0 |
 
-The PC personalities differ in the interrupt transport:
+The PC mode has three product variants.  They differ in the `INT` transport:
 
 | PC product | Sample words | Engine start |
 |---|---|---|
 | `UC_PC`, `UC_PC_RME` | S32 | alt N; alt reselect only on a rate-band change |
 | `UC_WIN_RME` | S32 | alt 0, then alt N, on every start |
 
-The driver keys the wire sample format to the transport: the interrupt
-transport (every PC personality) carries S32, the Windows reference
-pairing, and the isochronous transport (AP) carries float32, the macOS
+The driver keys the wire sample format to the transport: the `INT`
+transport (every PC product) carries S32, the Windows reference
+pairing, and the `ISO` transport (AP mode) carries float32, the macOS
 reference pairing.  The host imposes the format on the device through the
 channel-init value (§2.2); the device powers up in a default that the init
 overrides.  The device accepts either format when the init value matches;
-a mismatch distorts.  The Windows host writes S32 on the PC personality
+a mismatch distorts.  The Windows host writes S32 in PC mode
 with a 60-slot init block (§2.3).
 
 On `UC_WIN_RME` the output latch clears only on the alt 0 → alt N reselect.
@@ -89,7 +95,7 @@ live information:
 
 | Endpoint | Direction | Contents |
 |---|---|---|
-| `0x8b` | interrupt IN on PC, bulk IN on interface 4 for AP | Front-panel encoder events and status-ticker frames |
+| `0x8b` | `INT` IN on PC, bulk IN on interface 4 for AP | Front-panel encoder events and status-ticker frames |
 | `0x85` | bulk IN | 324-byte hardware Peak/RMS meter pages |
 
 Mixer state is write-only.  The host model is the authoritative copy and is
@@ -97,28 +103,33 @@ written to the device on connect and on each change.
 
 ### 1.2 Interface map
 
-| Interface | Purpose | PC endpoints | IF0 endpoints |
+Interface 0 is the audio interface in both device modes.  The mode changes the
+endpoint type on interface 0: `INT` in PC mode, `ISO` in AP mode.  The other
+interface numbers are the same in both modes where the mode provides them.
+
+| Interface | Purpose | PC mode endpoints | AP mode endpoints |
 |---|---|---|---|
 | 0 | audio | `0x01` OUT, `0x82` IN, `0x03` OUT, `0x84` IN | `0x01` OUT, `0x82` IN |
 | 1 | meter | `0x85` IN bulk | `0x85` IN bulk |
 | 2 | MIDI | `0x07` OUT, `0x86` IN bulk | not captured |
 | 3 | firmware programming | `0x88` IN, `0x09` OUT bulk | not captured |
 | 4 | page stream (PC), status (AP) | `0x8a` IN bulk | `0x8b` IN bulk |
-| 5 | status | `0x8b` IN interrupt | not captured |
+| 5 | status | `0x8b` IN `INT` | not captured |
 
-The interfaces that the AP personality does not show in this table are not
+Rows marked not captured are the AP mode interfaces whose descriptors are not
 captured.
 
-### 1.3 PC interface map
+### 1.3 PC mode interface map
 
-The PC personality enumerates as one vendor-specific configuration with six
+The PC mode enumerates as one vendor-specific configuration with six
 interfaces.
 
 | Property | Value |
 |---|---|
 | Device class | vendor-specific |
-| Interface class | vendor-specific |
+| Interface class | vendor-specific, class `0xff`, subclass `0`, protocol `0` |
 | Configurations | 1 |
+| Configuration descriptor | 251 bytes |
 | Interfaces | 6 |
 | EP0 maximum packet | 64 bytes |
 | Power | self-powered, 100 mA |
@@ -127,38 +138,43 @@ The interface map is:
 
 | Interface | Alt | Purpose | Endpoints |
 |---|---|---|---|
-| 0 | 0 | idle | `0x01` OUT interrupt, 64; `0x82` IN interrupt, 64; `0x03` OUT bulk, 512; `0x84` IN bulk, 512 |
-| 0 | 1 | 1x audio | `0x01` OUT interrupt, 576; `0x82` IN interrupt, 576; `0x03` OUT bulk, 512; `0x84` IN bulk, 512 |
-| 0 | 2 | 2x audio | `0x01` OUT interrupt, 896; `0x82` IN interrupt, 896; `0x03` OUT bulk, 512; `0x84` IN bulk, 512 |
-| 0 | 3 | 4x audio | `0x01` OUT interrupt, 768; `0x82` IN interrupt, 768; `0x03` OUT interrupt, 768; `0x84` IN interrupt, 768 |
+| 0 | 0 | idle | `0x01` OUT `INT`, 64; `0x82` IN `INT`, 64; `0x03` OUT bulk, 512; `0x84` IN bulk, 512 |
+| 0 | 1 | 1x audio | `0x01` OUT `INT`, 576; `0x82` IN `INT`, 576; `0x03` OUT bulk, 512; `0x84` IN bulk, 512 |
+| 0 | 2 | 2x audio | `0x01` OUT `INT`, 896; `0x82` IN `INT`, 896; `0x03` OUT bulk, 512; `0x84` IN bulk, 512 |
+| 0 | 3 | 4x audio | `0x01` OUT `INT`, 768; `0x82` IN `INT`, 768; `0x03` OUT `INT`, 768; `0x84` IN `INT`, 768 |
 | 1 | 0 | meter | `0x85` IN bulk, 512 |
 | 2 | 0 | MIDI | `0x86` IN bulk, 512; `0x07` OUT bulk, 512 |
 | 3 | 0 | firmware programming | `0x88` IN bulk, 512; `0x09` OUT bulk, 512 |
 | 4 | 0 | page stream | `0x8a` IN bulk, 512 |
-| 5 | 0 | status | `0x8b` IN interrupt, 4 |
+| 5 | 0 | status | `0x8b` IN `INT`, 4 |
 
-### 1.4 IF0 interface map
+The captured configuration descriptor is 251 bytes with six interfaces and
+self-powered 100 mA.  It matches the table: interface 0 has alt settings 0–3,
+interfaces 1–5 each have alt setting 0, and every endpoint type and maximum
+packet size is the value in the table.
 
-The AP personality uses isochronous interface 0 and the same meter
+### 1.4 AP mode interface map
+
+The AP mode uses the `ISO` transport on interface 0 and the same meter
 interface.  It uses playback endpoint 0 and capture endpoint 0 at every rate
 class.  These rows are the mapping the driver uses.
 
 | Interface | Alt | Purpose | Endpoints |
 |---|---|---|---|
-| 0 | 1 | 1x audio | `0x01` OUT isochronous; `0x82` IN isochronous |
-| 0 | 2 | 2x audio | `0x01` OUT isochronous; `0x82` IN isochronous |
-| 0 | 3 | 4x audio | `0x01` OUT isochronous; `0x82` IN isochronous |
+| 0 | 1 | 1x audio | `0x01` OUT `ISO`; `0x82` IN `ISO` |
+| 0 | 2 | 2x audio | `0x01` OUT `ISO`; `0x82` IN `ISO` |
+| 0 | 3 | 4x audio | `0x01` OUT `ISO`; `0x82` IN `ISO` |
 | 1 | 0 | meter | `0x85` IN bulk |
 | 4 | 0 | status | `0x8b` IN bulk |
 
-The IF0 interface table has no MIDI row: the IF0 MIDI interface is not
-captured, and the driver exposes no MIDI on AP.  RME documents the IF0 MIDI
+The AP mode interface table has no MIDI row: the AP mode MIDI interface is not
+captured, and the driver exposes no MIDI on AP.  RME documents the AP mode MIDI
 ports as class compliant; the descriptor capture is an open item in the
 MIDI spec.
 
 ## 2. EP0 request map
 
-Every control request is a vendor request on EP0.  The personality does not
+Every control request is a vendor request on EP0.  The device mode does not
 change the request set.
 
 | Direction | `bmRequestType` | Data stage |
@@ -206,7 +222,7 @@ Request `0x1c` returns four bytes:
 
 RME's Flash Update Tool reads this word to choose a firmware image.  The
 running firmware reports its own revision, so the unit does not change
-personality to be identified.
+device mode to be identified.
 
 ### 2.2 Channel initialization
 
@@ -226,9 +242,9 @@ The slot ranges depend on the host:
 
 | Host | Slots | `wValue` |
 |---|---|---|
-| Linux (this driver), PC personality | `0..17` and `32..49` (36) | `0x0000` (S32) |
-| Linux (this driver), AP personality | `0..17` and `32..49` (36) | `0x0001` (float32) |
-| macOS, AP personality | `0..17` and `32..49` (36) | `0x0001` (float32) |
+| Linux (this driver), PC mode | `0..17` and `32..49` (36) | `0x0000` (S32) |
+| Linux (this driver), AP mode | `0..17` and `32..49` (36) | `0x0001` (float32) |
+| macOS, AP mode | `0..17` and `32..49` (36) | `0x0001` (float32) |
 | Windows | `0..29` and `32..61` (60) | `0x0000` (S32) |
 
 The slot count does not affect the format pairing; both ranges play clean
@@ -236,7 +252,7 @@ when the value matches the wire format.
 
 ### 2.3 Probe and stream open
 
-The shipped probe sequence, used by both UC personalities on Linux, is:
+The shipped probe sequence, used by both UC modes on Linux, is:
 
 | Order | Request | Value |
 |---|---|---|
@@ -267,7 +283,7 @@ and the `0x10 / 1487` options commit (§9), waits 200 ms, then opens with:
 | `0x1d` | `0x0000 / 0x0000` |
 | `0x14` | `0x000f / 0xc000` |
 
-The WDM stream open on the PC personality adds `0x10 0x8000/0x8000`, `0x1d`
+The WDM stream open in PC mode adds `0x10 0x8000/0x8000`, `0x1d`
 and `0x14`.  No nonzero `0x16` restore follows the channel init; the wire
 format paired with the matching init value is the complete configuration.
 
@@ -318,8 +334,11 @@ Hardware output level uses request `0x1a` with the 1 dB code:
 
 ```text
 code = 6 - dB
-0 = +6 dB, 6 = 0 dB, 63 = -57 dB
+0 = +6 dB, 6 = 0 dB, 63 = -57 dB, 64 = -58 dB
 ```
+
+Code 64 is the lowest output step.  The output level has no separate mute
+state; the host fader interprets code 64 as −inf.
 
 Output channel indices are:
 
@@ -340,6 +359,10 @@ fader is the pair level: moving it applies one common dB offset to both
 channels.  The two channel levels are the persistent state; the balance
 position follows from their difference.
 
+An unlinked front-panel change moves one channel level.  The two levels are
+the balance; the device sends no separate balance value.  A linked change
+sets both levels to the same value, so the derived balance returns to centre.
+
 A balance change writes:
 
 - the two `0x1a` output codes, and
@@ -348,56 +371,162 @@ A balance change writes:
 The mixer represents input and playback pan/balance with the two source
 levels for the selected output pair.
 
-### 4.1 Front-panel events
+### 4.1 Front-panel operation
 
-A `0x8b` interrupt frame is four bytes:
+The front panel has one rotary encoder with a push action.  There are no other
+buttons.  All selection and value changes use this encoder.
 
-| Bytes | Meaning |
-|---|---|
-| 2, bits 0–6 | level code (`0..63` for outputs, raw gain for inputs) |
-| 2, bit 7 | stereo pair command: the level applies to both sides |
-| 3, bits 0–4 | encoder channel `0..21` |
-| 3, bit 7 | set on captured front-panel frames |
+The encoder has two modes.  A short push changes the mode.  A green LED shows
+the active mode.
 
-Byte 3 bit 7 does not make the frame invalid; decode the channel from bits
-0–4.  It is set on captured output frames and on captured input frames.  A
-status-ticker frame uses channel `31` and carries no encoder value; it is
-ignored.
+| Mode | Rotate | Push |
+|---|---|---|
+| CHANNEL | select the display entry | change to LEVEL |
+| LEVEL | change the selected value | change to CHANNEL |
 
-Input gains use channels `0..3`; captured i1 is `9f b2 15 80`, channel `0`,
-value `21`, byte 2 bit 7 clear.  This is a mono command and affects only i1.
-When byte 2 bit 7 is set the frame is a stereo pair command and the level
-applies to both channels of the pair.  The front panel has gain for inputs
-1–4 only; inputs 5–18 produce no gain events.  Output levels use channels
-`4..21`; captured Phones is `62 e3 2b 8b`, channel `11`, value `43`.
+A long press (more than one second) on an output entry toggles the link state
+of that output pair.  The display shows the new state (`on` or `off`) for one
+second, then returns to the entry.  After a long press that unlinks a pair,
+the entry is the left channel.  Rotating right then selects the right channel.
 
-The AP personality reports the same four-byte frames on interface 4, bulk IN
-endpoint `0x8b`. The frame layout and channel numbers are unchanged.
+The device stores the front-panel link state per output pair.  It is
+device-local and separate from the mixer's output-pair link.  The mixer does
+not control it.  It has no separate frame or code.  A later value change
+reports the applied value and the link state in byte 2 bit 7.
+
+The front panel exposes four mono input channels.  `i1` and `i2` are the
+microphone inputs 1 and 2.  `i3` and `i4` are the instrument/line inputs 3 and
+4.  Each input has its own gain and its own display entry.  They are four
+distinct mono inputs, not a stereo pair, so the front panel has one entry per
+input and no left/right pair entry.  A long press on them has no effect.  A
+linked input pair in the mixer is host state; it does not change the unit's
+input events.
+
+`i1` and `i2` change in 1 dB steps.  `i3` and `i4` change in 0.5 dB steps.
 
 ### 4.2 Front-panel display
 
-The display has two digits.  The encoder cycles through these entries:
+The display has two characters and a dot position to the right.  It shows
+one entry at a time.
 
-| Display | Channel |
-|---|---|
-| `i.1`–`i.4` | inputs 1–4 |
-| `L.1`–`L.6` | line outputs 1–6 |
-| `PH` | phones |
-| `SP` | SPDIF output |
-| `A.1`–`A.8` | ADAT outputs 1–8 |
+In CHANNEL mode the encoder cycles through these entries:
 
-| Entry | Value | Range | Step |
+| Display | Entry | Value | Range | Step |
+|---|---|---|---|---|
+| `i1`, `i2` | inputs 1–2 | input gain | 0 dB, then 10–65 dB | 1 dB |
+| `i3`, `i4` | inputs 3–4 | input gain | 0–18 dB | 0.5 dB |
+| `L1`–`L6` | line outputs 1–6 | output level | +6 … −58 dB; the lowest step is −inf on the host fader | 1 dB |
+| `PH` | phones left | output level | +6 … −58 dB; the lowest step is −inf on the host fader | 1 dB |
+| `PH.` | phones right, unlinked | output level | +6 … −58 dB; the lowest step is −inf on the host fader | 1 dB |
+| `SP` | SPDIF left | output level | +6 … −58 dB; the lowest step is −inf on the host fader | 1 dB |
+| `SP.` | SPDIF right, unlinked | output level | +6 … −58 dB; the lowest step is −inf on the host fader | 1 dB |
+| `A1`–`A8` | ADAT outputs 1–8 | output level | +6 … −58 dB; the lowest step is −inf on the host fader | 1 dB |
+
+For an output pair, the display and the level change depend on the front-panel
+link state:
+
+| Front-panel state | Display | Event channel | Level change |
 |---|---|---|---|
-| `i.1`, `i.2` | input gain | 0 (mute), then 10–65 dB | 1 dB |
-| `i.3`, `i.4` | input gain | 0–18 dB | 0.5 dB, dot for half |
-| `L.1`–`L.6`, `PH`, `SP`, `A.1`–`A.8` | output level | +6 … −58 dB, then mute | 1 dB |
+| Linked | left entry only | left, even | applies to both channels |
+| Unlinked | left and right entries | left even, right odd | applies to the selected channel |
+
+The dot is used only for the two-character names `PH` and `SP`: `PH.` and
+`SP.` are their right channels.  The line and ADAT entries use the channel
+number: `L1`/`L2`, `L3`/`L4`, `L5`/`L6`, and `A1`/`A2` through `A7`/`A8`.
+A value dot appears after the value and marks a half-dB step for `i3` and
+`i4`; for example `11.` is 11.5 dB.
+
+The output entries and their event channels:
+
+| Linked display | Unlinked display | Output pair | Left channel | Right channel |
+|---|---|---|---|---|
+| `L1` | `L1`, `L2` | AN1/2 | 4 | 5 |
+| `L3` | `L3`, `L4` | AN3/4 | 6 | 7 |
+| `L5` | `L5`, `L6` | AN5/6 | 8 | 9 |
+| `PH` | `PH`, `PH.` | Phones 7/8 | 10 | 11 |
+| `SP` | `SP`, `SP.` | SPDIF | 12 | 13 |
+| `A1` | `A1`, `A2` | ADAT 1/2 | 14 | 15 |
+| `A3` | `A3`, `A4` | ADAT 3/4 | 16 | 17 |
+| `A5` | `A5`, `A6` | ADAT 5/6 | 18 | 19 |
+| `A7` | `A7`, `A8` | ADAT 7/8 | 20 | 21 |
+
+The linked display shows the left channel of each pair.  The unlinked display
+shows both channels.  The right channel is the second number (`L2`, `A2`) or,
+for the two-character names, the dotted form (`PH.`, `SP.`).
 
 Input 1/2 gain is analog; input 3/4 gain is digital.  Output level is digital
 in the mixer.
 
-A long press (more than one second) toggles stereo setup mode; the display
-shows `on` or `off`. In stereo mode only the left channel of a pair is shown
-(`L.1`, `L.3`, `L.5`, …), and a level change applies to both sides.
+### 4.3 Front-panel events
+
+A `0x8b` status frame is four bytes:
+
+| Bytes | Meaning |
+|---|---|
+| 2, bits 0–6 | value code |
+| 2, bit 7 | link-state bit: set when the value applies to both channels |
+| 3, bits 0–4 | encoder channel `0..21` |
+| 3, bit 7 | not part of the channel; ignore |
+
+Byte 3 bit 7 is not part of the channel.  It is set on some captured frames
+and clear on others; ignore it and decode the channel from bits 0–4.  A
+status-ticker frame uses channel `31` and carries no encoder value; it is
+ignored.
+
+The value code depends on the entry:
+
+| Entry | Value code | Range |
+|---|---|---|
+| `i1`, `i2` | gain in dB | 0 dB, then 10–65 |
+| `i3`, `i4` | gain in half-dB units | 0–36; 2 is 1 dB |
+| Output entries | `6 − dB` | 0–64; 0 is +6 dB, 63 is −57 dB, 64 is −58 dB (host −inf) |
+
+For `i3` and `i4`, an odd code is a half-dB step.  The display shows the dot
+after the value for that step.  The UC uses fixed 1 dB steps for `i1` and
+`i2`, and fixed 0.5 dB steps for `i3` and `i4`.  The step has no separate
+code; the value code uses the step's unit.
+
+For an output pair, the value code describes the level only.  It uses the
+same formula in both link states; the link state changes the reported channel
+and bit 7.
+
+Input events use channels `0..3`; each event changes one input.  The four
+inputs are mono channels, so an input event has byte 2 bit 7 clear.
+
+Output events use channels `4..21`.  The even channel is the left side and the
+odd channel is the right side.  For output events, byte 2 bit 7 is the
+link-state bit of the value frame.  It is set when the device applied the
+value to both channels and clear when it applied the value to one channel.  A
+value frame with bit 7 clear changes only the reported channel.  A value frame
+with bit 7 set changes both channels of the pair.  The output forms are:
+
+| Front-panel state | Channel | Byte 2 bit 7 | Byte 2 bits 0–6 |
+|---|---|---|---|
+| Linked | left, even | 1 | `6 − dB` |
+| Unlinked left | left, even | 0 | `6 − dB` |
+| Unlinked right | right, odd | 0 | `6 − dB` |
+
+A front-panel-linked pair has no right-channel event; the left event applies
+to both channels.  The bit belongs to the value frame; it is not a link-state
+code.  The host applies a value frame from its channel and bit 7 and does not
+need a stored device link state.  The long press emits no frame; the next
+value frame carries the applied form.
+
+The front panel has gain for inputs 1–4 only; inputs 5–18 produce no gain
+events.
+
+Captured examples:
+
+| Frame | Meaning |
+|---|---|
+| `9f b2 15 80` | `i1`, 21 dB, mono |
+| `00 00 9a 0a` | Phones left, −20 dB, stereo pair; byte 3 bit 7 clear |
+| `62 e3 2b 8b` | Phones right, −37 dB, mono; byte 3 bit 7 set |
+
+The Phones examples show that byte 3 bit 7 is not a link marker: it differs
+while the value and channel decode is unchanged.  The AP mode reports the same
+four-byte frames on interface 4, bulk IN endpoint `0x8b`.  The frame layout
+and channel numbers are unchanged.
 
 ## 5. Routing controls
 
@@ -415,7 +544,9 @@ applied while the engine runs takes effect at once.  The complete matrix —
 fresh device holds no scene.  Loopback is live as well.
 
 Input gain uses `0x1a` with 1 dB steps for inputs 1/2 and 0.5 dB steps
-(codes 0–36) for inputs 3/4.
+(codes 0–36) for inputs 3/4. `wIndex` 0..3 selects the preamp for input
+1..4. A change to one gain rewrites all four preamp words; the three
+unchanged inputs keep their values.
 
 ## 6. Switches and references
 
@@ -431,7 +562,8 @@ Request `0x17` is a 16-bit register:
 | 10–11 | Phones reference |
 
 A switch change reads the complete register, changes the target field and
-writes the complete 16-bit value with `wIndex 0xf03f`.  A reference-level
+writes the complete 16-bit value with `wIndex 0xf03f`.  The three reference
+fields keep their codes.  A reference-level
 change uses `wIndex 0x0fc0` and the same read-modify-write form.
 
 Reference codes:
@@ -464,7 +596,7 @@ the serial number as eight ASCII digits, then `0xff` fill.  The staging record
 is volatile and returns after a power cycle.  It is not the device identity.
 
 The update runs while the audio engine is running.  The unit does not
-re-enumerate and does not change personality.
+re-enumerate and does not change device mode.
 
 | Phase | Traffic |
 |---|---|
@@ -505,7 +637,7 @@ high16(p1), wIndex = (p1 & 0xff00) | family, p1 = 0x5f5e10000000 / rate
 shifted left 1 above 57000 Hz and left 2 above 114000 Hz), then the
 family word. Both transport forms write these two words on every engine
 start: a fresh start, a same-rate repeat, a rate change, a resume and a
-recovery. The AP ISO form does not write the options word; the PC interrupt
+recovery. The AP mode `ISO` form does not write the options word; the PC mode `INT`
 form follows the family word with the options commit. Rate selection uses
 `0x10`, `wIndex 48`, value `family << 4`. The nine supported rates, their
 write words and their state-word readback:
@@ -528,10 +660,10 @@ setting. The DDS divisor word depends only on the family; the 1x words
 are the capture-verified 0% pitch words below.
 
 The word selects the 32 kHz, 44.1 kHz or 48 kHz family; the stream multiplier
-follows the active stream.  The PC interrupt form follows a family write
-with the options commit (`0x10 / wIndex 1487`); the AP ISO form does not
+follows the active stream.  The PC mode `INT` form follows a family write
+with the options commit (`0x10 / wIndex 1487`); the AP mode `ISO` form does not
 write the options word.  Verified across all nine rates on the UC
-(firmware 127), PC interrupt and AP ISO personalities: the device clock
+(firmware 127), PC mode `INT` transport and AP mode `ISO` transport: the device clock
 follows the rate sequence, and the state-word index matches the running
 rate (§9.1).
 
@@ -564,14 +696,14 @@ The Windows reference host's options commit writes back the options word
 the device holds.  The host reads `0x10` as four bytes, little-endian.  It
 keeps the bits under `0x05cf` and writes them with `wIndex 1487`.  The
 commit applies the rate family and leaves clock source and output formats
-as the mixer set them.  The AP ISO form does not read or write the options
-word; the PC interrupt form reads and rewrites it.
+as the mixer set them.  The AP mode `ISO` form does not read or write the options
+word; the PC mode `INT` form reads and rewrites it.
 
 The read form returns the bits under `0x05cf` as last written.  The
 clock-source bits report the selected source, not the locked one.  Bits
 4–5 carry the active rate family, as in the `wIndex 48` word.  The other
 bits of the read form are not decoded.  Verified on firmware 138, PC
-personality, at 44.1, 48 and 96 kHz, with no signal at the digital inputs.
+device mode, at 44.1, 48 and 96 kHz, with no signal at the digital inputs.
 
 With clock source SPDIF and no signal at that input, the unit streams at
 the host rate.  Verified at 44.1 and 48 kHz on firmware 138.
@@ -636,13 +768,13 @@ The rate index table:
 | 9 | 176 400 |
 | 10, 11 | 192 000 |
 
-Verified on the UC (firmware 127), PC interrupt and AP ISO personalities,
+Verified on the UC (firmware 127), PC mode `INT` transport and AP mode `ISO` transport,
 all nine rates, internal clock: the top-byte index matches the running
 rate, including while the host is still reconfiguring the stream. The
 reference decode agrees at 192 kHz: clock bits 9–11 = 7 (internal), family
 bits 24–25 = 2 (48 kHz), band bit 27 set (4x).
 
-Request `0x19` returns a fluctuating status word on both UC personalities
+Request `0x19` returns a fluctuating status word on both UC modes
 (low byte `0x04`, upper bytes change every read). The rate readback is the
 state word. Bits 0–1 of `0x19` never assert: 80 303 reads at about 50 µs
 through two full AP rate switches, and the PC nine-rate sweep.
@@ -720,21 +852,23 @@ Inst, reference levels, clock source and optical format.
 
 The mixer group is written from the host scene: matrix, pans, faders,
 mutes, loopback, output levels and output balance.  The kernel probe writes
-the personality's `0x16` channel slots and the accompanying words from
-§2.3.  The host scene apply then writes 30 loopback entries, one `0x17`
+the `0x16` channel slots for the device mode and the accompanying words
+from §2.3.  The host scene apply then writes 30 loopback entries, one `0x17`
 switch reset, four `0x1a` preamps, 18 `0x1a` output levels and 666 `0x12`
 matrix/master words.
 
 Front-panel gain and output-level changes arrive on `0x8b` and update the
 live model.  Byte 3 bit 7 is present on captured output frames and does not
-suppress the channel.  The host scene remains the source for the next connect.
+suppress the channel.  Byte 2 bit 7 reports whether the value applied to both
+channels of a pair; the link state itself is device-local.  The host scene
+remains the source for the next connect.
 
 ### 11.2 Device model
 
 | Property | Value |
 |---|---|
 | Model | `uc` |
-| Profiles | `uc_pc` (interrupt), `uc_ap` (isochronous) |
+| Profiles | `uc_pc` (`INT`), `uc_ap` (`ISO`) |
 | Logical inputs | 18 |
 | Logical outputs | 18 |
 | Software playback channels | 18 |
@@ -748,21 +882,21 @@ suppress the channel.  The host scene remains the source for the next connect.
 
 One profile is selected for each connection.  This document owns the wire
 formats, registers and transport sequences.  The profile owns channel names,
-order, ranges and operations.  The front panel is in "Front-panel events" and
-"Front-panel display".
+order, ranges and operations.  The front panel is in "Front-panel operation",
+"Front-panel display" and "Front-panel events".
 
 | Profile | Transport | Audio interface | Meter endpoint |
 |---|---|---|---|
-| `uc_pc` | interrupt | IF0 | IF1 IN `0x85` |
-| `uc_ap` | isochronous | IF0 | IF1 IN `0x85` |
+| `uc_pc` | `INT` | USB interface 0 | interface 1 IN `0x85` |
+| `uc_ap` | `ISO` | USB interface 0 | interface 1 IN `0x85` |
 
-### 11.3 PC configuration
+### 11.3 PC mode configuration
 
 The PC descriptor and interface map are in §1.3.
 
 The audio engine uses the playback and capture endpoints.  At 1x and 2x that
 is playback endpoint 0 and capture endpoint 0.  At 4x it adds playback
-endpoint 1 and capture endpoint 1.  The interrupt endpoints use a
+endpoint 1 and capture endpoint 1.  The `INT` endpoints use a
 one-microframe interval.
 
 Interface 2 is the MIDI interface.  It has one bulk endpoint pair, OUT
@@ -807,12 +941,12 @@ MIDI output.
 The interface is vendor-specific, so the driver matches the endpoint addresses
 instead of the interface class.  It exposes one ALSA rawmidi device for each
 port.  The class driver (`snd-usb-audio`) skips this interface: its subclass
-is 0, not MIDI streaming.  MIDI on the PC personality therefore requires this
+is 0, not MIDI streaming.  MIDI in PC mode therefore requires this
 driver.
 
 The wire format is class-compliant USB-MIDI 1.0 even though the declaration
 is vendor-specific.  RME documents the MIDI ports as class compliant under
-Mac OS, i.e. in the AP personality; the UC has no full class-compliant mode.
+Mac OS, i.e. in AP mode; the UC has no full class-compliant mode.
 The MIDI protocol, the ALSA surface and the Mackie Control host are generic
 across devices.
 
@@ -827,7 +961,7 @@ Mixer and setting writes use EP0 control requests.  The request number selects
 the target register or bank.  The data stages and the request numbers are in
 "EP0 request map".
 
-### 11.5 PC audio packets
+### 11.5 PC mode audio packets
 
 | Alt | Rate class | Sample words per endpoint | Endpoints | Maximum frames per packet | Maximum packet bytes |
 |---|---|---|---|---|---|
@@ -845,17 +979,17 @@ words `0..13` carry channels `1..14`.  At 4x, playback endpoint 0 and capture
 endpoint 0 carry words `0..5` for channels `1..6`.  Playback endpoint 1 and
 capture endpoint 1 carry words `0..5` for channels `7..12`.
 
-The sample word is S32 on the PC personality, following the transport
-rule (§1.1); the AP personality carries float32 (§11.6).  Sample words
+The sample word is S32 in PC mode, following the transport
+rule (§1.1); the AP mode carries float32 (§11.6).  Sample words
 are little-endian.
 
 One URB carries 48 sample frames at 1x, 96 at 2x and 192 at 4x.  That is six
 maximum-size packets.  Two URBs are in flight per endpoint.  The IN URBs are
 submitted at stream start.  The OUT URBs are filled from the PCM ring and
-resubmitted at completion.  An interrupt packet starts with the first sample
-word.  The four-byte header and the lead word belong to the IF0 packets.
+resubmitted at completion.  An `INT` packet starts with the first sample
+word.  The four-byte header and the lead word belong to the interface 0 packets.
 
-### 11.6 IF0 audio packets
+### 11.6 AP mode audio packets
 
 | Alt | Rate class | Sample words per frame | Maximum frames per packet | IN maximum packet | OUT maximum packet |
 |---|---|---|---|---|---|
@@ -888,7 +1022,7 @@ Every OUT sample frame starts with a lead word.  The UC uses the first lead
 word in a packet; the remaining lead words are padding.  The first lead word
 is the stream position modulo 8192.
 
-One ISO URB carries `iso_packets` packets, one per USB microframe; the driver
+One `ISO` URB carries `iso_packets` packets, one per USB microframe; the driver
 parameter accepts 1..8 and defaults to 4.  Two URBs are in flight.  The AP
 sample word is float32.
 
@@ -919,13 +1053,13 @@ capture and ignored on playback.
 
 ### 11.8 Meter and status
 
-The meter endpoint is IF1 IN `0x85` bulk.  The driver requests one 324-byte
+The meter endpoint is interface 1 IN `0x85` bulk.  The driver requests one 324-byte
 page per URB.  A request for two pages returns one page, so the driver pairs
 pages in the kernel.  Meter URBs run while a hwdep reader has the node open.
 The page and heartbeat rules are in "Metering".
 
-The status endpoint is IF5 IN `0x8b` interrupt, four bytes on the PC
-personality.  It is IF4 IN `0x8b` bulk on the AP personality.  The frame
+The status endpoint is interface 5 IN `0x8b` `INT`, four bytes in PC
+mode.  It is interface 4 IN `0x8b` bulk in AP mode.  The frame
 layout is in "Front-panel events".  The driver keeps the status URB armed
 while the device is connected.
 
@@ -937,43 +1071,41 @@ while the device is connected.
 | 2x | 2 |
 | 4x | 3 |
 
-The PC personality selects the alt for the rate class.  The Win RME variant
+The PC mode selects the alt for the rate class.  The Win RME variant
 selects alt 0 and then alt N on every stream start.  The other PC variants
-select alt N on a rate-class change.  The AP personality selects alt N for the
+select alt N on a rate-class change.  The AP mode selects alt N for the
 rate class.
 
 The driver commits the requested sample rate on every cold engine start.
-The device keeps its rate across sessions and personality switches, and the
+The device keeps its rate across sessions and device mode switches, and the
 init sequence does not set it.
 
 ### 11.10 Open transport items
 
-1. The IF0 descriptor.  The IF0 interface and packet rows are the implemented
-   mapping; the descriptor has not been captured.
-2. Interfaces 3 and 4 on the PC personality.  Interface 3 is the firmware
+1. Interfaces 3 and 4 in PC mode.  Interface 3 is the firmware
    programming channel and interface 4 carries the page stream.  The field
    meanings of the page stream are not decoded.
-3. MIDI port 2 on the wired outputs.  Packets carry port 1 and port 2, and
+2. MIDI port 2 on the wired outputs.  Packets carry port 1 and port 2, and
    the front panel shows activity for both.  The physical output that port 2
    drives is not identified; a loopback on that output decides it.
-4. MIDI on the AP personality.  The IF0 interface table has no MIDI row; the
-   IF0 descriptor has not been captured.
-5. The read form of `0x10` outside the options bits and the rate family.
+3. MIDI in AP mode.  The AP mode interface table has no MIDI row; the
+   interface 0 descriptor has not been captured.
+4. The read form of `0x10` outside the options bits and the rate family.
    §9 decodes the bits under `0x05cf` and bits 4–5; the other bits are not
    decoded.
-6. The PC interrupt URB size. The host chooses the frame count
+5. The PC mode `INT` URB size. The host chooses the frame count
    (`uc_pc_frames`, default 16, two 8-frame blocks); the device contract is
    the packet size and the rate class. The transport carries 16/32/64 frames
    at 1x/2x/4x and two URBs are queued.
-7. IF0 header rate-band scaling.  The position width and modulus at 2x/4x
+6. The interface 0 header rate-band scaling.  The position width and modulus at 2x/4x
    (16384/32768).  The 1x layout (13-bit position / 8192 wrap, 14-bit phase
-   counting 480 MHz ticks) is capture-verified; a 2x/4x ISO capture confirms
+   counting 480 MHz ticks) is capture-verified; a 2x/4x `ISO` capture confirms
    the wider bands.  Isolated add/drop events away from the wrap are
    unattributed.
-8. Status bytes 0 and 1.  "Front-panel events" uses bytes 2 and 3; the roles
+7. Status bytes 0 and 1.  "Front-panel events" uses bytes 2 and 3; the roles
    of bytes 0 and 1 are not decoded.
-9. The bulk endpoints on interface 0 at 1x and 2x.  `0x03` and `0x84` are
-   bulk there and interrupt at 4x; the bulk role is not decoded.
+8. The bulk endpoints on interface 0 at 1x and 2x.  `0x03` and `0x84` are
+   bulk there and `INT` at 4x; the bulk role is not decoded.
 
 ## 12. Metering
 
@@ -1210,7 +1342,7 @@ the only over information the device supplies.
 
 ### Analog input records
 
-The input peak law is linear in both personalities.  The analog inputs
+The input peak law is linear in both device modes.  The analog inputs
 carry a linear 16-bit peak in the upper halfword of the peak-page record;
 the digital inputs carry a linear 24-bit peak in bits 8..31.  Playback and
 hardware-output records use the linear 16-bit peak word as well.
@@ -1297,9 +1429,9 @@ post-fader: the header and RMS-page output RMS words follow the row's
    pairs, and an all-zero state; one session changed its format
    mid-stream.  No session-level value carries page identity, and the
    words have no role in synchronisation.
-2. Pair ordering under the UC's Mac (ISO) personality.  Alternation is
+2. Pair ordering under the UC's Mac (`ISO`) device mode.  Alternation is
    verified in that mode; the RMS-then-peak pair order is verified live
-   in the interrupt personality and is carried by the same DSP firmware.
+   in the PC mode `INT` transport and is carried by the same DSP firmware.
 3. Full inventory of the header's status-slot values and of the RMS
    banks' slot-internal engine fields.  These fields drift within a
    session and do not track the input signal under first-difference

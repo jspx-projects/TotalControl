@@ -80,6 +80,14 @@ pub fn response(body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether the request asks for a device state.
+///
+/// The Remote client uses `?t=all` or `?t=all<id>`.  `?level`, `?new` and
+/// `?set` are not state requests and get the empty reply.
+pub fn wants_state(path: &str) -> bool {
+    path.starts_with("totalmix/") && path.contains("?t=all")
+}
+
 /// Whether the first bytes are a TCP control frame rather than HTTP.
 ///
 /// A TCP control frame carries a command byte first.  The three magic
@@ -127,6 +135,7 @@ fn handle_control(
     let _ = stream.set_read_timeout(Some(CONTROL_TIMEOUT));
     let mut chunk = [0u8; 2048];
     let mut frames = 0u32;
+    let mut delta_sequence = 0u16;
     loop {
         if !read_more(stream, head, udp::HEADER_LEN, &mut chunk) {
             break;
@@ -160,11 +169,17 @@ fn handle_control(
             let ack = udp::frame(udp::CMD_ACK, parsed.magic, parsed.sequence, &[]);
             let _ = stream.write_all(&ack);
             if !delta.is_empty() {
-                let sequence = parsed.sequence.wrapping_add(1);
+                delta_sequence = delta_sequence.wrapping_add(1);
                 let body = encode_records(&delta);
-                let delta = udp::frame(udp::CMD_DELTA, parsed.magic, sequence, &body);
+                let delta = udp::frame(udp::CMD_DELTA, parsed.magic, delta_sequence, &body);
                 let _ = stream.write_all(&delta);
             }
+            let _ = stream.flush();
+        } else if parsed.command == udp::CMD_SET_RETRY {
+            // The set was applied on its first frame; repeat the
+            // acknowledgement only.
+            let ack = udp::frame(udp::CMD_ACK, parsed.magic, parsed.sequence, &[]);
+            let _ = stream.write_all(&ack);
             let _ = stream.flush();
         } else {
             debug!(
@@ -223,9 +238,15 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
     let body = if path.starts_with("?t=deviceList") {
         device.list_body().into_bytes()
     } else if path.starts_with("totalmix/") {
-        match backend.lock() {
-            Ok(backend) => backend.blob(),
-            Err(_) => return,
+        // The Remote client reads the state with ?t=all or ?t=all<id>.
+        // The other query forms return an empty reply, as TM does.
+        if wants_state(path) {
+            match backend.lock() {
+                Ok(backend) => backend.blob(),
+                Err(_) => return,
+            }
+        } else {
+            Vec::new()
         }
     } else {
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
@@ -296,6 +317,16 @@ mod tests {
     #[test]
     fn only_get_is_accepted() {
         assert_eq!(request_path("POST ?t=deviceList HTTP/1.1"), None);
+    }
+
+    #[test]
+    fn only_t_all_returns_the_device_state() {
+        assert!(wants_state("totalmix/Fireface-UC-(1)?t=all"));
+        assert!(wants_state("totalmix/Fireface-UC-(1)?t=all123"));
+        assert!(!wants_state("totalmix/Fireface-UC-(1)?level=2"));
+        assert!(!wants_state("totalmix/Fireface-UC-(1)?new=2"));
+        assert!(!wants_state("totalmix/Fireface-UC-(1)?set=2"));
+        assert!(!wants_state("?t=deviceList"));
     }
 
     #[test]
