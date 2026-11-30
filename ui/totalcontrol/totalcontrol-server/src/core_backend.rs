@@ -227,11 +227,23 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             f32_value(settings.external_input_gain_db),
         ));
         records.push((SEQUENCE_KEY, f32_value(self.sequence as f32)));
-        let present: std::collections::HashSet<[u8; 4]> =
+        let mut present: std::collections::HashSet<[u8; 4]> =
             records.iter().map(|(key, _)| *key).collect();
+        // The seed and the client's own records win over the factory
+        // defaults; the defaults fill only what neither supplies.
         for (key, value) in &self.extra {
-            if !present.contains(key) {
+            if present.insert(*key) {
                 records.push((*key, *value));
+            }
+        }
+        for (key, value) in serialize::default_block3_static() {
+            if present.insert(key) {
+                records.push((key, value));
+            }
+        }
+        for (key, value) in serialize::default_block5_names() {
+            if present.insert(key) {
+                records.push((key, value));
             }
         }
         records.sort_by(|a, b| a.0.cmp(&b.0));
@@ -242,6 +254,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let mut changed = Vec::new();
         for (key, value) in records {
             if self.write(*key, *value) {
+                changed.push((*key, *value));
+            } else {
+                // The model has no field for this record.  Keep it opaquely,
+                // so a client change to block 3/5 survives a restart and is
+                // served back in the state blob.
+                self.remember_extra(*key, *value);
                 changed.push((*key, *value));
             }
         }
@@ -1118,11 +1136,61 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_record_changes_nothing() {
+    fn the_default_block5_names_are_served() {
+        use crate::serialize::block5_key;
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&block5_key(0x0014)], *b"Mix ");
+        assert_eq!(blob[&block5_key(0x0114)], *b"1\0\0\0");
+        assert_eq!(blob[&block5_key(0x2014)], *b"Layo");
+        assert_eq!(blob[&block5_key(0x2114)], *b"ut 1");
+    }
+
+    #[test]
+    fn the_block3_static_defaults_are_served_and_can_be_changed() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        let key = block3_key(0x0030);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&key], f32_value(18000.0));
+
+        let _ = backend.apply(&[(key, f32_value(7.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&key], f32_value(7.0));
+    }
+
+    #[test]
+    fn a_client_block5_name_is_stored_and_restored() {
+        use crate::serialize::block5_key;
+        let key = block5_key(0x0014);
+        let value = *b"ZEQ\0";
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let changed = backend.apply(&[(key, value)]);
+        assert_eq!(changed, vec![(key, value)]);
+        let blob = backend.blob();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let records = decode_records(&blob);
+        let _ = restored.load_state(&records);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&restored.blob()).into_iter().collect();
+        assert_eq!(records[&key], value);
+    }
+
+    #[test]
+    fn an_unknown_record_is_stored_and_echoed() {
         use crate::record::f32_value;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let changed = backend.apply(&[([0x09, 0x09, 0x09, 0x09], f32_value(1.0))]);
-        assert!(changed.is_empty());
+        let key = [0x09, 0x09, 0x09, 0x09];
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert_eq!(changed, vec![(key, f32_value(1.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&key], f32_value(1.0));
     }
 
     #[test]

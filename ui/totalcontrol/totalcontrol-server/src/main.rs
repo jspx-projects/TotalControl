@@ -417,15 +417,15 @@ fn main() {
                     .as_ref()
                     .and_then(|path| std::fs::read(path).ok())
                     .map(|blob| {
-                        // The profile supplies the static block 5 records.
-                        // They are labels and layout strings; the values are
-                        // served as captured until the layout model serializes
-                        // them.
+                        // The profile supplies the block 3 and block 5
+                        // records that the serializer does not model: static
+                        // settings, names and preset payload.  Values already
+                        // emitted from the model or the live state win.
                         totalcontrol_server::record::decode_records(&blob)
                             .into_iter()
                             .filter(|(key, _)| {
                                 let element = key[2] as u16 | (key[3] as u16) << 8;
-                                (element >> 12) & 0x7 == 5
+                                matches!((element >> 12) & 0x7, 3 | 5)
                             })
                             .collect::<Vec<_>>()
                     })

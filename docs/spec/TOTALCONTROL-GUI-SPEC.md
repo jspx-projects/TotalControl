@@ -705,9 +705,9 @@ The layout definition has a global default and optional per-device
 overrides.  One set of dimensions, visual tokens, colours and templates
 applies to every strip of a unit; a per-device override may replace parts of
 that set for one model or device family.  The definition is installation
-configuration, not workspace state: a workspace stores the active layout
-preset and the channel visibility/collapse state, not the geometry, colours
-or templates.
+configuration, not live or GUI state: the live state stores the active layout
+preset, and the GUI state stores the channel visibility/collapse state, not
+the geometry, colours or templates.
 
 Device capabilities are authoritative.  A template may contain only elements
 the connection can use: a unit without the FX bus, EQ or Dynamics uses a
@@ -2243,14 +2243,14 @@ device names. External Input lists stereo hardware-input pairs. The five
 level controls have a `-65.0 … 0.0 dB` range, a `0.5 dB` step and a
 one-decimal value display.
 
-Changes store the settings in the current workspace for the selected device as
-they are made. The settings are workspace state, not part of the mixer scene,
-snapshot, undo stack or OSC scene state.
-`Dim`, `Speaker B`, `Mono`, `Mute FX`, `Cue` and the sample rate are mixer
-scene and workspace state. Active Talkback is momentary and starts off when a
-workspace opens; the per-output Talkback receive flags live in the mixer
-scene. External Input and the PFL listening set are workspace state. The
-unit's six setups and device serial number remain outside the workspace.
+Changes store the settings in the live state for the selected device as they
+are made. The settings are live state, not part of the GUI state, undo stack
+or OSC scene state.
+`Dim`, `Speaker B`, `Mono`, `Mute FX`, `Cue` and the sample rate are live
+state and can be part of a scene. Active Talkback is momentary and starts off
+when a workspace opens; the per-output Talkback receive flags live in the
+live state. External Input and the PFL listening set are live state. The
+unit's six setups and device serial number remain device state.
 External Input source/gain and the Solo/PFL modes are stored as settings and
 applied to the running device as they change.
 
@@ -2383,8 +2383,8 @@ mitigation.
 
 ## 14. State references
 
-Mixer-state contents, workspace storage, autosave, restore and the split
-between workspace state, host settings and layout definitions are defined in
+Live-state contents, GUI-state storage, autosave, restore and the split
+between live state, GUI state, host settings and layout definitions are defined in
 [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md). This
 specification only names the visible surfaces: eight snapshot slots, six
 layout slots, the Workspace menu, the current workspace and the host settings

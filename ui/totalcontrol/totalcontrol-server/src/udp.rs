@@ -64,7 +64,12 @@ pub(crate) fn apply_set(backend: &mut dyn Backend, writes: &[Record]) -> Vec<Rec
         .filter(|(key, _)| is_session_record(key))
         .copied()
         .collect();
-    delta.extend(backend.apply_client(writes));
+    let model: Vec<Record> = writes
+        .iter()
+        .filter(|(key, _)| !is_session_record(key))
+        .copied()
+        .collect();
+    delta.extend(backend.apply_client(&model));
     delta
 }
 

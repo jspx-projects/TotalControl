@@ -14,7 +14,7 @@ protocol specifications.
 
 | Term | Meaning |
 |---|---|
-| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`). A workspace is compatible by model. |
+| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`). A scene is compatible by model. |
 | Transport | The USB transport the driver reports for the connection: interrupt or isochronous. |
 | Profile | The complete declarative description of one `(model, transport)` connection. |
 | Profile id | The stable identifier of a profile. |
@@ -129,8 +129,7 @@ Channel ids are the device ids: input `i`, playback `2p`/`2p+1`, output pair
 A profile lists every row the host can address. The device protocol
 specification documents the unit's front panel.
 
-User channel labels are workspace state; the profile supplies the factory
-names.
+User channel labels are live state; the profile supplies the factory names.
 
 ## 7. Host operations
 

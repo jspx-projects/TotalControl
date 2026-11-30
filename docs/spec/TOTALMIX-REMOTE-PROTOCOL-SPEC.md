@@ -389,7 +389,7 @@ set. The value is the new channel. The server runs the shared Control Room
 action; it does not write the selector record alone.
 
 The master volume and dim act on the monitor output fader. In the captured
-scene that is `out 6 volume` (`00 00 06 c2`).
+live state that is `out 6 volume` (`00 00 06 c2`).
 
 ### 4.9 Value scales
 
@@ -530,7 +530,9 @@ property = base + 0x100 * chunk + slot
 | Layouts | `0x2014` | 6 | `Layout 1`..`Layout 6` |
 
 The name is the NUL-terminated concatenation of the chunks. Longer names use
-more chunks at the next `0x100` step.
+more chunks at the next `0x100` step. The name tables are complete slot
+lists, not deltas: the server sends every slot, and a user rename replaces
+chunks without removing the slot.
 
 A rename of EQ preset 1 to `ZEQ` wrote `ZEQ` at `0x0080` and cleared the
 remaining chunks. A rename of Dynamics preset 7 to `ZDYN` wrote `ZDYN` at
@@ -922,8 +924,8 @@ second. State deltas are asynchronous.
 
 ### 6.6 Server startup state
 
-The server is the host: it holds the live scene and the client mirrors it.
-The client never supplies the initial state. The scene, its file and its
+The server is the host: it holds the live state and the client mirrors it.
+The client never supplies the initial state. The live state, its file and its
 default are defined in
 [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md).
 
@@ -964,7 +966,7 @@ without interpreting the device operation.
 |---|---|
 | Factory names | The client draws factory names from its own table (`AN 1`, `ADAT 1`, …). The server sends empty name records. A user rename writes the four name-chunk records of §4.5.1 |
 | Control Room device keys | The block-3 keys of §4.8 are the Control Room controls. The server runs the shared Control Room action; the device writes are the monitor actions in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
-| Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable scene state in the scene's `device` section. Clock source, sample rate and pitch are not scene state |
+| Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable live state, stored in a scene's `device` section. Clock source, sample rate and pitch are not scene state |
 | Channel status properties | `0x0005` on playback and output, `0x0006`, `0x000c`, `0x000d`, `0x000e`, `0x0012`, `0x0013`, `0x0014`, `0x0030`, `0x0032` and `0x0033` are status or static records. They are not bound to a client control and no client set for them is observed. The live state carries them from the seed |
 | PFL device write | A Remote set of `0x000a` runs the shared PFL action; the device write is the matrix transition in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
 | Solo device write | A Remote cell property-2 set with bit 6 runs the shared solo action for the cell's source in the cell's destination pair. Every other source into that pair is silenced; other pairs keep their mix. Bit 6 is serialized on the cells of the soloed pair only |
@@ -1016,10 +1018,15 @@ remaining records from its seed.
 | Output faders and mixer cells for the physical outputs | Model |
 | Control Room keys of §4.8 | Model |
 | Solo bits of §4.6 | Model |
-| Status properties of §4.5.3 | Seed |
-| Block 3 static fields | Seed |
-| Block 5 names and preset payload | Seed |
+| Status properties of §4.5.3 | Seed or opaque client store |
+| Block 3 static fields | Seed or opaque client store |
+| Block 5 names and preset payload | Seed, profile or opaque client store |
 | Fader property 2 and cells at destination 18 and above | Seed |
+
+A client set to a block 3 or block 5 record the model does not interpret is
+kept opaquely, autosaved and served back in the state blob. The factory block
+3 static fields and block 5 name tables are served when no stored or profile
+value exists.
 
 Talkback active (`27 00 00 b0`) is a client control whose model state is
 not yet serialized; its record stays in the seed.

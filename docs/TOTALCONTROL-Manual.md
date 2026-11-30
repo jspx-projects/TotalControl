@@ -1396,16 +1396,21 @@ term for a mixer state; the interface uses the terms below.
 
 | Term | Meaning |
 |---|---|
-| **Current workspace** | The live workspace for the connected unit: mixer, snapshots, layouts, groups, masters and the complete GUI state. It is saved automatically. |
-| **Snapshot** | One named, saved current mix inside a workspace. |
-| **Workspace** | A portable host-side configuration file: the current mix, snapshots, labels, groups — including the global fader group — layouts, view state and Control Room state. |
+| **Live state** | The current host state managed by TD: mixer, Control Room, snapshots, layouts, groups, masters, labels and the Remote metadata. TD saves it automatically. |
+| **GUI state** | The TotalControl presentation state: window, view, selection, panels and other GUI-only options. |
+| **Workspace** | The complete host state for one unit: the live state plus the GUI state. It is the umbrella term. |
+| **Current workspace** | The workspace for the connected unit, assembled from its live state and GUI state and saved automatically. |
+| **Scene** | A saved projection of the live state that can be recalled. |
+| **Snapshot** | One named scene in a slot. The slot and name are live state; the data is a scene. |
 | **Device setup** | One of the unit's own six states, separate from host files. |
 
 | Layer | Contains | Stored |
 |---|---|---|
-| **Workspace** | The portable host-side configuration: current mix, pitch, Dim/Speaker B state, the eight named snapshots, labels, groups (including the global fader group), layouts, view state, Control Room assignments and complete GUI state | A `.tcws` file chosen by you, or the current workspace file |
-| **Snapshot** | One mixer state: routing, faders, names, trims and the device settings TotalControl manages | Inside the current workspace and explicit workspaces |
-| **Current workspace** | The live workspace for the connected unit, saved every minute while it changes and on close, hide, disconnect and unit switch | The current workspace file |
+| **Live state** | The mixer, Control Room, eight named snapshots, labels, groups (including the global fader group), layouts, masters and the Remote metadata | TD live state file |
+| **GUI state** | Window, view, selection, panels and other presentation options | TC GUI state file |
+| **Workspace** | The live state plus the GUI state | The two stores above; an explicit `.tcws` bundle |
+| **Scene** | One mixer state: routing, faders, names, trims and the device settings TotalControl manages | A snapshot slot or an explicit scene file |
+| **Snapshot** | A scene in a slot | The live state; an explicit workspace copy |
 | **Device setup** | The unit's own six-slot state | The interface, not TotalControl |
 
 ### Workspaces
@@ -1489,20 +1494,20 @@ A workspace contains:
 
 Undo/redo history, open dialogs, meters, animations, pointer state, active
 Talkback and Listenback, and transient selections are not saved. The unit's
-six device setups and the device serial number are not part of a workspace.
+six device setups and the device serial number are not part of the live state.
 Sample rate, pitch/varispeed and the active Dim and Speaker B states are
-stored in the current mix.
+stored in the live state.
 
-Opening a workspace replaces all of the above and applies its mixer to the
-device. TotalControl first warns that loading a workspace will overwrite the
-current workspace; the buttons are `Cancel` and `Open` (or `Load` for a
+Opening a workspace replaces all of the above and applies its live state to
+the device. TotalControl first warns that loading a workspace will overwrite
+the current workspace; the buttons are `Cancel` and `Open` (or `Load` for a
 factory workspace). `Cancel` leaves the current workspace unchanged. A
 workspace written for a different device model is refused.
 
 The `WORKSPACE` label shows `*` while the workspace has changes since the last
-explicit Save. Saving clears the marker. The current workspace is saved
-automatically; an explicit workspace file is a saved copy. Both are separate
-from the unit's device setups.
+explicit Save. Saving clears the marker. The live state is saved by TD; the
+GUI state is saved by TotalControl. An explicit workspace file is a portable
+bundle of both. Both are separate from the unit's device setups.
 
 Clicking `OPTIONS` while the Workspace menu is open switches to the Options
 menu immediately, and the reverse. Submenus open on the first click.
@@ -1512,9 +1517,9 @@ menu immediately, and the reverse. Submenus open on the first click.
 **Snapshots** are eight numbered slots, each with a name. Select a slot and
 edit its name in the field below the Store action. They store a complete mixer
 state but not the GUI state, groups or layout. Recall applies the stored mix to
-the device at once. The current workspace is saved every minute while it
-changes and again when TotalControl closes, hides to the tray, loses the unit
-or switches units.
+the device at once. The live state is saved every minute while it changes and
+again when TD closes, the unit is lost or units are switched. The GUI state is
+saved by TotalControl under the same events.
 
 ### Layouts
 
@@ -1825,19 +1830,22 @@ expected and are not counted against the new stream.
 
 ## 15. Where TotalControl keeps its data
 
-- Current workspace per unit: `current-<unit>.tcws` in the data directory;
-  saved automatically and restored on the next start.
+- Live state per unit: `state-<unit>.tcstate` in the data directory; owned by
+  TD, saved automatically and restored on the next start.
+- GUI state per unit: `current-<unit>.tcgui` in the data directory; owned by
+  TotalControl, saved automatically and restored on the next start.
 - Explicit workspaces: `.tcws` files in the folder you choose when saving.
 - Host settings: `host-settings.json` in the `~/.config/totalcontrol/`
   directory. It holds the start/tray choice, the MIDI remote, OSC, engine,
   startup sync and the last workspace folder, globally and per unit.
 - Channel strip layout: `gui-layout.json` in the same directory. It holds the
   global and per-interface presentation and is optional.
-- Snapshots and layout slots: inside the current workspace and explicit
-  workspaces, not in separate files.
+- Snapshots and layout slots: inside the live state and explicit workspaces,
+  not in separate files.
 
-The current workspace is the live state of the session. A saved workspace is
-the portable copy and contains the same mixer, snapshots, labels, groups,
+The current workspace is the union of the live state and the GUI state for the
+session. A saved workspace is the portable copy and contains the same mixer,
+snapshots, labels, groups,
 layouts and GUI state.
 
 `gui-layout.json` is optional and applies to every view and workspace. It
