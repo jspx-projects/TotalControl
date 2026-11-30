@@ -521,6 +521,11 @@ group = 1 ^ parity(property)
 This was checked against 1012 block 5 records in two captured states with no
 mismatch.
 
+Properties `0x001e`..`0x0029` are scalar monitor fields written by the server
+state builder. Property `0x0024` also has name chunks at `0x0124`, `0x0224`
+and `0x0324`. The fields are emitted when the value changes; a captured full
+state that holds the default omits them. The client keeps the default.
+
 The table carries UI labels, layout strings and other static strings. The
 sequence record is block 5, element `0xd000`, property `0x0000`.
 
@@ -617,32 +622,72 @@ This was checked against all 62 block 3 records with no mismatch.
 
 | Property | Meaning | Captured value |
 |---|---|---|
-| `0x0000` | Monitor state or mask | -8 on UCX, -1 on UC, 8 after a snapshot load; changed by Dim and Mute FX; meaning open |
-| `0x0001` | Global mute | 1 = enabled |
-| `0x0002` | Global solo | 1 = enabled |
-| `0x0003`..`0x000e` | Group or page state | 0 normally; 1 in the group capture; meaning open |
-| `0x000f` | Monitor flag | 1 in every capture; meaning open |
-| `0x0010` | Speaker B link | 1 = linked |
-| `0x0011` | Main Out | Channel |
-| `0x0012` | Main Out B | Channel, -1 = none |
-| `0x0013` | Phones | Channel, -1 = none |
-| `0x0014`..`0x0016` | Constant | -1 |
-| `0x0017` | Speaker B active | 1 = on |
-| `0x0018` | Constant | -1 |
-| `0x0019` | Cue target | Channel |
-| `0x001a` | Dim | 1 = on |
-| `0x001b` | Dim amount | dB |
-| `0x001f` | Recall | dB |
+| `0x0000` | Current Preset | Preset token |
+| `0x0001` | Mute Global | 1 = enabled |
+| `0x0002` | Solo Global | 1 = enabled |
+| `0x0003`..`0x0006` | MuteGroup 1..4 | 1 = active |
+| `0x0007`..`0x000a` | SoloGroup 1..4 | 1 = active |
+| `0x000b`..`0x000e` | FaderGroup 1..4 | 1 = active |
+| `0x000f` | Free FaderGroup | 1 = active |
+| `0x0010` | LinkMainAB | 1 = Speaker B linked |
+| `0x0011` | MainChannel | Channel |
+| `0x0012` | MainBChannel | Channel, -1 = none |
+| `0x0013`..`0x0016` | Phones1Chan..Phones4Chan | Channel, -1 = none |
+| `0x0017` | SpeakerBSelect | 1 = Speaker B on |
+| `0x0018` | CueChannel | Channel, -1 = none |
+| `0x0019` | CueToChannel | Channel |
+| `0x001a` | DIM Enable | 1 = on |
+| `0x001b` | DIM Level | dB |
+| `0x001c` | DIM Prev. Level | dB |
+| `0x001d` | Last State BF | State code |
+| `0x001e` | HW Pre Post | 1 = post |
+| `0x001f` | Recall Level | dB |
 | `0x0020` | Mute FX | 1 = on |
-| `0x0022` | Mono | 1 = on |
-| `0x0023` | Live mode | 1 = PFL replaces Solo |
-| `0x0024` | External Input | 1 = on |
-| `0x0025` | External Input channel | Channel |
-| `0x0026` | External Input gain | dB |
+| `0x0021` | Last FX Level | dB |
+| `0x0022` | Mono Main Out | 1 = on |
+| `0x0023` | PFL Mode | 1 = PFL replaces Solo |
+| `0x0024` | External In | 1 = on |
+| `0x0025` | External In Chan | Channel |
+| `0x0026` | External In Gain | dB |
 | `0x0027` | Talkback | 1 = on |
-| `0x0028` | Talk channel | Channel |
-| `0x0029`..`0x002c` | Constant | -1, -20, -20, 0 |
-| `0x002d`..`0x0041` | Page or layout state | Varies with page, group and snapshot; values such as 2/14, 20/999, 18000/20000, 0.6/1.0. Meaning open |
+| `0x0028` | Talk Channel | Channel |
+| `0x0029` | Listen Channel | Channel |
+| `0x002a` | Talk Dim | dB |
+| `0x002b` | Listen Dim | dB |
+| `0x002c` | Reverb Enable | 1 = on |
+| `0x002d` | Algorithm | Selector |
+| `0x002e` | Pre Delay Time | Milliseconds |
+| `0x002f` | Low Cut Freq | Hz |
+| `0x0030` | High Cut Freq | Hz |
+| `0x0031` | Attack Time | Milliseconds |
+| `0x0032` | Hold Time | Milliseconds |
+| `0x0033` | Release Time | Milliseconds |
+| `0x0034` | Room Scale | Scale |
+| `0x0035` | Reverb Time | Seconds |
+| `0x0036` | Reverb Damp Frq | Hz |
+| `0x0037` | Smoothness | Amount |
+| `0x0038` | Reverb Volume | dB |
+| `0x0039` | Reverb Stereo Width | Width |
+| `0x003a` | Echo Enable | 1 = on |
+| `0x003b` | Echo Type | Selector |
+| `0x003c` | Echo Delay Time | Milliseconds |
+| `0x003d` | Echo Feedback | Amount |
+| `0x003e` | Echo HighCut | Hz |
+| `0x003f` | Echo Volume | dB |
+| `0x0040` | Echo Stereo Width | Width |
+| `0x0041` | PFL Solo Exlusive | 1 = exclusive |
+
+The property names and ranges come from the server descriptor template at
+`0x1401e8f60` (66 entries of `0x5c` bytes). Each entry carries the property
+index, the label, the default, maximum, minimum, step, flags, scale and
+type. The runtime descriptor table is at model `+0x12c00`, 66 entries of
+`0xc8`; the current value is at entry `+0`. The template is copied to
+`this+0x11444`.
+
+The captures `state-groups`, `state-page3` and `state-page4` are explained
+by this table: group actions set the MuteGroup/SoloGroup/FaderGroup flags,
+and the page captures carry different Reverb and Echo parameters. They are
+not factory constants.
 
 The block 3 set key equals the state key. A direct set of `00 00 00 b0` to 1
 and `02 00 00 30` to 1 changed the state.
@@ -1055,13 +1100,13 @@ remaining records from its seed.
 | Control Room keys of §4.8 | Model |
 | Solo bits of §4.6 | Model |
 | Status properties of §4.5.3 | Seed or opaque client store |
-| Block 3 static fields | Seed or opaque client store |
+| Block 3 fields | Model, factory default, seed or opaque client store |
 | Block 5 names and preset payload | Seed, profile or opaque client store |
 | Fader property 2 and cells at destination 18 and above | Seed |
 
 A client set to a block 3 or block 5 record the model does not interpret is
 kept opaquely, autosaved and served back in the state blob. The factory block
-3 static fields and block 5 name tables are served when no stored or profile
+3 defaults and block 5 name tables are served when no stored or profile
 value exists.
 
 Talkback active (`27 00 00 b0`) is a client control whose model state is
