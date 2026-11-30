@@ -460,31 +460,34 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         }
     }
 
-    // Mixer cells: one level and one pan per source and output block.
-    let output_blocks = outputs.len();
-    let pairs = (output_blocks + 1) / 2;
+    // Mixer cells: one level, one pan and one flag record for every source
+    // and output channel.  A mono channel index addresses one channel; a
+    // linked pair is addressed by its even base channel, which stands for
+    // both channels (protocol section 4.6).
+    let pairs = device.output_pair_count();
     for (index, channel) in inputs.iter().enumerate() {
-        let solos = solo_pairs(device, ChannelId::Input(index), pairs);
         push_cells(
             &mut records,
-            index as u8,
-            &channel.volumes,
+            device,
+            ChannelId::Input(index),
+            index,
+            BLOCK_SOURCE_INPUT,
+            device.input_pair_linked(index / 2),
             &channel.pans,
-            &solos,
-            output_blocks,
+            pairs,
             &order,
         );
     }
-    let offset = inputs.len();
     for (index, channel) in playbacks.iter().enumerate() {
-        let solos = solo_pairs(device, ChannelId::Playback(index), pairs);
         push_cells(
             &mut records,
-            (offset + index) as u8,
-            &channel.volumes,
+            device,
+            ChannelId::Playback(index),
+            index,
+            BLOCK_SOURCE_PLAYBACK,
+            device.playback_linked(index / 2),
             &channel.pans,
-            &solos,
-            output_blocks,
+            pairs,
             &order,
         );
     }
@@ -648,40 +651,114 @@ fn internal_to_display(order: &[usize], internal: usize) -> usize {
         .unwrap_or(internal)
 }
 
-fn solo_pairs<D: RmeDevice>(device: &D, channel: ChannelId, pairs: usize) -> Vec<bool> {
-    (0..pairs)
-        .map(|pair| device.solo_at(channel, pair).unwrap_or(false))
-        .collect()
+/// The source block of a mixer cell: 0 = hardware input, 1 = playback.
+const BLOCK_SOURCE_INPUT: u8 = 0;
+const BLOCK_SOURCE_PLAYBACK: u8 = 1;
+
+/// Destination 0 is the Main Out bus.  The hardware output pairs start at
+/// destination 2, so pair `p` channel `s` is `2 + 2p + s`.
+const MAIN_DESTINATION: usize = 0;
+const HARDWARE_DESTINATION_BASE: usize = 2;
+
+/// The internal output pair shown at one display position.
+fn display_to_internal_pair(order: &[usize], display: usize) -> usize {
+    order.get(display).copied().unwrap_or(display)
 }
 
-fn push_cells(
+/// Emit the mixer cells of one source.
+///
+/// A linked source pair is addressed by its even base channel and stands for
+/// both channels; an unlinked pair is addressed per channel.  A linked output
+/// pair is addressed by its even base channel; a split pair has one record
+/// set for each channel (protocol section 4.6).
+#[allow(clippy::too_many_arguments)]
+fn push_cells<D: RmeDevice>(
     records: &mut Vec<Record>,
-    src: u8,
-    volumes: &[f32],
+    device: &D,
+    channel: ChannelId,
+    source: usize,
+    source_block: u8,
+    source_linked: bool,
     pans: &[i8],
-    solos: &[bool],
-    output_blocks: usize,
+    pairs: usize,
     order: &[usize],
 ) {
-    for pair in 0..volumes.len().min((output_blocks + 1) / 2) {
-        let level = linear_to_db(volumes[pair]);
-        let pan = pan_to_unit(pans.get(pair).copied().unwrap_or(0));
-        let display = internal_to_display(order, pair);
-        let solo = solos.get(pair).copied().unwrap_or(false);
-        for block in [display * 2, display * 2 + 1] {
-            if block >= output_blocks {
-                continue;
-            }
-            records.push((cell_key(src, block as u8, 0, 0), f32_value(level)));
-            records.push((cell_key(src, block as u8, 1, 0), f32_value(pan)));
-            // Cell property 2 is a bitmask; bit 6 is Solo.  The flag sits
-            // on the cells of the soloed submix only.
-            records.push((
-                cell_key(src, block as u8, 2, 0),
-                f32_value(if solo { SOLO_BIT } else { 0.0 }),
-            ));
+    if source_linked && source % 2 == 1 {
+        return;
+    }
+    // The Main Out bus is one stereo destination.  A write to it reaches the
+    // assigned main output pair, so both destinations carry the same cells.
+    if let Some(main) = device.settings().main_out {
+        push_cell_set(
+            records,
+            device,
+            channel,
+            source,
+            source_block,
+            MAIN_DESTINATION,
+            main,
+            0,
+            pans,
+            true,
+        );
+    }
+    for display_pair in 0..pairs {
+        let internal_pair = display_to_internal_pair(order, display_pair);
+        let output_linked = device.output_linked(internal_pair);
+        let sides: &[usize] = if output_linked { &[0] } else { &[0, 1] };
+        for &side in sides {
+            push_cell_set(
+                records,
+                device,
+                channel,
+                source,
+                source_block,
+                HARDWARE_DESTINATION_BASE + display_pair * 2 + side,
+                internal_pair,
+                side,
+                pans,
+                output_linked,
+            );
         }
     }
+}
+
+/// Emit one cell set (level, pan, flag) for one destination channel.
+#[allow(clippy::too_many_arguments)]
+fn push_cell_set<D: RmeDevice>(
+    records: &mut Vec<Record>,
+    device: &D,
+    channel: ChannelId,
+    source: usize,
+    source_block: u8,
+    dest: usize,
+    pair: usize,
+    side: usize,
+    pans: &[i8],
+    paired: bool,
+) {
+    if dest > u8::MAX as usize || source > u8::MAX as usize {
+        return;
+    }
+    let block = device.matrix_blocks_for_pair(pair)[side];
+    let level = device
+        .matrix_cell(channel, block)
+        .map(linear_to_db)
+        .unwrap_or(-300.0);
+    let pan = if paired {
+        pan_to_unit(pans.get(pair).copied().unwrap_or(0))
+    } else {
+        0.0
+    };
+    let solo = device.solo_at(channel, pair).unwrap_or(false);
+    let dest = dest as u8;
+    let source = source as u8;
+    records.push((cell_key(source, dest, 0, source_block), f32_value(level)));
+    records.push((cell_key(source, dest, 1, source_block), f32_value(pan)));
+    records.push((
+        cell_key(source, dest, 2, source_block),
+        f32_value(if solo { SOLO_BIT } else { 0.0 }),
+    ));
 }
 
 #[cfg(test)]
@@ -804,27 +881,98 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
         let before = records_of(&serialize(&device));
-        assert_eq!(before[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+        assert_eq!(before[&cell_key(0, 2, 2, 0)], f32_value(0.0));
 
         device
             .set_solo_at(ChannelId::Input(0), 1, true)
             .expect("solo input 0 in pair 1");
         let on = records_of(&serialize(&device));
-        for dest in 0..device.outputs().len() as u8 {
-            let expected = if dest / 2 == 1 { 64.0 } else { 0.0 };
+        // A linked output pair has one record set on its even base channel;
+        // the hardware pairs start at destination 2.
+        let order = device.output_display_order();
+        let soloed = order
+            .iter()
+            .position(|&pair| pair == 1)
+            .expect("internal pair 1 is displayed");
+        for display_pair in 0..device.output_pair_count() {
+            let expected = if display_pair == soloed { 64.0 } else { 0.0 };
             assert_eq!(
-                on[&cell_key(0, dest, 2, 0)],
+                on[&cell_key(0, (2 + display_pair * 2) as u8, 2, 0)],
                 f32_value(expected),
-                "destination {dest}"
+                "display pair {display_pair}"
             );
         }
-        assert_eq!(on[&cell_key(1, 2, 2, 0)], f32_value(0.0));
+        // The odd channel of a linked input pair has no record of its own.
+        assert!(!on.contains_key(&cell_key(1, 4, 2, 0)));
 
         device
             .set_solo_at(ChannelId::Input(0), 1, false)
             .expect("unsolo input 0");
         let off = records_of(&serialize(&device));
-        assert_eq!(off[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+        assert_eq!(off[&cell_key(0, 2, 2, 0)], f32_value(0.0));
+    }
+
+    #[test]
+    fn the_main_destination_is_written_when_assigned() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.settings_mut().main_out = Some(1);
+        let records = records_of(&serialize(&device));
+        assert!(records.contains_key(&cell_key(0, 0, 0, 0)));
+        assert!(records.contains_key(&cell_key(0, 2, 0, 0)));
+    }
+
+    #[test]
+    fn a_playback_source_carries_the_playback_block_bit() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        let records = records_of(&serialize(&device));
+        // Input 0 and playback 0 are different cells with the same indices.
+        assert!(records.contains_key(&cell_key(0, 2, 0, 0)));
+        assert!(records.contains_key(&cell_key(0, 2, 0, 1)));
+        assert!(records.contains_key(&cell_key(0, 2, 1, 1)));
+    }
+
+    #[test]
+    fn a_linked_source_pair_uses_its_even_base_channel() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("unlink input pair 0");
+        let records = records_of(&serialize(&device));
+        // The unlinked pair has one source per channel.
+        assert!(records.contains_key(&cell_key(0, 2, 0, 0)));
+        assert!(records.contains_key(&cell_key(1, 2, 0, 0)));
+        // Linked input pair 1 is addressed by its even base only.
+        assert!(records.contains_key(&cell_key(2, 2, 0, 0)));
+        assert!(!records.contains_key(&cell_key(3, 2, 0, 0)));
+    }
+
+    #[test]
+    fn a_split_output_pair_serializes_both_channels() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_output_linked(1, false)
+            .expect("split output pair 1");
+        let records = records_of(&serialize(&device));
+        // Hardware pair 1 is destination 4 (left) and 5 (right).
+        assert!(records.contains_key(&cell_key(0, 4, 0, 0)));
+        assert!(records.contains_key(&cell_key(0, 5, 0, 0)));
+        // A linked input pair still has no record on its odd channel.
+        assert!(!records.contains_key(&cell_key(1, 4, 0, 0)));
+    }
+
+    #[test]
+    fn a_playback_cell_carries_its_level() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_matrix_cell(ChannelId::Playback(0), 0, 0.5)
+            .expect("route playback 0");
+        let records = records_of(&serialize(&device));
+        let level = crate::record::value_f32(&records[&cell_key(0, 2, 0, 1)]);
+        assert!((level - linear_to_db(0.5)).abs() < 0.001);
     }
 
     #[test]

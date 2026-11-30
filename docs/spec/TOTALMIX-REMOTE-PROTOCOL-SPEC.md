@@ -368,10 +368,32 @@ Open item: the meaning of the type codes 1, 2 and 3.
 
 ### 4.6 Mixer cell
 
-A mixer cell stores a send from a source to a destination. The source is the
-low byte of the element; the destination is the high byte of the property.
-The element is `0x4000 | source`, plus the record-group and mono-block bits
-of §4.11.
+A mixer cell stores a send from one source to one output channel. The key is
+`00 <dest> <src> <kind>`.
+
+| Key byte | Meaning |
+|---|---|
+| 0 | Field: 0 send level, 1 send pan, 2 cell flag bitmask |
+| 1 | Destination: 0 = Main Out; `2 + 2p + s` = hardware output pair `p`, channel `s` |
+| 2 | Source: mono channel index within its source block |
+| 3 | `0x40 | group << 7 | source block` |
+
+Destination 0 is the Main Out monitor bus. The hardware output pairs start at
+destination 2, so the UC's nine pairs occupy destinations 2 … 19. The Main
+bus is a stereo destination addressed by its base channel 0, and it carries
+the cells of the output pair assigned as Main Out. A write to either
+destination reaches the same model cells, so both records change together.
+
+Bit 0 of the kind byte is the source block: 0 addresses a hardware input,
+1 addresses a software playback. Input 4 and playback 4 therefore have the
+same source byte and differ in the kind byte. Bit 6 is always set for a
+cell. Bit 7 is the odd-parity bit of the four-byte key (§4.11); it is not a
+parameter.
+
+A linked pair is addressed by its even base channel and stands for both
+channels. An unlinked pair is addressed per channel. A linked output pair is
+addressed by its even base channel; a split output pair has one destination
+channel per record.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
@@ -386,6 +408,10 @@ not mapped.
 The client sets Solo on the cell of the current submix. TD solos the source
 in that destination pair and silences every other source into the same pair.
 Other pairs keep their mix. Bit 6 is set only on the cells of the soloed pair.
+
+A captured UC state shows the straight-playback default: playback pair `p`
+is at destination `2 + 2p`, the Main bus at 0 carries every playback, and the
+phones pair (AN 7/8) is hardware pair 3 at destination 8.
 
 ### 4.7 Output fader
 
@@ -411,10 +437,11 @@ The key is the record that the control updates.
 | Input 4 gain | `05 00 40 00` | Gain |
 | Input 4 width | `09 00 40 00` | Width |
 | Input 0 mute | `02 00 00 00` | Mute |
-| Input 4 send level | `00 0e 04 40` | Source 4 to destination 14 |
-| Input 5 send level | `00 0e 05 c0` | Source 5 to destination 14 |
+| Input 4 send level | `00 0e 04 40` | Input source 4 to hardware pair 6, left |
+| Input 5 send level | `00 0e 05 c0` | Input source 5 to hardware pair 6, left |
+| Playback 0 send level | `00 0a 00 c1` | Playback source 0 to hardware pair 4, left |
 | Input 0 PFL | `0a 00 00 80` | 1 = PFL on |
-| Input 0 solo | `02 02 00 40` | Cell bit 6: 64 = solo on, 0 = off |
+| Input 0 solo | `02 02 00 40` | Source 0 to hardware pair 0, left; cell bit 6: 64 = solo on, 0 = off |
 | Output 12 volume | `00 00 0c c2` | Output 12 volume |
 | Output 10 pan | `01 00 0a 42` | Output 10 pan |
 | Main out | `11 00 00 b0` | Monitor main out channel |
@@ -470,13 +497,14 @@ The output fader carries the channel in two forms:
 | Client set frame | `00 n ch 42` or `00 n ch c2` |
 | State record | `00 00 ch 42` or `00 00 ch c2` |
 
-`ch` is the output channel. `n` is the submix selected in the client view; it
-is not part of the control, and the server matches the write by `ch`. The low
-byte of the element holds the channel in both forms. The state record group
-for a channel is part of the state key; the client form does not select it.
-The channel and the value agree between the two forms. A capture showed
-`n = ch + 2` for one fader and `n = 14` for the phones at channel 6, so `n`
-follows the selected submix, not the channel.
+`ch` is the output channel. `n` is the destination index of §4.6 for the
+submix selected in the client view; it is not part of the control, and the
+server matches the write by `ch`. The low byte of the element holds the
+channel in both forms. The state record group for a channel is part of the
+state key; the client form does not select it. The channel and the value
+agree between the two forms. A capture showed `n = ch + 2` for a hardware
+pair and `n = 0` for the Main bus, so `n` follows the selected submix, not
+the channel.
 
 A server matches the client form to the state record by the channel and
 writes that record. A state delta may carry either form; a client applies
@@ -496,18 +524,18 @@ A silent pair keeps its last balance. The two zero levels no longer carry the
 ratio, so a move out of silence rebuilds both channels from the stored
 balance; the second channel does not stay at zero.
 
-### 4.11 Record groups and mono blocks
+### 4.11 Record groups and the key parity bit
 
-The fourth key byte of a mixer record carries two bits:
+The fourth key byte of a mixer record carries three things:
 
 | Bit | Meaning |
 |---|---|
-| 7 | Record group |
-| 0 | Mono block inside the output pair |
+| 7 | Odd-parity bit of the four-byte key |
+| 6 | Set for every mixer cell |
+| 0 | Source block: 0 = hardware input, 1 = software playback |
 
-`parity(n)` is the number of set bits of `n` modulo two.
-
-A channel record and an output fader share one rule.  The key is
+A channel record and an output fader share the same group rule in bit 7.
+`parity(n)` is the number of set bits of `n` modulo two. The key is
 `<property> <element>`, the element carries the channel and the block, and
 
 ```text
@@ -522,23 +550,28 @@ group = c(block) ^ parity(channel) ^ parity(property)
 | 4 | 1 | Output fader, kind `0x42` |
 
 For a channel record the channel is `element >> 4` and the element low nibble
-is the record kind.  For an output fader the channel is the element low byte,
+is the record kind. For an output fader the channel is the element low byte,
 the property is `0` for the volume, `1` for the pan and `2` for property 2,
 and the kind is `0x42 | group << 7`.
 
-A mixer cell has its own rule.  The key is `00 <dest> <src> <kind>`, the
+A mixer cell has its own rule. The key is `00 <dest> <src> <kind>`, the
 property low byte is the field (`0` level, `1` pan, `2` property 2) and the
-kind is `0x40 | group << 7 | block`:
+kind is `0x40 | group << 7 | source block`:
 
 ```text
-group = parity(src) ^ parity(dest) ^ block ^ parity(field)
+group = parity(src) ^ parity(dest) ^ source block ^ parity(field)
 ```
 
-A writer computes the key from the parameter; no table is needed.  A reader
-uses the same rule to verify a key it receives.
+The group bit is the bit that makes the 32-bit key have odd parity. The host
+validates that parity when it applies a set frame; a value written with the
+wrong group bit is ignored. A writer computes the bit from the parameter, and
+a reader uses the same rule to verify a key it receives.
 
 The rules were checked against 13621 channel and fader records and 5292 cell
-records from eleven state blobs of the same unit, with no mismatch.
+records from eleven state blobs of the same unit, with no mismatch. The mixer
+cell rule was confirmed against the TotalMix FX 2.1 server: the set-frame
+parser masks the kind byte to its low two bits, and the state-record builder
+sets bit 7 from the parity of the whole key.
 
 ### 4.12 Block 5 table
 
@@ -775,10 +808,16 @@ reset handler.
 The reset commands are actions. TD must run the reset on its live state and
 device; the selector is not stored as state.
 
+TD applies the routing, link and playback resets (`0x0005` = 1000, 4, 5, 6,
+2000, 3000, 5002 and 5003) on the live state. The routing commands use the
+matrix write of §4.6, so a reset reaches the client as the ordinary cell
+records of §4.11.
+
 #### Open items
 
 | Item | Observation | Missing mapping |
 |---|---|---|
+| Effect and name resets | `0x0005` = 4000, `0x0005` = 1 and `0x0006` are stored opaquely and not applied | The effect and name reset handlers |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>`. The rename writer covers the seven tables above | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
 | Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded. Properties `0x0001`..`0x0004`, `0x0009`, `0x000d`, `0x0010`..`0x0014` and the page scalar `0x0032` remain unclassified. The recorder UI labels do not map to these properties | Their classification and, for DUREC, the transport framing |
@@ -937,9 +976,9 @@ The control key carries the selected submix destination in the property
 by the channel and takes the record group from §4.11.
 
 The send level and the send pan of a cell use different record groups. The
-control key is the level record of the cell, so its block is `0x40` for one
-source and `0xc0` for the next. The pan is the property-1 record in the other
-group.
+control key is the level record of the cell. Its kind byte differs between
+adjacent sources because the parity bit changes with the source index. The
+pan is the property-1 record in the other group.
 
 A `09` acknowledgement confirms that the server received the frame. The
 evidence that the server applied it is the `0b` delta that carries the changed

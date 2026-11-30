@@ -603,6 +603,16 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn clear_all_routings(&mut self) {
+        for input in &mut self.inputs {
+            input.volumes.iter_mut().for_each(|volume| *volume = 0.0);
+        }
+        for playback in &mut self.playbacks {
+            playback.volumes.iter_mut().for_each(|volume| *volume = 0.0);
+        }
+        self.matrix_overrides.clear();
+    }
+
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
         let pan = pan.clamp(-100, 100);
         match channel {

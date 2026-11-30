@@ -251,6 +251,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
+        // A Reset Mix command changes many records at once.  Snapshot the
+        // state so every resulting record reaches the client.
+        let reset = records.iter().any(|(key, _)| is_reset_command(key));
+        let before = reset.then(|| decode_records(&self.blob()));
         let mut changed = Vec::new();
         for (key, value) in records {
             if self.write(*key, *value) {
@@ -271,7 +275,16 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             // change on another key is still reported by the next poll.
             let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
                 decode_records(&self.blob()).into_iter().collect();
-            if let Some(previous) = self.last_state.as_mut() {
+            if let Some(before) = before {
+                let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+                    before.into_iter().collect();
+                for (key, value) in &current {
+                    if before.get(key) != Some(value) && !changed.iter().any(|(k, _)| k == key) {
+                        changed.push((*key, *value));
+                    }
+                }
+                self.last_state = Some(current);
+            } else if let Some(previous) = self.last_state.as_mut() {
                 for (key, _) in &changed {
                     if let Some(value) = current.get(key) {
                         previous.insert(*key, *value);
@@ -444,35 +457,81 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 _ => false,
             }
-        } else if kind == 0x40 {
+        } else if let Some(source_block) = crate::state_map::cell_source_block(&key) {
+            // A mixer cell addresses one mono source and one mono output
+            // channel.  The source block in the kind byte selects hardware
+            // input or software playback; a linked pair is addressed by its
+            // even base channel and stands for both channels.
             let source = (element & 0xff) as usize;
             let dest = (property >> 8) as usize;
             let field = property & 0xff;
-            let Some(channel) = self.source(source) else {
+            let Some(channel) = self.source(source_block, source) else {
                 return false;
             };
+            // Destination 0 is the Main Out bus; the hardware output pairs
+            // start at destination 2, so pair `p` channel `s` is `2 + 2p + s`.
+            let (pair, side, is_main) = if dest < HARDWARE_DESTINATION_BASE {
+                match self.device.settings().main_out {
+                    Some(pair) => (pair, dest, true),
+                    None => return false,
+                }
+            } else {
+                let channel = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+                (channel / 2, channel % 2, false)
+            };
+            let block = self.device.matrix_blocks_for_pair(pair)[side];
+            let linked = match channel {
+                ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
+                ChannelId::Playback(i) => self.device.playback_linked(i / 2),
+                ChannelId::Output(_) => false,
+            };
+            // A linked source pair writes both of its channels; an unlinked
+            // source writes the addressed channel only.
+            let mut sources = vec![channel];
+            if linked {
+                sources = match channel {
+                    ChannelId::Input(i) => {
+                        vec![ChannelId::Input(i & !1), ChannelId::Input(i | 1)]
+                    }
+                    ChannelId::Playback(i) => {
+                        vec![ChannelId::Playback(i & !1), ChannelId::Playback(i | 1)]
+                    }
+                    ChannelId::Output(_) => sources,
+                };
+            }
             match field {
                 0 => {
-                    let _ = self
-                        .device
-                        .set_matrix_cell(channel, dest, db_to_linear(number));
+                    let gain = db_to_linear(number);
+                    if is_main || self.device.output_linked(pair) {
+                        // The Main bus and a linked output pair have one
+                        // pair-level send.
+                        for target in sources {
+                            let _ = self.device.set_volume(target, pair, gain);
+                        }
+                    } else {
+                        // A split output pair has one cell per channel.
+                        for target in sources {
+                            let _ = self.device.set_matrix_cell(target, block, gain);
+                        }
+                    }
                     true
                 }
                 1 => {
-                    let _ = self.device.set_pair_block_balance(
-                        channel,
-                        dest,
-                        (number * 100.0).clamp(-100.0, 100.0) as i8,
-                    );
+                    let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
+                    for target in sources {
+                        if is_main || self.device.output_linked(pair) {
+                            let _ = self.device.set_pan(target, pair, balance);
+                        } else {
+                            let _ = self.device.set_pair_block_balance(target, block, balance);
+                        }
+                    }
                     true
                 }
                 2 => {
-                    // Cell property 2 is a bitmask; bit 6 is Solo.  Solo
-                    // is scoped to the destination pair (submix).
+                    // Cell property 2 is a bitmask; bit 6 is Solo.  Solo is
+                    // scoped to the destination pair (submix).
                     let on = (number.round() as i64 & 0x40) != 0;
-                    let _ = self
-                        .device
-                        .set_solo_at(channel, dest / 2, on);
+                    let _ = self.device.set_solo_at(channel, pair, on);
                     true
                 }
                 _ => false,
@@ -481,6 +540,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let block = ((element >> 12) & 0x7) as u8;
             if block == 3 {
                 return self.write_monitor(property, number);
+            }
+            if block == 5 {
+                // Block 5 properties 0x0005 and 0x0006 are Reset Mix
+                // commands, not stored table values.
+                return property == 0x0005 && self.run_reset(number);
             }
             let raw = ((element >> 4) & 0xff) as usize;
             let channel = if block == 2 {
@@ -623,15 +687,99 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// The channel id of a source index in the mixer.
-    fn source(&self, index: usize) -> Option<ChannelId> {
-        let inputs = self.device.inputs().len();
-        if index < inputs {
-            Some(ChannelId::Input(index))
-        } else if index - inputs < self.device.playbacks().len() {
-            Some(ChannelId::Playback(index - inputs))
-        } else {
-            None
+    /// Run one Reset Mix command.  The routing commands use the same matrix
+    /// write as a client cell, so the result is one shared transition.
+    fn run_reset(&mut self, command: f32) -> bool {
+        let command = command.round() as i64;
+        match command {
+            // Clear all submixes.
+            1000 => {
+                self.device.clear_all_routings();
+                true
+            }
+            // Set all channels mono.
+            4 => {
+                self.set_all_linked(false, false, false);
+                true
+            }
+            // Set all channels stereo.
+            5 => {
+                self.set_all_linked(true, true, true);
+                true
+            }
+            // Set inputs mono / outputs stereo.
+            6 => {
+                for pair in 0..(self.device.inputs().len() + 1) / 2 {
+                    let _ = self.device.set_input_pair_linked(pair, false);
+                }
+                for pair in 0..(self.device.outputs().len() + 1) / 2 {
+                    let _ = self.device.set_output_linked(pair, true);
+                }
+                true
+            }
+            // Straight playback, with or without all inputs to Main Out.
+            2000 => {
+                self.straight_playback(false);
+                true
+            }
+            3000 => {
+                self.straight_playback(true);
+                true
+            }
+            // Total reset clears the routing.  Effect and name resets are
+            // separate commands.
+            5002 | 5003 => {
+                self.device.clear_all_routings();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn set_all_linked(&mut self, inputs: bool, playbacks: bool, outputs: bool) {
+        for pair in 0..(self.device.inputs().len() + 1) / 2 {
+            let _ = self.device.set_input_pair_linked(pair, inputs);
+        }
+        for pair in 0..(self.device.playbacks().len() + 1) / 2 {
+            let _ = self.device.set_playback_linked(pair, playbacks);
+        }
+        for pair in 0..(self.device.outputs().len() + 1) / 2 {
+            let _ = self.device.set_output_linked(pair, outputs);
+        }
+    }
+
+    /// Route every playback channel to the output of the same index, and
+    /// optionally every input to Main Out.
+    fn straight_playback(&mut self, all_to_main: bool) {
+        self.device.clear_all_routings();
+        let outputs = self.device.outputs().len();
+        for index in 0..self.device.playbacks().len().min(outputs) {
+            let pair = index / 2;
+            let block = self.device.matrix_blocks_for_pair(pair)[index % 2];
+            let _ = self
+                .device
+                .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+        }
+        if all_to_main {
+            let main = self.device.settings().main_out.unwrap_or(0);
+            let blocks = self.device.matrix_blocks_for_pair(main);
+            for index in 0..self.device.inputs().len() {
+                for &block in &blocks {
+                    let _ = self
+                        .device
+                        .set_matrix_cell(ChannelId::Input(index), block, 1.0);
+                }
+            }
+        }
+    }
+
+    /// The channel id of a source index in the mixer.  `source_block` is 0
+    /// for hardware inputs and 1 for software playback.
+    fn source(&self, source_block: u8, index: usize) -> Option<ChannelId> {
+        match source_block {
+            0 if index < self.device.inputs().len() => Some(ChannelId::Input(index)),
+            1 if index < self.device.playbacks().len() => Some(ChannelId::Playback(index)),
+            _ => None,
         }
     }
 
@@ -719,6 +867,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 }
 
+/// Destination 0 is the Main Out bus.  The hardware output pairs start at
+/// destination 2, so pair `p` channel `s` is `2 + 2p + s`.
+const HARDWARE_DESTINATION_BASE: usize = 2;
+
+/// Whether a state record is a Reset Mix command.
+fn is_reset_command(key: &[u8; 4]) -> bool {
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    if (element >> 12) & 0x7 != 5 {
+        return false;
+    }
+    let property = key[0] as u16 | (key[1] as u16) << 8;
+    property == 0x0005
+}
+
 /// Whether a state record is a Control Room action that writes a level.
 ///
 /// A saved state stores the level the action produced, so loading it must
@@ -800,8 +962,8 @@ mod tests {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let key = cell_key(0, 2, 2, 0);
-        assert_eq!(key, [0x02, 0x02, 0x00, 0x40]);
+        let key = cell_key(0, 4, 2, 0);
+        assert_eq!(key, [0x02, 0x04, 0x00, 0x40]);
 
         let changed = backend.apply(&[(key, f32_value(64.0))]);
         assert_eq!(changed, vec![(key, f32_value(64.0))]);
@@ -811,8 +973,8 @@ mod tests {
             .unwrap());
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        assert_eq!(blob[&cell_key(0, 2, 2, 0)], f32_value(64.0));
-        assert_eq!(blob[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+        assert_eq!(blob[&cell_key(0, 4, 2, 0)], f32_value(64.0));
+        assert_eq!(blob[&cell_key(0, 2, 2, 0)], f32_value(0.0));
 
         let changed = backend.apply(&[(key, f32_value(0.0))]);
         assert_eq!(changed, vec![(key, f32_value(0.0))]);
@@ -820,6 +982,151 @@ mod tests {
             .device
             .solo_at(ChannelId::Input(0), 1)
             .unwrap());
+    }
+
+    #[test]
+    fn a_playback_cell_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 10, 0, 1);
+        assert_eq!(key, [0x00, 0x0a, 0x00, 0xc1]);
+
+        let changed = backend.apply(&[(key, f32_value(-6.0))]);
+        assert_eq!(changed, vec![(key, f32_value(-6.0))]);
+        // Destination 10 is hardware channel 8: pair 4 left, block 8.
+        let gain = backend
+            .device()
+            .matrix_cell(ChannelId::Playback(0), 8)
+            .expect("playback cell is routed");
+        assert!((gain - db_to_linear(-6.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_linked_source_cell_writes_both_channels() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(2, 2, 0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        let left = backend
+            .device()
+            .matrix_cell(ChannelId::Input(2), 0)
+            .expect("left source is routed");
+        let right = backend
+            .device()
+            .matrix_cell(ChannelId::Input(3), 1)
+            .expect("right source is routed");
+        assert!((left - db_to_linear(-6.0)).abs() < 0.001);
+        assert!((right - db_to_linear(-6.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_mono_input_cell_writes_one_channel() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("unlink input pair 0");
+        let mut backend = CoreBackend::new(device);
+        let key = cell_key(0, 2, 0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        assert!(backend.device().volume(ChannelId::Input(0), 0).unwrap() > 0.0);
+        assert_eq!(backend.device().volume(ChannelId::Input(1), 0).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_linked_output_cell_writes_the_pair_send() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 2, 0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        let level = backend
+            .device()
+            .matrix_cell(ChannelId::Input(0), 0)
+            .expect("pair send is routed");
+        assert!((level - db_to_linear(-6.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_split_output_cell_writes_one_block() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.set_output_linked(1, false).expect("split output pair 1");
+        let mut backend = CoreBackend::new(device);
+        let key = cell_key(0, 4, 0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        assert!(backend
+            .device()
+            .matrix_cell(ChannelId::Input(0), 2)
+            .is_some());
+        assert!(backend
+            .device()
+            .matrix_cell(ChannelId::Input(0), 3)
+            .is_none());
+    }
+
+    #[test]
+    fn clear_all_submixes_resets_the_matrix() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let cell = cell_key(0, 2, 0, 0);
+        backend.apply(&[(cell, f32_value(-6.0))]);
+        assert!(backend
+            .device()
+            .matrix_cell(ChannelId::Input(0), 0)
+            .is_some());
+
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        let changed = backend.apply(&[(reset, f32_value(1000.0))]);
+        assert!(changed.iter().any(|(key, _)| *key == reset));
+        // The reset result reaches the client as ordinary cell records.
+        assert!(changed
+            .iter()
+            .any(|(key, value)| *key == cell && crate::record::value_f32(value) <= -300.0));
+        assert!(backend
+            .device()
+            .matrix_cell(ChannelId::Input(0), 0)
+            .is_none());
+    }
+
+    #[test]
+    fn a_cell_on_the_main_destination_writes_the_assigned_pair() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.settings_mut().main_out = Some(1);
+        let mut backend = CoreBackend::new(device);
+        let key = cell_key(0, 0, 0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        assert!(backend.device().volume(ChannelId::Input(0), 1).unwrap() > 0.0);
+    }
+
+    #[test]
+    fn set_all_channels_stereo_links_every_pair() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(4.0))]);
+        for pair in 0..(backend.device().inputs().len() + 1) / 2 {
+            assert!(!backend.device().input_pair_linked(pair), "input {pair}");
+        }
+        backend.apply(&[(reset, f32_value(5.0))]);
+        for pair in 0..(backend.device().inputs().len() + 1) / 2 {
+            assert!(backend.device().input_pair_linked(pair), "input {pair}");
+        }
     }
 
     #[test]

@@ -50,16 +50,27 @@ pub fn fader_key(channel: u8, field: u8) -> Key {
     [field, 0, channel, kind]
 }
 
-/// The record group of a mixer cell.
-pub fn cell_group(src: u8, dest: u8, block: u8, field: u8) -> u8 {
-    parity(src as u16) ^ parity(dest as u16) ^ (block & 1) ^ parity(field as u16)
+/// The record group of a mixer cell.  The group bit is the odd-parity bit
+/// of the whole key, not a semantic field.
+pub fn cell_group(src: u8, dest: u8, source_block: u8, field: u8) -> u8 {
+    parity(src as u16) ^ parity(dest as u16) ^ (source_block & 1) ^ parity(field as u16)
 }
 
-/// The key of a mixer cell: `00 <dest> <src> <0x40 | group << 7 | block>`.
-pub fn cell_key(src: u8, dest: u8, field: u8, block: u8) -> Key {
-    let group = cell_group(src, dest, block, field);
-    let kind = 0x40 | (group << 7) | (block & 1);
+/// The key of a mixer cell: `00 <dest> <src> <0x40 | group << 7 | source_block>`.
+///
+/// `src` and `dest` are mono channel indices.  `source_block` selects the
+/// source family: 0 = hardware input, 1 = software playback.
+pub fn cell_key(src: u8, dest: u8, field: u8, source_block: u8) -> Key {
+    let group = cell_group(src, dest, source_block, field);
+    let kind = 0x40 | (group << 7) | (source_block & 1);
     [field, dest, src, kind]
+}
+
+/// Whether a mixer key belongs to the cell family, and which source block
+/// it addresses.  `None` for a channel or fader key.
+pub fn cell_source_block(key: &Key) -> Option<u8> {
+    let kind = key[3] & 0x7f;
+    (kind == 0x40 || kind == 0x41).then_some(kind & 1)
 }
 
 #[cfg(test)]
@@ -86,6 +97,20 @@ mod tests {
         assert_eq!(fader_key(6, 1), [0x01, 0x00, 0x06, 0x42]);
         assert_eq!(cell_key(8, 10, 0, 0), [0x00, 0x0a, 0x08, 0xc0]);
         assert_eq!(cell_key(0, 10, 0, 0), [0x00, 0x0a, 0x00, 0x40]);
+        // Input 4 and input 5 into output channel 14, from the set-frame
+        // capture: the two sources of a pair sit in opposite groups.
+        assert_eq!(cell_key(4, 14, 0, 0), [0x00, 0x0e, 0x04, 0x40]);
+        assert_eq!(cell_key(5, 14, 0, 0), [0x00, 0x0e, 0x05, 0xc0]);
+        // Playback 0 into output channel 10; source block 1 sets bit 0.
+        assert_eq!(cell_key(0, 10, 0, 1), [0x00, 0x0a, 0x00, 0xc1]);
+    }
+
+    #[test]
+    fn the_cell_kind_holds_the_source_block() {
+        assert_eq!(cell_source_block(&cell_key(3, 6, 0, 0)), Some(0));
+        assert_eq!(cell_source_block(&cell_key(3, 6, 0, 1)), Some(1));
+        assert_eq!(cell_source_block(&[0x00, 0x00, 0x00, 0x42]), None);
+        assert_eq!(cell_source_block(&[0x02, 0x00, 0x40, 0x80]), None);
     }
 
     #[test]
