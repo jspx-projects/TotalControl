@@ -43,9 +43,9 @@ def cmd_state(args):
 
 def cmd_remote(args):
     if args.action == "devices":
-        print(remote.fetch_device_list(args.host))
+        print(remote.fetch_device_list(args.host, args.port))
     elif args.action == "state":
-        data = remote.fetch_state(args.host, args.device)
+        data = remote.fetch_state(args.host, args.device, args.port)
         with open(args.out, "wb") as handle:
             handle.write(data)
         print(f"{len(data)} bytes, {len(state.parse(data))} records")
@@ -129,10 +129,12 @@ def main(argv=None):
     remote_sub = remote_parser.add_subparsers(dest="action", required=True)
     p = remote_sub.add_parser("devices")
     p.add_argument("host")
+    p.add_argument("--port", type=int, default=7009)
     p = remote_sub.add_parser("state")
     p.add_argument("host")
     p.add_argument("device")
     p.add_argument("out")
+    p.add_argument("--port", type=int, default=7009)
     p = remote_sub.add_parser("udp")
     p.add_argument("trace")
     p = remote_sub.add_parser("pcap")

@@ -23,7 +23,7 @@ use totalcontrol_server::backend::{Backend, BlobBackend};
 use totalcontrol_server::core_backend::Device as CoreDevice;
 use totalcontrol_server::http::{self, Device};
 use totalcontrol_server::record::Key;
-use totalcontrol_server::remote_client::Client;
+use totalcontrol_server::remote_client::{Client, ProbeStep};
 use totalcontrol_server::udp;
 
 const USAGE: &str = "\
@@ -45,11 +45,16 @@ Client mode (drive a running TotalMix FX):
 
     --connect <host>  connect to this TotalMix FX host instead of serving
     --connect-port <n>  Remote TCP/UDP port (default: 7009)
-    --host-port <n>   local UDP port the session binds (default: 7009)
+    --host-port <n>   local UDP reply port; must equal the Remote port (default: 7009)
     --get <key>       print one record value (8 hex digits)
     --set <key> <v>   write one record and wait for the state
     --wait-ms <n>     set confirmation timeout (default: 5000)
     --dump-state <path>  write the fetched state blob
+    --probe <path>    client mode: apply each key value [label] line
+    --probe-pause-ms <n>  pause between probe steps (default: 300)
+    --probe-hold-ms <n>  pause after a probe write, before its restore
+    --no-session-wait  development: do not wait for the first state delta
+    --dump-after <path>  write the state after the probe
 ";
 
 struct Config {
@@ -70,6 +75,11 @@ struct Config {
     set: Option<(Key, f32)>,
     wait_ms: u64,
     dump_state: Option<PathBuf>,
+    probe: Option<PathBuf>,
+    probe_pause_ms: u64,
+    probe_hold_ms: u64,
+    no_session_wait: bool,
+    dump_after: Option<PathBuf>,
 }
 
 fn parse_key(text: &str) -> Result<Key, String> {
@@ -110,6 +120,11 @@ impl Config {
             set: None,
             wait_ms: 5000,
             dump_state: None,
+            probe: None,
+            probe_pause_ms: 300,
+            probe_hold_ms: 0,
+            no_session_wait: false,
+            dump_after: None,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -142,6 +157,15 @@ impl Config {
                 }
                 "--wait-ms" => config.wait_ms = value()?.parse().map_err(|_| "bad --wait-ms")?,
                 "--dump-state" => config.dump_state = Some(PathBuf::from(value()?)),
+                "--probe" => config.probe = Some(PathBuf::from(value()?)),
+                "--probe-pause-ms" => {
+                    config.probe_pause_ms = value()?.parse().map_err(|_| "bad --probe-pause-ms")?
+                }
+                "--probe-hold-ms" => {
+                    config.probe_hold_ms = value()?.parse().map_err(|_| "bad --probe-hold-ms")?
+                }
+                "--no-session-wait" => config.no_session_wait = true,
+                "--dump-after" => config.dump_after = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -150,11 +174,12 @@ impl Config {
 }
 
 fn run_client(config: &Config, host: &str) -> Result<(), String> {
-    let mut client = Client::connect(
+    let mut client = Client::connect_with_wait(
         host,
         config.connect_port,
         config.host_port,
         config.device.as_deref(),
+        !config.no_session_wait,
     )
     .map_err(|error| format!("connect {host}: {error}"))?;
     println!(
@@ -196,6 +221,55 @@ fn run_client(config: &Config, host: &str) -> Result<(), String> {
         );
         if !confirmed {
             return Err("state did not reach the written value".to_string());
+        }
+    }
+    if let Some(path) = &config.probe {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("read probe {}: {error}", path.display()))?;
+        let mut steps = Vec::new();
+        for (line_no, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut fields = line.split_whitespace();
+            let key_text = fields
+                .next()
+                .ok_or_else(|| format!("probe line {}: key missing", line_no + 1))?;
+            let value_text = fields
+                .next()
+                .ok_or_else(|| format!("probe line {}: value missing", line_no + 1))?;
+            let key = parse_key(key_text)
+                .map_err(|error| format!("probe line {}: {error}", line_no + 1))?;
+            let value: f32 = value_text
+                .parse()
+                .map_err(|_| format!("probe line {}: bad value", line_no + 1))?;
+            let label = fields.collect::<Vec<_>>().join(" ");
+            steps.push(ProbeStep { key, value, label });
+        }
+        let results = client
+            .probe(
+                &steps,
+                Duration::from_millis(config.probe_pause_ms),
+                Duration::from_millis(config.probe_hold_ms),
+            )
+            .map_err(|error| format!("probe: {error}"))?;
+        for result in &results {
+            println!(
+                "{:02x?} {} {:?} -> {:.3} ({}, restore {})",
+                result.step.key,
+                result.step.label,
+                result.old,
+                result.step.value,
+                if result.confirmed { "confirmed" } else { "NO" },
+                if result.restored { "ok" } else { "NO" }
+            );
+        }
+        if let Some(path) = &config.dump_after {
+            client
+                .dump_state(path)
+                .map_err(|error| format!("dump after: {error}"))?;
+            println!("state after probe written to {}", path.display());
         }
     }
     Ok(())
@@ -343,15 +417,15 @@ fn main() {
                     .as_ref()
                     .and_then(|path| std::fs::read(path).ok())
                     .map(|blob| {
-                        // The profile supplies the static block 5 records.
-                        // They are labels and layout strings; the values are
-                        // served as captured until the layout model serializes
-                        // them.
+                        // The profile supplies the block 3 and block 5
+                        // records that the serializer does not model: static
+                        // settings, names and preset payload.  Values already
+                        // emitted from the model or the live state win.
                         totalcontrol_server::record::decode_records(&blob)
                             .into_iter()
                             .filter(|(key, _)| {
                                 let element = key[2] as u16 | (key[3] as u16) << 8;
-                                (element >> 12) & 0x7 == 5
+                                matches!((element >> 12) & 0x7, 3 | 5)
                             })
                             .collect::<Vec<_>>()
                     })

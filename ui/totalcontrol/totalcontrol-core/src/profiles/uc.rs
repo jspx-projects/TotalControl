@@ -72,7 +72,6 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Volume,
         Operation::Mute,
-        Operation::Solo,
         Operation::Balance,
         Operation::Phase,
         Operation::Link,

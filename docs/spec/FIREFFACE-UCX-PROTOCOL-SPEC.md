@@ -1400,7 +1400,7 @@ DIM, Talkback, Mono Main Out and stereo mode stay device-owned where they are
 reported.  EQ, dynamics, FX, matrix and fader records are in the requested dump
 and are also written by the host at connect.
 
-Scenes are keyed by unit serial. Each unit keeps its own scene file.
+Live states are keyed by unit serial. Each unit keeps its own live state file.
 
 ## 15. Capabilities
 

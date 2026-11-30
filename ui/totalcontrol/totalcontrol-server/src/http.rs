@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use log::{debug, warn};
 
 use crate::backend::Backend;
-use crate::record::decode_records;
+use crate::record::{decode_records, encode_records};
 use crate::udp;
 
 /// Bytes of request head the server will read before giving up.
@@ -80,12 +80,27 @@ pub fn response(body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether the request asks for a device state.
+///
+/// The Remote client uses `?t=all` or `?t=all<id>`.  `?level`, `?new` and
+/// `?set` are not state requests and get the empty reply.
+pub fn wants_state(path: &str) -> bool {
+    path.starts_with("totalmix/") && path.contains("?t=all")
+}
+
 /// Whether the first bytes are a TCP control frame rather than HTTP.
 ///
-/// A TCP control frame carries the command byte first and the magic bytes
-/// `5a 64 7c` at offsets 1..4.  HTTP starts with an ASCII method.
+/// A TCP control frame carries a command byte first.  The three magic
+/// bytes are chosen by the client for the session and echoed by the
+/// server, so they are not a fixed value.  HTTP starts with an ASCII
+/// method, which is outside the command set.
 fn is_control_frame(head: &[u8]) -> bool {
-    head.len() >= 4 && head[1..4] == [0x5a, 0x64, 0x7c]
+    head.first().is_some_and(|command| {
+        matches!(
+            *command,
+            udp::CMD_SET | udp::CMD_HEARTBEAT | udp::CMD_DELTA_ACK
+        )
+    })
 }
 
 /// Read more bytes into `head`, up to `wanted`.
@@ -120,6 +135,7 @@ fn handle_control(
     let _ = stream.set_read_timeout(Some(CONTROL_TIMEOUT));
     let mut chunk = [0u8; 2048];
     let mut frames = 0u32;
+    let mut delta_sequence = 0u16;
     loop {
         if !read_more(stream, head, udp::HEADER_LEN, &mut chunk) {
             break;
@@ -138,16 +154,30 @@ fn handle_control(
         frames = frames.wrapping_add(1);
         if parsed.command == udp::CMD_SET {
             let writes = decode_records(&head[udp::HEADER_LEN..length]);
-            if let Ok(mut backend) = backend.lock() {
-                let changed = backend.apply_client(&writes);
-                debug!(
-                    "tcp set {} record(s), {} changed",
-                    writes.len(),
-                    changed.len()
-                );
+            let delta = match backend.lock() {
+                Ok(mut backend) => udp::apply_set(&mut **backend, &writes),
+                Err(_) => Vec::new(),
+            };
+            debug!(
+                "tcp set {} record(s), {} echoed",
+                writes.len(),
+                delta.len()
+            );
+            // Mirror the UDP channel: acknowledge the write, then echo the
+            // session registration and the changed records.  A client that
+            // waits for the registration echo drops the session otherwise.
+            let ack = udp::frame(udp::CMD_ACK, parsed.magic, parsed.sequence, &[]);
+            let _ = stream.write_all(&ack);
+            if !delta.is_empty() {
+                delta_sequence = delta_sequence.wrapping_add(1);
+                let body = encode_records(&delta);
+                let delta = udp::frame(udp::CMD_DELTA, parsed.magic, delta_sequence, &body);
+                let _ = stream.write_all(&delta);
             }
-            // Mirror the UDP channel: acknowledge the write so a client that
-            // waits for an ack does not stall.
+            let _ = stream.flush();
+        } else if parsed.command == udp::CMD_SET_RETRY {
+            // The set was applied on its first frame; repeat the
+            // acknowledgement only.
             let ack = udp::frame(udp::CMD_ACK, parsed.magic, parsed.sequence, &[]);
             let _ = stream.write_all(&ack);
             let _ = stream.flush();
@@ -186,7 +216,9 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
     );
     if is_control_frame(&head) {
         handle_control(&mut stream, &backend, &mut head, &peer, opened);
-        return;
+        // The client may follow the control frames with an HTTP state
+        // request on the same connection.  Serve what remains; an empty
+        // remainder just closes the control connection.
     }
     while !head.windows(4).any(|window| window == b"\r\n\r\n") && head.len() < MAX_HEAD {
         match stream.read(&mut chunk) {
@@ -206,9 +238,15 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
     let body = if path.starts_with("?t=deviceList") {
         device.list_body().into_bytes()
     } else if path.starts_with("totalmix/") {
-        match backend.lock() {
-            Ok(backend) => backend.blob(),
-            Err(_) => return,
+        // The Remote client reads the state with ?t=all or ?t=all<id>.
+        // The other query forms return an empty reply, as TM does.
+        if wants_state(path) {
+            match backend.lock() {
+                Ok(backend) => backend.blob(),
+                Err(_) => return,
+            }
+        } else {
+            Vec::new()
         }
     } else {
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
@@ -244,7 +282,18 @@ mod tests {
 
     #[test]
     fn a_control_frame_is_not_http() {
+        // The magic is the client's session nonce, not a fixed value.
         assert!(is_control_frame(&[0x01, 0x5a, 0x64, 0x7c]));
+        assert!(is_control_frame(&[
+            udp::CMD_SET,
+            0x5a,
+            0x02,
+            0x00,
+            1,
+            0,
+            0x10,
+            0
+        ]));
         assert!(!is_control_frame(b"GET "));
         assert!(!is_control_frame(&[0x00]));
     }
@@ -268,6 +317,16 @@ mod tests {
     #[test]
     fn only_get_is_accepted() {
         assert_eq!(request_path("POST ?t=deviceList HTTP/1.1"), None);
+    }
+
+    #[test]
+    fn only_t_all_returns_the_device_state() {
+        assert!(wants_state("totalmix/Fireface-UC-(1)?t=all"));
+        assert!(wants_state("totalmix/Fireface-UC-(1)?t=all123"));
+        assert!(!wants_state("totalmix/Fireface-UC-(1)?level=2"));
+        assert!(!wants_state("totalmix/Fireface-UC-(1)?new=2"));
+        assert!(!wants_state("totalmix/Fireface-UC-(1)?set=2"));
+        assert!(!wants_state("?t=deviceList"));
     }
 
     #[test]
@@ -297,3 +356,4 @@ mod tests {
         );
     }
 }
+

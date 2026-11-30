@@ -204,6 +204,27 @@ pub struct DeviceSettings {
     /// [`RmeDevice::set_external_input`].
     #[serde(default)]
     pub external_input: bool,
+    /// Control-room External Input source, as the Remote state carries it.
+    #[serde(default)]
+    pub external_input_channel: Option<usize>,
+    /// Control-room External Input gain in dB.
+    #[serde(default)]
+    pub external_input_gain_db: f32,
+    /// Control-room Recall listening level in dB.
+    #[serde(default = "default_recall_db")]
+    pub recall_db: f32,
+    /// Speaker B follows Main Out level changes.
+    #[serde(default)]
+    pub speaker_b_linked: bool,
+    /// Control-room Cue/PFL target pair, in internal pair order.
+    #[serde(default)]
+    pub cue_target_pair: Option<usize>,
+    /// Control-room talk channel, as the Remote channel value.
+    #[serde(default)]
+    pub talk_channel: Option<usize>,
+    /// Control-room Phones assignment, as the Remote channel value.
+    #[serde(default)]
+    pub phones_out: Option<usize>,
     /// FX send level in dB (-65..0, None = unset). 0 dB = max send.
     /// `Option` so old scenes (no send) stay untouched on apply.
     #[serde(default)]
@@ -279,6 +300,11 @@ fn default_sample_rate() -> u32 {
 /// Serde default for [`DeviceSettings::dim_amount_db`].
 fn default_dim_amount_db() -> f32 {
     -20.0
+}
+
+/// Serde default for [`DeviceSettings::recall_db`].
+fn default_recall_db() -> f32 {
+    -10.0
 }
 
 /// Serde default for [`DeviceSettings::input_link`] (TotalMix's own
@@ -741,6 +767,23 @@ pub trait RmeDevice {
     /// Get solo state for a channel.
     fn solo(&self, channel: ChannelId) -> Result<bool, Error>;
 
+    /// Set solo state for a channel in one output pair (submix).
+    ///
+    /// TotalMix solos the current submix only: every other source's send
+    /// into that pair is silenced, while other pairs keep their mix.  The
+    /// default keeps the whole-mixer behaviour for a backend that has no
+    /// per-submix state.
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        let _ = pair;
+        self.set_solo(channel, solo)
+    }
+
+    /// Get the solo state of a channel in one output pair.
+    fn solo_at(&self, channel: ChannelId, pair: usize) -> Result<bool, Error> {
+        let _ = pair;
+        self.solo(channel)
+    }
+
     // ── Preamp controls (input-only: 48V, pad, gain) ────────────────
 
     /// Set 48V phantom power for an input. Errors if the input isn't a
@@ -1025,6 +1068,14 @@ pub trait RmeDevice {
     fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
         let _ = (pfl, exclusive);
         Ok(())
+    }
+
+    /// Control-room Talkback switch.
+    fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "Talkback is not supported on this backend".into(),
+        ))
     }
 
     /// Control-room Speaker B switch.
@@ -1586,6 +1637,14 @@ pub trait RmeDevice {
         let _ = (idx, invert);
         Err(Error::InvalidChannel(
             "Output phase is not supported on this backend".into(),
+        ))
+    }
+
+    /// Mark one hardware output as a Talkback receiver.
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        let _ = (output, on);
+        Err(Error::InvalidChannel(
+            "Talkback receive is not supported on this backend".into(),
         ))
     }
 

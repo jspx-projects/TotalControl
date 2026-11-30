@@ -25,6 +25,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// A single set key carries only one of them, so the server keeps the
     /// rest for the device call.
     ext_in: (bool, Option<usize>, f32),
+    /// Control Room Solo/PFL mode: Live Mode (PFL replaces Solo) and
+    /// Exclusive Solo/PFL.
+    pfl_mode: bool,
+    pfl_exclusive: bool,
     /// The records last handed to the client, for the device-originated
     /// delta. `None` until the first poll seeds it.
     last_state: Option<std::collections::BTreeMap<[u8; 4], [u8; 4]>>,
@@ -111,6 +115,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             extra: Vec::new(),
             sequence: 1,
             ext_in: (false, None, 0.0),
+            pfl_mode: false,
+            pfl_exclusive: false,
             last_state: None,
         }
     }
@@ -145,12 +151,99 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn blob(&self) -> Vec<u8> {
         let mut records = decode_records(&serialize::serialize(&self.device));
+        records.push(([0x23, 0, 0, 0x30], f32_value(if self.pfl_mode { 1.0 } else { 0.0 })));
+        records.push((
+            [0x41, 0, 0, 0xb0],
+            f32_value(if self.pfl_exclusive { 1.0 } else { 0.0 }),
+        ));
+        // Control Room fields the model carries.  The remaining block-3
+        // keys stay in the profile records until their getters exist.
+        let settings = self.device.settings();
+        let order = self.device.output_display_order();
+        let main = settings
+            .main_out
+            .map(|pair| (internal_to_display(&order, pair) * 2) as f32)
+            .unwrap_or(-1.0);
+        let main_b = settings
+            .main_b_out
+            .map(|pair| (internal_to_display(&order, pair) * 2) as f32)
+            .unwrap_or(-1.0);
+        records.push(([0x11, 0, 0, 0xb0], f32_value(main)));
+        records.push(([0x12, 0, 0, 0xb0], f32_value(main_b)));
+        records.push((
+            [0x17, 0, 0, 0xb0],
+            f32_value(if settings.speaker_b { 1.0 } else { 0.0 }),
+        ));
+        records.push((
+            [0x10, 0, 0, 0x30],
+            f32_value(if settings.speaker_b_linked { 1.0 } else { 0.0 }),
+        ));
+        records.push(([0x1f, 0, 0, 0x30], f32_value(settings.recall_db)));
+        records.push((
+            [0x1a, 0, 0, 0x30],
+            f32_value(if settings.dim { 1.0 } else { 0.0 }),
+        ));
+        records.push(([0x1b, 0, 0, 0xb0], f32_value(settings.dim_amount_db)));
+        records.push((
+            [0x13, 0, 0, 0x30],
+            f32_value(settings.phones_out.map(|c| c as f32).unwrap_or(-1.0)),
+        ));
+        records.push((
+            [0x19, 0, 0, 0x30],
+            f32_value(
+                settings
+                    .cue_target_pair
+                    .map(|pair| (internal_to_display(&order, pair) * 2) as f32)
+                    .unwrap_or(-1.0),
+            ),
+        ));
+        records.push((
+            [0x20, 0, 0, 0x30],
+            f32_value(if settings.mute_fx { 1.0 } else { 0.0 }),
+        ));
+        records.push((
+            [0x22, 0, 0, 0xb0],
+            f32_value(if settings.mono { 1.0 } else { 0.0 }),
+        ));
+        records.push((
+            [0x24, 0, 0, 0xb0],
+            f32_value(if settings.external_input { 1.0 } else { 0.0 }),
+        ));
+        records.push((
+            [0x28, 0, 0, 0xb0],
+            f32_value(settings.talk_channel.map(|c| c as f32).unwrap_or(-1.0)),
+        ));
+        records.push((
+            [0x25, 0, 0, 0x30],
+            f32_value(
+                settings
+                    .external_input_channel
+                    .map(|channel| channel as f32)
+                    .unwrap_or(-1.0),
+            ),
+        ));
+        records.push((
+            [0x26, 0, 0, 0x30],
+            f32_value(settings.external_input_gain_db),
+        ));
         records.push((SEQUENCE_KEY, f32_value(self.sequence as f32)));
-        let present: std::collections::HashSet<[u8; 4]> =
+        let mut present: std::collections::HashSet<[u8; 4]> =
             records.iter().map(|(key, _)| *key).collect();
+        // The seed and the client's own records win over the factory
+        // defaults; the defaults fill only what neither supplies.
         for (key, value) in &self.extra {
-            if !present.contains(key) {
+            if present.insert(*key) {
                 records.push((*key, *value));
+            }
+        }
+        for (key, value) in serialize::default_block3() {
+            if present.insert(key) {
+                records.push((key, value));
+            }
+        }
+        for (key, value) in serialize::default_block5_names() {
+            if present.insert(key) {
+                records.push((key, value));
             }
         }
         records.sort_by(|a, b| a.0.cmp(&b.0));
@@ -162,10 +255,29 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         for (key, value) in records {
             if self.write(*key, *value) {
                 changed.push((*key, *value));
+            } else {
+                // The model has no field for this record.  Keep it opaquely,
+                // so a client change to block 3/5 survives a restart and is
+                // served back in the state blob.
+                self.remember_extra(*key, *value);
+                changed.push((*key, *value));
             }
         }
         if !changed.is_empty() {
             self.sequence = self.sequence.wrapping_add(1);
+            // Absorb the client's own writes into the poll baseline.  The
+            // device-originated delta must not echo them back to the client.
+            // Only the changed keys are updated, so a concurrent device
+            // change on another key is still reported by the next poll.
+            let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+                decode_records(&self.blob()).into_iter().collect();
+            if let Some(previous) = self.last_state.as_mut() {
+                for (key, _) in &changed {
+                    if let Some(value) = current.get(key) {
+                        previous.insert(*key, *value);
+                    }
+                }
+            }
         }
         changed
     }
@@ -210,6 +322,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             if (element >> 12) & 0x7 == 3 && property == 0x001a {
                 self.device.settings_mut().dim = value_f32(value) >= 0.5;
             }
+            if (element >> 12) & 0x7 == 3 && property == 0x001f {
+                self.device.settings_mut().recall_db = value_f32(value);
+            }
         }
         // Keep every seed key the serializer does not produce.  Some are
         // recognized by the model but have no serialized record yet
@@ -230,6 +345,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 self.remember_extra(*key, *value);
             }
         }
+        self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         changed
     }
 
@@ -240,7 +356,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let changed = match &self.last_state {
             Some(previous) => current
                 .iter()
-                .filter(|(key, value)| previous.get(*key) != Some(*value))
+                .filter(|(key, value)| {
+                    **key != SEQUENCE_KEY && previous.get(*key) != Some(*value)
+                })
                 .map(|(key, value)| (*key, *value))
                 .collect(),
             None => Vec::new(),
@@ -348,6 +466,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     );
                     true
                 }
+                2 => {
+                    // Cell property 2 is a bitmask; bit 6 is Solo.  Solo
+                    // is scoped to the destination pair (submix).
+                    let on = (number.round() as i64 & 0x40) != 0;
+                    let _ = self
+                        .device
+                        .set_solo_at(channel, dest / 2, on);
+                    true
+                }
                 _ => false,
             }
         } else {
@@ -371,40 +498,67 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     let _ = self.device.set_mute(id, on);
                     true
                 }
-                (0, 0x0007) => {
-                    if let Some(channel) = self.device.inputs_mut().get_mut(channel) {
-                        channel.phase = on;
-                    }
+                (0, 0x0005) => {
+                    let _ = self
+                        .device
+                        .set_input_gain(channel, number.max(0.0).round() as u32);
                     true
                 }
+                (0, 0x000d) => {
+                    let _ = self.device.set_input_phantom(channel, on);
+                    true
+                }
+                (0, 0x0014) => {
+                    let _ = self.device.set_input_pad(channel, on);
+                    true
+                }
+                (0, 0x000e) => {
+                    let _ = self.device.set_input_instrument(channel, on);
+                    true
+                }
+                (0, 0x0010) => {
+                    // The state carries AutoSet on every model; only the
+                    // UCX drives it on the device.
+                    if let Some(input) = self.device.inputs_mut().get_mut(channel) {
+                        input.autoset = on;
+                    }
+                    let _ = self.device.set_autoset(channel, on);
+                    true
+                }
+                (0, 0x0000) => {
+                    let _ = self.device.set_input_pair_linked(channel / 2, on);
+                    true
+                }
+                (1, 0x0000) => {
+                    let _ = self.device.set_playback_linked(channel / 2, on);
+                    true
+                }
+                (2, 0x0000) => {
+                    let _ = self.device.set_output_linked(channel / 2, on);
+                    true
+                }
+                (0, 0x0007) => {
+                    self.device.set_phase(channel, on).is_ok()
+                }
                 (1, 0x0007) => {
+                    // Playback phase is a host-side stereo image on the UC.
                     if let Some(channel) = self.device.playbacks_mut().get_mut(channel) {
                         channel.phase = on;
                     }
                     true
                 }
                 (2, 0x0007) => {
-                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
-                        channel.phase_l = on;
-                    }
-                    true
+                    self.device.set_output_phase(channel, on).is_ok()
                 }
-                (0, 0x0009) => {
-                    if let Some(channel) = self.device.inputs_mut().get_mut(channel) {
-                        channel.width = width;
-                    }
-                    true
+                (0, 0x0004) => {
+                    let raw = number.round().clamp(0.0, 255.0) as u16;
+                    self.device.set_ref_level(channel, raw).is_ok()
                 }
-                (1, 0x0009) => {
-                    if let Some(channel) = self.device.playbacks_mut().get_mut(channel) {
-                        channel.width = width;
-                    }
-                    true
+                (0, 0x0009) | (1, 0x0009) | (2, 0x0009) => {
+                    self.device.set_channel_width(id, width).is_ok()
                 }
-                (2, 0x0009) => {
-                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
-                        channel.width = width;
-                    }
+                (0, 0x000A) => {
+                    let _ = self.device.set_pfl(id, on);
                     true
                 }
                 (_, 0x000A) => {
@@ -453,17 +607,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                     true
                 }
-                (2, 0x0011) => {
-                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
-                        channel.talkback = on;
-                    }
-                    true
-                }
+                (2, 0x0011) => self.device.set_talkback_receive(channel, on).is_ok(),
                 (2, 0x0004) => {
-                    if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
-                        channel.ref_level = number.round().clamp(0.0, 255.0) as u8;
-                    }
-                    true
+                    let raw = number.round().clamp(0.0, 255.0) as u16;
+                    self.device.set_ref_level(channel, raw).is_ok()
                 }
                 (2, 0x0008) => {
                     if let Some(channel) = self.device.outputs_mut().get_mut(channel) {
@@ -504,12 +651,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let pair = monitor_pair(&self.device, value);
                 self.device.set_main_out_b(pair).is_ok()
             }
+            0x0013 => {
+                self.device.settings_mut().phones_out =
+                    (value >= 0.0).then_some(value as usize);
+                true
+            }
             0x0017 => self.device.set_speaker_b(on).is_ok(),
             0x0019 => {
                 let pair = monitor_pair(&self.device, value);
                 self.device.set_cue_target(pair).is_ok()
             }
             0x001a => self.device.set_dim(on).is_ok(),
+            0x0023 => {
+                self.pfl_mode = on;
+                self.device
+                    .set_pfl_mode(self.pfl_mode, self.pfl_exclusive)
+                    .is_ok()
+            }
+            0x0041 => {
+                self.pfl_exclusive = on;
+                self.device
+                    .set_pfl_mode(self.pfl_mode, self.pfl_exclusive)
+                    .is_ok()
+            }
             0x001b => {
                 let dim = self.device.settings().dim;
                 self.device.set_dim_with(dim, value).is_ok()
@@ -517,6 +681,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x001f => self.device.set_main_recall(value).is_ok(),
             0x0020 => self.device.set_mute_fx(on).is_ok(),
             0x0022 => self.device.set_mono(on).is_ok(),
+            0x0027 => self.device.set_talkback(on).is_ok(),
+            0x0028 => {
+                self.device.settings_mut().talk_channel =
+                    (value >= 0.0).then_some(value as usize);
+                true
+            }
             0x0024 => {
                 self.ext_in.0 = on;
                 self.device
@@ -626,6 +796,33 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_solo_record_solos_the_source() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 2, 2, 0);
+        assert_eq!(key, [0x02, 0x02, 0x00, 0x40]);
+
+        let changed = backend.apply(&[(key, f32_value(64.0))]);
+        assert_eq!(changed, vec![(key, f32_value(64.0))]);
+        assert!(backend
+            .device
+            .solo_at(ChannelId::Input(0), 1)
+            .unwrap());
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&cell_key(0, 2, 2, 0)], f32_value(64.0));
+        assert_eq!(blob[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+
+        let changed = backend.apply(&[(key, f32_value(0.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert!(!backend
+            .device
+            .solo_at(ChannelId::Input(0), 1)
+            .unwrap());
+    }
+
+    #[test]
     fn a_mute_record_reaches_the_device() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -634,6 +831,144 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(1.0))]);
         assert_eq!(changed, vec![(key, f32_value(1.0))]);
         assert!(backend.device().inputs()[0].mute);
+    }
+
+    #[test]
+    fn an_input_gain_record_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0005, 0);
+        let changed = backend.apply(&[(key, f32_value(21.0))]);
+        assert_eq!(changed, vec![(key, f32_value(21.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(21));
+    }
+
+    #[test]
+    fn input_switch_records_reach_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let phantom = channel_key(0, 0, 0x000d, 0);
+        let pad = channel_key(0, 0, 0x0014, 0);
+        let instrument = channel_key(0, 2, 0x000e, 0);
+        let changed = backend.apply(&[
+            (phantom, f32_value(1.0)),
+            (pad, f32_value(1.0)),
+            (instrument, f32_value(1.0)),
+        ]);
+        assert_eq!(changed.len(), 3);
+        assert!(backend.device().inputs()[0].phantom);
+        assert!(backend.device().inputs()[0].pad);
+        assert!(backend.device().inputs()[2].instrument);
+    }
+
+    #[test]
+    fn channel_width_and_reference_records_reach_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let width = channel_key(0, 0, 0x0009, 0);
+        let changed = backend.apply(&[(width, f32_value(0.5))]);
+        assert_eq!(changed, vec![(width, f32_value(0.5))]);
+        assert!((backend.device().inputs()[0].width - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_output_talkback_receive_record_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(2, 0, 0x0011, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert_eq!(changed, vec![(key, f32_value(1.0))]);
+        assert!(backend.device().outputs()[0].talkback);
+    }
+
+    #[test]
+    fn control_room_state_reaches_the_blob() {
+        use crate::record::{decode_records, f32_value};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        {
+            let settings = backend.device_mut().settings_mut();
+            settings.mono = true;
+            settings.dim = true;
+            settings.speaker_b_linked = true;
+            settings.recall_db = -12.0;
+            settings.external_input_channel = Some(6);
+            settings.external_input_gain_db = -3.0;
+        }
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(records[&[0x22, 0, 0, 0xb0]], f32_value(1.0));
+        assert_eq!(records[&[0x1a, 0, 0, 0x30]], f32_value(1.0));
+        assert_eq!(records[&[0x10, 0, 0, 0x30]], f32_value(1.0));
+        assert_eq!(records[&[0x1f, 0, 0, 0x30]], f32_value(-12.0));
+        assert_eq!(records[&[0x25, 0, 0, 0x30]], f32_value(6.0));
+        assert_eq!(records[&[0x26, 0, 0, 0x30]], f32_value(-3.0));
+    }
+
+    #[test]
+    fn control_room_fields_reach_the_blob_through_the_apply_path() {
+        use crate::record::{decode_records, f32_value};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().main_out = Some(0);
+        let changed = backend.apply(&[
+            ([0x10, 0, 0, 0x30], f32_value(1.0)),
+            ([0x13, 0, 0, 0x30], f32_value(7.0)),
+            ([0x19, 0, 0, 0x30], f32_value(5.0)),
+            ([0x1f, 0, 0, 0x30], f32_value(-15.0)),
+            ([0x25, 0, 0, 0x30], f32_value(6.0)),
+            ([0x26, 0, 0, 0x30], f32_value(-3.0)),
+            ([0x28, 0, 0, 0xb0], f32_value(3.0)),
+        ]);
+        assert_eq!(changed.len(), 7);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(records[&[0x10, 0, 0, 0x30]], f32_value(1.0));
+        assert_eq!(records[&[0x13, 0, 0, 0x30]], f32_value(7.0));
+        assert_eq!(records[&[0x1f, 0, 0, 0x30]], f32_value(-15.0));
+        assert_eq!(records[&[0x25, 0, 0, 0x30]], f32_value(6.0));
+        assert_eq!(records[&[0x26, 0, 0, 0x30]], f32_value(-3.0));
+        assert_eq!(records[&[0x28, 0, 0, 0xb0]], f32_value(3.0));
+        let cue = (internal_to_display(&backend.device().output_display_order(), 2) * 2) as f32;
+        assert_eq!(records[&[0x19, 0, 0, 0x30]], f32_value(cue));
+    }
+
+    #[test]
+    fn pfl_modes_reach_the_blob() {
+        use crate::record::{decode_records, f32_value};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let live = [0x23, 0, 0, 0x30];
+        let exclusive = [0x41, 0, 0, 0xb0];
+        let changed = backend.apply(&[(live, f32_value(1.0)), (exclusive, f32_value(1.0))]);
+        assert_eq!(changed.len(), 2);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(records[&live], f32_value(1.0));
+        assert_eq!(records[&exclusive], f32_value(1.0));
+    }
+
+    #[test]
+    fn a_pfl_record_runs_the_solo_transition() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x000a, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert_eq!(changed, vec![(key, f32_value(1.0))]);
+        assert!(backend.device().solo(ChannelId::Input(0)).unwrap());
+    }
+
+    #[test]
+    fn an_input_link_record_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0000, 0);
+        let changed = backend.apply(&[(key, f32_value(0.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert!(!backend.device().input_pair_linked(0));
     }
 
     #[test]
@@ -684,16 +1019,41 @@ mod tests {
         let records = [
             (main, f32_value(6.0)),
             (fader, f32_value(-25.16)),
-            (recall, f32_value(-10.0)),
+            (recall, f32_value(-12.0)),
         ];
         let _ = backend.load_state(&records);
         let level = 20.0 * backend.device().outputs()[6].volume.log10();
         assert!((level + 25.16).abs() < 0.2, "{level}");
+        let blob: std::collections::BTreeMap<_, _> =
+            crate::record::decode_records(&backend.blob())
+                .into_iter()
+                .collect();
+        assert!((crate::record::value_f32(&blob[&recall]) + 12.0).abs() < 1e-6);
 
         // A recall the client sends after the load still moves the fader.
         let _ = backend.apply(&[(recall, f32_value(-10.0))]);
         let level = 20.0 * backend.device().outputs()[6].volume.log10();
         assert!((level + 10.0).abs() < 0.2, "{level}");
+        let blob: std::collections::BTreeMap<_, _> =
+            crate::record::decode_records(&backend.blob())
+                .into_iter()
+                .collect();
+        assert!((crate::record::value_f32(&blob[&recall]) + 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_state_load_keeps_autoset() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0010, 0);
+        let _ = backend.load_state(&[(key, f32_value(1.0))]);
+        assert!(backend.device().inputs()[0].autoset);
+        let blob: std::collections::BTreeMap<_, _> =
+            crate::record::decode_records(&backend.blob())
+                .into_iter()
+                .collect();
+        assert_eq!(blob[&key], f32_value(1.0));
     }
 
     #[test]
@@ -717,6 +1077,32 @@ mod tests {
             .any(|(key, value)| *key == status
                 && (crate::record::value_f32(value) - 1.0).abs() < 1e-6));
         assert!(blob.iter().any(|(key, _)| *key == fader));
+    }
+
+    #[test]
+    fn a_client_write_is_not_reported_as_a_device_change() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let key = [0, 0, 6, 0xc2];
+        let _ = backend.apply_client(&[(key, f32_value(-6.0))]);
+        let changed = backend.poll_changes();
+        assert!(changed.is_empty(), "{changed:?}");
+    }
+
+    #[test]
+    fn a_device_change_after_a_client_write_is_reported() {
+        use crate::record::f32_value;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let client_key = [0, 0, 6, 0xc2];
+        let _ = backend.apply_client(&[(client_key, f32_value(-6.0))]);
+        backend.device_mut().outputs_mut()[0].volume = 0.1;
+        let changed = backend.poll_changes();
+        assert!(changed
+            .iter()
+            .any(|(key, _)| key[2] == 0 && (key[3] & 0x7f) == 0x42));
+        assert!(!changed.iter().any(|(key, _)| *key == client_key));
     }
 
     #[test]
@@ -750,11 +1136,184 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_record_changes_nothing() {
+    fn the_default_block5_names_are_served() {
+        use crate::serialize::block5_key;
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&block5_key(0x0014)], *b"Mix ");
+        assert_eq!(blob[&block5_key(0x0114)], *b"1\0\0\0");
+        assert_eq!(blob[&block5_key(0x2014)], *b"Layo");
+        assert_eq!(blob[&block5_key(0x2114)], *b"ut 1");
+        // The captured UCX table has sixteen reverb, echo and Room EQ slots
+        // and thirty <Empty> slots.  The last slot of each base is served.
+        assert_eq!(blob[&block5_key(0x00af)], *b"Reve");
+        assert_eq!(blob[&block5_key(0x00bf)], *b"Echo");
+        assert_eq!(blob[&block5_key(0x00dd)], *b"<Emp");
+        assert_eq!(blob[&block5_key(0x00ef)], *b"Room");
+        assert_eq!(blob[&block5_key(0x009f)], *b"Dyna");
+        assert_eq!(blob[&block5_key(0x049f)], *b"16\0\0");
+        for slot in 0..30u16 {
+            assert_eq!(
+                blob[&block5_key(0x00c0 + slot)],
+                *b"<Emp",
+                "empty slot {slot}"
+            );
+        }
+    }
+
+    #[test]
+    fn block3_factory_defaults_are_served_and_can_be_changed() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&block3_key(0x0030)], f32_value(18000.0));
+        assert_eq!(blob[&block3_key(0x002d)], f32_value(2.0));
+        assert_eq!(blob[&block3_key(0x001b)], f32_value(-20.0));
+        assert_eq!(blob[&block3_key(0x001f)], f32_value(-10.0));
+        // The wire table excludes the three internal recall values.
+        for property in [0x001c, 0x001d, 0x0021] {
+            assert!(!blob.contains_key(&block3_key(property)), "{property:#06x}");
+        }
+
+        let key = block3_key(0x002d);
+        let _ = backend.apply(&[(key, f32_value(14.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&key], f32_value(14.0));
+    }
+
+    #[test]
+    fn block3_defaults_match_the_descriptor_template() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        // The third float of each entry in the server descriptor template at
+        // 0x1401e8f60.  The template stores minimum, maximum, default, step.
+        const EXPECTED: &[(u16, f32)] = &[
+            (0x0000, 0.0),
+            (0x0001, 1.0),
+            (0x0002, 1.0),
+            (0x0003, 0.0),
+            (0x0004, 0.0),
+            (0x0005, 0.0),
+            (0x0006, 0.0),
+            (0x0007, 0.0),
+            (0x0008, 0.0),
+            (0x0009, 0.0),
+            (0x000a, 0.0),
+            (0x000b, 0.0),
+            (0x000c, 0.0),
+            (0x000d, 0.0),
+            (0x000e, 0.0),
+            (0x000f, 1.0),
+            (0x0010, 1.0),
+            (0x0011, 0.0),
+            (0x0012, -1.0),
+            (0x0013, -1.0),
+            (0x0014, -1.0),
+            (0x0015, -1.0),
+            (0x0016, -1.0),
+            (0x0017, 0.0),
+            (0x0018, -1.0),
+            (0x0019, 0.0),
+            (0x001a, 0.0),
+            (0x001b, -20.0),
+            (0x001e, 0.0),
+            (0x001f, -10.0),
+            (0x0020, 0.0),
+            (0x0022, 0.0),
+            (0x0023, 0.0),
+            (0x0024, 0.0),
+            (0x0025, -1.0),
+            (0x0026, -3.0),
+            (0x0027, 0.0),
+            (0x0028, -1.0),
+            (0x0029, -1.0),
+            (0x002a, -20.0),
+            (0x002b, -20.0),
+            (0x002c, 0.0),
+            (0x002d, 2.0),
+            (0x002e, 20.0),
+            (0x002f, 20.0),
+            (0x0030, 18000.0),
+            (0x0031, 100.0),
+            (0x0032, 80.0),
+            (0x0033, 200.0),
+            (0x0034, 1.0),
+            (0x0035, 3.0),
+            (0x0036, 18000.0),
+            (0x0037, 100.0),
+            (0x0038, -3.0),
+            (0x0039, 0.6),
+            (0x003a, 0.0),
+            (0x003b, 0.0),
+            (0x003c, 0.6),
+            (0x003d, 20.0),
+            (0x003e, 0.0),
+            (0x003f, -3.0),
+            (0x0040, 0.6),
+            (0x0041, 0.0),
+        ];
+        let blob: std::collections::BTreeMap<_, _> =
+            crate::serialize::default_block3().into_iter().collect();
+        assert_eq!(EXPECTED.len(), 63);
+        for (property, value) in EXPECTED {
+            assert_eq!(
+                blob.get(&block3_key(*property)),
+                Some(&f32_value(*value)),
+                "property {property:#06x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_client_block5_scalar_is_stored_and_restored() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        let key = block5_key(0x001f);
+        let value = f32_value(3.5);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let changed = backend.apply(&[(key, value)]);
+        assert_eq!(changed, vec![(key, value)]);
+        let blob = backend.blob();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = restored.load_state(&decode_records(&blob));
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&restored.blob()).into_iter().collect();
+        assert_eq!(records[&key], value);
+    }
+
+    #[test]
+    fn a_client_block5_name_is_stored_and_restored() {
+        use crate::serialize::block5_key;
+        let key = block5_key(0x0014);
+        let value = *b"ZEQ\0";
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let changed = backend.apply(&[(key, value)]);
+        assert_eq!(changed, vec![(key, value)]);
+        let blob = backend.blob();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let records = decode_records(&blob);
+        let _ = restored.load_state(&records);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&restored.blob()).into_iter().collect();
+        assert_eq!(records[&key], value);
+    }
+
+    #[test]
+    fn an_unknown_record_is_stored_and_echoed() {
         use crate::record::f32_value;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let changed = backend.apply(&[([0x09, 0x09, 0x09, 0x09], f32_value(1.0))]);
-        assert!(changed.is_empty());
+        let key = [0x09, 0x09, 0x09, 0x09];
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert_eq!(changed, vec![(key, f32_value(1.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&key], f32_value(1.0));
     }
 
     #[test]

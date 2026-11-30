@@ -60,6 +60,8 @@ pub struct MockDevice {
     /// Per-cell gains written through `set_matrix_cell`, for the split-output
     /// matrix model. The pair volumes remain the defaults.
     matrix_overrides: std::collections::HashMap<(ChannelId, usize), f32>,
+    /// Solo state scoped to one output pair (submix).
+    soloed_at: std::collections::HashSet<(ChannelId, usize)>,
     /// The actual clock pitch, distinct from the stored host setting
     /// (`settings.pitch_percent`). `write_pitch_clock` moves this without
     /// touching the saved setting, mirroring the Fireface backend.
@@ -194,6 +196,13 @@ impl MockDevice {
                 mono: false,
                 mute_fx: false,
                 external_input: false,
+                external_input_channel: None,
+                external_input_gain_db: 0.0,
+                recall_db: -10.0,
+                speaker_b_linked: false,
+                cue_target_pair: None,
+                talk_channel: None,
+                phones_out: None,
                 fx_send_db: None,
                 // A unit with an FX bus starts with both effects in the
                 // block's default state, the way the real one does.
@@ -226,6 +235,7 @@ impl MockDevice {
             // anything.
             connected: std::env::var_os("TOTALCONTROL_MOCK_DISCONNECT").is_none(),
             matrix_overrides: std::collections::HashMap::new(),
+            soloed_at: std::collections::HashSet::new(),
             clock_pitch: 0.0,
         })
     }
@@ -649,14 +659,52 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
+        if solo {
+            self.soloed_at.insert((channel, usize::MAX));
+        } else {
+            self.soloed_at.remove(&(channel, usize::MAX));
+        }
+        let any = self.soloed_at.iter().any(|(scoped, _)| *scoped == channel);
         let ch = self.channel_mut(channel)?;
-        *ch.1 = solo;
+        *ch.1 = any;
         Ok(())
     }
 
     fn solo(&self, channel: ChannelId) -> Result<bool, Error> {
         let ch = self.channel(channel)?;
         Ok(*ch.1)
+    }
+
+    fn solo_at(&self, channel: ChannelId, pair: usize) -> Result<bool, Error> {
+        Ok(self.soloed_at.contains(&(channel, usize::MAX))
+            || self.soloed_at.contains(&(channel, pair)))
+    }
+
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        if solo {
+            self.soloed_at.insert((channel, pair));
+        } else {
+            self.soloed_at.remove(&(channel, pair));
+        }
+        let any = self.soloed_at.iter().any(|(scoped, _)| *scoped == channel);
+        match channel {
+            ChannelId::Input(idx) => {
+                if let Some(channel) = self.inputs.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+            ChannelId::Playback(idx) => {
+                if let Some(channel) = self.playbacks.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+            ChannelId::Output(idx) => {
+                if let Some(channel) = self.outputs.get_mut(idx) {
+                    channel.solo = any;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -794,7 +842,9 @@ impl RmeDevice for MockDevice {
             .settings
             .main_out
             .ok_or_else(|| Error::InvalidChannel("Recall needs a Main Out".into()))?;
-        let level = 10f32.powf(db.clamp(-65.0, 6.0) / 20.0);
+        let db = db.clamp(-65.0, 6.0);
+        self.settings.recall_db = db;
+        let level = 10f32.powf(db / 20.0);
         self.set_volume(ChannelId::Output(pair * 2), 0, level)?;
         self.set_volume(ChannelId::Output(pair * 2 + 1), 0, level)
     }
@@ -836,8 +886,9 @@ impl RmeDevice for MockDevice {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
-        let _ = (source, gain_db);
         self.settings.external_input = on;
+        self.settings.external_input_channel = source;
+        self.settings.external_input_gain_db = gain_db;
         Ok(())
     }
 
@@ -861,7 +912,13 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
-    fn set_speaker_b_linked(&mut self, _on: bool) -> Result<(), Error> {
+    fn set_cue_target(&mut self, pair: Option<usize>) -> Result<(), Error> {
+        self.settings.cue_target_pair = pair;
+        Ok(())
+    }
+
+    fn set_speaker_b_linked(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.speaker_b_linked = on;
         Ok(())
     }
 
@@ -954,6 +1011,15 @@ impl RmeDevice for MockDevice {
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
         inp.level = Some(level);
+        Ok(())
+    }
+
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        let out = self
+            .outputs
+            .get_mut(output)
+            .ok_or_else(|| Error::InvalidChannel(format!("Output {output}")))?;
+        out.talkback = on;
         Ok(())
     }
 

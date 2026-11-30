@@ -66,7 +66,7 @@ contradicts a rule revises the rule.
 | `TOTALCONTROL-ARCHITECTURE.md` | runtime structure, threads, data flow, state ownership, control-surface boundary and host latency model |
 | `spec/DRIVER-DESIGN.md` | kernel transport contract, URB engines, hwdep ABI, quirks and driver extension |
 | `spec/TOTALCONTROL-GUI-SPEC.md` | layout, controls, panels, gestures, motion and visible state |
-| `spec/TOTALCONTROL-STATE-SPEC.md` | state ownership, current workspace, autosave, restore, host settings and layout files |
+| `spec/TOTALCONTROL-STATE-SPEC.md` | live state, GUI state and workspace ownership, autosave, restore, host settings and layout files |
 | `spec/TOTALCONTROL-SCENE-SPEC.md` | mixer scene contents, default scene, ownership, persistence and startup sync |
 | `spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` | profile table, selection, host operations, capabilities and scene compatibility |
 | `spec/FIREFFACE-UCX-PROTOCOL-SPEC.md` | Fireface UCX transport, registers, writes and readback |
@@ -367,8 +367,9 @@ the mixer's channel rows and send matrix. The address space is defined in
 
 ## 9. State, scenes and persistence
 
-The device model is the runtime state. One mixer state is a `Scene`; its
-contents and its default are defined in
+The device model is the runtime state. TD's complete current host state is
+the live state. A scene is a saved projection of the live state. Their
+contents and the default scene are defined in
 [`spec/TOTALCONTROL-SCENE-SPEC.md`](spec/TOTALCONTROL-SCENE-SPEC.md).
 
 The suite keeps one owner per file and per abstraction:
@@ -376,37 +377,39 @@ The suite keeps one owner per file and per abstraction:
 | Layer | Owner | Storage |
 |---|---|---|
 | Device settings | The unit | Read at connect; written by the device path |
-| Live scene | The device service (TD) | `scene-<unit-key>.tcscene` |
-| Workspace and GUI state | TotalControl (TC) | `.tcws` |
-| Snapshot | TotalControl workspace | Scene copy inside `.tcws` |
+| Live state | TD | `state-<unit-key>.tcstate` |
+| GUI state | TotalControl (TC) | `current-<unit-key>.tcgui` |
+| Scene | TD | Saved projection of live state; snapshot slot or explicit file |
+| Snapshot | TD live state | Scene copy in a live-state slot; explicit workspace copy |
+| Workspace | TD and TC | Union of live state and GUI state; explicit `.tcws` bundle |
 | Device setup | The unit | Unit memory slot |
 
-The device service is the only scene writer. TC never writes the scene file;
-it restores a snapshot by sending the scene to the device service. TC never
+TD is the only writer of live state and snapshot slots. TC never writes the
+live state file. It restores a snapshot by sending the scene to TD. TC never
 holds the device while TD holds it. A field the Remote client can change is
-scene state. A field only TC can change is workspace state. No field is live
-in both.
+live state. A field only TC can change is GUI state. No field is live in both.
 
-The workspace refers to a scene and keeps its snapshots; it does not hold the
-live scene as a second source. An explicit workspace still carries its
-snapshot scenes, so one `.tcws` file remains a portable artifact. The
-workspace remains the source for GUI state: the eight snapshots and their
-names, channel-label copies, the four groups, the six layout slots, the
-mute/solo master sets and the temporary fader group, view and window state,
-Control Room UI state, virtual-surround settings and the host graph quantum.
-The unit's six device setups and the device serial number remain device state.
+The workspace is the union of the live state and the GUI state. TD owns the
+live state: the mixer, Control Room, eight snapshots and their names,
+channel-label copies, four groups, six layout slots, mute/solo master sets,
+virtual-surround settings and the opaque Remote records. TC owns the GUI
+state: view and window state, temporary selection and group, Control Room
+panel open state, name-display choice and the workspace display name. An
+explicit `.tcws` workspace is a portable bundle of both. The unit's six
+device setups and the device serial number remain device state.
 
 TotalControl keeps its direct device path until the device service is
 complete. The switch is one change: TC stops opening the device and becomes a
 client of TD. Until then the two never hold the device at the same time, and
-the first TD start imports the TC workspace scene once.
+the first TD start imports the TC workspace into the live state and the GUI
+state once.
 
-The GUI state model is defined in
-[`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md). The
-current workspace is the single source of workspace data. It is stored as a
-`.tcws` file and autosaved while dirty; an explicit workspace is a saved copy
-of the same schema. Host settings hold installation and per-unit operational
-values, while the GUI layout document holds the presentation definitions.
+The live and GUI state models are defined in
+[`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md). The live
+state and the GUI state are each stored by their owner and autosaved while
+dirty. An explicit `.tcws` workspace is a portable bundle of both. Host
+settings hold installation and per-unit operational values, while the GUI
+layout document holds the presentation definitions.
 
 
 Factory surround Workspaces are `Workspace` values built in memory and
@@ -426,13 +429,13 @@ selected split output channel is stored with its pair and side, so the UI can
 address and display the mono bus rather than both sides of the pair.
 
 Control Room assignments, the External Input source and the Cue target are
-scene state; the Remote client can change them. Active Talkback and Listenback
-are transient. A snapshot stores the mixer scene; the workspace stores the
-active monitoring controls that are not sent to the unit.
+live state; the Remote client can change them. Active Talkback and Listenback
+are transient. A snapshot stores the mixer scene; the live state also stores
+the active monitoring controls that are not sent to the unit.
 
-Startup sync belongs to the device service. It compares the live scene with
-the unit where the backend can read state back. Groups without readback are
-written from the saved scene. The mismatch dialog is shown by the TD tray
+Startup sync belongs to TD. It compares the live state with the unit where the
+backend can read state back. Groups without readback are
+written from the saved live state. The mismatch dialog is shown by the TD tray
 surface; when TC is the visible window it presents the dialog on TD's behalf,
 but the comparison, the applied choice and the stored policy stay in TD. The
 choice is stored per unit in the host settings.

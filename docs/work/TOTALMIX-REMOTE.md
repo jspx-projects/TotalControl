@@ -24,16 +24,15 @@ Verified on 2026-11-29 with the UC on the PC interrupt transport, firmware
 - the client renders the output row in TotalMix display order with the
   factory names.
 
-Known limits on the Remote daemon branch:
+Remote daemon state:
 
-- device-to-client deltas are sent for client writes only; the device poll is
-  held back until the diff excludes the sequence record and the client's own
-  writes. A front-panel change does not reach the client yet.
-- without a restored scene the model starts at its defaults, so the fader and
-  the post-fader VU can disagree with the unit until the first write. The
-  TD-owned scene is the follow-up.
-- a daemon restart under a live client requires quitting and restarting the
-  client; a new device id alone does not restart the UDP session.
+- The device poll is restored: a front-panel change reaches the client. The
+  poll excludes the sequence record and absorbs the client's own writes into
+  its baseline, so a client write is not echoed back.
+- The daemon restores a per-unit state at open and autosaves it; the fader
+  and the unit agree from the first frame.
+- A daemon restart under a live client still requires quitting and restarting
+  the client; a new device id alone does not restart the UDP session.
 
 ## 2. The working setup
 
@@ -141,9 +140,11 @@ name requires a matching change in the client's saved device list.
 ### 2.5 Device id and restarts
 
 The server id is the device id in `?t=deviceList`. A new id makes the client
-refetch the state. A fresh client start is what starts the UDP session after
-a daemon restart. Batch server changes; quit the client gracefully, restart
-the server, then start the client.
+refetch the state. The client's TCP control session is recognised by the
+command byte and its session nonce, and the server echoes the registration
+record; a daemon restart therefore reconnects the client. If a client process
+is stuck offline, quit it fully from the tray and start it again; closing the
+window only hides it.
 
 ### 2.6 Known state and autosave
 
@@ -477,7 +478,7 @@ specification records the verified results.
 |---|---|---|
 | Client stays on "Searching for configured host" | Host name or port in the preferences; reverse DNS | Set `HostName0=127.0.0.2`, `HostPort=7010`, `Enabled0=1`; start through the launcher so `bwrap` provides `/etc/hosts` |
 | State loads, but no registration and no meters | Device name mismatch | Serve the exact saved name; check the client's device list |
-| Client online for about a second after a daemon restart, then offline | UDP session not restarted | Quit the client gracefully, restart the daemon, start the client |
+| Client offline after a daemon restart | Control session not re-registered | Quit the client from the tray and start it again; the server accepts the new session |
 | No `set 1e` in the server log | No device session | Check the device name, id and client start order |
 | Port already in use | Both sides bound the same address | Daemon on `127.0.0.2`, client on `127.0.0.1`; keep the shim loaded; never bind the wildcard |
 | `LD_PRELOAD` ignored | Shim architecture does not match Wine | Build/use the shim for the client's PE architecture |

@@ -2,7 +2,7 @@
 
 This specification defines where TotalControl keeps its state, which file is
 authoritative, how the state is written and restored, and the boundary
-between workspace state, host settings and the GUI layout document.
+between live state, GUI state, host settings and the GUI layout document.
 
 Visible behaviour is in
 [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md); device profiles and
@@ -15,66 +15,109 @@ the mixer model is in
 
 | Term | Meaning |
 |---|---|
-| Current workspace | The live GUI workspace for one unit: GUI state, snapshots, layouts, groups and masters. It is the single source of truth for workspace state. The live mixer scene is a separate document. |
-| Explicit workspace | A `.tcws` file the user saves or loads. It has the same schema as the current workspace. |
-| Host settings | Installation and per-unit operational settings that are not workspace state. |
+| Device state | The unit's own settings and its six device setups. The unit is the physical owner. |
+| Live state | The complete current host state managed by TD: the mixer, Control Room, snapshots, layouts, groups and masters, the opaque Remote records and the device mirror. TD is the owner. |
+| GUI state | The TC-owned presentation state: window, view, selection, panels, zoom and the other GUI-only fields. |
+| Workspace | The complete host state for one unit: the live state plus the GUI state. It is an umbrella term, not a third owner or store. |
+| Current workspace | The workspace in use for the active unit. The live state and the GUI state are read from their own owners. |
+| Explicit workspace | A `.tcws` portable bundle of the current live state and GUI state. |
+| Scene | A saved projection of the live state that is meaningful to recall: the mixer values and the recallable device settings. |
+| Scene file | A saved scene. The live state is not a scene. |
+| Live state file | `state-<unit-key>.tcstate`, TD's persistence of the live state. |
+| Snapshot | A scene stored in a slot. The slot and its name are live state; the data is a scene. |
+| Host settings | Installation, transport and per-unit operational settings that are not live, GUI or scene state. |
 | GUI layout | The presentation definition: geometry, colours and strip templates, with a global default and optional per-device overrides. |
-| Device state | The unit's own mixer/setup state and its six device setups. It is not a host workspace file. |
-| Scene | The complete mixer state for one unit, defined in [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md). The device service owns the live scene. |
-| Scene file | `scene-<unit-key>.tcscene`, the device service's live scene. |
-| Snapshot | A saved copy of a scene, stored in the workspace. |
-| Device setup | A scene plus the device-held settings, stored in a unit memory slot. |
+| Device settings | Unit-owned values: preamp gain, 48 V, PAD, Inst, reference levels, clock source, rate and the switch register. The recallable values are in a scene's device section; the unit remains the physical owner. |
+| Device read-back | A transient snapshot of the unit's current settings, read at connect and on a device change, used for comparison and mismatch detection. |
+| Device setup | A scene plus the device-held settings the scene does not carry, stored in a unit memory slot. |
+| Device profile | Static capabilities, ranges and omissions for one model. |
+| Telemetry | Meters, status flags, meter calibration and the state sequence. It is not persisted. |
 
 ## 2. Single source of truth
 
-The current workspace is the only source of workspace state. The live mixer
-scene is the device service's document, defined in
-[`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md); the workspace
-refers to the scene and stores its snapshots. The host settings file and the
-GUI layout document do not duplicate workspace state.
+The live state is the only source of live state. The GUI state is the only
+source of GUI state. The workspace is their union and has no separate owner
+or file.
 
-A field that the Remote client can change is scene state, owned by the device
-service. A field that only the TotalControl GUI can change is workspace state.
-No field is live in both.
+The live state is the device service's document, defined in
+[`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md). A scene is a saved
+projection of that live state. The host settings file and the GUI layout
+document do not duplicate live state.
+
+A field that TD controls is live-state state, whether or not it is
+recallable. A field that only the TotalControl GUI can change is GUI state.
+Clock source, sample rate and pitch are not scene state; the device
+specification defines whether the unit or the host owns each. Device
+identity, the six unit setups and telemetry are device state. None of these
+is live state.
+
+No field is persisted by both the live state and the GUI state.
+
+### 2.1 Representations and owners
+
+State has three representations and one persisted host owner per field:
+
+| Representation | Contents | Persisted |
+|---|---|---|
+| The unit | Device settings the unit holds: preamp gain, 48 V, PAD, Inst, references, clock/rate and the six setups | In the unit |
+| Live state | Every value TD controls: the mixer, Control Room, snapshots, layouts, groups and masters, the opaque Remote records and the device mirror | Live state file |
+| Scene | A saved projection of live state: the mixer values and the device settings a scene recalls | Snapshot slot or explicit workspace |
+| GUI state | Window, view, selection, panels and the other presentation-only fields | GUI state file or explicit workspace |
+| Device read-back | The unit's current settings, read at connect and on a device change | Transient, for comparison |
+| Host settings | Installation and per-unit operational settings that are not live, GUI or scene state, including the host transport rate and mode | Host settings file |
+| Device profile | Static capabilities, ranges and omissions | Profile |
+| Telemetry | Meters, status flags, meter calibration and the state sequence | Not persisted |
+
+The device read-back is ground truth for startup comparison and mismatch
+detection. It is not a second persisted model of the live state. A scene load
+writes the recallable device settings it carries; a scene does not change the
+clock source, the sample rate or the pitch. A scene load recalls preamp gain
+and 48 V. A scene that omits the `device` section leaves the unit's device
+settings unchanged.
 
 The former `auto.json`, `gui.json`, `Mix <n>.json` and `Layout <n>.json`
-files are migration inputs only. They are not read or written once the
-current workspace exists.
+files are migration inputs only. They are not read or written once the live
+state and the GUI state exist.
 
-An explicit workspace is a saved copy of the current workspace. Saving does
-not change which state is live; loading replaces the current workspace with
-the explicit file.
+An explicit workspace is a portable bundle of the current live state and GUI
+state. Saving does not change which state is live; loading sends the live part
+to TD and restores the GUI part.
 
-## 3. Current workspace file
+## 3. Current workspace stores
 
-There is one current workspace per unit:
+There is one current workspace per unit, assembled from two owners:
 
-`<data>/workspaces/current-<unit-key>.tcws`
+| Part | Owner | Store |
+|---|---|---|
+| Live state | TD | `<data>/state/state-<unit-key>.tcstate` |
+| GUI state | TC | `<data>/workspaces/current-<unit-key>.tcgui` |
 
 `unit-key` is derived from the unit identity (canonical model and serial when
 available). The active `unit-key` is recorded in the host settings.
 
-The file uses the `.tcws` workspace schema. It contains:
+The current workspace is the union of the two. It is not a third file and has
+no separate owner.
+
+The GUI state file contains:
 
 | Field group | Contents |
 |---|---|
-| Snapshots | The eight Mix slots, their names, their scene copies and the active scene reference |
-| Groups | The four mute/solo/fader groups |
-| Layout slots | The six layout presets and the active slot |
-| Labels | User channel names and "show original names" |
-| Masters | The mute and solo master sets, including suspended state |
 | Temporary group | The `F` membership and its ganged flag |
 | View | View, row mode, sidebar, panels, FX panel, zoom, quick channel, matrix mode |
-| Engine | The host graph quantum. Zero keeps the host/engine default; a running stream or conducting node wins. |
 | Window | Size, position, fullscreen/maximised state and scroll positions |
 | Panels | Open channel panels/flyouts and collapsed strips |
 | Selection | Selected output and split side, focused strip and temporary selection |
-| Monitoring | Control Room settings and assignments |
-| Surround | Virtual-surround state |
+| Monitoring | Control Room panel open state; the Control Room mixer settings are live state |
+| Names | Whether original channel names are shown |
 | Name | The workspace display name |
 
+The live state file carries the mixer, Control Room settings, snapshots, the
+snapshot slot names and copies, groups, layouts, channel labels, masters and
+the virtual-surround state. The GUI state file carries only presentation
+state.
+
 The sample rate is read from the device and is not part of the workspace.
-The host graph quantum is workspace state.
+The host graph quantum is a host setting, not live or GUI state.
 
 The file does not store the source workspace path. After a recovered start,
 Save uses Save As until the user chooses a file.
@@ -85,13 +128,14 @@ history.
 
 ## 4. Autosave
 
-The application marks the current workspace dirty on every user change to
-workspace state. Meter updates and other transient readouts do not dirty it.
+The application marks the GUI state dirty on every GUI change. TD marks the
+live state dirty on every live-state change. Meter updates and other transient
+readouts do not dirty either.
 
-A 60-second periodic check writes the current workspace when it is dirty.
-There is no user setting for this interval; a change can wait up to 60 seconds
-for the periodic write. The check runs while the application is running,
-including while its window is hidden in the tray.
+A 60-second periodic check writes the GUI state when it is dirty. There is no
+user setting for this interval; a change can wait up to 60 seconds for the
+periodic write. The check runs while the application is running, including
+while its window is hidden in the tray.
 
 The write is also forced immediately on:
 
@@ -104,65 +148,88 @@ The write is also forced immediately on:
 - explicit workspace Save;
 - system session end when the process receives it.
 
-A clean workspace is not rewritten. At most one write is in flight; a write
-failure leaves the workspace dirty and is retried at the next interval or
-event. The write is atomic and does not run on the audio path.
+A clean GUI state is not rewritten. At most one write is in flight; a write
+failure leaves it dirty and is retried at the next interval or event. The
+write is atomic and does not run on the audio path.
 
-The live scene has its own autosave, owned by the device service. The scene
-file is written under the rule in the Scene specification. The workspace
-autosave never writes the scene file.
+The live state has its own autosave, owned by TD. The live state file is
+written under the rule in the Scene specification. The GUI autosave never
+writes the live state file.
 
-Mock and development sessions use a temporary workspace location and never
-overwrite a real unit's current workspace.
+Mock and development sessions use a temporary location and never overwrite a
+real unit's live state or GUI state.
 
 ## 5. Restore
 
 ### 5.1 Application start
 
-The device service restores the live scene from its scene file under the
-Scene specification. The application loads the current workspace for the
-active unit and restores the GUI fields as saved. If no unit is connected at
-start, the last active unit's workspace is loaded and is applied when that
-unit appears; a different unit switches to its own current workspace.
+TD restores the live state from its state file under the Scene
+specification. The application loads the GUI state for the active unit and
+restores the GUI fields as saved. If no unit is connected at start, the last
+active unit's GUI state is loaded and is applied when that unit appears; a
+different unit switches to its own current GUI state.
 
-If no current workspace exists, the application builds one from the old
-`auto.json`, `gui.json`, `Mix <n>.json` and `Layout <n>.json` state when
-present, then writes it. If none exists, it starts from a new workspace.
+If no live state exists, TD starts from the default live state. If no GUI
+state exists, the application builds one from the old `auto.json`,
+`gui.json`, `Mix <n>.json` and `Layout <n>.json` state when present, then
+writes it. If none exists, it starts from a new GUI state.
 
-If the current workspace is missing or invalid, the migration/default path is
-used and the file is replaced on the next write. If the scene model does not
-match the connected unit, the device service rejects it without writing the
-unit and starts from the default scene.
+If the GUI state is missing or invalid, the migration/default path is used
+and the file is replaced on the next write. If the live state model does not
+match the connected unit, TD rejects it without writing the unit and starts
+from the default live state.
 
 ### 5.2 Device reconnect
 
-A reconnect while the application is running keeps the live in-memory
-workspace. The device service reapplies its live scene to the device under the
-startup sync rules. The current workspace file is not reread, so a file from
-an earlier save cannot replace newer in-memory changes.
+A reconnect while the application is running keeps the live state and the GUI
+state in memory. TD reapplies its live state to the device under the startup
+sync rules. It reads the unit's settings for the comparison; the read-back is
+transient and does not replace the live state. The files are not reread, so a
+file from an earlier save cannot replace newer in-memory changes.
 
 ### 5.3 Device switch
 
-The outgoing unit's workspace is saved first. The incoming unit's current
-workspace is loaded if it exists; otherwise a new workspace is started for
-that unit. The device service restores the incoming unit's scene. Device-
-specific host settings follow the incoming unit.
+The outgoing unit's live state and GUI state are saved first. The incoming
+unit's live state and GUI state are loaded if they exist; otherwise a new
+live state and GUI state are started for that unit. TD restores the incoming
+unit's live state. Device-specific host settings follow the incoming unit.
 
 ### 5.4 Workspace load and Save
 
-Loading an explicit workspace saves the outgoing current workspace, sends the
-workspace's snapshot scene to the device service, replaces the GUI state and
-writes the loaded state to the current workspace. A workspace stores the
-current graph rate. Loading applies the stored rate while no stream runs; a
-running stream keeps its rate.
+Loading an explicit workspace saves the outgoing live state and GUI state,
+sends the workspace's live part to TD, replaces the GUI state and writes both
+parts to their current stores. The workspace bundle carries the current host
+rate setting. Loading applies the stored rate while no stream runs; a running
+stream keeps its rate.
 
-Save writes the current workspace to the chosen `.tcws` file and to the
-current workspace file. A snapshot copies the live scene from the device
-service; it does not read the scene file.
+Save writes the current live state and GUI state to the chosen `.tcws`
+bundle and to their current stores. A snapshot copies the live state from TD;
+it does not read a file.
+
+### 5.5 Complete client record set
+
+The live state is complete relative to the Remote client state. The device
+service persists every record a client can change. A mapped record updates
+the model; a block 3 or block 5 record the model does not interpret is stored
+opaquely with its value. Both are part of the live state and are autosaved.
+
+On startup the device service restores the live state and serves the stored
+records in the state blob. A client change therefore survives a daemon
+restart, including user names, preset and layout tables, and Control Room
+static fields. A change is not lost because the model has no field for it.
+
+The factory block 3 defaults and block 5 name tables are served when neither
+the live state nor a profile supplies a value. A profile supplies
+the block 3 and block 5 records the model does not generate; the live state
+and the profile take precedence over the factory defaults.
+
+The live state file is the per-unit store. It carries the same complete
+record set as the future scene projection, so the scene layer changes the
+representation, not the record coverage.
 
 ## 6. Complete GUI state
 
-The current workspace restores the durable GUI state:
+The GUI state restores the durable presentation state:
 
 - window size, position, fullscreen/maximised state;
 - scroll positions;
@@ -171,11 +238,10 @@ The current workspace restores the durable GUI state:
 - collapsed strips;
 - zoom/UI scale;
 - selected output and split side, quick channel and matrix mono mode;
-- active snapshot and active layout;
-- channel-label copies and name display; the live labels are scene state;
-- all groups, master sets and the temporary fader group;
-- Control Room panel state and surround layout; the Control Room mixer
-  settings are scene state;
+- active snapshot and active layout references;
+- whether original channel names are shown;
+- the temporary fader group;
+- Control Room panel open state;
 - the meter VU fallback release rate.
 
 The following is transient and is not restored:
@@ -191,7 +257,7 @@ The following is transient and is not restored:
 
 ### 6.1 Adding a durable GUI preference
 
-A durable GUI preference is workspace state. It is a normal setting stored
+A durable GUI preference is GUI state. It is a normal setting stored
 as a value with a default, not host settings (§7) and not an override layer
 on top of device state. An `Option` whose `None` means "use the device or
 factory default" is a normal setting, like the forced rate.
@@ -231,7 +297,7 @@ mixer scene, labels, groups, snapshots, layouts or window layout.
 | Active unit | Last selected unit key |
 | OSC | Enabled, dialect, ports and feedback destination address |
 | MIDI controllers | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol |
-| Engine | Current rate, rate mode and audio-performance preference. These are installation settings for the host engine. The host graph quantum is workspace state (§3). While a host stream runs, its running graph rate and quantum win and are used for the period pin and the cushion. The legacy playback-mode key is read, ignored and written back unchanged. |
+| Engine | Current rate, rate mode, audio-performance preference and host graph quantum. These are installation settings for the host engine. While a host stream runs, its running graph rate and quantum win and are used for the period pin and the cushion. The legacy playback-mode key is read, ignored and written back unchanged. |
 | Meters | OVR full-scale sample count (global, 1–15, default 3) |
 | Startup | Session autostart (starts hidden in the tray) and keep in tray |
 | Files | Last workspace folder |
@@ -248,11 +314,11 @@ model is in
 
 | Setting | Contents |
 |---|---|
-| Current workspace | The unit's current workspace file |
+| Current unit | The unit's live state and GUI state stores |
 | Startup sync | Sync direction and "Always init the device with TotalControl settings" |
 
 Host settings may carry other unit-specific operational values. They must not
-duplicate the mixer scene or a GUI field listed in §6.
+duplicate the live state or a GUI field listed in §6.
 
 ### 7.3 Startup visibility
 
@@ -261,8 +327,8 @@ autostart entry that launches the application with `--minimized`, which starts
 it hidden in the tray at login. An explicit `--minimized` also starts hidden.
 With no tray the window is always shown.
 
-The actual window-hidden state is runtime state. It is not saved in the
-current workspace; the next normal launch opens the window.
+The actual window-hidden state is runtime state. It is not saved in the GUI
+state; the next normal launch opens the window.
 
 ## 8. GUI layout document
 
@@ -271,7 +337,7 @@ The layout definition is a separate file:
 `$XDG_CONFIG_HOME/totalcontrol/gui-layout.json`
 
 It defines geometry, visual tokens, colours and strip templates. It is not
-workspace state and is not copied into workspace files.
+live or GUI state and is not copied into workspace files.
 
 The document has a global default and optional per-device overrides:
 
@@ -289,33 +355,40 @@ uses a template without those elements, and a layout override cannot add them
 back. Unsupported elements are not drawn and have no action. A device template may
 arrange the supported elements; it cannot add an unsupported one.
 
-The workspace stores layout presets, the active preset and the channel
-visibility/collapse state. The layout document supplies the templates those
-presets render with; it is not another workspace.
+The live state stores layout presets and the active preset. The GUI state
+stores the channel visibility and collapse state. The layout document
+supplies the templates those presets render with; it is not another
+workspace.
 
 ## 9. Migration
 
-The migration is performed when the current workspace does not yet exist:
+The migration is performed when the live state or the GUI state does not yet
+exist:
 
 1. Read the old auto scene, GUI preferences, snapshot slots and layout slots.
-2. Build the current workspace for the active unit.
-3. Write the current workspace and host settings.
+2. Build the live state and the GUI state for the active unit.
+3. Write both stores and host settings.
 4. Keep the old files untouched as a fallback for that release.
 
-After migration the application reads and writes only the current workspace,
-the host settings file and the optional GUI layout document. The old files
-remain on disk as backups and are not a source. The TUI reads the mixer scene
-from the current workspace; it has no separate auto scene.
+After migration the application reads and writes only the live state file,
+the GUI state file, the host settings file and the optional GUI layout
+document. The old files remain on disk as backups and are not a source. The
+TUI reads the live state from TD; it has no separate auto scene.
 
-Explicit workspaces remain as user-saved copies.
+Explicit workspaces remain as portable bundles.
 
 ## 10. File summary
 
 | File | Role | Required |
 |---|---|---|
-| `<data>/workspaces/current-<unit-key>.tcws` | Live workspace for one unit; autosaved | yes |
+| `<data>/state/state-<unit-key>.tcstate` | Live state for one unit, owned by TD; includes the device mirror and the opaque Remote records | yes |
+| `<data>/workspaces/current-<unit-key>.tcgui` | GUI state for one unit; autosaved by TC | yes |
 | `$XDG_CONFIG_HOME/totalcontrol/host-settings.json` | Global and per-unit operational settings | yes |
 | `$XDG_CONFIG_HOME/totalcontrol/gui-layout.json` | Presentation/layout definitions | no |
-| User `.tcws` files | Explicit workspace saves | no |
+| User `.tcws` files | Explicit workspace bundles: current live state and GUI state | no |
+| User `.tcscene` files | Exported scenes | no |
 
-The unit's six device setups and its own mixer state remain device state.
+The unit's six device setups and its own settings remain device state. The
+recallable device settings are mirrored in the live state and in a scene's
+device section. The device read-back is transient. Clock source, sample rate
+and pitch are not scene state.

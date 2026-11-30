@@ -971,6 +971,8 @@ pub struct Fireface {
     settings: DeviceSettings,
     muted: HashSet<ChannelId>,
     soloed: HashSet<ChannelId>,
+    /// Solo state scoped to one output pair (submix): `(channel, pair)`.
+    soloed_at: HashSet<(ChannelId, usize)>,
     /// Saved volumes/pans for a muted input or playback, by submix pair.
     mute_saved: HashMap<ChannelId, (Vec<f32>, Vec<i8>)>,
     /// Saved output fader while the output is muted.
@@ -1480,6 +1482,7 @@ impl Fireface {
             settings,
             muted: HashSet::new(),
             soloed: HashSet::new(),
+            soloed_at: HashSet::new(),
             mute_saved: HashMap::new(),
             output_mute_saved: HashMap::new(),
             mute_fx_saved: None,
@@ -2356,6 +2359,8 @@ impl Fireface {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
+        self.settings.external_input_channel = source;
+        self.settings.external_input_gain_db = gain_db;
         if let Some(saved) = self.uc_monitor_saved.take() {
             self.uc_monitor_restore(&saved)?;
         }
@@ -2394,6 +2399,8 @@ impl Fireface {
         source: Option<usize>,
         gain_db: f32,
     ) -> Result<(), Error> {
+        self.settings.external_input_channel = source;
+        self.settings.external_input_gain_db = gain_db;
         if self.is_uc() {
             return self.uc_set_external_input(on, source, gain_db);
         }
@@ -4576,17 +4583,15 @@ impl Fireface {
         if chan < 4 {
             let max = if chan < 2 { 65 } else { 36 };
             let gain = raw.min(max) as u32;
-            // Byte 2 bit 7 marks a stereo pair command.  Without it the
-            // unit moved one mono channel, so only that parity changes.
-            let stereo = data[2] & 0x80 != 0;
-            for target in [chan, if stereo { chan ^ 1 } else { chan }] {
-                if let Some(input) = self.inputs.get_mut(target) {
-                    // Inputs 1/2 report dB; inputs 3/4 report half-dB units,
-                    // which is exactly the model's raw gain representation.
-                    input.gain = Some(gain);
-                }
-                self.device_input_gain.insert(target, gain);
+            // The UC inputs are individual mono channels.  An input event
+            // changes the reported channel; byte 2 bit 7 is not an input
+            // link bit.
+            if let Some(input) = self.inputs.get_mut(chan) {
+                // Inputs 1/2 report dB; inputs 3/4 report half-dB units,
+                // which is exactly the model's raw gain representation.
+                input.gain = Some(gain);
             }
+            self.device_input_gain.insert(chan, gain);
             return;
         }
         if !(4..=21).contains(&chan) {
@@ -4614,6 +4619,23 @@ impl Fireface {
                 output.volume = volume;
             }
             self.device_output_volume.insert(idx ^ 1, volume);
+        }
+        self.uc_update_output_pair_balance(idx);
+    }
+
+    /// Recompute the pair balance from the two output volumes after a
+    /// front-panel event.  A linked mixer strip shows the louder channel as
+    /// its level and the linear amplitude difference as its balance.
+    fn uc_update_output_pair_balance(&mut self, idx: usize) {
+        let left = idx & !1;
+        let right = left | 1;
+        if right < self.outputs.len() {
+            let balance = output_balance_from_volumes(
+                self.outputs[left].volume,
+                self.outputs[right].volume,
+            );
+            self.outputs[left].balance = balance;
+            self.outputs[right].balance = balance;
         }
     }
 
@@ -4785,9 +4807,11 @@ impl Fireface {
     /// the current solo set.  The model volume is never changed by solo.
     fn input_send_effective(&self, idx: usize, output: usize) -> f32 {
         let channel = ChannelId::Input(idx);
-        if self.muted.contains(&channel)
-            || (!self.soloed.is_empty() && !self.soloed.contains(&channel))
-        {
+        let pair_soloed = self.soloed_at.iter().any(|(_, pair)| *pair == output);
+        let solo_active = !self.soloed.is_empty() || pair_soloed;
+        let allowed = self.soloed.contains(&channel)
+            || self.soloed_at.contains(&(channel, output));
+        if self.muted.contains(&channel) || (solo_active && !allowed) {
             0.0
         } else {
             self.inputs
@@ -4800,9 +4824,11 @@ impl Fireface {
 
     fn playback_send_effective(&self, idx: usize, output: usize) -> f32 {
         let channel = ChannelId::Playback(idx);
-        if self.muted.contains(&channel)
-            || (!self.soloed.is_empty() && !self.soloed.contains(&channel))
-        {
+        let pair_soloed = self.soloed_at.iter().any(|(_, pair)| *pair == output);
+        let solo_active = !self.soloed.is_empty() || pair_soloed;
+        let allowed = self.soloed.contains(&channel)
+            || self.soloed_at.contains(&(channel, output));
+        if self.muted.contains(&channel) || (solo_active && !allowed) {
             0.0
         } else {
             self.playbacks
@@ -6220,7 +6246,77 @@ impl RmeDevice for Fireface {
     }
 
     fn solo(&self, channel: ChannelId) -> Result<bool, Error> {
-        Ok(self.soloed.contains(&channel))
+        Ok(self.soloed.contains(&channel)
+            || self.soloed_at.iter().any(|(scoped, _)| *scoped == channel))
+    }
+
+    fn solo_at(&self, channel: ChannelId, pair: usize) -> Result<bool, Error> {
+        Ok(self.soloed.contains(&channel) || self.soloed_at.contains(&(channel, pair)))
+    }
+
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        if pair >= PAIRS {
+            return Err(Error::InvalidChannel(format!("submix pair {pair}")));
+        }
+        if matches!(channel, ChannelId::Output(_)) {
+            return self.set_solo(channel, solo);
+        }
+        let targets: Vec<ChannelId> = match channel {
+            ChannelId::Input(idx) if self.input_pair_linked(idx / 2) => {
+                let left = idx & !1;
+                let mut targets = vec![ChannelId::Input(left)];
+                if left + 1 < self.inputs.len() {
+                    targets.push(ChannelId::Input(left + 1));
+                }
+                targets
+            }
+            ChannelId::Playback(idx) if self.playback_linked(idx / 2) => {
+                let left = idx & !1;
+                let mut targets = vec![ChannelId::Playback(left)];
+                if left + 1 < self.playbacks.len() {
+                    targets.push(ChannelId::Playback(left + 1));
+                }
+                targets
+            }
+            other => vec![other],
+        };
+        let _batch = self.begin_write_batch();
+        for target in targets {
+            let was = self.soloed_at.contains(&(target, pair));
+            if was == solo {
+                continue;
+            }
+            if solo {
+                self.soloed_at.insert((target, pair));
+            } else {
+                self.soloed_at.remove(&(target, pair));
+            }
+            let any = self.soloed.contains(&target)
+                || self
+                    .soloed_at
+                    .iter()
+                    .any(|(scoped, _)| *scoped == target);
+            match target {
+                ChannelId::Input(idx) => {
+                    if let Some(channel) = self.inputs.get_mut(idx) {
+                        channel.solo = any;
+                    }
+                }
+                ChannelId::Playback(idx) => {
+                    if let Some(channel) = self.playbacks.get_mut(idx) {
+                        channel.solo = any;
+                    }
+                }
+                ChannelId::Output(_) => {}
+            }
+        }
+        for idx in 0..self.inputs.len() {
+            self.write_input_send(idx, pair)?;
+        }
+        for idx in 0..self.playbacks.len() {
+            self.write_playback_send(idx, pair)?;
+        }
+        Ok(())
     }
 
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -6536,6 +6632,7 @@ impl RmeDevice for Fireface {
             return Err(Error::InvalidChannel(format!("Main Out pair {pair}")));
         }
         let db = db.clamp(-65.0, 6.0);
+        self.settings.recall_db = db;
         let level = db_to_linear(db);
         let linked_b = if self.speaker_b_linked {
             self.settings.main_b_out.filter(|b| *b != pair)
@@ -6814,6 +6911,7 @@ impl RmeDevice for Fireface {
                 return Err(Error::InvalidChannel(format!("cue target {pair}")));
             }
         }
+        self.settings.cue_target_pair = pair;
         if self.pfl_saved.is_some() {
             self.release_pfl()?;
         }
@@ -6962,6 +7060,7 @@ impl RmeDevice for Fireface {
         // preserves that offset on every later Main or Speaker B move, so no
         // level is written here.
         self.speaker_b_linked = on;
+        self.settings.speaker_b_linked = on;
         Ok(())
     }
 
@@ -7152,6 +7251,14 @@ impl RmeDevice for Fireface {
             }
         }
         Ok(())
+    }
+
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        Fireface::set_talkback_receive(self, output, on)
+    }
+
+    fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_talkback(self, on)
     }
 
     fn set_output_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
@@ -10466,6 +10573,44 @@ mod tests {
     }
 
     #[test]
+    fn ucx_solo_is_scoped_to_one_submix() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_playback_volume(1, 0, 0, 0.5).unwrap();
+        dev.set_playback_volume(1, 0, 1, 0.6).unwrap();
+        let pair0 = ucx::output_pair_dsp(0).unwrap() as u8;
+        let pair1 = ucx::output_pair_dsp(1).unwrap() as u8;
+        let reg0 = ucx::matrix_reg(pair0, Source::Playback(dev.playbacks()[2].id));
+        let reg1 = ucx::matrix_reg(pair1, Source::Playback(dev.playbacks()[2].id));
+        writes.lock().unwrap().clear();
+
+        dev.set_solo_at(ChannelId::Playback(0), 0, true).unwrap();
+        assert!(dev.solo_at(ChannelId::Playback(0), 0).unwrap());
+        assert!(!dev.solo_at(ChannelId::Playback(0), 1).unwrap());
+        let written = writes.lock().unwrap().clone();
+        assert!(
+            written.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value == 0))
+            }),
+            "solo silences the other source in its submix"
+        );
+        assert!(
+            !written.iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg1 && *value == 0))
+            }),
+            "solo leaves the other submix alone"
+        );
+
+        writes.lock().unwrap().clear();
+        dev.set_solo_at(ChannelId::Playback(0), 0, false).unwrap();
+        assert!(
+            writes.lock().unwrap().iter().any(|w| {
+                matches!(w, Write::Words(v) if v.iter().any(|(a, value)| *a == reg0 && *value != 0))
+            }),
+            "unsolo restores the submix send"
+        );
+    }
+
+    #[test]
     fn ucx_input_mute_writes_nn00() {
         let (mut dev, writes) = open(Model::Ucx);
         writes.lock().unwrap().clear();
@@ -12160,6 +12305,24 @@ mod tests {
     }
 
     #[test]
+    fn uc_front_panel_one_side_updates_the_pair_balance() {
+        let (mut dev, _writes) = open(Model::Uc);
+        dev.outputs_mut()[6].volume = 0.5;
+        dev.outputs_mut()[7].volume = 0.25;
+        // Left only: code 26 = -20 dB.
+        dev.uc_status_event(&[0, 0, 0x1a, 10]);
+        let expected =
+            output_balance_from_volumes(dev.outputs()[6].volume, dev.outputs()[7].volume);
+        assert_eq!(dev.outputs()[6].balance, expected);
+        assert_eq!(dev.outputs()[7].balance, expected);
+
+        // Linked: both sides receive the same level, so the balance is zero.
+        dev.uc_status_event(&[0, 0, 0x9a, 10]);
+        assert_eq!(dev.outputs()[6].balance, 0);
+        assert_eq!(dev.outputs()[7].balance, 0);
+    }
+
+    #[test]
     fn uc_front_panel_event_with_byte3_bit7_is_decoded() {
         let (mut dev, _writes) = open(Model::Uc);
         let idx = uc::output_from_encoder(11, dev.output_order()).unwrap();
@@ -12180,15 +12343,6 @@ mod tests {
         dev.uc_status_event(&[0x9f, 0xb2, 0x15, 0x80]);
         assert_eq!(dev.inputs()[0].gain, Some(21));
         assert_eq!(dev.inputs()[1].gain, before);
-    }
-
-    #[test]
-    fn uc_front_panel_input_stereo_command_moves_both_sides() {
-        let (mut dev, _writes) = open(Model::Uc);
-        // Same level byte with bit 7 set: a stereo pair command.
-        dev.uc_status_event(&[0x9f, 0xb2, 0x95, 0x80]);
-        assert_eq!(dev.inputs()[0].gain, Some(21));
-        assert_eq!(dev.inputs()[1].gain, Some(21));
     }
 
     #[test]

@@ -655,9 +655,14 @@ pub mod uc {
     }
 
     /// UC output attenuator code -> linear gain.  Raw 0 = +6 dB,
-    /// 6 = 0 dB, 63 = about −57 dB.
+    /// 6 = 0 dB, 63 = about −57 dB, 64 = the lowest step (−58 dB),
+    /// which the host fader shows as −inf.
     pub fn output_linear(raw: u8) -> f32 {
-        let db = 6.0 - raw.min(63) as f32;
+        let raw = raw.min(64);
+        if raw == 64 {
+            return 0.0;
+        }
+        let db = 6.0 - raw as f32;
         10f32.powf(db / 20.0)
     }
 
@@ -676,14 +681,16 @@ pub mod uc {
     }
 
     /// Linear gain -> UC output attenuator code (0 = +6 dB, 6 = 0 dB,
-    /// 63 = −57 dB).  The UC step is 1 dB.
+    /// 63 = −57 dB, 64 = the lowest step).  The UC step is 1 dB.
+    /// A linear value of 0 writes the lowest step; the host fader reads it
+    /// back as −inf.
     pub fn output_attenuation(linear: f32) -> u8 {
         let db = if linear <= 0.0 {
             -65.0
         } else {
             20.0 * linear.clamp(0.0, 2.0).log10()
         };
-        (6.0 - db).round().clamp(0.0, 63.0) as u8
+        (6.0 - db).round().clamp(0.0, 64.0) as u8
     }
 
     pub fn word_for_source(source: Source) -> u16 {
@@ -1045,12 +1052,14 @@ mod tests {
 
     #[test]
     fn uc_output_attenuator_code_and_linear_round_trip() {
-        for raw in 0..=63u8 {
+        for raw in 0..=64u8 {
             let linear = uc::output_linear(raw);
             assert_eq!(uc::output_attenuation(linear), raw);
         }
         assert!((uc::output_linear(0) - 1.9953).abs() < 0.001);
         assert!((uc::output_linear(6) - 1.0).abs() < 1e-6);
+        assert_eq!(uc::output_linear(64), 0.0);
+        assert_eq!(uc::output_attenuation(0.0), 64);
     }
 
     #[test]

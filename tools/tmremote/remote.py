@@ -9,7 +9,7 @@ import subprocess
 import urllib.parse
 import urllib.request
 
-MAGIC_TCP = b"\x5a\x64\x7c"
+MAGIC = 0x5A
 CMD_HEARTBEAT = 0x01
 CMD_HANDSHAKE = 0x05
 CMD_SET = 0x05
@@ -24,38 +24,58 @@ TRACE_LINE = re.compile(
 )
 
 
-def device_url(host: str, device: str = "") -> str:
-    base = f"http://{host}:7009/"
+def device_url(host: str, device: str = "", port: int = 7009) -> str:
+    base = f"http://{host}:{port}/"
     if not device:
         return base + "?t=deviceList"
-    name = urllib.parse.quote(device, safe="()-")
+    name = urllib.parse.quote(device.replace(" ", "-"), safe="()-")
     return base + f"totalmix/{name}?t=all"
 
 
-def fetch_device_list(host: str):
-    with urllib.request.urlopen(device_url(host), timeout=5) as reply:
+def fetch_device_list(host: str, port: int = 7009):
+    with urllib.request.urlopen(device_url(host, port=port), timeout=5) as reply:
         return json.load(reply)
 
 
-def fetch_state(host: str, device: str) -> bytes:
-    with urllib.request.urlopen(device_url(host, device), timeout=8) as reply:
+def fetch_state(host: str, device: str, port: int = 7009) -> bytes:
+    with urllib.request.urlopen(device_url(host, device, port), timeout=8) as reply:
         return reply.read()
 
 
-def set_frame(key: bytes, value: float, sequence: int) -> bytes:
+def header(command: int, nonce: int, sequence: int, body_len: int = 0) -> bytes:
+    """One UDP or control header: command, magic, nonce, sequence, length."""
+    return (bytes([command, MAGIC])
+            + struct.pack("<HHH", nonce, sequence, 8 + body_len))
+
+
+def set_frame(key: bytes, value: float, sequence: int, nonce: int = 0) -> bytes:
     body = key + struct.pack("<f", value)
-    return (bytes([CMD_SET]) + MAGIC_TCP
-            + struct.pack("<HH", sequence, 8 + len(body)) + body)
+    return header(CMD_SET, nonce, sequence, len(body)) + body
+
+
+def set_frame_raw(key: bytes, value: bytes, sequence: int,
+                  nonce: int = 0) -> bytes:
+    """A set whose value is four raw bytes, such as a name chunk."""
+    assert len(key) == 4 and len(value) == 4
+    return header(CMD_SET, nonce, sequence, 8) + key + value
+
+
+def registration_frame(sequence: int, nonce: int) -> bytes:
+    """The handshake: block 3 property 0x1e, element 0xb000, value 0."""
+    body = bytes.fromhex("1e0000b0") + struct.pack("<f", 0.0)
+    return header(CMD_HANDSHAKE, nonce, sequence, len(body)) + body
 
 
 def decode_frame(frame: bytes):
     if len(frame) < 8:
         return None
     cmd = frame[0]
-    magic = frame[1:4]
+    magic = frame[1]
+    nonce = struct.unpack_from("<H", frame, 2)[0]
     sequence = struct.unpack_from("<H", frame, 4)[0]
     length = struct.unpack_from("<H", frame, 6)[0]
-    out = {"cmd": cmd, "magic": magic, "seq": sequence, "len": length}
+    out = {"cmd": cmd, "magic": magic, "nonce": nonce,
+           "seq": sequence, "len": length}
     if cmd == CMD_SET and len(frame) >= 16:
         out["key"] = frame[8:12]
         out["value"] = struct.unpack_from("<f", frame, 12)[0]

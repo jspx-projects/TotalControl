@@ -11,7 +11,7 @@
 //! shows their default.
 
 use totalcontrol_core::channel::{EqBandType, InputEq};
-use totalcontrol_core::{Dynamics, RmeDevice};
+use totalcontrol_core::{ChannelId, Dynamics, RmeDevice};
 
 use crate::record::{encode_records, f32_value, Record};
 use crate::state_map::{
@@ -19,16 +19,18 @@ use crate::state_map::{
 };
 
 /// Parameters the model does not carry yet, or whose state scale is open.
+///
+/// The list is a state-map gap, not a protocol gap.  A record in this list
+/// is either a status record that no client control writes, or a control
+/// whose state key is not verified yet.  The live state can still carry the
+/// record from the seed (`--extra` / the saved state file), so a served
+/// device keeps the complete record set.
 pub const NOT_SERIALIZED: &[&str] = &[
-    "solo",
-    "phantom power, pad, instrument and AutoSet",
-    "input 0x0010",
-    "output 0x0005",
-    "playback 0x0010",
-    "channel status words 0x0032 and 0x0033",
-    "output delay and crossfeed",
-    "Control Room block",
-    "block 3 settings",
+    "global solo master",
+    "output status 0x0005",
+    "channel status 0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0014, 0x0030, 0x0032 and 0x0033",
+    "output delay and crossfeed status",
+    "remaining block 3 static fields",
     "block 5 layout strings",
     "block 3 and 5 status fields",
 ];
@@ -48,9 +50,15 @@ const OUTPUT_FXSEND: u16 = 0x000b;
 /// Input channel properties.
 const INPUT_REFLEVEL: u16 = 0x0004;
 const INPUT_GAIN: u16 = 0x0005;
+const INPUT_PHANTOM: u16 = 0x000d;
+const INPUT_PAD: u16 = 0x0014;
+const INPUT_INSTRUMENT: u16 = 0x000e;
 const INPUT_MUTE: u16 = 0x0002;
 const INPUT_MS: u16 = 0x0008;
 const INPUT_FXSEND: u16 = 0x000b;
+/// AutoSet automatic gain reduction. Inputs carry the control; playback and
+/// output are status and serialized as zero.
+const INPUT_AUTOSET: u16 = 0x0010;
 
 /// Output channel properties.
 const OUTPUT_MUTE: u16 = 0x0002;
@@ -91,6 +99,10 @@ const DSP_EXP_RATIO: u16 = 0x002f;
 /// Name properties: four records of four ASCII bytes.
 const NAME_PROPERTIES: [u16; 4] = [0x0001, 0x0101, 0x0201, 0x0301];
 
+/// Solo flag in mixer-cell property 2.  The client writes 64 to solo a
+/// source and 0 to clear it.
+const SOLO_BIT: f32 = 64.0;
+
 /// A linear gain as the dB the state record carries.
 pub fn linear_to_db(linear: f32) -> f32 {
     if linear <= 0.0 {
@@ -127,24 +139,19 @@ fn push_name(records: &mut Vec<Record>, block: u8, channel: u8, name: &str) {
     }
 }
 
-/// The stereo-link record of one channel pair.
+/// The stereo-link records of one channel pair.
 ///
-/// A linked pair carries one record on its left channel.  A split pair
-/// carries a zero on both channels.
+/// The link record is present on both channels: 1 when the pair is linked,
+/// 0 when it is split.
 fn push_link(records: &mut Vec<Record>, block: u8, pair: usize, linked: bool, channels: usize) {
     let left = pair * 2;
-    if left >= channels {
-        return;
-    }
-    records.push((
-        channel_key(block, left as u8, CHANNEL_LINK, 0),
-        switch(linked),
-    ));
-    let right = left + 1;
-    if !linked && right < channels {
+    for channel in [left, left + 1] {
+        if channel >= channels {
+            continue;
+        }
         records.push((
-            channel_key(block, right as u8, CHANNEL_LINK, 0),
-            switch(false),
+            channel_key(block, channel as u8, CHANNEL_LINK, 0),
+            switch(linked),
         ));
     }
 }
@@ -278,21 +285,34 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             channel_key(BLOCK_INPUT, n, INPUT_FXSEND, 0),
             f32_value(channel.fx_send_db),
         ));
-        if let Some(level) = channel.level {
-            records.push((
-                channel_key(BLOCK_INPUT, n, INPUT_REFLEVEL, 0),
-                f32_value(level.code() as f32),
-            ));
-        } else if channel.ref_level != 0 {
-            records.push((
-                channel_key(BLOCK_INPUT, n, INPUT_REFLEVEL, 0),
-                f32_value(channel.ref_level as f32),
-            ));
-        }
+        let ref_level = channel
+            .level
+            .map(|level| level.code() as f32)
+            .unwrap_or(channel.ref_level as f32);
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_REFLEVEL, 0),
+            f32_value(ref_level),
+        ));
         // The state carries the raw preamp step (0..65), not dB.
         records.push((
             channel_key(BLOCK_INPUT, n, INPUT_GAIN, 0),
             f32_value(channel.gain.unwrap_or(0) as f32),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_PHANTOM, 0),
+            switch(channel.phantom),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_PAD, 0),
+            switch(channel.pad),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_INSTRUMENT, 0),
+            switch(channel.instrument),
+        ));
+        records.push((
+            channel_key(BLOCK_INPUT, n, INPUT_AUTOSET, 0),
+            switch(channel.autoset),
         ));
         if let Some(eq) = &channel.eq {
             push_eq(&mut records, BLOCK_INPUT, n, eq);
@@ -317,6 +337,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         records.push((
             channel_key(BLOCK_PLAYBACK, n, PLAYBACK_MUTE, 0),
             switch(channel.mute),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, INPUT_AUTOSET, 0),
+            f32_value(0.0),
         ));
         records.push((
             channel_key(BLOCK_PLAYBACK, n, CHANNEL_FXRETURN, 0),
@@ -377,6 +401,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             switch(channel.mute),
         ));
         records.push((
+            channel_key(BLOCK_OUTPUT, n, INPUT_AUTOSET, 0),
+            f32_value(0.0),
+        ));
+        records.push((
             channel_key(BLOCK_OUTPUT, n, OUTPUT_FXRETURN, 0),
             f32_value(channel.fx_return_db),
         ));
@@ -418,32 +446,44 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         if let Some(dynamics) = &channel.dynamics {
             push_dynamics(&mut records, BLOCK_OUTPUT, n, dynamics);
         }
-        // The output fader exists for the left channel of each stereo pair.
-        if index % 2 == 0 {
+        // A linked pair has one fader on its left channel.  A split pair
+        // has one fader for each channel; its output strip has no balance.
+        let linked = device.output_linked(index / 2);
+        if index % 2 == 0 || !linked {
+            let pan = if linked {
+                pan_to_unit(channel.balance)
+            } else {
+                0.0
+            };
             records.push((fader_key(n, 0), f32_value(linear_to_db(channel.volume))));
-            records.push((fader_key(n, 1), f32_value(pan_to_unit(channel.balance))));
+            records.push((fader_key(n, 1), f32_value(pan)));
         }
     }
 
     // Mixer cells: one level and one pan per source and output block.
     let output_blocks = outputs.len();
+    let pairs = (output_blocks + 1) / 2;
     for (index, channel) in inputs.iter().enumerate() {
+        let solos = solo_pairs(device, ChannelId::Input(index), pairs);
         push_cells(
             &mut records,
             index as u8,
             &channel.volumes,
             &channel.pans,
+            &solos,
             output_blocks,
             &order,
         );
     }
     let offset = inputs.len();
     for (index, channel) in playbacks.iter().enumerate() {
+        let solos = solo_pairs(device, ChannelId::Playback(index), pairs);
         push_cells(
             &mut records,
             (offset + index) as u8,
             &channel.volumes,
             &channel.pans,
+            &solos,
             output_blocks,
             &order,
         );
@@ -452,6 +492,150 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
     records.sort_by(|a, b| a.0.cmp(&b.0));
     records.dedup_by(|a, b| a.0 == b.0);
     encode_records(&records)
+}
+
+/// The key of a block 5 table record.  The record group follows the table
+/// index: `group = 1 ^ parity(property)`.
+pub fn block5_key(property: u16) -> [u8; 4] {
+    let group = 1 ^ (property.count_ones() & 1) as u8;
+    let element = 0x5000u16 | ((group as u16) << 15);
+    let [prop_lo, prop_hi] = property.to_le_bytes();
+    let [elem_lo, elem_hi] = element.to_le_bytes();
+    [prop_lo, prop_hi, elem_lo, elem_hi]
+}
+
+/// The key of a block 3 table record.  The record group follows the table
+/// index: `group = 1 ^ parity(property)`.
+pub fn block3_key(property: u16) -> [u8; 4] {
+    let group = 1 ^ (property.count_ones() & 1) as u8;
+    let element = 0x3000u16 | ((group as u16) << 15);
+    let [prop_lo, prop_hi] = property.to_le_bytes();
+    let [elem_lo, elem_hi] = element.to_le_bytes();
+    [prop_lo, prop_hi, elem_lo, elem_hi]
+}
+
+/// The factory defaults of the block 3 table, from the server descriptor
+/// template at `0x1401e8f60`.
+pub fn default_block3() -> Vec<Record> {
+    const DEFAULTS: &[(u16, f32)] = &[
+        (0x0000, 0.0),
+        (0x0001, 1.0),
+        (0x0002, 1.0),
+        (0x0003, 0.0),
+        (0x0004, 0.0),
+        (0x0005, 0.0),
+        (0x0006, 0.0),
+        (0x0007, 0.0),
+        (0x0008, 0.0),
+        (0x0009, 0.0),
+        (0x000a, 0.0),
+        (0x000b, 0.0),
+        (0x000c, 0.0),
+        (0x000d, 0.0),
+        (0x000e, 0.0),
+        (0x000f, 1.0),
+        (0x0010, 1.0),
+        (0x0011, 0.0),
+        (0x0012, -1.0),
+        (0x0013, -1.0),
+        (0x0014, -1.0),
+        (0x0015, -1.0),
+        (0x0016, -1.0),
+        (0x0017, 0.0),
+        (0x0018, -1.0),
+        (0x0019, 0.0),
+        (0x001a, 0.0),
+        (0x001b, -20.0),
+        (0x001e, 0.0),
+        (0x001f, -10.0),
+        (0x0020, 0.0),
+        (0x0022, 0.0),
+        (0x0023, 0.0),
+        (0x0024, 0.0),
+        (0x0025, -1.0),
+        (0x0026, -3.0),
+        (0x0027, 0.0),
+        (0x0028, -1.0),
+        (0x0029, -1.0),
+        (0x002a, -20.0),
+        (0x002b, -20.0),
+        (0x002c, 0.0),
+        (0x002d, 2.0),
+        (0x002e, 20.0),
+        (0x002f, 20.0),
+        (0x0030, 18000.0),
+        (0x0031, 100.0),
+        (0x0032, 80.0),
+        (0x0033, 200.0),
+        (0x0034, 1.0),
+        (0x0035, 3.0),
+        (0x0036, 18000.0),
+        (0x0037, 100.0),
+        (0x0038, -3.0),
+        (0x0039, 0.6),
+        (0x003a, 0.0),
+        (0x003b, 0.0),
+        (0x003c, 0.6),
+        (0x003d, 20.0),
+        (0x003e, 0.0),
+        (0x003f, -3.0),
+        (0x0040, 0.6),
+        (0x0041, 0.0),
+    ];
+    DEFAULTS
+        .iter()
+        .map(|(property, value)| (block3_key(*property), f32_value(*value)))
+        .collect()
+}
+
+/// The default factory names of the block 5 name tables.
+///
+/// The client's menus use complete slot lists.  A slot is four-byte chunks
+/// at `base + 0x100 * chunk + slot`; a chunk after the name is zero.
+pub fn default_block5_names() -> Vec<Record> {
+    const TABLES: &[(&str, u16, usize)] = &[
+        ("Mix", 0x0014, 8),
+        ("EQ Preset", 0x0080, 16),
+        ("Dynamics Preset", 0x0090, 16),
+        ("Reverb Preset", 0x00a0, 16),
+        ("Echo Preset", 0x00b0, 16),
+        ("<Empty>", 0x00c0, 30),
+        ("Room EQ Preset", 0x00e0, 16),
+        ("Layout", 0x2014, 6),
+    ];
+    let mut records = Vec::new();
+    for (prefix, base, slots) in TABLES {
+        for slot in 0..*slots {
+            let name = if *prefix == "<Empty>" {
+                (*prefix).to_string()
+            } else {
+                format!("{prefix} {}", slot + 1)
+            };
+            push_block5_name(&mut records, *base, slot as u16, &name);
+        }
+    }
+    records
+}
+
+fn push_block5_name(records: &mut Vec<Record>, base: u16, slot: u16, name: &str) {
+    let bytes = name.as_bytes();
+    let mut chunks = bytes.len().div_ceil(4);
+    if bytes.len() % 4 == 0 {
+        chunks += 1;
+    }
+    for chunk in 0..chunks {
+        let mut value = [0u8; 4];
+        for (i, byte) in bytes
+            .iter()
+            .skip(chunk * 4)
+            .take(4)
+            .enumerate()
+        {
+            value[i] = *byte;
+        }
+        let property = base + 0x100 * chunk as u16 + slot;
+        records.push((block5_key(property), value));
+    }
 }
 
 /// The display position of an internal output pair.  The order lists the
@@ -464,11 +648,18 @@ fn internal_to_display(order: &[usize], internal: usize) -> usize {
         .unwrap_or(internal)
 }
 
+fn solo_pairs<D: RmeDevice>(device: &D, channel: ChannelId, pairs: usize) -> Vec<bool> {
+    (0..pairs)
+        .map(|pair| device.solo_at(channel, pair).unwrap_or(false))
+        .collect()
+}
+
 fn push_cells(
     records: &mut Vec<Record>,
     src: u8,
     volumes: &[f32],
     pans: &[i8],
+    solos: &[bool],
     output_blocks: usize,
     order: &[usize],
 ) {
@@ -476,12 +667,19 @@ fn push_cells(
         let level = linear_to_db(volumes[pair]);
         let pan = pan_to_unit(pans.get(pair).copied().unwrap_or(0));
         let display = internal_to_display(order, pair);
+        let solo = solos.get(pair).copied().unwrap_or(false);
         for block in [display * 2, display * 2 + 1] {
             if block >= output_blocks {
                 continue;
             }
             records.push((cell_key(src, block as u8, 0, 0), f32_value(level)));
             records.push((cell_key(src, block as u8, 1, 0), f32_value(pan)));
+            // Cell property 2 is a bitmask; bit 6 is Solo.  The flag sits
+            // on the cells of the soloed submix only.
+            records.push((
+                cell_key(src, block as u8, 2, 0),
+                f32_value(if solo { SOLO_BIT } else { 0.0 }),
+            ));
         }
     }
 }
@@ -512,7 +710,11 @@ mod tests {
                 crate::state_map::channel_key(BLOCK_INPUT, 0, 0x0001, 0),
             ] {
                 let value = map.get(&key).copied().unwrap_or([0; 4]);
-                out.push_str(&String::from_utf8_lossy(&value).trim_end_matches('\0').to_string());
+                out.push_str(
+                    &String::from_utf8_lossy(&value)
+                        .trim_end_matches('\0')
+                        .to_string(),
+                );
                 out.push('|');
             }
             out
@@ -559,7 +761,91 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_pair_writes_one_link_record_and_a_split_pair_two() {
+    fn input_switches_are_serialized() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.inputs_mut()[0].phantom = true;
+        device.inputs_mut()[0].autoset = true;
+        device.inputs_mut()[2].pad = true;
+        device.inputs_mut()[2].instrument = true;
+        let records = records_of(&serialize(&device));
+        assert_eq!(
+            records[&channel_key(BLOCK_INPUT, 0, INPUT_PHANTOM, 0)],
+            f32_value(1.0)
+        );
+        assert_eq!(
+            records[&channel_key(BLOCK_INPUT, 0, INPUT_AUTOSET, 0)],
+            f32_value(1.0)
+        );
+        assert_eq!(
+            records[&channel_key(BLOCK_INPUT, 2, INPUT_PAD, 0)],
+            f32_value(1.0)
+        );
+        assert_eq!(
+            records[&channel_key(BLOCK_INPUT, 2, INPUT_INSTRUMENT, 0)],
+            f32_value(1.0)
+        );
+    }
+
+    #[test]
+    fn every_input_carries_its_reference_level_record() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        let records = records_of(&serialize(&device));
+        for channel in 0..device.inputs().len() {
+            assert!(
+                records.contains_key(&channel_key(BLOCK_INPUT, channel as u8, INPUT_REFLEVEL, 0)),
+                "input {channel} has no reference-level record"
+            );
+        }
+    }
+
+    #[test]
+    fn solo_sets_the_cell_bit_only_on_its_submix() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let before = records_of(&serialize(&device));
+        assert_eq!(before[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+
+        device
+            .set_solo_at(ChannelId::Input(0), 1, true)
+            .expect("solo input 0 in pair 1");
+        let on = records_of(&serialize(&device));
+        for dest in 0..device.outputs().len() as u8 {
+            let expected = if dest / 2 == 1 { 64.0 } else { 0.0 };
+            assert_eq!(
+                on[&cell_key(0, dest, 2, 0)],
+                f32_value(expected),
+                "destination {dest}"
+            );
+        }
+        assert_eq!(on[&cell_key(1, 2, 2, 0)], f32_value(0.0));
+
+        device
+            .set_solo_at(ChannelId::Input(0), 1, false)
+            .expect("unsolo input 0");
+        let off = records_of(&serialize(&device));
+        assert_eq!(off[&cell_key(0, 0, 2, 0)], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_linked_output_pair_writes_one_fader_and_a_split_pair_two() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let linked = records_of(&serialize(&device));
+        assert!(linked.contains_key(&fader_key(0, 0)));
+        assert!(linked.contains_key(&fader_key(0, 1)));
+        assert!(!linked.contains_key(&fader_key(1, 0)));
+
+        device.set_output_linked(0, false).expect("split");
+        let split = records_of(&serialize(&device));
+        assert!(split.contains_key(&fader_key(0, 0)));
+        assert!(split.contains_key(&fader_key(1, 0)));
+        assert_eq!(split[&fader_key(0, 1)], f32_value(0.0));
+        assert_eq!(split[&fader_key(1, 1)], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_pair_writes_its_link_record_on_both_channels() {
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
         let linked = records_of(&serialize(&device));
@@ -567,7 +853,10 @@ mod tests {
             linked[&channel_key(BLOCK_INPUT, 0, CHANNEL_LINK, 0)],
             f32_value(1.0)
         );
-        assert!(!linked.contains_key(&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)));
+        assert_eq!(
+            linked[&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)],
+            f32_value(1.0)
+        );
         device.set_input_pair_linked(0, false).expect("split");
         let split = records_of(&serialize(&device));
         assert_eq!(

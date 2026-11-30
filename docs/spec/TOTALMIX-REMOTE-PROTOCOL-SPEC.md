@@ -30,42 +30,54 @@ element `0x8040`. Do not read it as a 32-bit big-endian number.
 
 | Port | Protocol | Role |
 |---|---|---|
-| 7009 | TCP | Requests, the control stream and the handshake |
-| 7009 | UDP | Heartbeat, handshake and the live data channel |
+| 7009 | TCP | HTTP requests: device list and device state |
+| 7009 | UDP | Session, set frames, state deltas and meters |
 
-The Remote client opens a TCP connection to the Remote server, sends HTTP/1.1
-requests on it, and writes heartbeats on the same connection. Set frames are
-written on the TCP connection or on the UDP channel. The Remote client also
-binds the selected host port locally and sends UDP frames to that port of the
-Remote server. The server answers from a dynamic UDP port, or from the host
-port; the client accepts both.
+The Remote client opens TCP connections for its HTTP/1.1 requests. Every set
+frame, heartbeat and delta acknowledgement travels on the UDP channel. A
+capture of the Remote client driving a host contained only HTTP `GET` requests
+and HTTP responses on TCP; it contained no set frame on TCP.
+
+The client binds the Remote port number locally, for example `7020`, and
+sends UDP frames from that port to the Remote server. The server addresses
+every reply to `<client address>:<server port>`, independent of the client's
+source port. A client that sends from an ephemeral port receives nothing
+unless it also binds the Remote port number on a socket.
 
 One machine can run the client and the server on different loopback
-addresses. The server binds `127.0.0.2:<host port>`, the client binds
-`127.0.0.1:<host port>`, and the client sends to `127.0.0.2`. The client's
-sending socket has `127.0.0.1` as its source address, so the server's reply
-to the host port reaches the socket the client reads.
+addresses. The server binds `127.0.0.2:<port>`, the client binds
+`127.0.0.1:<port>`, and the client sends to `127.0.0.2`. The server's reply
+to the port reaches the socket the client reads.
 
-The TCP control frames start with the magic bytes `5a 64 7c`. The UDP frames
-start with the byte `5a` and a two-byte nonce. The nonce is the low 16 bits of
-the state sequence number, little-endian. The client reads the sequence record
-from the state blob it fetched and uses that value. The server echoes the
-nonce in its replies.
+The UDP frame header carries the byte `5a` after the command byte, then a
+two-byte nonce (§6). The nonce is the low 16 bits of the state sequence
+number, little-endian. The client reads the sequence record from the state
+blob it fetched and uses that value. The server echoes the nonce in its
+replies.
 
 ## 3. Requests
 
-| Request | Response |
+| Request line | Response |
 |---|---|
-| `GET /?t=deviceList` | JSON array: `["<device name>",<device id>]` |
-| `GET /totalmix/<device>?t=all` | The state blob of `<device>` |
+| `GET ?t=deviceList` | JSON array: the device names followed by one host id |
+| `GET totalmix/<device>?t=all` | The state blob of `<device>` |
+| `GET totalmix/<device>?t=all<id>` | The state blob, with the device id appended |
 
 `<device>` is the device name with spaces replaced by hyphens and parentheses
-kept, for example `Fireface-UCX-(1)`. A trailing number on `?t=all` is
-accepted, for example `?t=all123`.
+kept, for example `Fireface-UCX-(1)`. The client builds the URLs
+`http://<host>/?t=deviceList` and `http://<host>/totalmix/<device>?t=all`; the
+request line it writes has no leading slash (`GET ?t=deviceList HTTP/1.1`).
+The server accepts either form.
 
-The Remote client polls `?t=deviceList` once per second and fetches `?t=all`
-once when it connects to a device. It fetches `?t=all` again when the device
-id in the device list changes.
+The device list carries every device; the client polls it once per second and
+fetches `?t=all` once when it connects to a device. It fetches `?t=all` again
+with the new id appended when the device id in the device list changes.
+
+The client also builds URL templates for `?level=%d`, `?new=%d` and
+`?set=%d`. The `?new` form is sent when the meter frame carries the state
+hint. The TM FX 2.1 server handles only `?t=all` and `?t=deviceList`; the
+other three get the empty reply, so the `?new` send has no effect on this
+server. The `?level` and `?set` forms have no send site in this build.
 
 ### 3.1 HTTP framing
 
@@ -85,11 +97,16 @@ Header names are case-insensitive; the server writes `Content-length` with a
 lowercase `l`. The response carries no other header. The client reads the
 body by `Content-length` and closes the connection.
 
-The device list body is the JSON array of every device:
+The device list body is the JSON array of every device name followed by one
+host id:
 
 | Example | Length |
 |---|---|
 | `["Fireface UCX (1)",595027156]` | 30 |
+| `["Fireface UCX (1)","Fireface UC (1)",492457910]` | 48 |
+
+The id is one host id, shared by every name in the list. The client fetches
+`?t=all<id>` when the id changes.
 
 The `?t=all` body is the state blob of one device, for example 24648 bytes
 for 3081 records.
@@ -98,8 +115,11 @@ for 3081 records.
 |---|---|
 | `?new=<n>` | Empty reply |
 | `?level=<n>` | Empty reply |
+| `?set=<n>` | Not captured |
 
-Both are open items.
+The client carries a URL template for each form with a decimal argument. No
+captured session shows it sending one. Their role and the reply to any other
+caller are open items.
 
 ## 4. State blob
 
@@ -174,7 +194,8 @@ A reader must not assume a float for a record it has not mapped.
 
 The value increases by one on every change of the parameter set. It is the
 only record that changes without a parameter change. Its low 16 bits, in
-little-endian order, are the UDP session nonce.
+little-endian order, are the UDP session nonce. The low 16 bits are taken
+modulo 65536, so the nonce wraps when the sequence passes 65535.
 
 ### 4.5 Channel strip properties
 
@@ -196,6 +217,7 @@ output distinct properties.
 | `0x000a` | 0, 1, 2 | PFL | 1 = on |
 | `0x000b` | 0, 1 | FX send | dB, -300 = off |
 | `0x000f` | 0, 1, 2 | Record enable | 1 = on |
+| `0x0010` | 0 | AutoSet automatic gain reduction | 1 = on |
 | `0x0011` | 0, 1, 2 | Talkback select | Channel, -1 = none |
 | `0x0015` | 0, 2 | Low cut enable | 1 = on |
 | `0x0016` | 0, 2 | EQ enable | 1 = on |
@@ -258,10 +280,24 @@ default when the four records carry it.
 Renaming input 2 to `ZCHAN2` wrote chunk 0 `ZCHA` at `01 00 10 80` and chunk 1
 `N2\0` at `01 01 10 00`. The remaining chunks stayed zero.
 
-#### 4.5.2 Constant and unmapped properties
+#### 4.5.2 Input switches
 
-These properties have no established meaning. The value column gives every
-value seen across the captures.
+The input block carries three switch properties:
+
+| Property | Meaning | Value |
+|---|---|---|
+| `0x000d` | 48 V phantom power | 0 or 1 |
+| `0x000e` | Instrument input | 0 or 1 |
+| `0x0014` | PAD | 0 or 1 |
+
+The key uses the channel rule of §4.11. The value is the switch state.
+
+#### 4.5.3 Status and static properties
+
+These properties are status or static fields. No client set for them is
+observed in any capture, and the client binds no control to them. The live
+state carries their values from the seed, so a served unit keeps the record
+set it was seeded with.
 
 | Property | Blocks | Captured value |
 |---|---|---|
@@ -269,19 +305,66 @@ value seen across the captures.
 | `0x0005` | 1, 2 | 0; 33 on outputs 8 and 10 |
 | `0x0006` | 0, 1, 2 | 0 |
 | `0x000c` | 0, 1, 2 | 0, and 1 on output 0 in one scene |
-| `0x000d` | 0, 1, 2 | 0, and 1 on input 0 in one scene |
-| `0x000e` | 0, 1, 2 | 0 |
-| `0x0010` | 0, 1, 2 | 0 or 1; a Remote set changes it on input 2 and playback 0 |
+| `0x000d` | 2 | 0 |
+| `0x000e` | 2 | 0 |
 | `0x0012` | 0, 1, 2 | 0 |
 | `0x0013` | 0, 1, 2 | 0 |
-| `0x0014` | 0, 1, 2 | 0 |
+| `0x0014` | 2 | 0 |
 | `0x0030` | 0, 1, 2 | 0 |
 | `0x0032` | 0 | 0 |
 | `0x0033` | 0, 1, 2 | 0 |
 
 The playback block carries 26 properties: the mapped playback properties,
-the name records and the constant properties. It has no EQ or dynamics
+the name records and the status properties. It has no EQ or dynamics
 records; playback DSP is not stored in the playback block.
+
+#### 4.5.4 Room EQ and crossfeed output properties
+
+The output block of a device with Room EQ carries these properties in
+addition to the properties of §4.5. The model profile controls whether the
+range is present.
+
+| Property | Meaning |
+|---|---|
+| `0x0034` | Crossfeed selector |
+| `0x0035` | Room EQ enable |
+| `0x0036` | Room EQ delay |
+| `0x0037`..`0x0051` | Nine Room EQ bands |
+| `0x0052` | Band 1 type |
+| `0x0053` | Band 8 type |
+| `0x0054` | Band 9 type |
+
+The nine bands are band-major: property `0x0037` is band 1 frequency,
+`0x0038` band 1 Q, `0x0039` band 1 gain, `0x003a` band 2 frequency, and so on
+through band 9 gain at `0x0051`. Bands 1, 8 and 9 carry a type record; bands
+2..7 have a fixed type.
+
+| Band | Frequency | Q | Gain | Type |
+|---|---:|---:|---:|---:|
+| 1 | 50 Hz | 0.7 | 0 dB | 1 |
+| 2 | 100 Hz | 5 | 0 dB | fixed |
+| 3 | 150 Hz | 5 | 0 dB | fixed |
+| 4 | 200 Hz | 5 | 0 dB | fixed |
+| 5 | 250 Hz | 5 | 0 dB | fixed |
+| 6 | 300 Hz | 5 | 0 dB | fixed |
+| 7 | 400 Hz | 5 | 0 dB | fixed |
+| 8 | 600 Hz | 5 | 0 dB | 0 |
+| 9 | 800 Hz | 0.7 | 0 dB | 1 |
+
+Frequency spans 20..20000 Hz, Q spans 0.4..9.9, gain spans -20..20 dB and
+delay spans 0..42.5 ms in 0.01 ms steps. The type selector spans 0..3. The
+values follow the band-major order: `0x3c` is band 2 gain, `0x3f` band 3
+gain, `0x4e` band 8 gain and `0x51` band 9 gain.
+
+The 33 properties of one output pair are split between the pair's two channel
+element values by the record-group rule; together they carry every property
+of the table above. The offline UFX III state carries the range on 94 output
+pairs, the offline UCX II state on 20, and the offline UFX state on none.
+Every pair in the UFX III and UCX II states matches the table defaults.
+
+Room EQ presets are the `0x00e0` name table of §4.12.1.
+
+Open item: the meaning of the type codes 1, 2 and 3.
 
 ### 4.6 Mixer cell
 
@@ -294,11 +377,15 @@ of §4.11.
 |---|---|---|
 | 0 | Send level | dB, -300 = off |
 | 1 | Send pan | -1 … 1 |
-| 2 | Cell property, not identified | 0, and 65600 on one cell |
+| 2 | Cell flag bitmask | Bit 6 (`64`) = Solo; 0 = no solo. Other bits are unmapped; one captured cell carried 65600 |
 
 The level and the pan of one cell are in opposite record groups. A reader
 must search both blocks for both records. Other property bytes exist and are
 not mapped.
+
+The client sets Solo on the cell of the current submix. TD solos the source
+in that destination pair and silences every other source into the same pair.
+Other pairs keep their mix. Bit 6 is set only on the cells of the soloed pair.
 
 ### 4.7 Output fader
 
@@ -326,6 +413,8 @@ The key is the record that the control updates.
 | Input 0 mute | `02 00 00 00` | Mute |
 | Input 4 send level | `00 0e 04 40` | Source 4 to destination 14 |
 | Input 5 send level | `00 0e 05 c0` | Source 5 to destination 14 |
+| Input 0 PFL | `0a 00 00 80` | 1 = PFL on |
+| Input 0 solo | `02 02 00 40` | Cell bit 6: 64 = solo on, 0 = off |
 | Output 12 volume | `00 00 0c c2` | Output 12 volume |
 | Output 10 pan | `01 00 0a 42` | Output 10 pan |
 | Main out | `11 00 00 b0` | Monitor main out channel |
@@ -344,6 +433,8 @@ The key is the record that the control updates.
 | Speaker B | `17 00 00 b0` | 1 = on |
 | Speaker B link | `10 00 00 30` | 0 or 1 |
 | Mute FX | `20 00 00 30` | 1 = on |
+| Live Mode, PFL replaces Solo | `23 00 00 30` | 1 = on |
+| Exclusive Solo/PFL | `41 00 00 b0` | 1 = on |
 
 A main out, main out B or phones 1 write moves the monitor assignment. The
 old channel's monitor records are cleared and the new channel's records are
@@ -351,7 +442,7 @@ set. The value is the new channel. The server runs the shared Control Room
 action; it does not write the selector record alone.
 
 The master volume and dim act on the monitor output fader. In the captured
-scene that is `out 6 volume` (`00 00 06 c2`).
+live state that is `out 6 volume` (`00 00 06 c2`).
 
 ### 4.9 Value scales
 
@@ -395,6 +486,11 @@ A linked output pair has one fader. A fader write for either side applies the
 same dB offset to both channels, preserving their balance difference: the
 server writes both `0x1a` output levels and both `0x12` masters. An unlinked
 pair writes the single channel.
+
+State serialization follows the same rule. A linked pair emits one fader
+record on its left channel. A split pair emits one fader record for each
+channel. The pan property of a split pair is `0`; the split output strip has
+no balance.
 
 A silent pair keeps its last balance. The two zero levels no longer carry the
 ratio, so a move out of silence rebuilds both channels from the stored
@@ -447,103 +543,262 @@ records from eleven state blobs of the same unit, with no mismatch.
 ### 4.12 Block 5 table
 
 Block 5 is one flat table. Its element is `0x5000` or `0xd000`; the property
-is the table index. The captured UCX state has 1012 block 5 properties, 506 in
-each record group.
-
-| Value type | Records in the captured state |
-|---|---|
-| Four ASCII bytes | 575 |
-| binary32 or integer | 437 |
-
-The record group follows the table index:
+is the table index. The record group follows the table index:
 
 ```text
 group = 1 ^ parity(property)
 ```
 
-This was checked against 1012 block 5 records in two captured states with no
-mismatch.
+A live state carries 1012 block 5 records:
 
-The table carries UI labels, layout strings and other static strings. The
-sequence record is block 5, element `0xd000`, property `0x0000`.
+| Region | Records | Role |
+|---|---:|---|
+| Scalars | 20 | Sequence counter, action scalars, monitor scalars and page scalar |
+| Named slots | 944 | 118 slots, eight four-byte chunks each |
+| Layout names | 48 | 6 slots, eight four-byte chunks each |
 
-### 4.12.1 Name tables
+The scalar records are properties `0x0000`..`0x0012` and `0x0032`.
+Property `0x0000` with element `0xd000` is the protocol sequence counter. A
+client set to this key is the undo command.
+Properties `0x001e`..`0x0029` are Control Room records written by the server
+state builder.
 
-Named slots use the same table shape:
+A workspace state is the state the application loads for Offline Device Setup.
+It carries 1027 records: the same 1012 plus fifteen Control Room records. The
+fifteen are the eleven scalars at `0x001e`..`0x0023` and `0x0025`..`0x0029`,
+and the talk-channel name at `0x0024` with chunks at `0x0124`, `0x0224` and
+`0x0324`. The three offline workspace states carry all fifteen. Every live UC
+state measured carries the 1012 records, including states with non-default
+Control Room values.
+
+### 4.12.1 Named slots
+
+A named slot is a 32-byte buffer carried in eight records:
 
 ```text
 property = base + 0x100 * chunk + slot
 ```
 
-| Table | Base | Slots | Captured names |
+| Base | Slots | Default name |
+|---|---:|---|
+| `0x0014` | 8 | `Mix 1`..`Mix 8` |
+| `0x0080` | 16 | `EQ Preset 1`..`EQ Preset 16` |
+| `0x0090` | 16 | `Dynamics Preset 1`..`Dynamics Preset 16` |
+| `0x00a0` | 16 | `Reverb Preset 1`..`Reverb Preset 16` |
+| `0x00b0` | 16 | `Echo Preset 1`..`Echo Preset 16` |
+| `0x00c0` | 30 | `<Empty>` |
+| `0x00e0` | 16 | `Room EQ Preset 1`..`Room EQ Preset 16` |
+| `0x2014` | 6 | `Layout 1`..`Layout 6` |
+
+Chunk `c` holds bytes `4 * c` through `4 * c + 3` of the buffer. The name is
+the NUL-terminated prefix. Bytes after the terminator are opaque server state
+and the client preserves them.
+
+The server sends every slot, so each table is a complete list rather than a
+delta. A `Mix` slot is a mixer snapshot; the label is independent of the
+snapshot content.
+
+### 4.12.2 Name set keys
+
+The server keeps one eight-chunk name buffer. A chunk write updates the
+buffer at that index. A chunk-7 write commits the whole buffer, tail
+included, to the slot of the chunk-7 key. A sequence that stops before chunk
+7 changes the buffer and commits no slot; the buffer persists into the next
+sequence. A name chunk of another slot between a slot's chunks replaces the
+buffer at that index.
+
+The client compares the 32-byte name of a slot with its cached copy. When the
+name differs, it writes all eight chunks of the slot in ascending order,
+chunk 0 first and chunk 7 last. The set key is the state key of the chunk.
+The element carries the group bit of the chunk property. The eight chunks may
+span frames. Other record types may sit between them.
+
+The client writes all eight chunks of a slot, even when only one chunk
+differs. The server's state diff carries only the chunks whose stored value
+changed.
+
+| Table | Base property | Slots |
+|---|---|---:|
+| Snapshots | `0x0014` | 8 |
+| Layouts | `0x2014` | 6 |
+| EQ presets | `0x0080` | 16 |
+| Dynamics presets | `0x0090` | 16 |
+| Reverb presets | `0x00a0` | 16 |
+| Echo presets | `0x00b0` | 16 |
+| Room EQ presets | `0x00e0` | 16 |
+
+The chunks of a slot are at `+0x100`, `+0x200`, … `+0x700` from its base
+property. The record group of each chunk selects the element high byte
+(`0x50` or `0xd0`).
+
+Verified renames:
+
+| Table | State key | Before | After |
 |---|---|---|---|
-| Snapshots | `0x0014` | 8 | `Mix 1`..`Mix 8` |
-| EQ presets | `0x0080` | 16 | `EQ Preset 1`..`EQ Preset 16` |
-| Dynamics presets | `0x0090` | 16 | `Dynamics Preset 1`..`Dynamics Preset 16` |
-| Reverb presets | `0x00a0` | 8 | `Reverb Preset 1`..`Reverb Preset 8` |
-| Echo presets | `0x00b0` | 8 | `Echo Preset 1`..`Echo Preset 8` |
-| Empty name slots | `0x00c0` | 8 | `<Empty>` |
-| Room EQ presets | `0x00e0` | 8 | `Room EQ Preset 1`..`Room EQ Preset 8` |
-| Layouts | `0x2014` | 6 | `Layout 1`..`Layout 6` |
+| EQ preset 1 | `0x50000080` | `EQ P` | `ZEQ` |
+| Dynamics preset 7 | `0xd0000096` | `Dyna` | `ZDYN` |
+| Snapshot 2 | `0x50000015` | `Mix ` | `ZSNA` |
+| Layout 2 | `0xd0002015` | `Layo` | `ZLAY` |
 
-The name is the NUL-terminated concatenation of the chunks. Longer names use
-more chunks at the next `0x100` step.
+The Dynamics rename also changes chunk 4 of the slot. That chunk is byte 16
+of the same name buffer.
 
-A rename of EQ preset 1 to `ZEQ` wrote `ZEQ` at `0x0080` and cleared the
-remaining chunks. A rename of Dynamics preset 7 to `ZDYN` wrote `ZDYN` at
-`0x0096` and cleared the remaining chunks.
+Every block 5 record is a scalar, a name chunk or a layout chunk. Assigning a
+preset writes the destination channel's DSP records and property `0x0032`,
+and rewrites the name-buffer tail of the preset slot.
 
-Assigning the `ZDYN` dynamics preset to OUT 1/2 changed 160 block 5 records in
-the `0x0480`.. and `0x0580`.. families, and no output-block record.
+Channel strip names are the name records of the channel blocks in §4.5.1.
 
-Assigning the `ZEQ` EQ preset to OUT 3/4 changed the output 2 block:
+### 4.12.3 Action scalars
 
-| Key | Change |
+Some block 5 scalars are commands from the client to the host. They travel as
+ordinary set records in a `05` frame and are not stored as state.
+
+| Property | Action | Wire set key | Value |
+|---|---|---|---|
+| `0x0000` | Undo (client) | `00 00 00 d0` | 0.0; the redo command was not captured |
+| `0x0005` | Reset command | `05 00 00 d0` | Reset selector, see §4.12.6 |
+| `0x0006` | Reset channel names / total-reset flag | `06 00 00 d0` | 0.0 |
+| `0x0007` | Snapshot store | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
+| `0x0008` | Snapshot recall | `08 00 00 50` | Zero-based snapshot slot `0`..`7` |
+| `0x000e` | Layout recall | `0e 00 00 50` | Zero-based layout index `0`..`5` |
+| `0x000f` | Layout store | `0f 00 00 d0` | Layout index `1`..`6`; observed 1, 2 and 5 |
+| `0x000a` | Preset recall | `0a 00 00 d0` | Family offset + zero-based slot |
+| `0x000b` | Preset store | `0b 00 00 50` | Family offset + zero-based slot |
+| `0x000c` | Factory preset apply | `0c 00 00 d0` | `channel * 1000 + factory index` |
+
+The client undo button sends the sequence key `00 00 00 d0` with value 0.0.
+The server must treat that set as an undo command, not as a sequence write.
+The redo command is not captured.
+
+The actions are consumed. A snapshot recall sets block 3 property `0x0000`
+to the one-based slot and changes the live state; the `0x0008` record itself
+stays at its previous value. The store action captures the current state into
+the slot without changing the mixer.
+
+Properties `0x0001`..`0x0006`, `0x0009`, `0x000d`, `0x0010`..`0x0014`
+and the remaining scalars are not yet classified. They are not the DUREC
+transport. The recorder UI descriptor table at `0x14017ddc0` is a UI label
+table; its indices are not wire block 5 properties. The client serializer
+writes `0x50000010` with `12345.0` in a send/retry path; its action is open.
+DUREC transport framing remains open and is not exercised by the UC or UCX.
+
+The client descriptor table names `Position`, stop, play, pause, record,
+previous, next, Play Mode and Record Mode, but no captured set record maps
+those UI controls to block 5. Do not assign the recorder UI labels to block 5
+properties without a capture.
+
+### 4.12.4 Snapshot and layout commands
+
+The snapshot and layout commands use the action scalars above. The snapshot
+content and layout content are host state. They are absent from `?t=all`,
+which carries only the slot names.
+
+### 4.12.5 Preset and factory commands
+
+The client stores and recalls user presets with the block 5 action scalars
+`0x000b` (store) and `0x000a` (recall). The value is the family offset plus
+the zero-based slot.
+
+| Family | Offset | Store key | Recall key |
+|---|---:|---|---|
+| EQ | 0 | `0b 00 00 50` | `0a 00 00 d0` |
+| Dynamics | 100 | `0b 00 00 50` | `0a 00 00 d0` |
+| Reverb | 200 | `0b 00 00 50` | `0a 00 00 d0` |
+| Echo | 300 | `0b 00 00 50` | `0a 00 00 d0` |
+| Room EQ | 400, expected | `0b 00 00 50` | `0a 00 00 d0` |
+
+Observed values:
+
+| Action | Value |
+|---|---:|
+| EQ store preset 1 | `0x000b` = 0.0 |
+| EQ recall preset 3 | `0x000a` = 2.0 |
+| EQ recall preset 10 | `0x000a` = 9.0 |
+| Dynamics store preset 2 | `0x000b` = 101.0 |
+| Dynamics store preset 3 | `0x000b` = 102.0 |
+| Dynamics recall preset 3 | `0x000a` = 102.0 |
+| Reverb recall preset 11 | `0x000a` = 210.0 |
+| Echo recall preset 1 | `0x000a` = 300.0 |
+
+A factory preset is applied with property `0x000c`. The value is
+`channel * 1000 + family offset + one-based factory index`.
+
+| Family | Offset |
+|---|---:|
+| EQ | 0 |
+| Dynamics | 100 |
+| Reverb | 200 |
+| Echo | 300 |
+| Room EQ | 400, expected |
+
+| Factory preset | Family | Channel | Value |
+|---|---|---|---:|
+| Wah | EQ, index 10 | Mic 1/2 (0) | 10.0 |
+| Wah | EQ, index 10 | AN 3/4 (2) | 2010.0 |
+| Compactor | Dynamics, index 3 | AN 1/2 (0) | 103.0 |
+
+The factory index is the one-based position in the family table. The factory
+names and the preset values are host data and are not part of the state blob.
+The host tables are at `0x1401ec230` (EQ), `0x1401eb530` (Dynamics),
+`0x1401ec410` (Reverb), `0x1401ebfb0` (Echo) and `0x1401eb210` (Room EQ).
+
+A factory preset selection does not enable the processor. Enabling is a
+separate channel record: EQ enable `0x0016` = 1.0 and Dynamics enable
+`0x0025` = 1.0.
+
+### 4.12.6 Reset commands
+
+The `Options > Reset Mix` menu writes block 5 property `0x0005` with a
+selector. Total Reset and Total Reset w/o Room EQ also write `0x0006` = 0.0.
+Reset channel names writes only `0x0006` = 0.0.
+
+| Menu item | Command |
 |---|---|
-| `19 00 20 20` | band 1 frequency 80 → 50 Hz |
-| `1f 00 20 20` | band 3 frequency 5000 → 20000 Hz |
+| Straight playback with all to Main Out | `0x0005` = 3000.0 |
+| Straight playback | `0x0005` = 2000.0 |
+| Clear all submixes | `0x0005` = 1000.0 |
+| Clear all channel effects | `0x0005` = 4000.0 |
+| Clear channel effects w/o Room EQ | `0x0005` = 1.0 |
+| Set output volumes | `0x0005` = 7.0 |
+| Reset channel names | `0x0006` = 0.0 |
+| Set all channels mono | `0x0005` = 4.0 |
+| Set all channels stereo | `0x0005` = 5.0 |
+| Set inputs mono / outputs stereo (ADM) | `0x0005` = 6.0 |
+| Total Reset | `0x0005` = 5002.0 and `0x0006` = 0.0 |
+| Total Reset w/o Room EQ | `0x0005` = 5003.0 and `0x0006` = 0.0 |
 
-It also changed the `0x0480`.. and `0x0580`.. block 5 families, and property
-`0x0032` changed from 2 to 4. Those families carry preset data or assignment
-state; their layout is open.
+Clear all submixes = 1000, Reset channel names = `0x0006` and Total Reset =
+5002 were captured. The remaining selectors are the constants in the client
+reset handler.
 
-Each name slot also carries chunks 2..5. Chunk 2 is `0x0384` for a snapshot and
-`0x0300` for a layout. Chunks 3..5 are zero or `0xffffffff`. Their meaning is
-open.
+The reset commands are actions. TD must run the reset on its live state and
+device; the selector is not stored as state.
 
-A direct write of the state key did not change a snapshot name. The client set
-key for a block 5 name is open.
+#### Open items
 
-| Property range | Text or role |
-|---|---|
-| `0x0014`..`0x001b` | `Mix `, eight records |
-| `0x0080`..`0x008f` | `EQ P` |
-| `0x0090`..`0x009f` | `Dyna` |
-| `0x00a0`..`0x00af` | `Reve` |
-| `0x00b0`..`0x00bf` | `Echo` |
-| `0x00c0`..`0x00dd` | `<Emp` |
-| `0x00e0`..`0x00ef` | `Room` |
-| `0x0180`..`0x02af` | `rese`, `mics`, `rb P`, ` Pre` and neighbouring fragments |
-| `0x02e0`..`0x02ef` | `Pres` |
-| `0x03e0`..`0x03ef` | `et 1` |
-| `0x2014`..`0x2019` | `Layo` |
-
-The strings are four-byte fragments of longer labels. A label can span several
-records.
-
-Property `0x0032` changed from 2 to 10 after a page or snapshot load in the
-capture. A later client test clicked Layout 1, Layout 2 and All without
-changing it, so its control is not established. The `state-restored` blob
-differs in 222 block 5 records, including `0x0480`..`0x04xx` and
-`0x0580`..`0x05xx`; the cause is not isolated.
-
-The channel strip names are not in block 5. They are the name records of the
-channel blocks in §4.5.1. Block 5 does not carry the mixer strip names.
+| Item | Observation | Missing mapping |
+|---|---|---|
+| Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>`. The rename writer covers the seven tables above | Their role and the client action that renames them |
+| Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
+| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded. Properties `0x0001`..`0x0004`, `0x0009`, `0x000d`, `0x0010`..`0x0014` and the page scalar `0x0032` remain unclassified. The recorder UI labels do not map to these properties | Their classification and, for DUREC, the transport framing |
+| Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table
 
 Block 3 is one flat table. Its element is `0x3000` or `0xb000`; the property
-is the table index. A captured UCX state has 62 block 3 properties.
+is the table index. The server transmits a fixed list of 63 properties:
+
+| Range | Properties |
+|---|---:|
+| `0x0000`..`0x001b` | 28 |
+| `0x001e`..`0x0020` | 3 |
+| `0x0022`..`0x0041` | 32 |
+
+Property `0x001e` is present when the device reports the meter pre/post
+capability. The table then carries 63 records; without the capability it
+carries 62. The property list is the same for every model. Model features
+live in the output block as documented in §4.5.4.
 
 The record group follows the table index:
 
@@ -551,41 +806,97 @@ The record group follows the table index:
 group = 1 ^ parity(property)
 ```
 
-This was checked against all 62 block 3 records with no mismatch.
+This was checked against all block 3 records in 358 captured states with no
+mismatch.
 
-| Property | Meaning | Value |
+| Property | Meaning | Captured value |
 |---|---|---|
-| `0x0000` | Monitor state or mask | 1 in the baseline; -1 after Dim or Mute FX; meaning open |
-| `0x0001` | Global mute | Toggles with `/1/globalMute` |
-| `0x0002` | Global solo | Toggles with `/1/globalSolo` |
-| `0x0010` | Speaker B link | 1 = linked |
-| `0x001a` | Dim | 1 = on |
+| `0x0000` | Current Preset | A snapshot recall sets it to the one-based slot; a set stores the value and changes no other record. The client does not write it |
+| `0x0001` | Mute Global | 1 = enabled |
+| `0x0002` | Solo Global | 1 = enabled |
+| `0x0003`..`0x0006` | MuteGroup 1..4 | 1 = active |
+| `0x0007`..`0x000a` | SoloGroup 1..4 | 1 = active |
+| `0x000b`..`0x000e` | FaderGroup 1..4 | 1 = active |
+| `0x000f` | Free FaderGroup | 1 = active |
+| `0x0010` | LinkMainAB | 1 = Speaker B linked |
+| `0x0011` | MainChannel | Channel |
+| `0x0012` | MainBChannel | Channel, -1 = none |
+| `0x0013`..`0x0016` | Phones1Chan..Phones4Chan | Channel, -1 = none |
+| `0x0017` | SpeakerBSelect | 1 = Speaker B on |
+| `0x0018` | CueChannel | Channel, -1 = none |
+| `0x0019` | CueToChannel | Channel |
+| `0x001a` | DIM Enable | 1 = on |
+| `0x001b` | DIM Level | dB |
+| `0x001e` | HW Pre Post | 1 = post; present with the meter pre/post capability |
+| `0x001f` | Recall Level | dB |
 | `0x0020` | Mute FX | 1 = on |
-| `0x0022` | Mono | 1 = on |
-| `0x0011`..`0x002f` | Control Room fields | The keys in §4.8 |
+| `0x0022` | Mono Main Out | 1 = on |
+| `0x0023` | PFL Mode | 1 = PFL replaces Solo |
+| `0x0024` | External In | 1 = on |
+| `0x0025` | External In Chan | Channel |
+| `0x0026` | External In Gain | dB |
+| `0x0027` | Talkback | 1 = on |
+| `0x0028` | Talk Channel | Channel |
+| `0x0029` | Listen Channel | Channel |
+| `0x002a` | Talk Dim | dB |
+| `0x002b` | Listen Dim | dB |
+| `0x002c` | Reverb Enable | 1 = on |
+| `0x002d` | Algorithm | Selector |
+| `0x002e` | Pre Delay Time | Milliseconds |
+| `0x002f` | Low Cut Freq | Hz |
+| `0x0030` | High Cut Freq | Hz |
+| `0x0031` | Attack Time | Milliseconds |
+| `0x0032` | Hold Time | Milliseconds |
+| `0x0033` | Release Time | Milliseconds |
+| `0x0034` | Room Scale | Scale |
+| `0x0035` | Reverb Time | Seconds |
+| `0x0036` | Reverb Damp Frq | Hz |
+| `0x0037` | Smoothness | Amount |
+| `0x0038` | Reverb Volume | dB |
+| `0x0039` | Reverb Stereo Width | Width |
+| `0x003a` | Echo Enable | 1 = on |
+| `0x003b` | Echo Type | Selector |
+| `0x003c` | Echo Delay Time | Milliseconds |
+| `0x003d` | Echo Feedback | Amount |
+| `0x003e` | Echo HighCut | Hz |
+| `0x003f` | Echo Volume | dB |
+| `0x0040` | Echo Stereo Width | Width |
+| `0x0041` | PFL Solo Exlusive | 1 = exclusive |
+
+The property names and ranges come from the server descriptor template at
+`0x1401e8f60` (66 entries of `0x5c` bytes). Each entry carries the property
+index, the label, the minimum, the maximum, the default, the step, the flags,
+the scale and the type. The runtime descriptor table is at model `+0x12c00`,
+66 entries of `0xc8`; the current value is at entry `+0`. The template is
+copied to `this+0x11444`.
+
+The default is the third float of an entry. A captured offline state matches
+the template default for every transmitted property, except the phone channel
+assignments `0x0013` and `0x0014`, which carry the workspace assignment.
+
+Group actions set the MuteGroup, SoloGroup and FaderGroup flags. The Reverb
+and Echo properties carry the values of the current page. Both are live
+state.
 
 The block 3 set key equals the state key. A direct set of `00 00 00 b0` to 1
 and `02 00 00 30` to 1 changed the state.
 
-The fields `0x0003`..`0x000f` are static in the captured state. The fields
-`0x0030`..`0x0041` hold values such as 18000, 100, 80, 200, 1, 3, -3 and 0.6.
-Their role is open.
-
-`/1/mainTalkback` and `/1/mainExtIn` produced no state change in this pass.
-Their block 3 keys remain open.
+Open items: the non-snapshot bit pattern of `0x0000` and any client rendering;
+the Talkback and External In control keys.
 
 USB driver settings are not in the Remote state. Clock source and sample rate
 belong to the driver and are not records of this protocol.
 
-## 5. Control stream
+## 5. Set frames
 
-The Remote client writes set frames on the TCP connection and on the UDP
-channel. Each frame starts with an 8-byte header.
+The Remote client writes set frames on the UDP channel. Each frame starts
+with an 8-byte header.
 
 | Offset | Size | Content |
 |---|---|---|
 | 0 | 1 | Command |
-| 1 | 3 | Magic `5a 64 7c` |
+| 1 | 1 | Magic byte `5a` |
+| 2 | 2 | Session nonce |
 | 4 | 2 | Sequence, little-endian |
 | 6 | 2 | Frame length in bytes, little-endian, header included |
 | 8 | n | Body |
@@ -593,18 +904,30 @@ channel. Each frame starts with an 8-byte header.
 | Command | Length | Body | Meaning |
 |---|---|---|---|
 | `01` | 8 | — | Heartbeat, sequence 0 |
-| `05` | 16 | Key and binary32 value | Set one parameter |
-| `0e` | 8 | — | Sequence-bearing control frame (§5.2) |
+| `05` | 8 + 8 n | n key/value records | Set parameters; a new sequence |
+| `07` | 8 + 8 n | n key/value records | Retransmit the pending set; the same sequence |
+| `0e` | 8 | — | Delta acknowledgement; the delta sequence |
+
+The set sequence is a 12-bit counter. `05` increments it. `07` repeats it.
+The client keeps the pending body and retransmits it as `07` until a `09`
+acknowledgement carries the same sequence. The `0e` frame carries the
+sequence of the `0b` delta it acknowledges.
+
+The nonce is chosen by the client for the session; the server echoes it. A
+TCP control frame is recognised by the command byte, not by a fixed magic.
+The server echoes the session registration record (`1e 00 00 b0`) in a delta
+on TCP and UDP; a client that does not receive that echo drops the session.
 
 ### 5.1 Verified writes
 
 | Control | Set frame key | State key |
 |---|---|---|
-| Registration at connect | `1e 00 00 b0` | Not in `?t=all` |
+| Registration at connect | `1e 00 00 b0` (block 3, property `0x1e`, group 1; value 0) | Not in `?t=all` |
 | Input stereo link | `00 00 40 00` | `00 00 40 00` |
 | Input mute | `02 00 40 80` | `02 00 40 80` |
 | Input send level | `00 0e 04 40` | `00 0e 04 40` |
 | Input send level, other group | `00 0e 05 c0` | `00 0e 05 c0` |
+| Input solo | `02 02 00 40` (value 64 on, 0 off) | `02 02 00 40` |
 | Output fader | `00 0e 0c 42` | `00 00 0c c2` |
 | Output link | `00 00 c0 20` | `00 00 c0 20` |
 
@@ -618,30 +941,64 @@ control key is the level record of the cell, so its block is `0x40` for one
 source and `0xc0` for the next. The pan is the property-1 record in the other
 group.
 
-A set frame is applied when it is written to a fresh TCP connection. A frame
-written to a connection that has already carried an HTTP request in the same
-session was not applied in the test.
+A `09` acknowledgement confirms that the server received the frame. The
+evidence that the server applied it is the `0b` delta that carries the changed
+record. A client confirms a write from the deltas and keeps no local
+optimistic value.
 
-The Remote client sends set frames on both the TCP and the UDP channel. A TCP
-set on a fresh connection is applied and acknowledged with `09`. A UDP `0x05`
-frame carries one or more key/value records and is answered with `09` and a
-`0b` delta. The Control Room set keys equal the state keys in §4.8. The server
-must accept both paths.
+A set that changes a parameter writes the device. A set to the value the
+parameter already holds writes nothing. The device write and the `0b` delta
+both follow the set and are produced by later server passes; the first delta
+of the session is not a precondition for a set.
 
-### 5.2 Command 0x0e
+A UDP `0x05` frame carries one or more key/value records. The server
+acknowledges it immediately with `09` and queues the resulting `0b` delta.
+The queued delta is sent when the next heartbeat `01` arrives. A client that
+sends sets but no heartbeat receives the acknowledgement and no delta. The
+real client sends a heartbeat every third 10 ms tick, so the delta follows
+within about one heartbeat. The Control Room set keys equal the state keys in
+§4.8.
 
-The client sends 8-byte command `0x0e` frames with a sequence number. On the
-UDP channel one `0x0e` frame acknowledges each `0x0b` state delta and carries
-that delta's sequence (§6.3). On the TCP control stream the client sent 72
-frames with sequences 1 to 72 while it sent 230 set frames; the TCP rule is
-not established.
+## 5.0 Timing
+
+The timings below were measured with the client and the server on separate
+hosts and the device attached to the server host. The USB and network captures
+were aligned on absolute time.
+
+| Event | Measured |
+|---|---|
+| Set frame to `09` acknowledgement | within 1 ms |
+| Set frame to the device `0x17` write | 34 ms to 45 ms typical; up to 424 ms under load |
+| First `0b` state delta after registration | 0.13 s to 0.73 s |
+| `0b` state delta cadence while the session is open | 110 records every 180 ms |
+
+The device write is issued below the server's model layer, so the delay
+follows the server's load. The `0x17` device write of a phantom pair reached
+the device 34 ms after the set that turned it on and 38 ms after the set that
+turned it off. The server serialises the two writes; a rapid on/off pair
+still produces both writes.
+
+### 5.2 Commands 0x07, 0x0d, 0x0e and 0x11
+
+The client sends `0e` on the UDP channel to acknowledge each `0b` state
+delta. The sequence is the delta's sequence (§6.3).
+
+The client sends `07` on the UDP channel to retransmit a pending set. The
+sequence is the pending set's sequence. A `09` acknowledgement with that
+sequence completes the set.
+
+The server retransmits an unacknowledged `0b` delta as `0d` with the same
+sequence. It waits five ticks, retransmits up to fifteen times, then closes
+the session. The server can also close a session directly with `11`; the
+client then stops the session and keeps no live state.
 
 ### 5.3 Heartbeat
 
-The client sends command `01` frames with sequence 0 on both channels. The
-observed TCP rate is about 33 per second on a live connection. The UDP rate
-is set by the client; the timestamped capture of a disconnected host ran at
-about one per second.
+The client sends command `01` frames with sequence 0. Its timer runs at
+10 ms and it sends one heartbeat every third tick, about 30 ms and 33 per
+second. A heartbeat also drains the server's pending delta queue. A TCP
+control session carries heartbeats at the same rate. The timestamped capture
+of a disconnected host ran at about one per second.
 
 ## 6. UDP channel
 
@@ -660,10 +1017,13 @@ Every UDP frame starts with the same 8-byte header as a control frame.
 |---|---|---|---|---|
 | Client → server | `01` | 8 | Heartbeat | 0 |
 | Client → server | `05` | 8 + 8 n | n key/value records; the handshake uses one | 1, 2, 3 … |
+| Client → server | `07` | 8 + 8 n | Retransmit of the pending set | The pending sequence |
 | Client → server | `0e` | 8 | Delta acknowledgement | Delta sequence |
-| Server → client | `09` | 8 | Handshake acknowledgement | 1 |
+| Server → client | `09` | 8 | Set acknowledgement | Set sequence |
 | Server → client | `0b` | 8 + 8 n | State delta, n records | 1, 2, 3 … |
+| Server → client | `0d` | 8 + 8 n | State delta retransmit | The pending delta sequence |
 | Server → client | `03` | 264 or 268 | Meter frame | 0 |
+| Server → client | `11` | 8 | Session close | 0 |
 
 The nonce is the low 16 bits of the state sequence. The client sends it and
 the server echoes it in every reply.
@@ -677,25 +1037,25 @@ the meter stream. The server echoes the magic in every reply.
 ### 6.1 Handshake
 
 The client sends the HTTP requests on TCP, then a UDP `01` heartbeat and a UDP
-`05` frame whose body is the registration key `1e 00 00 b0` and the value 0,
-the same key it writes on the TCP control stream. The heartbeat and the
+`05` frame whose body is the registration key `1e 00 00 b0` and the value 0.
+The key is block 3, property `0x1e`, record group 1. The heartbeat and the
 registration carry the nonce of the state sequence from the state blob. The
-client binds the host port for replies. The TotalMix FX server accepts the
-session only from the host port and replies there with `09`; it starts the
-meter stream.
+client binds the Remote port number for replies. The TotalMix FX server
+accepts the session from that port, replies there with `09`, and starts the
+meter stream and the state deltas.
 
-The registration is acknowledged with `09` and echoed to every client as a
-`0b` delta carrying the same record.  A session without the echo ends after a
-few seconds; the client keeps re-sending the registration until it sees it.
+The server answers every registration until the session is live. The client
+keeps sending the registration and the heartbeat until the first `0b` state
+delta arrives. A session that receives no delta and no acknowledgement for
+2.5 s re-registers. A set is accepted before the first delta, and a set that
+changes a parameter writes the device (§5.1).
 
-The client binds the host port it is configured for and receives the replies
-on that socket. The server sends every reply to `<client address>:<host
-port>`:
+The server sends every reply to `<client address>:<server port>`:
 
 | Direction | Address |
 |---|---|
-| Client to server | `<server>:<host port>` |
-| Server to client | `<client>:<host port>` |
+| Client to server | `<server>:<server port>` |
+| Server to client | `<client>:<server port>` |
 
 The reply's own source port is free; the capture shows a dynamic port (56793
 and 64337 in two sessions), and a server bound to the host port is accepted
@@ -718,10 +1078,10 @@ same 8 bytes as a state-blob record: a 4-byte key and a binary32 value.
 |---|---|---|
 | 8 | 8 n | n records of key and value |
 
-The server pushes a delta when a parameter changes. A capture of the matrix
-sweep contained 203 delta frames, sequences 1 to 203, with 477 captured
-records. The records are the same keys as the state blob. Examples from that
-capture:
+The server queues a delta when a parameter changes and sends the queue on the
+next heartbeat. A capture of the matrix sweep contained 203 delta frames,
+sequences 1 to 203, with 477 captured records. The records are the same keys
+as the state blob. Examples from that capture:
 
 | Key | Meaning | Value |
 |---|---|---|
@@ -737,7 +1097,9 @@ The server also sends a `0b` delta when the device changes on its own: the
 front panel, another controller or the unit's state stream. It polls the
 device model, compares it with the state last handed out, and sends the
 changed records on a heartbeat, at most every 100 ms. These records use the
-state keys, the same form as the state blob.
+state keys, the same form as the state blob. The poll excludes the sequence
+record and absorbs the client's own writes into its baseline, so a client
+write is not echoed back; a device change on another key is still sent.
 
 ### 6.3 Delta acknowledgement
 
@@ -756,22 +1118,27 @@ count followed by that many four-byte slots.
 | Count | 4 | Number of slots in the bank |
 | Slot | 4 | One meter value |
 
-A connected capture carries three banks of 20 slots followed by a bank of
-0 or 1 slots. The frame length is 264 bytes when the last bank is empty and
-268 bytes when it has one slot.
+A connected capture carries three banks of 20 slots followed by a fourth
+section. The three banks are the meter banks:
 
 | Bank | Slots | Content |
 |---|---|---|
 | 0 | 20 | Inputs 0..17 and two FX values |
 | 1 | 20 | Playback 0..17 and two FX values |
 | 2 | 20 | Outputs 0..17 and two FX values |
-| 3 | 0 or 1 | Not identified |
+
+The fourth section is a 4-byte entry count followed by that many 4-byte
+entries. An entry carries a channel index in byte 2 and two signed byte
+values; the client uses the two values in its meter level calculation, so
+the entries are per-channel meter calibration, not meter words. A capture
+carries 0 or 1 entries. After the entries an optional dword `1` makes the
+client request `?new`; the TM FX 2.1 server does not handle that request.
 
 The bank assignment is verified by the sweep. A write of -20.4 dB to mixer
 destination 2, which is output 0, changed bank 2 slot 0 and left bank 0
-unchanged. Bank 1 carried two active values and bank 3 one value.
+unchanged. Bank 1 carried two active values.
 
-Each slot is one meter word.
+Each meter slot is one meter word.
 
 | Bits | Content |
 |---|---|
@@ -827,8 +1194,8 @@ second. State deltas are asynchronous.
 
 ### 6.6 Server startup state
 
-The server is the host: it holds the live scene and the client mirrors it.
-The client never supplies the initial state. The scene, its file and its
+The server is the host: it holds the live state and the client mirrors it.
+The client never supplies the initial state. The live state, its file and its
 default are defined in
 [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md).
 
@@ -852,29 +1219,87 @@ cells outside the model) are kept opaquely. The state is complete relative to
 the client seed, not a decoded TotalMix FX workspace. The client view
 survives a restart; the mapping work for those records remains open.
 
-## 7. Open items
+## 7. Decode status
 
-| Item | Condition | Missing mapping |
+The frame format, the command set, the set and delta sequences, the
+retransmission rules, the session lifecycle, the timing and the HTTP request
+surface are decoded. No protocol-relevant part is open. A TCP control session
+is used only with a non-RME server; it is outside this contract.
+
+### 7.1 Mapping reference
+
+The state and device mappings are resolved as follows. Device writes are
+defined by the UC protocol specification; the protocol carries their records
+without interpreting the device operation.
+
+| Item | Resolution |
+|---|---|
+| Factory names | The client draws factory names from its own table (`AN 1`, `ADAT 1`, …). The server sends empty name records. A user rename writes the four name-chunk records of §4.5.1 |
+| Control Room device keys | The block-3 keys of §4.8 are the Control Room controls. The server runs the shared Control Room action; the device writes are the monitor actions in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
+| Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable live state, stored in a scene's `device` section. Clock source, sample rate and pitch are not scene state |
+| Channel status properties | `0x0005` on playback and output, `0x0006`, `0x000c`, `0x000d`, `0x000e`, `0x0012`, `0x0013`, `0x0014`, `0x0030`, `0x0032` and `0x0033` are status or static records. They are not bound to a client control and no client set for them is observed. The live state carries them from the seed |
+| PFL device write | A Remote set of `0x000a` runs the shared PFL action; the device write is the matrix transition in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
+| Solo device write | A Remote cell property-2 set with bit 6 runs the shared solo action for the cell's source in the cell's destination pair. Every other source into that pair is silenced; other pairs keep their mix. Bit 6 is serialized on the cells of the soloed pair only |
+| Output strip device writes | Phase, reference level, width and Talkback receive route to the UC setters defined in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10. M/S is state-only on the UC |
+| Output volume and pan scope | A fader write to a linked pair writes both channels; a split pair writes one channel (§4.10) |
+| Block 3 | The Control Room fields are the keys of §4.8. The remaining fields are static settings or status; the client does not bind them to controls |
+| Block 5 | Snapshot, preset and layout labels, the action scalars `0x0007`, `0x0008`, `0x000a`, `0x000b`, `0x000c`, `0x000e` and `0x000f`, and the page scalars. Every label is a 32-byte slot in the eight chunks of §4.12.1. Assigning a preset rewrites the label tail, not a separate payload |
+| Meter calibration | The fourth meter section carries per-channel meter trim. The client scales the two signed bytes by 0.8319467 and 0.5; byte 3 bit 0 selects the second channel half |
+| Writable records | The client sends records from the state map plus the registration key. The server applies the records its setter maps; a record outside that map remains state-only |
+
+The channel-name table, the Control Room mapping and the block 5 label tails
+are device or UI details, not protocol decisions. The live state preserves
+every record the serializer does not emit, including the channel status and
+block-3 rows above.
+
+### 7.2 Decode status
+
+| Area | Decoded | Protocol relevant |
 |---|---|---|
-| `?new`, `?level`, `?set` | — | Request parameters and reply |
-| Final meter bank | Meter frame | The bank of 0 or 1 slots and its channel |
-| Meter FX slots | Meter frame | The two FX positions inside each 20-slot bank |
-| Factory names | Name records | The server sends the factory name records empty and the client draws its model table; name records from the seed are preserved in the live state, applying a client rename remains open |
-| Control Room device keys | Block 3 | The phones assignment, global mute/solo and talkback have no device write; the other block-3 keys map to the device |
-| TCP command `0x0e` | Control stream | The acknowledgement rule for TCP set frames |
-| Channel status properties | Channel blocks | `0x0006`, `0x000c`..`0x000e`, `0x0010`, `0x0012`..`0x0014`, `0x0030`, `0x0032`, `0x0033` are constant or change without a mapped control; the meaning of `0x0005` on output and the control behind playback `0x0011` are not established |
-| PFL device write | Channel blocks | A Remote set of `0x000a` changes the state; the device write is not captured |
-| Output strip device writes | Output strip | Reference level, M/S and width change the state with their keys; the device writes are not captured. A reference-level write to output 0 changed outputs 0, 2 and 4 |
-| Output volume and pan scope | Output strip | A write to all 18 outputs changed seven volume and seven pan records |
-| Block 3 | Settings | `0x0000` meaning, `0x0003`..`0x000f` flags, `0x0030`..`0x0041` role, and the talkback/external-in keys are open |
-| Block 5 | Table | Address, group rule, value types, string groups and the snapshot, preset and layout name tables are decoded; the preset data families `0x0480`/`0x0580`, the name set key and the `0x0032` state dependence are open |
-| Client exit on snapshot load | Client lifecycle | The client process ends after a snapshot load; the server emits no delta and no error before the session ends |
-| Nonce above 65535 | Handshake | The nonce is the low 16 bits of the state sequence; the behaviour above 65535 is not tested |
-| Writable records | — | Some records are not writable with their state key |
+| Transport, ports, reply addressing | Yes | Yes |
+| Handshake, registration, nonce | Yes | Yes |
+| Frame header, lengths, sequences | Yes | Yes |
+| Client commands `01`, `05`, `07`, `0e` | Yes | Yes |
+| Server commands `03`, `09`, `0b`, `0d`, `11` | Yes | Yes |
+| Set/ack and delta/ack rules | Yes | Yes |
+| Retransmit and session-close rules | Yes | Yes |
+| Timing, tick, heartbeat and watchdog | Yes | Yes |
+| HTTP requests and URL templates | Yes | Yes |
+| State blob key layout and group rules | Yes | Yes |
+| Client set vocabulary | Yes: state map plus registration | Yes |
+| Channel property table | Mapped controls and status records | Payload semantics, not framing |
+| Block 3 field table | Control Room fields plus static settings | Payload semantics, not framing |
+| Block 5 tables | Names, action scalars and the opaque bytes after each name | Payload semantics, not framing |
+| Meter word and fourth-section structure | Yes; trim scale known | Payload semantics, not framing |
+| Device write mapping | Defined in the UC protocol specification | No |
+| TCP control session | Non-RME server only | No, outside this contract |
 
-The live state preserves every record the serializer does not emit, including
-the channel status and block-3 rows above. Preservation keeps the client view
-complete; it is not decoding, so those mappings remain open.
+No undecoded area changes the frame format, the command set, the sequence
+rules, the retransmission rules, the session behaviour or the timing.
+
+### 7.3 State record coverage
+
+A served unit emits every mapped record from its model and carries the
+remaining records from its seed.
+
+| Record family | Owner |
+|---|---|
+| Channel properties, names, link, reference level, EQ, dynamics | Model |
+| Output faders and mixer cells for the physical outputs | Model |
+| Control Room keys of §4.8 | Model |
+| Solo bits of §4.6 | Model |
+| Status properties of §4.5.3 | Seed or opaque client store |
+| Block 3 fields | Model, factory default, seed or opaque client store |
+| Block 5 names and their opaque tails | Seed, profile or opaque client store |
+| Fader property 2 and cells at destination 18 and above | Seed |
+
+A client set to a block 3 or block 5 record the model does not interpret is
+kept opaquely, autosaved and served back in the state blob. The factory block
+3 defaults and block 5 name tables are served when no stored or profile
+value exists.
+
+Talkback active (`27 00 00 b0`) is a client control whose model state is
+not yet serialized; its record stays in the seed.
 
 ## 8. Evidence
 
@@ -887,11 +1312,24 @@ outside the repository.
 | Global OSC channel sweep | every channel field, the matrix and the Control Room, one batch at a time |
 | 1.96 effect sweep | every EQ and dynamics value, one pair of channels at a time |
 | Client rendering probe | each EQ and dynamics property, read back in the Remote client's own EQ and dynamics panels |
-| Block 5 census | table address, value counts, string groups, name tables and the properties that change with page or snapshot load |
+| Block 5 census | table address, the 118 named slots, the name tables and the rename and assignment effects |
+| Room EQ state | 63 block 3 properties and the output records `0x34`..`0x54` |
 | Block 3 pass | table address, group rule, global mute and solo, speaker B link, dim, mute FX and mono |
 | Direct driver | the state-sequence nonce, the host-port rule, and the set path for every channel property |
 | One-action runs | the key and the state change of each control |
 | Client trace | the set keys, the state deltas, the meter frames and the frame sizes |
+| Client rename trace | all eight chunks of a slot in one `05` frame, ascending, chunk 7 last |
+| Name commit probe | a partial sequence commits no slot; the chunk-7 write commits the whole buffer |
+| Heartbeat probe | a set produces `09` immediately and `0b` only after a heartbeat |
+| Snapshot recall trace | one `05` record `08 00 00 50` with the zero-based slot; block 3 `0x0000` becomes the one-based slot; the command is not stored |
+| Snapshot store trace | one `05` record `07 00 00 50` with the zero-based slot; the host captures the current state into the slot |
+| Layout recall trace | one `05` record `0e 00 00 50` with the zero-based layout index; Layout 5 sent 4.0 |
+| Layout store trace | one `05` record `0f 00 00 d0` with the layout index; observed values 1, 2 and 5 |
+| Undo trace | the client undo button sends `00 00 00 d0` with value 0.0 |
+| Reset trace | Clear all submixes `0x0005`=1000, Reset channel names `0x0006`=0, Total Reset `0x0005`=5002 + `0x0006`=0 |
+| Preset trace | user store/recall keys and family offsets; factory apply key and channel/index encoding |
+| Processor enable trace | EQ enable `0x0016` and Dynamics enable `0x0025` with value 1.0 |
+| Offline model states | block 3 defaults, 1012-default and 1027-workspace block 5 counts, and the Room EQ range on UFX III and UCX II |
 | Restore | snapshot 1 after each run |
 
 The sweep covered every channel field for all 18 channels of each channel
