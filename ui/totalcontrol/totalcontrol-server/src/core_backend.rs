@@ -886,9 +886,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.apply_main_to_device();
                 true
             }
-            // Total reset restores the factory Main bus defaults.
+            // Total reset: playback 1:1 with mixdown to Main Out and the
+            // factory Main bus defaults.
             5002 | 5003 => {
-                self.device.clear_all_routings();
+                self.straight_playback(true);
                 self.main_cells.clear();
                 self.apply_main_to_device();
                 true
@@ -910,7 +911,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// Route every playback channel to the output of the same index, and
-    /// optionally every input to Main Out.
+    /// optionally mix every playback down to Main Out.
     fn straight_playback(&mut self, all_to_main: bool) {
         self.device.clear_all_routings();
         let outputs = self.device.outputs().len();
@@ -924,11 +925,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if all_to_main {
             let main = self.device.settings().main_out.unwrap_or(0);
             let blocks = self.device.matrix_blocks_for_pair(main);
-            for index in 0..self.device.inputs().len() {
+            for index in 0..self.device.playbacks().len() {
                 for &block in &blocks {
                     let _ = self
                         .device
-                        .set_matrix_cell(ChannelId::Input(index), block, 1.0);
+                        .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
                 }
             }
         }
@@ -1541,6 +1542,23 @@ mod tests {
         assert_eq!(blob[&key], f32_value(-6.0));
         assert_eq!(blob[&cell_key(0, 2, 0, 0)], f32_value(-300.0));
         assert!(backend.device().matrix_cell(ChannelId::Input(0), 0).is_none());
+    }
+
+    #[test]
+    fn total_reset_restores_straight_playback_and_the_main_mix() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(5002.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // Playback 0 is routed 1:1 to output pair 0 and mixed to Main.
+        assert_eq!(blob[&cell_key(0, 2, 0, 1)], f32_value(0.0));
+        assert_eq!(blob[&cell_key(0, 0, 0, 1)], f32_value(0.0));
+        // The input cell from before the reset is gone.
+        assert!(crate::record::value_f32(&blob[&cell_key(0, 2, 0, 0)]) <= -300.0);
     }
 
     #[test]
