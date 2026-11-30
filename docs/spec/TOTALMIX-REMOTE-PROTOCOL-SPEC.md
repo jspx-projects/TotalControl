@@ -413,6 +413,17 @@ A captured UC state shows the straight-playback default: playback pair `p`
 is at destination `2 + 2p`, the Main bus at 0 carries every playback, and the
 phones pair (AN 7/8) is hardware pair 3 at destination 8.
 
+The Main bus is a separate destination. Every captured state (UC, UCX II and
+UFX) carries the same default cells for it: every hardware input at -65 dB
+and every playback at 0 dB. The output pair assigned as Main Out keeps its
+own cells; the Main bus does not copy them.
+
+#### Open items
+
+| Item | Observation | Missing mapping |
+|---|---|---|
+| Main bus audio path | The Main bus is a separate destination with its own cells. The assigned Main Out pair keeps its own cells as well | How the Main bus reaches the device: whether it overrides or sums with the assigned pair's coefficients |
+
 ### 4.7 Output fader
 
 The output fader of a channel uses block 4 with bit 9 of the element set. The

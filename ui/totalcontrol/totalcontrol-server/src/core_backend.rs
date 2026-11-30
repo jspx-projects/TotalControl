@@ -1100,6 +1100,70 @@ mod tests {
             .is_none());
     }
 
+    /// Differential check against a captured TotalMix FX state.  Run with
+    /// `TOTALMIX_STATE_BLOB=<path>`; the capture is never committed.  Every
+    /// matrix cell in the capture must survive load and re-serialization
+    /// unchanged, which proves the served matrix equals the host's matrix.
+    #[test]
+    #[ignore = "needs a captured state blob in TOTALMIX_STATE_BLOB"]
+    fn a_captured_state_round_trips_its_matrix() {
+        use crate::record::value_f32;
+        let path = std::env::var("TOTALMIX_STATE_BLOB").expect("TOTALMIX_STATE_BLOB");
+        let blob = std::fs::read(path).expect("read capture");
+        let records = decode_records(&blob);
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.load_state(&records);
+
+        let cells = |records: &[([u8; 4], [u8; 4])]| {
+            records
+                .iter()
+                .filter(|(key, _)| matches!(key[3] & 0x7f, 0x40 | 0x41))
+                .filter(|(key, _)| key[2] < 18)
+                .map(|(key, value)| (*key, *value))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = cells(&records);
+        let after = cells(&decode_records(&backend.blob()));
+        let mut differences = 0;
+        for (key, value) in &before {
+            match after.get(key) {
+                Some(served) if served == value => {}
+                Some(served) => {
+                    differences += 1;
+                    if differences <= 20 {
+                        eprintln!(
+                            "value {}: host {:.3}, td {:.3}",
+                            key.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                            value_f32(value),
+                            value_f32(served)
+                        );
+                    }
+                }
+                None => {
+                    differences += 1;
+                    if differences <= 20 {
+                        eprintln!(
+                            "missing {}",
+                            key.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                        );
+                    }
+                }
+            }
+        }
+        for key in after.keys() {
+            if !before.contains_key(key) {
+                differences += 1;
+                if differences <= 20 {
+                    eprintln!(
+                        "extra {}",
+                        key.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                    );
+                }
+            }
+        }
+        assert_eq!(differences, 0, "matrix differs from the captured host");
+    }
+
     #[test]
     fn a_cell_on_the_main_destination_writes_the_assigned_pair() {
         use crate::record::f32_value;
