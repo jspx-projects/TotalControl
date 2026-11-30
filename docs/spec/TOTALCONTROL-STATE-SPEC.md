@@ -218,8 +218,8 @@ records in the state blob. A client change therefore survives a daemon
 restart, including user names, preset and layout tables, and Control Room
 static fields. A change is not lost because the model has no field for it.
 
-The factory block 3 static fields and block 5 name tables are served when
-neither the live state nor a profile supplies a value. A profile supplies
+The factory block 5 name tables are served when neither the live state nor a
+profile supplies a value. A profile supplies
 the block 3 and block 5 records the model does not generate; the live state
 and the profile take precedence over the factory defaults.
 

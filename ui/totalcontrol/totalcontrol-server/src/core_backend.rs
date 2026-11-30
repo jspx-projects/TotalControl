@@ -236,11 +236,6 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 records.push((*key, *value));
             }
         }
-        for (key, value) in serialize::default_block3_static() {
-            if present.insert(key) {
-                records.push((key, value));
-            }
-        }
         for (key, value) in serialize::default_block5_names() {
             if present.insert(key) {
                 records.push((key, value));
@@ -1148,19 +1143,19 @@ mod tests {
     }
 
     #[test]
-    fn the_block3_static_defaults_are_served_and_can_be_changed() {
+    fn block3_page_state_is_not_synthesized() {
         use crate::record::f32_value;
         use crate::serialize::block3_key;
-        let key = block3_key(0x0030);
+        let key = block3_key(0x002d);
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        assert_eq!(blob[&key], f32_value(18000.0));
+        assert!(!blob.contains_key(&key), "page state must come from the seed");
 
-        let _ = backend.apply(&[(key, f32_value(7.0))]);
+        let _ = backend.apply(&[(key, f32_value(14.0))]);
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        assert_eq!(blob[&key], f32_value(7.0));
+        assert_eq!(blob[&key], f32_value(14.0));
     }
 
     #[test]

@@ -498,6 +498,20 @@ each record group.
 | Four ASCII bytes | 575 |
 | binary32 or integer | 437 |
 
+The table divides into property families:
+
+| Property family | Records | ASCII | Binary | Role |
+|---|---:|---:|---:|---|
+| `0x00xx` | 138 | 123 | 15 | Snapshot and preset names with metadata |
+| `0x01xx` | 118 | 118 | 0 | Name chunks |
+| `0x02xx` | 118 | 80 | 38 | Name chunks with metadata |
+| `0x03xx` | 118 | 118 | 0 | Name chunks |
+| `0x04xx` | 118 | 0 | 118 | Preset data; changes with preset assignment |
+| `0x05xx` | 118 | 0 | 118 | Preset data; changes with preset assignment |
+| `0x06xx` | 118 | 8 | 110 | Preset data or assignment |
+| `0x07xx` | 118 | 38 | 80 | Preset data or assignment |
+| `0x20xx`..`0x27xx` | 48 | mixed | mixed | Layout names and metadata |
+
 The record group follows the table index:
 
 ```text
@@ -556,8 +570,11 @@ Each name slot also carries chunks 2..5. Chunk 2 is `0x0384` for a snapshot and
 `0x0300` for a layout. Chunks 3..5 are zero or `0xffffffff`. Their meaning is
 open.
 
-A direct write of the state key did not change a snapshot name. The client set
-key for a block 5 name is open.
+A direct write of the state key did not change a snapshot name. The snapshot
+and layout name set keys are open. A Room EQ preset rename writes the state
+keys of its chunks; the captured preset rename used `e0 00 00 50`,
+`e0 01 00 d0`, `e0 02 00 d0` and following keys. The client writes only the
+changed chunks.
 
 | Property range | Text or role |
 |---|---|
@@ -598,23 +615,42 @@ group = 1 ^ parity(property)
 
 This was checked against all 62 block 3 records with no mismatch.
 
-| Property | Meaning | Value |
+| Property | Meaning | Captured value |
 |---|---|---|
-| `0x0000` | Monitor state or mask | 1 in the baseline; -1 after Dim or Mute FX; meaning open |
-| `0x0001` | Global mute | Toggles with `/1/globalMute` |
-| `0x0002` | Global solo | Toggles with `/1/globalSolo` |
+| `0x0000` | Monitor state or mask | -8 on UCX, -1 on UC, 8 after a snapshot load; changed by Dim and Mute FX; meaning open |
+| `0x0001` | Global mute | 1 = enabled |
+| `0x0002` | Global solo | 1 = enabled |
+| `0x0003`..`0x000e` | Group or page state | 0 normally; 1 in the group capture; meaning open |
+| `0x000f` | Monitor flag | 1 in every capture; meaning open |
 | `0x0010` | Speaker B link | 1 = linked |
+| `0x0011` | Main Out | Channel |
+| `0x0012` | Main Out B | Channel, -1 = none |
+| `0x0013` | Phones | Channel, -1 = none |
+| `0x0014`..`0x0016` | Constant | -1 |
+| `0x0017` | Speaker B active | 1 = on |
+| `0x0018` | Constant | -1 |
+| `0x0019` | Cue target | Channel |
 | `0x001a` | Dim | 1 = on |
+| `0x001b` | Dim amount | dB |
+| `0x001f` | Recall | dB |
 | `0x0020` | Mute FX | 1 = on |
 | `0x0022` | Mono | 1 = on |
-| `0x0011`..`0x002f` | Control Room fields | The keys in §4.8 |
+| `0x0023` | Live mode | 1 = PFL replaces Solo |
+| `0x0024` | External Input | 1 = on |
+| `0x0025` | External Input channel | Channel |
+| `0x0026` | External Input gain | dB |
+| `0x0027` | Talkback | 1 = on |
+| `0x0028` | Talk channel | Channel |
+| `0x0029`..`0x002c` | Constant | -1, -20, -20, 0 |
+| `0x002d`..`0x0041` | Page or layout state | Varies with page, group and snapshot; values such as 2/14, 20/999, 18000/20000, 0.6/1.0. Meaning open |
 
 The block 3 set key equals the state key. A direct set of `00 00 00 b0` to 1
 and `02 00 00 30` to 1 changed the state.
 
-The fields `0x0003`..`0x000f` are static in the captured state. The fields
-`0x0030`..`0x0041` hold values such as 18000, 100, 80, 200, 1, 3, -3 and 0.6.
-Their role is open.
+Properties `0x001c`..`0x001e` and `0x0021` are absent from the captured table.
+Fields `0x0003`..`0x000e` and `0x002d`..`0x0041` are not factory constants:
+they change with the page, group and snapshot state. They are page or layout
+state, not model capability data.
 
 `/1/mainTalkback` and `/1/mainExtIn` produced no state change in this pass.
 Their block 3 keys remain open.

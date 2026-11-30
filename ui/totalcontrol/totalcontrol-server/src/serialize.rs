@@ -514,58 +514,6 @@ pub fn block3_key(property: u16) -> [u8; 4] {
     [prop_lo, prop_hi, elem_lo, elem_hi]
 }
 
-/// The block 3 fields that are static in every capture.  The Control Room
-/// fields are generated from the model and are not in this list.
-pub fn default_block3_static() -> Vec<Record> {
-    const STATIC: &[(u16, f32)] = &[
-        (0x0003, 0.0),
-        (0x0004, 0.0),
-        (0x0005, 0.0),
-        (0x0006, 0.0),
-        (0x0007, 0.0),
-        (0x0008, 0.0),
-        (0x0009, 0.0),
-        (0x000a, 0.0),
-        (0x000b, 0.0),
-        (0x000c, 0.0),
-        (0x000d, 0.0),
-        (0x000e, 0.0),
-        (0x000f, 0.0),
-        (0x0014, -1.0),
-        (0x0015, -1.0),
-        (0x0016, -1.0),
-        (0x0018, -1.0),
-        (0x0029, -1.0),
-        (0x002a, -20.0),
-        (0x002b, -20.0),
-        (0x002c, 0.0),
-        (0x002d, 2.0),
-        (0x002e, 20.0),
-        (0x002f, 20.0),
-        (0x0030, 18000.0),
-        (0x0031, 100.0),
-        (0x0032, 80.0),
-        (0x0033, 200.0),
-        (0x0034, 1.0),
-        (0x0035, 3.0),
-        (0x0036, 18000.0),
-        (0x0037, 100.0),
-        (0x0038, -3.0),
-        (0x0039, 0.6),
-        (0x003a, 0.0),
-        (0x003b, 0.0),
-        (0x003c, 0.6),
-        (0x003d, 20.0),
-        (0x003e, 0.0),
-        (0x003f, -3.0),
-        (0x0040, 0.6),
-    ];
-    STATIC
-        .iter()
-        .map(|(property, value)| (block3_key(*property), f32_value(*value)))
-        .collect()
-}
-
 /// The default factory names of the block 5 name tables.
 ///
 /// The client's menus use complete slot lists.  A slot is four-byte chunks
