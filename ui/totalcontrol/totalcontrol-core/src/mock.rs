@@ -691,6 +691,32 @@ impl RmeDevice for MockDevice {
         Ok(*ch.0)
     }
 
+    fn reset_names(&mut self) -> Result<(), Error> {
+        let channels = self.profile.channels;
+        for (index, spec) in channels.inputs.iter().enumerate() {
+            if let Some(channel) = self.inputs.get_mut(index) {
+                channel.name = spec.name.to_string();
+            }
+        }
+        for (pair, spec) in channels.playback_pairs.iter().enumerate() {
+            if let Some(channel) = self.playbacks.get_mut(pair * 2) {
+                channel.name = spec.left.to_string();
+            }
+            if let Some(channel) = self.playbacks.get_mut(pair * 2 + 1) {
+                channel.name = spec.right.to_string();
+            }
+        }
+        for (pair, spec) in channels.outputs.iter().enumerate() {
+            if let Some(channel) = self.outputs.get_mut(pair * 2) {
+                channel.name = spec.left.to_string();
+            }
+            if let Some(channel) = self.outputs.get_mut(pair * 2 + 1) {
+                channel.name = spec.right.to_string();
+            }
+        }
+        Ok(())
+    }
+
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
         if solo {
             self.soloed_at.insert((channel, usize::MAX));

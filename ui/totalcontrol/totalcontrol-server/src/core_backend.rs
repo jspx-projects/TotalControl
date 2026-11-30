@@ -5,7 +5,8 @@
 
 use std::io;
 
-use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice};
+use totalcontrol_core::channel::InputEq;
+use totalcontrol_core::{mock::MockDevice, ChannelId, Dynamics, MeterReading, RmeDevice};
 
 use crate::backend::Backend;
 use crate::meter;
@@ -694,7 +695,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if block == 5 {
                 // Block 5 properties 0x0005 and 0x0006 are Reset Mix
                 // commands, not stored table values.
-                return property == 0x0005 && self.run_reset(number);
+                return match property {
+                    0x0005 => self.run_reset(number),
+                    0x0006 => self.device.reset_names().is_ok(),
+                    _ => false,
+                };
             }
             let raw = ((element >> 4) & 0xff) as usize;
             let channel = if block == 2 {
@@ -837,6 +842,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Clear every channel EQ and dynamics processor.
+    fn clear_effects(&mut self) {
+        let eq = InputEq::default();
+        let dynamics = Dynamics::default();
+        for index in 0..self.device.inputs().len() {
+            let _ = self.device.apply_input_eq(index, &eq);
+            let _ = self.device.set_dynamics(ChannelId::Input(index), &dynamics);
+        }
+        for index in 0..self.device.outputs().len() {
+            let _ = self.device.set_output_eq(index, &eq);
+            let _ = self.device.set_dynamics(ChannelId::Output(index), &dynamics);
+        }
+    }
+
+    /// Set every output fader to 0 dB.
+    fn set_output_volumes(&mut self) {
+        for pair in 0..self.device.output_pair_count() {
+            let _ = self.device.set_output_volume(pair, 0, 1.0);
+            let _ = self.device.set_output_volume(pair, 1, 1.0);
+        }
+    }
+
     /// Run one Reset Mix command.  The routing commands use the same matrix
     /// write as a client cell, so the result is one shared transition.
     fn run_reset(&mut self, command: f32) -> bool {
@@ -872,6 +899,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.apply_main_to_device();
                 true
             }
+            // Clear all channel effects.  The 4000 and 1 selectors differ only
+            // in the Room EQ records, which the core does not model.
+            4000 | 1 => {
+                self.clear_effects();
+                true
+            }
+            // Set every output volume to 0 dB.
+            7 => {
+                self.set_output_volumes();
+                true
+            }
             // Straight playback, with or without all inputs to Main Out.
             2000 => {
                 self.straight_playback(false);
@@ -892,6 +930,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.straight_playback(true);
                 self.main_cells.clear();
                 self.apply_main_to_device();
+                self.clear_effects();
                 true
             }
             _ => false,
@@ -1562,7 +1601,54 @@ mod tests {
     }
 
     #[test]
-    fn set_all_channels_stereo_links_every_pair() {
+    fn reset_channel_names_restores_the_factory_names() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        if let Some(input) = backend.device_mut().inputs_mut().get_mut(0) {
+            input.name = "Renamed".to_string();
+        }
+        let reset = [0x06, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].name, "Mic 1");
+    }
+
+    #[test]
+    fn set_output_volumes_sets_every_fader_to_unity() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_volume(ChannelId::Output(0), 0, 0.25)
+            .expect("set volume");
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(7.0))]);
+        assert!((backend.device().outputs()[0].volume - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clear_effects_resets_eq_and_dynamics() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        if let Some(input) = backend.device_mut().inputs_mut().get_mut(0) {
+            if let Some(eq) = input.eq.as_mut() {
+                eq.enabled = true;
+            }
+            if let Some(dynamics) = input.dynamics.as_mut() {
+                dynamics.on = true;
+            }
+        }
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(4000.0))]);
+        let input = &backend.device().inputs()[0];
+        assert!(!input.eq.as_ref().is_some_and(|eq| eq.enabled));
+        assert!(!input.dynamics.as_ref().is_some_and(|d| d.on));
+    }
+
+    #[test]
+    fn set_all_channels_mono_links_nothing() {
         use crate::record::f32_value;
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));

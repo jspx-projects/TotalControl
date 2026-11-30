@@ -776,6 +776,11 @@ pub trait RmeDevice {
     /// Set solo state for a channel.
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error>;
 
+    /// Restore the factory channel names.
+    fn reset_names(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Get solo state for a channel.
     fn solo(&self, channel: ChannelId) -> Result<bool, Error>;
 
