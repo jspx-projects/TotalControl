@@ -856,6 +856,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Restore the factory pair links: inputs 1/2 and 3/4 are mono, every
+    /// other pair is linked.
+    fn set_factory_links(&mut self) {
+        for pair in 0..(self.device.inputs().len() + 1) / 2 {
+            let _ = self.device.set_input_pair_linked(pair, pair >= 2);
+        }
+        for pair in 0..(self.device.playbacks().len() + 1) / 2 {
+            let _ = self.device.set_playback_linked(pair, true);
+        }
+        for pair in 0..(self.device.outputs().len() + 1) / 2 {
+            let _ = self.device.set_output_linked(pair, true);
+        }
+        // A split rewrites the mono pans hard left/right; the factory state
+        // is centred.
+        let pairs = self.device.output_pair_count();
+        for index in 0..self.device.inputs().len() {
+            for pair in 0..pairs {
+                let _ = self.device.set_pan(ChannelId::Input(index), pair, 0);
+            }
+        }
+        for index in 0..self.device.playbacks().len() {
+            for pair in 0..pairs {
+                let _ = self.device.set_pan(ChannelId::Playback(index), pair, 0);
+            }
+        }
+    }
+
     /// Set every output fader to 0 dB.
     fn set_output_volumes(&mut self) {
         for pair in 0..self.device.output_pair_count() {
@@ -864,9 +891,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Drop seeded matrix-cell records that a reset supersedes.
+    fn drop_extra_cells(&mut self) {
+        self.extra
+            .retain(|(key, _)| crate::state_map::cell_source_block(key).is_none());
+    }
+
     /// Run one Reset Mix command.  The routing commands use the same matrix
     /// write as a client cell, so the result is one shared transition.
     fn run_reset(&mut self, command: f32) -> bool {
+        // A reset rebuilds the matrix; seeded cell records must not survive.
+        self.drop_extra_cells();
         let command = command.round() as i64;
         match command {
             // Clear all submixes.
@@ -927,6 +962,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // Total reset: playback 1:1 with mixdown to Main Out and the
             // factory Main bus defaults.
             5002 | 5003 => {
+                self.set_factory_links();
                 self.straight_playback(true);
                 self.main_cells.clear();
                 self.apply_main_to_device();
@@ -954,8 +990,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn straight_playback(&mut self, all_to_main: bool) {
         self.device.clear_all_routings();
         let outputs = self.device.outputs().len();
+        let order = self.device.output_display_order();
         for index in 0..self.device.playbacks().len().min(outputs) {
-            let pair = index / 2;
+            // Straight playback maps playback i to display output i.
+            let display_pair = index / 2;
+            let pair = order.get(display_pair).copied().unwrap_or(display_pair);
             let block = self.device.matrix_blocks_for_pair(pair)[index % 2];
             let _ = self
                 .device
@@ -1598,6 +1637,47 @@ mod tests {
         assert_eq!(blob[&cell_key(0, 0, 0, 1)], f32_value(0.0));
         // The input cell from before the reset is gone.
         assert!(crate::record::value_f32(&blob[&cell_key(0, 2, 0, 0)]) <= -300.0);
+    }
+
+    #[test]
+    fn a_reset_drops_seeded_cell_records() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Input 5 is the odd channel of a factory-linked pair, so the live
+        // model does not emit this cell.
+        let seeded = cell_key(5, 2, 0, 0);
+        backend.remember_extra(seeded, f32_value(1.0));
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(5002.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!(!blob.contains_key(&seeded));
+    }
+
+    #[test]
+    fn total_reset_restores_the_factory_links() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(4, false)
+            .expect("unlink input pair 4");
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split output pair 0");
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(5002.0))]);
+        assert!(backend.device().input_pair_linked(4));
+        assert!(!backend.device().input_pair_linked(0));
+        assert!(backend.device().output_linked(0));
+        assert_eq!(
+            backend.device().pan(ChannelId::Input(0), 0).unwrap(),
+            0,
+            "factory pans are centred"
+        );
     }
 
     #[test]
