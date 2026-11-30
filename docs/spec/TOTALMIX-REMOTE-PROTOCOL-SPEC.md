@@ -823,7 +823,9 @@ device; the selector is not stored as state.
 TD applies the routing, link and playback resets (`0x0005` = 1000, 4, 5, 6,
 2000, 3000, 5002 and 5003) on the live state. The routing commands use the
 matrix write of §4.6, so a reset reaches the client as the ordinary cell
-records of §4.11.
+records of §4.11. Straight playback routes every playback channel 1:1 to the
+hardware outputs. The 3000, 5002 and 5003 selectors also mix every playback
+to Main Out and restore the factory Main bus defaults.
 
 #### Open items
 
