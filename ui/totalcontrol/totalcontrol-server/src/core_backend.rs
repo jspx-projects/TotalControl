@@ -438,9 +438,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let mut changed = Vec::new();
         // Apply the pair links first.  A split rewrites the mono pans hard
         // left/right; the saved pan and cell records must then win, whatever
-        // order the file uses.
+        // order the file uses.  A pan edit also drops the per-cell routing
+        // for that pair, so the pan records come before the level records to
+        // keep the saved cell gains.
         let mut ordered: Vec<&Record> = records.iter().collect();
-        ordered.sort_by_key(|(key, _)| !is_link_record(key));
+        ordered.sort_by_key(|(key, _)| load_rank(key));
         for (key, value) in ordered {
             if *key == SEQUENCE_KEY {
                 continue;
@@ -1037,6 +1039,19 @@ fn is_link_record(key: &[u8; 4]) -> bool {
     property == 0 && (element >> 12) & 0x7 <= 2
 }
 
+/// The order a saved record is applied in: pair links, then cell pans, then
+/// everything else.  A pan edit drops the per-cell routing for its pair, so
+/// the level records must follow it.
+fn load_rank(key: &[u8; 4]) -> u8 {
+    if is_link_record(key) {
+        0
+    } else if key[0] == 1 && crate::state_map::cell_source_block(key).is_some() {
+        1
+    } else {
+        2
+    }
+}
+
 /// Destination 0 is the Main Out bus.  The hardware output pairs start at
 /// destination 2, so pair `p` channel `s` is `2 + 2p + s`.
 const HARDWARE_DESTINATION_BASE: usize = 2;
@@ -1442,6 +1457,33 @@ mod tests {
         assert!((serialize::linear_to_db(pair0) - (-20.0)).abs() < 0.01);
         assert!((serialize::linear_to_db(pair1) - (-5.0)).abs() < 0.01);
         assert!((backend.main_cell(0, 0, 0) - (-20.0)).abs() < 0.01);
+    }
+
+    /// Cross-model key check.  Run with `TOTALMIX_STATE_BLOB=<capture>` for
+    /// any model: every captured cell must satisfy the key rule.
+    #[test]
+    #[ignore = "needs a captured state blob in TOTALMIX_STATE_BLOB"]
+    fn every_captured_cell_obeys_the_key_rule() {
+        let path = std::env::var("TOTALMIX_STATE_BLOB").expect("TOTALMIX_STATE_BLOB");
+        let blob = std::fs::read(path).expect("read capture");
+        let mut cells = 0;
+        for (key, _) in decode_records(&blob) {
+            let Some(source_block) = crate::state_map::cell_source_block(&key) else {
+                continue;
+            };
+            cells += 1;
+            let field = key[0];
+            let dest = key[1];
+            let src = key[2];
+            let group = (key[3] >> 7) & 1;
+            assert_eq!(
+                group,
+                crate::state_map::cell_group(src, dest, source_block, field),
+                "key {}",
+                key.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            );
+        }
+        assert!(cells > 0, "no mixer cells in the capture");
     }
 
     #[test]

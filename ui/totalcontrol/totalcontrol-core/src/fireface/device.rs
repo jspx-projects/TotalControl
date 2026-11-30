@@ -5779,7 +5779,7 @@ impl RmeDevice for Fireface {
                 self.inputs[idx].pans[output] = pan;
                 self.clear_mono_input_cells(idx);
                 self.clear_pair_overrides(ChannelId::Input(idx), output);
-                if idx >= 4 {
+                if self.input_pair_linked(idx / 2) {
                     self.inputs[idx ^ 1].pans[output] = pan;
                 }
                 if self.muted.contains(&ChannelId::Input(idx)) {
@@ -12359,6 +12359,16 @@ mod tests {
         dev.uc_status_event(&[0x62, 0xe3, 0x2b, 0x8b]);
         assert!((dev.outputs()[idx].volume - uc::output_linear(0x2b)).abs() < 1e-6);
         assert!((dev.outputs()[idx ^ 1].volume - before).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_unlinked_input_pair_keeps_independent_pans() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(2, false).unwrap();
+        dev.set_pan(ChannelId::Input(4), 0, -100).unwrap();
+        dev.set_pan(ChannelId::Input(5), 0, 100).unwrap();
+        assert_eq!(dev.pan(ChannelId::Input(4), 0).unwrap(), -100);
+        assert_eq!(dev.pan(ChannelId::Input(5), 0).unwrap(), 100);
     }
 
     #[test]
