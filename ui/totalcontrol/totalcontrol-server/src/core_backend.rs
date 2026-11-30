@@ -1145,6 +1145,21 @@ mod tests {
         assert_eq!(blob[&block5_key(0x0114)], *b"1\0\0\0");
         assert_eq!(blob[&block5_key(0x2014)], *b"Layo");
         assert_eq!(blob[&block5_key(0x2114)], *b"ut 1");
+        // The captured UCX table has sixteen reverb, echo and Room EQ slots
+        // and thirty <Empty> slots.  The last slot of each base is served.
+        assert_eq!(blob[&block5_key(0x00af)], *b"Reve");
+        assert_eq!(blob[&block5_key(0x00bf)], *b"Echo");
+        assert_eq!(blob[&block5_key(0x00dd)], *b"<Emp");
+        assert_eq!(blob[&block5_key(0x00ef)], *b"Room");
+        assert_eq!(blob[&block5_key(0x009f)], *b"Dyna");
+        assert_eq!(blob[&block5_key(0x049f)], *b"16\0\0");
+        for slot in 0..30u16 {
+            assert_eq!(
+                blob[&block5_key(0x00c0 + slot)],
+                *b"<Emp",
+                "empty slot {slot}"
+            );
+        }
     }
 
     #[test]
@@ -1154,14 +1169,103 @@ mod tests {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        assert_eq!(blob[&block3_key(0x0030)], f32_value(2000.0));
-        assert_eq!(blob[&block3_key(0x002d)], f32_value(0.0));
+        assert_eq!(blob[&block3_key(0x0030)], f32_value(18000.0));
+        assert_eq!(blob[&block3_key(0x002d)], f32_value(2.0));
+        assert_eq!(blob[&block3_key(0x001b)], f32_value(-20.0));
+        assert_eq!(blob[&block3_key(0x001f)], f32_value(-10.0));
+        // The wire table excludes the three internal recall values.
+        for property in [0x001c, 0x001d, 0x0021] {
+            assert!(!blob.contains_key(&block3_key(property)), "{property:#06x}");
+        }
 
         let key = block3_key(0x002d);
         let _ = backend.apply(&[(key, f32_value(14.0))]);
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&key], f32_value(14.0));
+    }
+
+    #[test]
+    fn block3_defaults_match_the_descriptor_template() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        // The third float of each entry in the server descriptor template at
+        // 0x1401e8f60.  The template stores minimum, maximum, default, step.
+        const EXPECTED: &[(u16, f32)] = &[
+            (0x0000, 0.0),
+            (0x0001, 1.0),
+            (0x0002, 1.0),
+            (0x0003, 0.0),
+            (0x0004, 0.0),
+            (0x0005, 0.0),
+            (0x0006, 0.0),
+            (0x0007, 0.0),
+            (0x0008, 0.0),
+            (0x0009, 0.0),
+            (0x000a, 0.0),
+            (0x000b, 0.0),
+            (0x000c, 0.0),
+            (0x000d, 0.0),
+            (0x000e, 0.0),
+            (0x000f, 1.0),
+            (0x0010, 1.0),
+            (0x0011, 0.0),
+            (0x0012, -1.0),
+            (0x0013, -1.0),
+            (0x0014, -1.0),
+            (0x0015, -1.0),
+            (0x0016, -1.0),
+            (0x0017, 0.0),
+            (0x0018, -1.0),
+            (0x0019, 0.0),
+            (0x001a, 0.0),
+            (0x001b, -20.0),
+            (0x001e, 0.0),
+            (0x001f, -10.0),
+            (0x0020, 0.0),
+            (0x0022, 0.0),
+            (0x0023, 0.0),
+            (0x0024, 0.0),
+            (0x0025, -1.0),
+            (0x0026, -3.0),
+            (0x0027, 0.0),
+            (0x0028, -1.0),
+            (0x0029, -1.0),
+            (0x002a, -20.0),
+            (0x002b, -20.0),
+            (0x002c, 0.0),
+            (0x002d, 2.0),
+            (0x002e, 20.0),
+            (0x002f, 20.0),
+            (0x0030, 18000.0),
+            (0x0031, 100.0),
+            (0x0032, 80.0),
+            (0x0033, 200.0),
+            (0x0034, 1.0),
+            (0x0035, 3.0),
+            (0x0036, 18000.0),
+            (0x0037, 100.0),
+            (0x0038, -3.0),
+            (0x0039, 0.6),
+            (0x003a, 0.0),
+            (0x003b, 0.0),
+            (0x003c, 0.6),
+            (0x003d, 20.0),
+            (0x003e, 0.0),
+            (0x003f, -3.0),
+            (0x0040, 0.6),
+            (0x0041, 0.0),
+        ];
+        let blob: std::collections::BTreeMap<_, _> =
+            crate::serialize::default_block3().into_iter().collect();
+        assert_eq!(EXPECTED.len(), 63);
+        for (property, value) in EXPECTED {
+            assert_eq!(
+                blob.get(&block3_key(*property)),
+                Some(&f32_value(*value)),
+                "property {property:#06x}"
+            );
+        }
     }
 
     #[test]
