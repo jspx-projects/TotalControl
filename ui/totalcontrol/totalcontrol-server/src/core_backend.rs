@@ -38,6 +38,15 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// `(source block, source channel, field)`.  Absent keys use the factory
     /// default: hardware inputs at -65 dB, playbacks at 0 dB.
     main_cells: std::collections::BTreeMap<(u8, u8, u8), f32>,
+    /// Explicit off level of one hardware cell, keyed by
+    /// `(source block, source channel, destination)`.  The host state stores
+    /// `-300` after a matrix clear even where the split display offset would
+    /// otherwise turn a missing cell into `-293.98`.
+    cell_off: std::collections::BTreeMap<(u8, u8, u8), f32>,
+    /// Raw `(level, pan, flags)` written by a reset routing pass.  The host
+    /// state builder reads these three leaves directly; it does not derive a
+    /// split display offset or a hard pan at read time.
+    cell_clear: std::collections::BTreeMap<(u8, u8, u8), (f32, f32, f32)>,
     /// Main records whose state change must not appear in the returned delta.
     /// A hardware send updates the Main display in the served state but the
     /// host sends no Main record for it; the client rebuilds the display.
@@ -137,6 +146,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             pfl_mode: false,
             pfl_exclusive: false,
             main_cells: std::collections::BTreeMap::new(),
+            cell_off: std::collections::BTreeMap::new(),
+            cell_clear: std::collections::BTreeMap::new(),
             suppress_delta: std::collections::BTreeSet::new(),
             last_state: None,
             block5,
@@ -188,6 +199,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         records
+    }
+
+    /// Whether an opaque record belongs to the hidden side of a linked pair
+    /// and is not one of the three mono fields the host keeps there.
+    fn extra_is_hidden_channel_field(&self, key: &[u8; 4]) -> bool {
+        let element = key[2] as u16 | (key[3] as u16) << 8;
+        let block = (element >> 12) & 7;
+        if block > 2 {
+            return false;
+        }
+        let channel = ((element >> 4) & 0xff) as usize;
+        let linked = match block {
+            0 => self.device.input_pair_linked(channel / 2),
+            1 => self.device.playback_linked(channel / 2),
+            2 => {
+                let internal = display_to_internal(&self.device, channel);
+                self.device.output_linked(internal / 2)
+            }
+            _ => return false,
+        };
+        let displayed = channel % 2 == 0 || !linked;
+        if displayed {
+            return false;
+        }
+        let property = key[0] as u16 | (key[1] as u16) << 8;
+        !crate::reset_defaults::HIDDEN_FIELDS.contains(&property)
     }
 
     /// Keep one record the model does not interpret, replacing an earlier
@@ -464,6 +501,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn blob(&self) -> Vec<u8> {
         let mut records = decode_records(&serialize::serialize(&self.device));
+        // The host state builder reads the three cell leaves directly.  A
+        // reset routing pass stores level, pan and flags; the serializer's
+        // split display offset and hard pan must not replace them.
+        for (key, value) in &mut records {
+            let Some(block) = crate::state_map::cell_source_block(key) else {
+                continue;
+            };
+            if key[1] < 2 {
+                continue;
+            }
+            if let Some((level, pan, flags)) = self.cell_clear.get(&(block, key[2], key[1])) {
+                match key[0] {
+                    0 => *value = f32_value(*level),
+                    1 => *value = f32_value(*pan),
+                    2 => *value = f32_value(*flags),
+                    _ => {}
+                }
+            }
+            if key[0] == 0 {
+                if let Some(level) = self.cell_off.get(&(block, key[2], key[1])) {
+                    *value = f32_value(*level);
+                }
+            }
+        }
         // The Main bus is destination 0.  It is a separate bus and the
         // server owns it; the device does not serialize it.
         records.extend(self.main_records());
@@ -549,8 +610,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let mut present: std::collections::HashSet<[u8; 4]> =
             records.iter().map(|(key, _)| *key).collect();
         // The seed and the client's own records win over the factory
-        // defaults; the defaults fill only what neither supplies.
+        // defaults; the defaults fill only what neither supplies.  A channel
+        // record on the hidden side of a linked pair is not part of the served
+        // state: the host keeps only the three mono fields there (S1).
         for (key, value) in &self.extra {
+            if self.extra_is_hidden_channel_field(key) {
+                continue;
+            }
             if present.insert(*key) {
                 records.push((*key, *value));
             }
@@ -933,6 +999,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ChannelId::Output(_) => sources,
                 };
             }
+            // A live cell write supersedes the raw values a reset routing
+            // pass stored for this cell.
+            for target in &sources {
+                let index = match target {
+                    ChannelId::Input(index) | ChannelId::Playback(index) => *index,
+                    ChannelId::Output(_) => continue,
+                };
+                self.cell_clear
+                    .remove(&(source_block, index as u8, dest as u8));
+            }
             // A hardware send writes only its own cell.  The Main display
             // moves only on a Main cell write or on a reset.
             match field {
@@ -958,13 +1034,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     let reference = dest - HARDWARE_DESTINATION_BASE < 2;
                     if !split {
                         // A linked output pair has one pair-level send.
-                        for target in sources {
-                            let _ = self.device.set_volume(target, pair, gain);
+                        for target in &sources {
+                            let _ = self.device.set_volume(*target, pair, gain);
                         }
                     } else {
                         // A split output pair has one cell per channel.
-                        for target in sources {
-                            let _ = self.device.set_matrix_cell(target, block, gain);
+                        for target in &sources {
+                            let _ = self.device.set_matrix_cell(*target, block, gain);
+                        }
+                    }
+                    for target in &sources {
+                        let index = match target {
+                            ChannelId::Input(index) | ChannelId::Playback(index) => *index,
+                            ChannelId::Output(_) => continue,
+                        };
+                        if gain <= 0.0 {
+                            // The state value is -300 for an off cell, except
+                            // the split-created sentinel -293.98 which the
+                            // host stores as its own value.
+                            let level = if (number + serialize::SPLIT_OFF_DB).abs() <= 0.1 {
+                                number
+                            } else {
+                                -300.0
+                            };
+                            self.cell_off
+                                .insert((source_block, index as u8, dest as u8), level);
+                        } else {
+                            self.unmark_cell(source_block, index, dest);
                         }
                     }
                     if gain > 0.0 && (was_unrouted || reference) {
@@ -1335,6 +1431,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Mark every hardware cell as explicitly off.  A matrix clear writes the
+    /// `-300` state value to every input and playback cell, including a cell
+    /// whose split destination would otherwise display `-293.98`.
+    fn mark_all_cells_off(&mut self) {
+        let sources = serialize::cell_sources(&self.device);
+        let outputs = self.device.outputs().len();
+        self.cell_off.clear();
+        for (block, source) in sources {
+            for dest in 0..outputs * 2 {
+                self.cell_clear.insert(
+                    (block, source as u8, (dest + 2) as u8),
+                    (-300.0, 0.0, 0.0),
+                );
+            }
+        }
+    }
+
+    /// Clear every raw cell override of one source and destination.  A live
+    /// client write supersedes the state produced by an earlier reset.
+    fn unmark_cell(&mut self, block: u8, source: usize, dest: usize) {
+        self.cell_off.remove(&(block, source as u8, dest as u8));
+        self.cell_clear.remove(&(block, source as u8, dest as u8));
+    }
+
+    /// Write one routed cell exactly as the reset routing pass stores it:
+    /// level `0`, pan `0`, flags `0`.
+    fn route_cell(&mut self, block: u8, source: usize, dest: usize) {
+        self.cell_off.remove(&(block, source as u8, dest as u8));
+        self.cell_clear
+            .insert((block, source as u8, dest as u8), (0.0, 0.0, 0.0));
+    }
+
     /// The family routing pass resets input and playback width.
     fn reset_width(&mut self) {
         for channel in self.device.inputs_mut() {
@@ -1356,18 +1484,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if !(1..=0x40).contains(&property) || property == 0x001e {
                 continue;
             }
-            // Monitor fields are device-backed; keep the live assignment
-            // fields that TD has not decoded yet (MainChannel, MainB,
-            // Phones, Cue, External In, Talk/Listen).
-            // The factory Main Out is profile data and is written.  The
-            // remaining monitor assignments keep their live value until
-            // their topology fields are decoded.
-            if matches!(
-                property,
-                0x0012..=0x0019 | 0x0024..=0x0029
-            ) {
-                continue;
-            }
+            // The host writes every settings index 1..64 from the descriptor
+            // defaults.  The Control Room indices are part of that range:
+            // the factory Main Out is profile data, and the remaining
+            // monitor assignments have their factory value in the table.
             if !self.write_monitor(property, value_f32(&value)) {
                 self.remember_extra(key, value);
             }
@@ -1408,31 +1528,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Selector 5: every pair joined. The host also skips two monitor input
-    /// pairs; their block-3 fields are not decoded yet, so every input pair is
+    /// Selector 5: every pair joined. The host links every output pair
+    /// before it touches the input and playback pairs, so the derived pans
+    /// see the final output topology. It also skips two monitor input pairs;
+    /// their block-3 fields are not decoded yet, so every input pair is
     /// linked here.
     fn set_links_stereo(&mut self) {
+        for pair in 0..(self.device.outputs().len() + 1) / 2 {
+            let _ = self.device.set_output_linked(pair, true);
+        }
         for pair in 0..(self.device.inputs().len() + 1) / 2 {
             let _ = self.device.set_input_pair_linked(pair, true);
         }
         for pair in 0..(self.device.playbacks().len() + 1) / 2 {
             let _ = self.device.set_playback_linked(pair, true);
         }
+    }
+
+    /// Selector 6: inputs split, playbacks and outputs joined. The host
+    /// links every output pair before the input and playback transitions.
+    fn set_links_admon(&mut self) {
         for pair in 0..(self.device.outputs().len() + 1) / 2 {
             let _ = self.device.set_output_linked(pair, true);
         }
-    }
-
-    /// Selector 6: inputs split, playbacks and outputs joined.
-    fn set_links_admon(&mut self) {
         for pair in 0..(self.device.inputs().len() + 1) / 2 {
             let _ = self.device.set_input_pair_linked(pair, false);
         }
         for pair in 0..(self.device.playbacks().len() + 1) / 2 {
             let _ = self.device.set_playback_linked(pair, true);
-        }
-        for pair in 0..(self.device.outputs().len() + 1) / 2 {
-            let _ = self.device.set_output_linked(pair, true);
         }
     }
 
@@ -1470,17 +1593,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             crate::reset_ops::RoutingMode::ClearCells => {
                 self.main_cells.clear();
                 self.device.clear_all_routings();
+                self.mark_all_cells_off();
                 self.reset_width();
             }
             crate::reset_ops::RoutingMode::StraightPlayback => {
                 self.main_cells.clear();
                 self.device.clear_all_routings();
+                self.mark_all_cells_off();
                 self.reset_width();
                 self.straight_playback(false);
             }
             crate::reset_ops::RoutingMode::StraightPlaybackToMain => {
                 self.main_cells.clear();
                 self.device.clear_all_routings();
+                self.mark_all_cells_off();
                 self.reset_width();
                 self.straight_playback(true);
             }
@@ -1515,19 +1641,37 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let outputs = self.device.outputs().len();
         let order = self.device.output_display_order();
         for index in 0..self.device.playbacks().len().min(outputs) {
+            // A linked playback pair routes once from its even base.  A split
+            // pair routes each mono channel to its own destination side.
+            if self.device.playback_linked(index / 2) && index % 2 == 1 {
+                continue;
+            }
             // Straight playback maps playback i to display output i.
             let display_pair = index / 2;
             let pair = order.get(display_pair).copied().unwrap_or(display_pair);
+            let dest_base = 2 + display_pair * 2;
             if self.device.output_linked(pair) {
                 // A linked output pair has one pair-level send.
                 let _ = self
                     .device
                     .set_volume(ChannelId::Playback(index), pair, 1.0);
+                self.route_cell(1, index, dest_base);
+            } else if self.device.playback_linked(index / 2) {
+                // The reset routing writes both mono cells of a linked source
+                // pair, not only the source's own side.
+                let blocks = self.device.matrix_blocks_for_pair(pair);
+                for (side, &block) in blocks.iter().enumerate() {
+                    let _ = self
+                        .device
+                        .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+                    self.route_cell(1, index, dest_base + side);
+                }
             } else {
                 let block = self.device.matrix_blocks_for_pair(pair)[index % 2];
                 let _ = self
                     .device
                     .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+                self.route_cell(1, index, dest_base + index % 2);
             }
         }
         if all_to_main {
@@ -1536,14 +1680,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let main = self.device.settings().main_out.unwrap_or(0);
             let blocks = self.device.matrix_blocks_for_pair(main);
             let linked = self.device.output_linked(main);
+            let main_dest = 2 + internal_to_display(&order, main) * 2;
             for index in 0..self.device.playbacks().len() {
+                if self.device.playback_linked(index / 2) && index % 2 == 1 {
+                    continue;
+                }
                 let channel = ChannelId::Playback(index);
                 if linked {
                     let _ = self.device.set_volume(channel, main, 1.0);
+                    self.route_cell(1, index, main_dest);
+                } else if self.device.playback_linked(index / 2) {
+                    for (side, &block) in blocks.iter().enumerate() {
+                        let _ = self.device.set_matrix_cell(channel, block, 1.0);
+                        self.route_cell(1, index, main_dest + side);
+                    }
                 } else {
                     for &block in &blocks {
                         let _ = self.device.set_matrix_cell(channel, block, 1.0);
                     }
+                    self.route_cell(1, index, main_dest);
+                    self.route_cell(1, index, main_dest + 1);
                 }
             }
         }
@@ -2583,6 +2739,42 @@ mod tests {
     }
 
     #[test]
+    fn total_reset_leaves_every_name_unchanged() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        if let Some(input) = backend.device_mut().inputs_mut().get_mut(0) {
+            input.name = "Renamed".to_string();
+        }
+        // A preset slot name is a 32-byte buffer, committed by chunk 7.
+        let mut slot = [0u8; 32];
+        slot[..6].copy_from_slice(b"Saved\0");
+        for chunk in 0..8u16 {
+            let property = 0x0014 + 0x100 * chunk;
+            let start = chunk as usize * 4;
+            let mut value = [0u8; 4];
+            value.copy_from_slice(&slot[start..start + 4]);
+            backend.apply(&[(block5_key(property), value)]);
+        }
+
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+
+        assert_eq!(backend.device().inputs()[0].name, "Renamed");
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        for chunk in 0..8u16 {
+            let property = 0x0014 + 0x100 * chunk;
+            let start = chunk as usize * 4;
+            assert_eq!(
+                blob[&block5_key(property)],
+                slot[start..start + 4],
+                "block-5 slot chunk {chunk} survived Total Reset"
+            );
+        }
+    }
+
+    #[test]
     fn set_output_volumes_zeroes_every_output_except_main() {
         use crate::record::f32_value;
         use totalcontrol_core::RmeDevice as _;
@@ -3556,6 +3748,59 @@ mod tests {
         assert_eq!(records[&level], f32_value(-300.0));
         assert_eq!(records[&pan], f32_value(0.0));
         assert_eq!(records[&flags], f32_value(0.0));
+    }
+
+    #[test]
+    fn total_reset_restores_every_served_block3_index() {
+        use crate::record::f32_value;
+        use crate::serialize::{block3_key, default_block3};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let defaults: std::collections::BTreeMap<_, _> =
+            default_block3(backend.device()).into_iter().collect();
+        let dirty: Vec<_> = defaults
+            .keys()
+            .filter_map(|key| {
+                let property = key[0] as u16 | (key[1] as u16) << 8;
+                ((1..=0x40).contains(&property) && property != 0x001e)
+                    .then_some((*key, f32_value(42.0)))
+            })
+            .collect();
+        backend.apply(&dirty);
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        for (key, value) in &defaults {
+            let property = key[0] as u16 | (key[1] as u16) << 8;
+            if !(1..=0x40).contains(&property) || property == 0x001e {
+                continue;
+            }
+            assert_eq!(
+                records.get(key),
+                Some(value),
+                "block 3 property {property:#06x} survived Total Reset"
+            );
+        }
+        assert_eq!(records[&block3_key(0x0011)], f32_value(6.0));
+    }
+
+    #[test]
+    fn total_reset_drops_a_hidden_playback_strip_record() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Playback 5 is the hidden odd side of a linked pair after the
+        // factory link pass.  The host serves only 0x05, 0x07 and 0x33 there.
+        let hidden = channel_key(1, 5, 0x0003, 0);
+        backend.apply(&[(hidden, f32_value(-21.3))]);
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!(
+            !records.contains_key(&hidden),
+            "the hidden playback strip record is not served"
+        );
     }
 
     #[test]

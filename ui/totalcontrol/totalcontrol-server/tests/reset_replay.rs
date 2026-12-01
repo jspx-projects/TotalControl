@@ -23,7 +23,6 @@ use totalcontrol_server::core_backend::CoreBackend;
 use totalcontrol_server::record::{decode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY};
 
 const RESET_KEY: Key = [0x05, 0x00, 0x00, 0xd0];
-const RESET_NAMES_KEY: Key = [0x06, 0x00, 0x00, 0xd0];
 
 fn parse_key_hex(text: &str) -> Key {
     let bytes = (0..4)
@@ -69,23 +68,93 @@ fn is_link(key: &Key) -> bool {
     property(key) == 0 && matches!((key[3] >> 4) & 7, 0..=2)
 }
 
+/// The block-5 session scalars: sequence, actions, monitor scalars and the
+/// page scalar.  They are live session state, not records a Reset Mix owns.
+fn is_block5_scalar(key: &Key) -> bool {
+    if ((key[3] >> 4) & 7) != 5 {
+        return false;
+    }
+    let property = property(key);
+    property <= 0x0012 || property == 0x0032
+}
+
+fn key_block(key: &Key) -> u8 {
+    (key[3] >> 4) & 7
+}
+
+fn is_cell(key: &Key) -> bool {
+    key_block(key) == 4 && key[3] & 0x02 == 0
+}
+
+fn is_fader(key: &Key) -> bool {
+    key_block(key) == 4 && key[3] & 0x02 != 0
+}
+
+fn is_channel(key: &Key) -> bool {
+    key_block(key) <= 2
+}
+
+/// The subset of records one Reset Mix opcode owns.  A record outside this
+/// set is dirty-state carry-over, not a reset postcondition.
+fn is_owned(code: i64, key: &Key) -> bool {
+    let property = property(key);
+    let block = key_block(key);
+    // A name is its NUL-terminated prefix.  The bytes after the terminator
+    // are not reset-owned; the channel-name reset writes an empty prefix and
+    // leaves the old suffix behind it.
+    if block <= 2 && matches!(property, 0x0001 | 0x0101 | 0x0201 | 0x0301) {
+        return false;
+    }
+    let channel = block <= 2;
+    let field_pass = channel && (0x15..=0x2f).contains(&property);
+    let input_extras =
+        matches!(block, 0 | 1) && matches!(property, 0x0007 | 0x0008 | 0x0009 | 0x000b);
+    let output_extras = block == 2 && matches!(property, 0x0003 | 0x0007);
+    match code {
+        4000 => is_fader(key),
+        1000 | 2000 | 3000 => {
+            is_cell(key) || (matches!(block, 0 | 1) && property == 0x0009)
+        }
+        1 | 7 => field_pass || input_extras || output_extras,
+        4 | 5 | 6 => {
+            (channel && property == 0) || is_cell(key) || is_fader(key)
+        }
+        // Block 5 carries host session state: the state scalars and the
+        // opaque bytes after each name terminator.  The reset owns the
+        // name prefix, which is a separate name action, not one state value.
+        5002 => key_block(key) != 5,
+        5003 => {
+            field_pass
+                || input_extras
+                || output_extras
+                || (block == 2 && property == 0x000c)
+                || is_cell(key)
+                || is_fader(key)
+        }
+        _ => true,
+    }
+}
+
 fn clean(backend: &mut CoreBackend<MockDevice>) {
-    backend.apply(&[
-        (RESET_KEY, f32_value(5002.0)),
-        (RESET_NAMES_KEY, f32_value(0.0)),
-    ]);
+    backend.apply(&[(RESET_KEY, f32_value(5002.0))]);
 }
 
 fn apply_reset(backend: &mut CoreBackend<MockDevice>, value: f32) {
-    let mut records = vec![(RESET_KEY, f32_value(value))];
-    if value == 5002.0 || value == 5003.0 {
-        records.push((RESET_NAMES_KEY, f32_value(0.0)));
-    }
-    backend.apply(&records);
+    // Total Reset does not write the separate Reset channel names action.
+    backend.apply(&[(RESET_KEY, f32_value(value))]);
 }
 
 fn near(a: f32, b: f32) -> bool {
+    if a.is_nan() || b.is_nan() {
+        return a.is_nan() && b.is_nan();
+    }
     (a - b).abs() <= 0.02
+}
+
+/// Exact equality for detecting a change; two NaN payloads are the same
+/// state value here.
+fn same(previous: Option<&f32>, value: f32) -> bool {
+    previous.is_some_and(|previous| *previous == value || (previous.is_nan() && value.is_nan()))
 }
 
 #[derive(Default)]
@@ -147,16 +216,17 @@ fn replay_measured_reset_transitions() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         clean(&mut backend);
 
-        // The capture is sorted, so the host's send order is not preserved.
-        // Links go first, as the probe sent them; the remainder is applied in
-        // key order. Order sensitivity is checked separately.
+        // An exact capture carries the fetched state before the reset.  It is
+        // the true precondition: the sent dirty values are not the host state
+        // because the host couples and clamps writes.  Without it, apply the
+        // recorded dirty records; links go first, as the probe sent them.
         let dirty_object = entry["dirty_values"].as_object().expect("dirty_values");
         let mut dirty: Vec<Record> = dirty_object
             .iter()
             .map(|(key, value)| {
                 (
                     parse_key_hex(key),
-                    f32_value(value.as_f64().expect("value") as f32),
+                    f32_value(value.as_f64().unwrap_or(f32::NAN as f64) as f32),
                 )
             })
             .collect();
@@ -164,8 +234,25 @@ fn replay_measured_reset_transitions() {
             .iter()
             .map(|(key, value)| (*key, value_f32(value)))
             .collect();
-        dirty.sort_by_key(|(key, _)| (!is_link(key), *key));
-        backend.apply(&dirty);
+        if let Some(before_object) = entry.get("before").and_then(|value| value.as_object()) {
+            let mut records: Vec<Record> = before_object
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        parse_key_hex(key),
+                        f32_value(value.as_f64().unwrap_or(f32::NAN as f64) as f32),
+                    )
+                })
+                .collect();
+            records.sort_by_key(|(key, _)| (!is_link(key), *key));
+            // A captured host state is a saved state, not a sequence of live
+            // setter actions.  Load it through the state path so derived Main
+            // cells and the saved pan/cell order are reproduced.
+            backend.load_state(&records);
+        } else {
+            dirty.sort_by_key(|(key, _)| (!is_link(key), *key));
+            backend.apply(&dirty);
+        }
 
         let before = state(&backend);
         apply_reset(&mut backend, value);
@@ -173,7 +260,7 @@ fn replay_measured_reset_transitions() {
 
         let mut td_changed: BTreeMap<Key, f32> = BTreeMap::new();
         for (key, value) in &after {
-            if before.get(key) != Some(value) {
+            if !same(before.get(key), *value) {
                 td_changed.insert(*key, *value);
             }
         }
@@ -182,7 +269,10 @@ fn replay_measured_reset_transitions() {
         let mut trial_samples: BTreeMap<(&'static str, u16), String> = BTreeMap::new();
         for (key, value) in host_changed {
             let key = parse_key_hex(key);
-            let expected = value.as_f64().expect("value") as f32;
+            if is_block5_scalar(&key) || !is_owned(code, &key) {
+                continue;
+            }
+            let expected = value.as_f64().unwrap_or(f32::NAN as f64) as f32;
             counts.host += 1;
             let suspect = dirty_values
                 .get(&key)
@@ -226,6 +316,9 @@ fn replay_measured_reset_transitions() {
         // Records TD changed that the host did not report.
         let mut trial_extra: Vec<String> = Vec::new();
         for key in td_changed.keys() {
+            if is_block5_scalar(key) || !is_owned(code, key) {
+                continue;
+            }
             let text = format!(
                 "{:02x}{:02x}{:02x}{:02x}",
                 key[0], key[1], key[2], key[3]
@@ -254,6 +347,9 @@ fn replay_measured_reset_transitions() {
             let mut host_keys = std::collections::BTreeSet::new();
             for (key, value) in host_after {
                 let key = parse_key_hex(key);
+                if is_block5_scalar(&key) || !is_owned(code, &key) {
+                    continue;
+                }
                 host_keys.insert(key);
                 let expected = value.as_f64().unwrap_or(f32::NAN as f64) as f32;
                 counts.state_host += 1;
@@ -274,6 +370,9 @@ fn replay_measured_reset_transitions() {
                 }
             }
             for key in after.keys() {
+                if is_block5_scalar(key) || !is_owned(code, key) {
+                    continue;
+                }
                 if !host_keys.contains(key) {
                     counts.state_extra += 1;
                     *state_extra_classes
@@ -296,6 +395,17 @@ fn replay_measured_reset_transitions() {
         }
         if !trial_extra.is_empty() && !extra_examples.contains_key(&code) {
             extra_examples.insert(code, trial_extra);
+        }
+    }
+
+    // Total Reset is the reference transition.  When the capture carries the
+    // full post-reset state, every reset-owned record must match exactly;
+    // block-5 session scalars are excluded above.
+    if let Some(counts) = per_value.get(&5002) {
+        if counts.state_host > 0 {
+            assert_eq!(counts.state_wrong, 0, "5002 full-state wrong records");
+            assert_eq!(counts.state_missing, 0, "5002 full-state missing records");
+            assert_eq!(counts.state_extra, 0, "5002 full-state TD-only records");
         }
     }
 

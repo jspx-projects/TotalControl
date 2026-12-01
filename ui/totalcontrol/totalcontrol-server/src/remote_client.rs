@@ -20,10 +20,10 @@ use crate::udp;
 
 /// One persistent HTTP connection to the Remote server.
 ///
-/// The server leaves a one-shot connection in `CLOSE_WAIT` after the client
-/// closes it, and stops serving the device state once eleven have
-/// accumulated.  One connection therefore serves every request of a session.
-/// A failed exchange reconnects once.
+/// Every `?t=all` request allocates one of ten per-device state sessions.
+/// The pool returns a session after its 750-tick countdown.  A request when
+/// the pool is full returns an empty body.  One connection serves every
+/// request of a session; a failed exchange reconnects once.
 struct HttpChannel {
     host: String,
     port: u16,
@@ -177,11 +177,12 @@ pub fn nonce(state: &[Record]) -> io::Result<[u8; 3]> {
 
 /// Fetch a device state, retrying while the server returns an empty body.
 ///
-/// The host answers a burst of state requests with an empty body for a few
-/// seconds, so the retry window covers the cooldown.
+/// A full state-session pool returns an empty body.  A session returns after
+/// its 750-tick countdown, which is about 26 s under the VM timer, so the
+/// retry window is 35 s.
 fn fetch_state(http: &HttpChannel, name: &str) -> io::Result<Vec<Record>> {
     let path = device_path(name);
-    for _ in 0..40 {
+    for _ in 0..140 {
         let body = http.request(&path)?;
         if !body.is_empty() {
             let state = decode_records(&body);
@@ -1365,6 +1366,51 @@ mod tests {
             Some((records.len() - 1) as f32),
             "the whole delta is applied"
         );
+    }
+
+    #[test]
+    fn a_state_fetch_waits_while_the_host_pool_is_full() {
+        let listener =
+            std::net::TcpListener::bind(("127.0.0.1", 0)).expect("test listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&requests);
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let state = encode_records(&[(SEQUENCE_KEY, f32_value(7.0))]);
+            let mut served = 0;
+            loop {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                loop {
+                    match stream.read(&mut byte) {
+                        Ok(1) => {
+                            head.push(byte[0]);
+                            if head.ends_with(b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        _ => return,
+                    }
+                }
+                seen.fetch_add(1, Ordering::Relaxed);
+                served += 1;
+                let body: &[u8] = if served <= 2 { &[] } else { &state };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-length: {}\r\n\r\n",
+                    body.len()
+                )
+                .expect("header");
+                stream.write_all(body).expect("body");
+            }
+        });
+        let http = HttpChannel::new("127.0.0.1", port);
+        let records = fetch_state(&http, "Test Device").expect("state after the pool frees");
+        assert_eq!(records.len(), 1);
+        assert_eq!(requests.load(Ordering::Relaxed), 3);
+        drop(http);
+        server.join().expect("server");
     }
 
     #[test]

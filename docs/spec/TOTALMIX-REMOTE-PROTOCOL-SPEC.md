@@ -101,9 +101,19 @@ Header names are case-insensitive; the server writes `Content-length` with a
 lowercase `l`. The response carries no other header. The client reads the
 body by `Content-length` and sends its next request on the same connection.
 
-A connection that the client closes after one request stays in `CLOSE_WAIT`
-on the server. The `?t=all` reply was empty after eleven such connections had
-accumulated.
+The server owns ten state sessions per device. A `?t=all` request allocates
+one session and sets its countdown to 750 server ticks. A registered UDP
+Remote client also occupies one session. A session returns to the pool when
+its countdown reaches zero. The server tick runs on a 20 ms period, so the
+nominal lifetime is 15 s; the measured lifetime under the VM timer is about
+26 s.
+
+A `?t=all` request when all ten sessions are occupied returns
+`HTTP/1.1 200 OK` with `Content-length: 0`. A new TCP connection does not
+allocate a free session and does not bypass the pool. A client that needs
+many exact state blobs waits for a session to return to the pool, or reads
+the registered session's state deltas. `?t=deviceList` does not allocate a
+state session and remains available while the pool is exhausted.
 
 The device list body is the JSON array of every device name followed by one
 host id:
@@ -687,7 +697,13 @@ property = base + 0x100 * chunk + slot
 
 Chunk `c` holds bytes `4 * c` through `4 * c + 3` of the buffer. The name is
 the NUL-terminated prefix. Bytes after the terminator are opaque server state
-and the client preserves them.
+and the client preserves them. A name comparison uses the prefix only. A name
+write replaces the new prefix and its terminator; it does not clear the old
+suffix beyond the terminator.
+
+The 32-byte slot is the name buffer. The EQ, Dynamics, Reverb, Echo and Room
+EQ preset values are a separate preset pool; they are not stored in the slot
+tail. A Reset Mix opcode does not write the block-5 named slots.
 
 The server sends every slot, so each table is a complete list rather than a
 delta. A `Mix` slot is a mixer snapshot; the label is independent of the
@@ -761,6 +777,10 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x000a` | Preset recall | `0a 00 00 d0` | Family offset + zero-based slot |
 | `0x000b` | Preset store | `0b 00 00 50` | Family offset + zero-based slot |
 | `0x000c` | Factory preset apply | `0c 00 00 d0` | `channel * 1000 + factory index` |
+
+The reset channel names action writes an empty name prefix into every channel
+strip name. It leaves each old suffix after the terminator unchanged. It does
+not write the block-5 named slots.
 
 The client undo button sends the sequence key `00 00 00 d0` with value 0.0.
 The server must treat that set as an undo command, not as a sequence write.
@@ -845,8 +865,8 @@ separate channel record: EQ enable `0x0016` = 1.0 and Dynamics enable
 ### 4.12.6 Reset commands
 
 The `Options > Reset Mix` menu writes block 5 property `0x0005` with a
-value. Total Reset and Total Reset w/o Room EQ also write `0x0006` = 0.0.
-Reset channel names writes only `0x0006` = 0.0.
+value. A Reset Mix opcode does not write the channel names. Reset channel
+names is a separate action and writes only `0x0006` = 0.0.
 
 The value is two independent axes:
 
@@ -897,7 +917,11 @@ keeps the value does not rebuild the pans.
 | 5 | yes | yes | yes | yes |
 
 The matrix clear writes level `-300` dB, pan `0` and flags `0` for every
-input and playback source. It does not clear the extra Main-bus source row.
+input and playback source. The straight playback routing then writes level
+`0`, pan `0` and flags `0` into each routed cell; it does not write the split
+display offset or a hard pan. A cell the routing does not touch keeps the
+clear value. The state builder reads these stored leaves directly. It does
+not clear the extra Main-bus source row.
 The Main display of a source is the highest routed send level, floored at
 the host display default `-65` dB; its pan is the mean of the routed
 destination pans. A source with no routing therefore shows `-65` dB and pan
@@ -929,7 +953,8 @@ the monitor levels, so every output fader, including Main Out, is 0 dB.
 
 The settings pass resets block-3 indices 1..64 from the descriptor defaults,
 sets the 32 monitor reset flags, and runs the model-class output Room EQ
-pass. The factory MainChannel is profile data; on the UCX it is channel 6.
+pass. The Control Room indices are part of that range. The factory MainChannel
+is profile data; on the UCX it is channel 6.
 
 The menu item text is presentation. The value's family and selector are the
 normative transition, and the table above is the measured host behaviour. On
@@ -942,7 +967,6 @@ not expose Room EQ.
 |---|---|---|
 | Menu-name mapping | The client constants and the host case order are not proven to follow the visible menu order for the effects group. TD applies the value transition, not the name | A host probe per value settles the names |
 | Room EQ class | The UCX does not expose it. The reset handler runs a model-class output pass on models that do | The UCX II and UFX III class range |
-| Block-3 topology | The host resets MainChannel to the profile factory, MainB/Phones to -1, CueTo to 0, External In channel/gain to -1/-3, Talk/Listen to -1 | A per-profile factory monitor assignment |
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
@@ -1557,7 +1581,7 @@ outside the repository.
 | Layout recall trace | one `05` record `0e 00 00 50` with the zero-based layout index; Layout 5 sent 4.0 |
 | Layout store trace | one `05` record `0f 00 00 d0` with the layout index; observed values 1, 2 and 5 |
 | Undo trace | the client undo button sends `00 00 00 d0` with value 0.0 |
-| Reset trace | Clear all submixes `0x0005`=1000, Reset channel names `0x0006`=0, Total Reset `0x0005`=5002 + `0x0006`=0 |
+| Reset trace | Clear all submixes `0x0005`=1000; Reset channel names `0x0006`=0; Total Reset `0x0005`=5002 only |
 | Preset trace | user store/recall keys and family offsets; factory apply key and channel/index encoding |
 | Processor enable trace | EQ enable `0x0016` and Dynamics enable `0x0025` with value 1.0 |
 | Offline model states | block 3 defaults, 1012-default and 1027-workspace block 5 counts, and the Room EQ range on UFX III and UCX II |

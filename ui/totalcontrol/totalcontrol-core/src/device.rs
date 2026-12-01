@@ -1287,7 +1287,49 @@ pub trait RmeDevice {
             }
             self.fold_pair_sources(pair)?;
         } else {
+            self.split_pair_sources(pair)?;
             self.reset_pair_block_balances(pair);
+        }
+        Ok(())
+    }
+
+    /// Materialise the per-block cells when an output pair is split.  A
+    /// linked source pair keeps its send gain; a mono source feeds two mono
+    /// destinations and takes the equal-power -3.01 dB law.
+    fn split_pair_sources(&mut self, pair: usize) -> Result<(), Error> {
+        let blocks = self.matrix_blocks_for_pair(pair);
+        let mono = std::f32::consts::FRAC_1_SQRT_2;
+        for i in 0..self.inputs().len() {
+            let gain = self
+                .volume(ChannelId::Input(i), pair)
+                .unwrap_or(0.0);
+            if gain <= 0.0 {
+                continue;
+            }
+            let level = if self.input_pair_linked(i / 2) {
+                gain
+            } else {
+                gain * mono
+            };
+            for &block in &blocks {
+                self.set_matrix_cell(ChannelId::Input(i), block, level)?;
+            }
+        }
+        for i in 0..self.playbacks().len() {
+            let gain = self
+                .volume(ChannelId::Playback(i), pair)
+                .unwrap_or(0.0);
+            if gain <= 0.0 {
+                continue;
+            }
+            let level = if self.playback_linked(i / 2) {
+                gain
+            } else {
+                gain * mono
+            };
+            for &block in &blocks {
+                self.set_matrix_cell(ChannelId::Playback(i), block, level)?;
+            }
         }
         Ok(())
     }

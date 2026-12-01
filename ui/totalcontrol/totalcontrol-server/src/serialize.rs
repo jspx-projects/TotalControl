@@ -44,9 +44,15 @@ const NAME_PROPERTIES: [u16; 4] = [0x0001, 0x0101, 0x0201, 0x0301];
 /// source and 0 to clear it.
 const SOLO_BIT: f32 = 64.0;
 
-/// Off level of a cell inside a split output pair.  The host writes this
-/// near-off value when it creates the split pair's cells.
-pub const SPLIT_OFF_DB: f32 = -293.98;
+/// Off level of a matrix cell.  The binary constant is `-300.0` at
+/// `DAT_1401e6ff8`; the reset matrix clear stores it directly.
+pub const CELL_OFF_DB: f32 = -300.0;
+
+/// Off display level of a linked source pair whose destination is split.
+/// It is the cell off level plus the split display offset: `-300 + 6.02`.
+/// The `6.02` factor is the linear `2.0` display factor at `DAT_1401ca970`;
+/// the literal appears at `0x1401cacf0`.
+pub const SPLIT_OFF_DB: f32 = CELL_OFF_DB + 6.02;
 
 /// A linear gain as the dB the state record carries.
 pub fn linear_to_db(linear: f32) -> f32 {
