@@ -570,23 +570,64 @@ impl RmeDevice for MockDevice {
         }
         let pair = block / 2;
         let side = block % 2;
-        // A cell exists while it has a level: a zero send is no routing, and
-        // the off side of a linked pair carries nothing (GUI spec 8.1.1).
-        let cell_level = |volume: f32, linked: bool, own_side: bool| {
-            if linked {
-                (own_side && volume > 0.0).then_some(volume)
+        // An unlinked source is mono and its pan into a stereo destination
+        // uses the equal-power law; a linked source pair feeds the split
+        // mono blocks with its pair level.
+        let equal_power = |volume: f32, pan: i8| {
+            let v = volume.clamp(0.0, 2.0);
+            let theta = (pan.clamp(-100, 100) as f32 / 100.0 + 1.0) * std::f32::consts::FRAC_PI_4;
+            (v * theta.cos(), v * theta.sin())
+        };
+        let balance = |volume: f32, pan: i8| {
+            let v = volume.clamp(0.0, 2.0);
+            let p = pan.clamp(-100, 100) as f32 / 100.0;
+            let left = v * if p > 0.0 { 1.0 - p } else { 1.0 };
+            let right = v * if p < 0.0 { 1.0 + p } else { 1.0 };
+            (left, right)
+        };
+        let pan_law = |volume: f32, pan: i8| {
+            if self.is_uc() {
+                // The UC has no output pan table: the cell carries the
+                // equal-power pan.
+                equal_power(volume, pan)
+            } else if self.output_linked(pair) {
+                balance(volume, pan)
             } else {
-                (volume > 0.0).then_some(volume)
+                equal_power(volume, pan)
             }
         };
         match channel {
             ChannelId::Input(idx) => {
-                let volume = *self.inputs.get(idx)?.volumes.get(pair)?;
-                cell_level(volume, self.input_pair_linked(idx / 2), side == idx % 2)
+                let ch = self.inputs.get(idx)?;
+                let volume = *ch.volumes.get(pair)?;
+                if self.input_pair_linked(idx / 2) {
+                    if self.output_linked(pair) {
+                        (side == idx % 2 && volume > 0.0).then_some(volume)
+                    } else {
+                        (volume > 0.0).then_some(volume)
+                    }
+                } else {
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = pan_law(volume, pan);
+                    let gain = if side == 0 { left } else { right };
+                    (gain > 0.0).then_some(gain)
+                }
             }
             ChannelId::Playback(idx) => {
-                let volume = *self.playbacks.get(idx)?.volumes.get(pair)?;
-                cell_level(volume, self.playback_linked(idx / 2), side == idx % 2)
+                let ch = self.playbacks.get(idx)?;
+                let volume = *ch.volumes.get(pair)?;
+                if self.playback_linked(idx / 2) {
+                    if self.output_linked(pair) {
+                        (side == idx % 2 && volume > 0.0).then_some(volume)
+                    } else {
+                        (volume > 0.0).then_some(volume)
+                    }
+                } else {
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = pan_law(volume, pan);
+                    let gain = if side == 0 { left } else { right };
+                    (gain > 0.0).then_some(gain)
+                }
             }
             ChannelId::Output(_) => None,
         }
@@ -1906,5 +1947,49 @@ mod tests {
 
         dev.apply_scene(&scene).unwrap();
         assert!((dev.volume(ChannelId::Input(0), 0).unwrap() - 0.42).abs() < 1e-6);
+    }
+
+    fn db(v: f32) -> f32 {
+        10f32.powf(v / 20.0)
+    }
+
+    #[test]
+    fn test_relink_folds_a_linked_pair_to_the_geometric_mean() {
+        let mut dev = MockDevice::open_uc().unwrap();
+        dev.set_output_linked(0, false).unwrap();
+        // Split block displays 0 dB and -20 dB, i.e. device gains -6.02 and
+        // -26.02 dB.
+        for channel in [ChannelId::Input(4), ChannelId::Input(5)] {
+            dev.set_matrix_cell(channel, 0, db(-6.02)).unwrap();
+            dev.set_matrix_cell(channel, 1, db(-26.02)).unwrap();
+        }
+        dev.set_output_linked(0, true).unwrap();
+        let volume = dev.volume(ChannelId::Input(4), 0).unwrap();
+        assert!(
+            (20.0 * volume.log10() + 16.02).abs() < 0.05,
+            "level {}",
+            20.0 * volume.log10()
+        );
+        assert_eq!(dev.pan(ChannelId::Input(4), 0).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_relink_folds_a_mono_source_to_energy_and_equal_power_pan() {
+        let mut dev = MockDevice::open_uc().unwrap();
+        dev.set_input_pair_linked(0, false).unwrap();
+        dev.set_output_linked(0, false).unwrap();
+        dev.set_matrix_cell(ChannelId::Input(0), 0, db(-12.0))
+            .unwrap();
+        dev.set_matrix_cell(ChannelId::Input(0), 1, db(-20.0))
+            .unwrap();
+        dev.set_output_linked(0, true).unwrap();
+        let volume = dev.volume(ChannelId::Input(0), 0).unwrap();
+        assert!(
+            (20.0 * volume.log10() + 11.36).abs() < 0.05,
+            "level {}",
+            20.0 * volume.log10()
+        );
+        let pan = dev.pan(ChannelId::Input(0), 0).unwrap();
+        assert!((pan as f32 + 51.8).abs() < 1.0, "pan {pan}");
     }
 }

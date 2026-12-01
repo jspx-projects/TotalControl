@@ -397,13 +397,53 @@ channel per record.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
-| 0 | Send level | dB, -300 = off |
+| 0 | Send level | dB; -300 = off; -293.98 = a created split cell with no routing |
 | 1 | Send pan | -1 … 1 |
 | 2 | Cell flag bitmask | Bit 6 (`64`) = Solo; 0 = no solo. Other bits are unmapped; one captured cell carried 65600 |
 
 The level and the pan of one cell are in opposite record groups. A reader
 must search both blocks for both records. Other property bytes exist and are
 not mapped.
+
+#### Link rebuild
+
+Splitting a source pair adds the odd channel's cells. The Main destination
+carries the source block's default (-65 dB for a hardware input, 0 dB for a
+playback); every hardware destination starts at -300 dB. The even channel's
+level is unchanged. The pan is -1 on the even destination of each output pair
+and +1 on the odd destination. Linking the pair again removes the odd
+channel's cells.
+
+Splitting output pair `p` creates destination `2 + 2p` (left) and `3 + 2p`
+(right). The Main destination is unchanged. A linked source pair keeps its
+device gain; the level record adds the +6.02 dB display offset on both mono
+destinations and the pan becomes -1 on the left and +1 on the right. An
+unrouted linked pair carries -293.98 dB. A mono source uses the equal-power
+pan law into the two mono destinations: its level record is the panned matrix
+level with no display offset, its pan stays the source pan, and an unrouted
+mono source stays at -300 dB.
+
+Re-linking folds the two block gains into the stereo pair. A linked source
+pair takes the geometric mean of the two device gains and a centre balance. A
+mono source takes the energy sum `sqrt(left^2 + right^2)` and the equal-power
+pan `4/pi * atan2(right, left) - 1`. A source balance set before the split is
+discarded by the split: both blocks are hard-panned and the pair level is
+written to each.
+
+A cell pan write on a split destination sets that mono block's pan field. It
+does not change the block's level, and the other block keeps its own level
+and pan. A linked source pair defaults to -1 on the left block and +1 on the
+right; the Main display pan follows the written pan. A mono source defaults to
+its own pan on both blocks; the Main display pan does not follow a cell pan
+write. A level write to one block sets only that block.
+
+The Main cell is the displayed source fader. A send moves it only when it is
+the first routing of an unrouted source or when it targets the reference
+submix, display output pair 0 (destinations 2 and 3). Every other send sets
+only its own cell. A Main cell write shifts every routed send by the delta,
+and the Main bus audio follows the fader on the assigned Main Out pair. A
+linked source pair is addressed by its even base channel; an odd key is not
+applied.
 
 The client sets Solo on the cell of the current submix. TD solos the source
 in that destination pair and silences every other source into the same pair.
@@ -962,9 +1002,11 @@ with an 8-byte header.
 | `0e` | 8 | — | Delta acknowledgement; the delta sequence |
 
 The set sequence is a 12-bit counter. `05` increments it. `07` repeats it.
-The client keeps the pending body and retransmits it as `07` until a `09`
-acknowledgement carries the same sequence. The `0e` frame carries the
-sequence of the `0b` delta it acknowledges.
+A `05` frame whose sequence equals the previous accepted set sequence is
+ignored. A client that retries an unacknowledged set as `05` therefore
+carries the next sequence. The client keeps the pending body and retransmits
+it as `07` until a `09` acknowledgement carries the same sequence. The `0e`
+frame carries the sequence of the `0b` delta it acknowledges.
 
 The nonce is chosen by the client for the session; the server echoes it. A
 TCP control frame is recognised by the command byte, not by a fixed magic.

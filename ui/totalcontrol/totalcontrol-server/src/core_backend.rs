@@ -189,8 +189,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Set one Main bus cell.
     fn set_main_cell(&mut self, source_block: u8, source: u8, field: u8, value: f32) {
-        self.main_cells
-            .insert((source_block, source, field), value);
+        self.main_cells.insert((source_block, source, field), value);
     }
 
     /// Apply a Main fader delta to every routed destination of the source.
@@ -208,6 +207,70 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             } else {
                 let _ = self.device.set_volume(channel, pair, db_to_linear(level));
             }
+        }
+    }
+
+    /// Move the Main bus display of every mono source routed to an output
+    /// pair when that pair is split or re-linked.  A linked destination
+    /// shows the source fader; a split destination shows the equal-power
+    /// panned level, so the displayed level drops by the pan law and rises
+    /// again on re-link.  The matrix itself is handled by the cell model.
+    fn move_split_main_display(&mut self, pair: usize, split: bool) {
+        let offset = |pan: i8| {
+            let theta = (pan.clamp(-100, 100) as f32 / 100.0 + 1.0) * std::f32::consts::FRAC_PI_4;
+            20.0 * theta.cos().max(theta.sin()).max(f32::MIN_POSITIVE).log10()
+        };
+        let mut moves = Vec::new();
+        for (index, channel) in self.device.inputs().iter().enumerate() {
+            if self.device.input_pair_linked(index / 2) {
+                continue;
+            }
+            if self
+                .device
+                .volume(ChannelId::Input(index), pair)
+                .unwrap_or(0.0)
+                <= 0.0
+            {
+                continue;
+            }
+            let pan = channel.pans.get(pair).copied().unwrap_or(0);
+            moves.push((serialize::BLOCK_SOURCE_INPUT, index, offset(pan)));
+        }
+        for (index, channel) in self.device.playbacks().iter().enumerate() {
+            if self.device.playback_linked(index / 2) {
+                continue;
+            }
+            if self
+                .device
+                .volume(ChannelId::Playback(index), pair)
+                .unwrap_or(0.0)
+                <= 0.0
+            {
+                continue;
+            }
+            let pan = channel.pans.get(pair).copied().unwrap_or(0);
+            moves.push((serialize::BLOCK_SOURCE_PLAYBACK, index, offset(pan)));
+        }
+        for (source_block, source, offset) in moves {
+            let change = if split { offset } else { -offset };
+            let level = self.main_cell(source_block, source as u8, 0);
+            self.set_main_cell(source_block, source as u8, 0, level + change);
+            // The Main pan follows the source's pan in the pair: centred on
+            // the split, the folded balance on re-link.
+            let channel = if source_block == serialize::BLOCK_SOURCE_INPUT {
+                ChannelId::Input(source)
+            } else {
+                ChannelId::Playback(source)
+            };
+            let pan = if split {
+                0.0
+            } else {
+                self.device
+                    .pan(channel, pair)
+                    .map(|pan| pan as f32 / 100.0)
+                    .unwrap_or(0.0)
+            };
+            self.set_main_cell(source_block, source as u8, 1, pan);
         }
     }
 
@@ -280,7 +343,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // The Main bus is destination 0.  It is a separate bus and the
         // server owns it; the device does not serialize it.
         records.extend(self.main_records());
-        records.push(([0x23, 0, 0, 0x30], f32_value(if self.pfl_mode { 1.0 } else { 0.0 })));
+        records.push((
+            [0x23, 0, 0, 0x30],
+            f32_value(if self.pfl_mode { 1.0 } else { 0.0 }),
+        ));
         records.push((
             [0x41, 0, 0, 0xb0],
             f32_value(if self.pfl_exclusive { 1.0 } else { 0.0 }),
@@ -481,8 +547,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // uninterpreted.  The saved state must be a superset of the client
         // seed, so the client's view survives a restart even before every
         // field is decoded.
-        let serialized: std::collections::HashSet<[u8; 4]> =
-            decode_records(&self.blob())
+        let serialized: std::collections::HashSet<[u8; 4]> = decode_records(&self.blob())
                 .into_iter()
                 .map(|(key, _)| key)
                 .collect();
@@ -493,6 +558,18 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             if !serialized.contains(key) {
                 self.remember_extra(*key, *value);
             }
+        }
+        // A hardware cell level write moves the Main display to the same
+        // absolute value.  The saved Main cells are the final display and
+        // must win over that side effect, whatever order the file uses.
+        for (key, value) in records {
+            let Some(source_block) = crate::state_map::cell_source_block(key) else {
+                continue;
+            };
+            if key[1] != 0 || key[0] > 2 {
+                continue;
+            }
+            self.set_main_cell(source_block, key[2], key[0], value_f32(value));
         }
         // The Main bus cells may have been applied before the assignment in
         // the saved order; send the final Main mix to the assigned pair now.
@@ -508,9 +585,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let changed = match &self.last_state {
             Some(previous) => current
                 .iter()
-                .filter(|(key, value)| {
-                    **key != SEQUENCE_KEY && previous.get(*key) != Some(*value)
-                })
+                .filter(|(key, value)| **key != SEQUENCE_KEY && previous.get(*key) != Some(*value))
                 .map(|(key, value)| (*key, *value))
                 .collect(),
             None => Vec::new(),
@@ -607,6 +682,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let Some(channel) = self.source(source_block, source) else {
                 return false;
             };
+            let linked = match channel {
+                ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
+                ChannelId::Playback(i) => self.device.playback_linked(i / 2),
+                ChannelId::Output(_) => false,
+            };
+            // A linked pair is addressed by its even base channel.  An odd
+            // key is not an address the host applies.
+            if linked && source % 2 == 1 {
+                return true;
+            }
             // Destination 0 is the Main bus; it is a separate destination and
             // does not change the assigned pair's own cells.
             if dest < HARDWARE_DESTINATION_BASE {
@@ -615,6 +700,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     return false;
                 }
                 if field == 0 {
+                    // The Main cell is the display of the source fader.  A
+                    // source with no routed hardware send keeps the block
+                    // default; the host treats a Main cell write as a no-op
+                    // until the source is routed, so there is no delta to
+                    // shift.
+                    if self.device.routed_pairs_for(channel).is_empty() {
+                        return true;
+                    }
                     // A Main cell write is the source fader: the same dB
                     // delta reaches every routed destination of the source.
                     let old = self.main_cell(source_block, source as u8, 0);
@@ -632,11 +725,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let pair = output / 2;
             let side = output % 2;
             let block = self.device.matrix_blocks_for_pair(pair)[side];
-            let linked = match channel {
-                ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
-                ChannelId::Playback(i) => self.device.playback_linked(i / 2),
-                ChannelId::Output(_) => false,
-            };
             // A linked source pair writes both of its channels; an unlinked
             // source writes the addressed channel only.
             let mut sources = vec![channel];
@@ -651,10 +739,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ChannelId::Output(_) => sources,
                 };
             }
+            // The Main record is the source fader display.  A hardware send
+            // moves it only when it is the first send of an unrouted source
+            // or when it targets the reference submix (display output pair
+            // 0, destinations 2 and 3).  Other sends are independent.
+            let was_unrouted = self.device.routed_pairs_for(channel).is_empty();
+            let reference = dest - HARDWARE_DESTINATION_BASE < 2;
             match field {
                 0 => {
-                    let gain = db_to_linear(number);
-                    if self.device.output_linked(pair) {
+                    // A split destination shows a linked source pair with
+                    // the +6.02 dB display offset; the device gain is the
+                    // value without it.  A mono source shows the actual
+                    // per-block matrix level.
+                    let split = !self.device.output_linked(pair);
+                    let gain_db = if split && linked {
+                        number - 6.02
+                    } else {
+                        number
+                    };
+                    let gain = db_to_linear(gain_db);
+                    if !split {
                         // A linked output pair has one pair-level send.
                         for target in sources {
                             let _ = self.device.set_volume(target, pair, gain);
@@ -664,6 +768,41 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         for target in sources {
                             let _ = self.device.set_matrix_cell(target, block, gain);
                         }
+                    }
+                    if gain > 0.0 && (was_unrouted || reference) {
+                        // A linked pair is addressed by its even base.  The
+                        // Main bus audio follows the fader on the assigned
+                        // Main Out pair; the other routings keep their cells.
+                        let main_source = if linked { source & !1 } else { source };
+                        self.set_main_cell(source_block, main_source as u8, 0, number);
+                        if split && linked {
+                            // The source balance display follows the mono
+                            // block's pan on a linked source pair.
+                            let pan = self
+                                .device
+                                .pair_block_balance(channel, block)
+                                .unwrap_or(if side == 0 { -100 } else { 100 });
+                            self.set_main_cell(
+                                source_block,
+                                main_source as u8,
+                                1,
+                                pan as f32 / 100.0,
+                            );
+                        }
+                        self.apply_main_source(source_block, main_source);
+                    } else if gain <= 0.0
+                        && self.device.routed_pairs_for(channel).is_empty()
+                    {
+                        // The last routing of the source is gone: the Main
+                        // display returns to the block default, as the host
+                        // does.
+                        let main_source = if linked { source & !1 } else { source };
+                        self.set_main_cell(
+                            source_block,
+                            main_source as u8,
+                            0,
+                            Self::main_default(source_block, 0),
+                        );
                     }
                     true
                 }
@@ -675,6 +814,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         } else {
                             let _ = self.device.set_pair_block_balance(target, block, balance);
                         }
+                    }
+                    if !self.device.output_linked(pair) && linked {
+                        // A linked source pair's balance is also the Main
+                        // display pan.  A mono source has no pair balance.
+                        let main_source = source & !1;
+                        self.set_main_cell(
+                            source_block,
+                            main_source as u8,
+                            1,
+                            number.clamp(-1.0, 1.0),
+                        );
                     }
                     true
                 }
@@ -749,16 +899,37 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     true
                 }
                 (1, 0x0000) => {
-                    let _ = self.device.set_playback_linked(channel / 2, on);
+                    let pair = channel / 2;
+                    let was_linked = self.device.playback_linked(pair);
+                    let _ = self.device.set_playback_linked(pair, on);
+                    if was_linked != on {
+                        // A split playback pair hard-pans the two new mono
+                        // channels in the Main bus; re-linking centres them.
+                        for (source, pan) in [(pair * 2, -1.0), (pair * 2 + 1, 1.0)] {
+                            self.set_main_cell(
+                                serialize::BLOCK_SOURCE_PLAYBACK,
+                                source as u8,
+                                1,
+                                if on { 0.0 } else { pan },
+                            );
+                        }
+                    }
                     true
                 }
                 (2, 0x0000) => {
-                    let _ = self.device.set_output_linked(channel / 2, on);
+                    // Splitting changes the cell display and, for a mono
+                    // source, the equal-power matrix law.  The model derives
+                    // both from the link state, so the flag is the whole
+                    // transition.  See totalmix-blocks-decode.c §8.
+                    let pair = channel / 2;
+                    let was_linked = self.device.output_linked(pair);
+                    let _ = self.device.set_output_linked(pair, on);
+                    if was_linked != on {
+                        self.move_split_main_display(pair, !on);
+                }
                     true
                 }
-                (0, 0x0007) => {
-                    self.device.set_phase(channel, on).is_ok()
-                }
+                (0, 0x0007) => self.device.set_phase(channel, on).is_ok(),
                 (1, 0x0007) => {
                     // Playback phase is a host-side stereo image on the UC.
                     if let Some(channel) = self.device.playbacks_mut().get_mut(channel) {
@@ -766,9 +937,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                     true
                 }
-                (2, 0x0007) => {
-                    self.device.set_output_phase(channel, on).is_ok()
-                }
+                (2, 0x0007) => self.device.set_output_phase(channel, on).is_ok(),
                 (0, 0x0004) => {
                     let raw = number.round().clamp(0.0, 255.0) as u16;
                     self.device.set_ref_level(channel, raw).is_ok()
@@ -852,7 +1021,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         for index in 0..self.device.outputs().len() {
             let _ = self.device.set_output_eq(index, &eq);
-            let _ = self.device.set_dynamics(ChannelId::Output(index), &dynamics);
+            let _ = self
+                .device
+                .set_dynamics(ChannelId::Output(index), &dynamics);
         }
     }
 
@@ -995,10 +1166,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // Straight playback maps playback i to display output i.
             let display_pair = index / 2;
             let pair = order.get(display_pair).copied().unwrap_or(display_pair);
-            let block = self.device.matrix_blocks_for_pair(pair)[index % 2];
-            let _ = self
-                .device
-                .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+            if self.device.output_linked(pair) {
+                // A linked output pair has one pair-level send.
+                let _ = self
+                    .device
+                    .set_volume(ChannelId::Playback(index), pair, 1.0);
+            } else {
+                let block = self.device.matrix_blocks_for_pair(pair)[index % 2];
+                let _ = self
+                    .device
+                    .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+            }
         }
         if all_to_main {
             let main = self.device.settings().main_out.unwrap_or(0);
@@ -1044,8 +1222,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.device.set_main_out_b(pair).is_ok()
             }
             0x0013 => {
-                self.device.settings_mut().phones_out =
-                    (value >= 0.0).then_some(value as usize);
+                self.device.settings_mut().phones_out = (value >= 0.0).then_some(value as usize);
                 true
             }
             0x0017 => self.device.set_speaker_b(on).is_ok(),
@@ -1075,8 +1252,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x0022 => self.device.set_mono(on).is_ok(),
             0x0027 => self.device.set_talkback(on).is_ok(),
             0x0028 => {
-                self.device.settings_mut().talk_channel =
-                    (value >= 0.0).then_some(value as usize);
+                self.device.settings_mut().talk_channel = (value >= 0.0).then_some(value as usize);
                 true
             }
             0x0024 => {
@@ -1231,10 +1407,7 @@ mod tests {
 
         let changed = backend.apply(&[(key, f32_value(64.0))]);
         assert_eq!(changed, vec![(key, f32_value(64.0))]);
-        assert!(backend
-            .device
-            .solo_at(ChannelId::Input(0), 1)
-            .unwrap());
+        assert!(backend.device.solo_at(ChannelId::Input(0), 1).unwrap());
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&cell_key(0, 4, 2, 0)], f32_value(64.0));
@@ -1242,10 +1415,7 @@ mod tests {
 
         let changed = backend.apply(&[(key, f32_value(0.0))]);
         assert_eq!(changed, vec![(key, f32_value(0.0))]);
-        assert!(!backend
-            .device
-            .solo_at(ChannelId::Input(0), 1)
-            .unwrap());
+        assert!(!backend.device.solo_at(ChannelId::Input(0), 1).unwrap());
     }
 
     #[test]
@@ -1300,7 +1470,10 @@ mod tests {
         let key = cell_key(0, 2, 0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
         assert!(backend.device().volume(ChannelId::Input(0), 0).unwrap() > 0.0);
-        assert_eq!(backend.device().volume(ChannelId::Input(1), 0).unwrap(), 0.0);
+        assert_eq!(
+            backend.device().volume(ChannelId::Input(1), 0).unwrap(),
+            0.0
+        );
     }
 
     #[test]
@@ -1324,7 +1497,9 @@ mod tests {
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
-        device.set_output_linked(1, false).expect("split output pair 1");
+        device
+            .set_output_linked(1, false)
+            .expect("split output pair 1");
         let mut backend = CoreBackend::new(device);
         let key = cell_key(0, 4, 0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
@@ -1434,6 +1609,105 @@ mod tests {
         assert_eq!(differences, 0, "matrix differs from the captured host");
     }
 
+    /// Compare one link action against a captured host pair.  Run with
+    /// `TOTALMIX_SPLIT_BEFORE` and `TOTALMIX_SPLIT_AFTER` set to the state
+    /// before and after the host action; the captures are never committed.
+    #[test]
+    #[ignore = "needs captured host states in TOTALMIX_SPLIT_BEFORE/AFTER"]
+    fn a_captured_link_action_matches_the_host() {
+        use crate::record::value_f32;
+        use crate::state_map::{cell_key, channel_key};
+        let before_path = std::env::var("TOTALMIX_SPLIT_BEFORE").expect("before capture");
+        let after_path = std::env::var("TOTALMIX_SPLIT_AFTER").expect("after capture");
+        let block: u8 = std::env::var("TOTALMIX_SPLIT_BLOCK")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(2);
+        let pair: usize = std::env::var("TOTALMIX_SPLIT_PAIR")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        let value: f32 = std::env::var("TOTALMIX_SPLIT_VALUE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0.0);
+        let before = std::fs::read(before_path).expect("read before");
+        let after = std::fs::read(after_path).expect("read after");
+        let records = decode_records(&before);
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.load_state(&records);
+        let key = match std::env::var("TOTALMIX_SPLIT_CELL") {
+            Ok(spec) => {
+                let parts: Vec<usize> = spec
+                    .split(',')
+                    .filter_map(|part| part.trim().parse().ok())
+                    .collect();
+                assert_eq!(parts.len(), 4, "TOTALMIX_SPLIT_CELL src,dest,field,block");
+                cell_key(parts[0] as u8, parts[1] as u8, parts[2] as u8, parts[3] as u8)
+            }
+            Err(_) => channel_key(block, (pair * 2) as u8, 0x0000, 0),
+        };
+        backend.apply(&[(key, crate::record::f32_value(value))]);
+
+        let cells = |records: &[([u8; 4], [u8; 4])]| {
+            records
+                .iter()
+                .filter(|(key, _)| matches!(key[3] & 0x7f, 0x40 | 0x41))
+                .filter(|(key, _)| key[2] < 18)
+                .map(|(key, value)| (*key, *value))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let wanted = cells(&decode_records(&after));
+        let served = cells(&decode_records(&backend.blob()));
+        let mut differences = 0;
+        for (key, value) in &wanted {
+            match served.get(key) {
+                Some(actual) if actual == value => {}
+                Some(actual) => {
+                    let tolerance = if key[0] == 0 { 0.02 } else { 0.011 };
+                    if (value_f32(value) - value_f32(actual)).abs() <= tolerance {
+                        continue;
+                    }
+                    differences += 1;
+                    if differences <= 40 {
+                        eprintln!(
+                            "value {}: host {:.3} {}, td {:.3} {}",
+                            key.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                            value_f32(value),
+                            value.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                            value_f32(actual),
+                            actual
+                                .iter()
+                                .map(|b| format!("{b:02x}"))
+                                .collect::<String>()
+                        );
+                    }
+                }
+                None => {
+                    differences += 1;
+                    if differences <= 40 {
+                        eprintln!(
+                            "missing {}",
+                            key.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                        );
+                    }
+                }
+            }
+        }
+        for key in served.keys() {
+            if !wanted.contains_key(key) {
+                differences += 1;
+                if differences <= 40 {
+                    eprintln!(
+                        "extra {}",
+                        key.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                    );
+                }
+            }
+        }
+        assert_eq!(differences, 0, "link action differs from the host");
+    }
+
     #[test]
     fn the_main_bus_has_the_factory_defaults() {
         use crate::record::f32_value;
@@ -1514,7 +1788,77 @@ mod tests {
     }
 
     #[test]
-    fn a_hardware_cell_write_leaves_the_main_cell_alone() {
+    fn a_split_destination_keeps_its_written_pan() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split output pair 0");
+        // A linked source pair: the block pan is its own value, and the
+        // Main display pan follows it.
+        backend.apply(&[(cell_key(4, 2, 0, 0), f32_value(-6.0))]);
+        backend.apply(&[(cell_key(4, 2, 1, 0), f32_value(0.5))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!((crate::record::value_f32(&blob[&cell_key(4, 2, 1, 0)]) - 0.5).abs() < 0.01);
+        assert!((crate::record::value_f32(&blob[&cell_key(4, 2, 0, 0)]) + 6.0).abs() < 0.01);
+        assert!((crate::record::value_f32(&blob[&cell_key(4, 0, 1, 0)]) - 0.5).abs() < 0.01);
+        // A mono source keeps its own pan on the cell and does not move
+        // the Main display pan.
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("unlink input pair 0");
+        backend
+            .device_mut()
+            .set_pan(ChannelId::Input(0), 0, 0)
+            .expect("centre");
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        backend.apply(&[(cell_key(0, 2, 1, 0), f32_value(-0.5))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!((crate::record::value_f32(&blob[&cell_key(0, 2, 1, 0)]) + 0.5).abs() < 0.01);
+        assert!((crate::record::value_f32(&blob[&cell_key(0, 0, 1, 0)])).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_hardware_send_moves_the_main_only_as_the_reference() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut device = MockDevice::open_uc().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("unlink input pair 0");
+        device.set_pan(ChannelId::Input(0), 0, 0).expect("centre");
+        device.settings_mut().main_out = Some(0);
+        let mut backend = CoreBackend::new(device);
+        let level = |backend: &CoreBackend<MockDevice>, dest: u8| {
+            let blob: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            crate::record::value_f32(&blob[&cell_key(0, dest, 0, 0)])
+        };
+        let main = |backend: &CoreBackend<MockDevice>| level(backend, 0);
+
+        // A first send from silence sets the fader.
+        backend.apply(&[(cell_key(0, 4, 0, 0), f32_value(-12.0))]);
+        assert!((main(&backend) + 12.0).abs() < 0.01);
+        // The reference submix (display pair 0) moves it.
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        assert!((main(&backend) + 6.0).abs() < 0.01);
+        // A later send to another pair does not.
+        backend.apply(&[(cell_key(0, 4, 0, 0), f32_value(-20.0))]);
+        assert!((main(&backend) + 6.0).abs() < 0.01);
+        // A Main write shifts every routed send by the delta.
+        backend.apply(&[(cell_key(0, 0, 0, 0), f32_value(-10.0))]);
+        assert!((main(&backend) + 10.0).abs() < 0.01);
+        assert!((level(&backend, 2) + 10.0).abs() < 0.01);
+        assert!((level(&backend, 4) + 24.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_non_reference_send_leaves_the_main_alone() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
@@ -1535,6 +1879,8 @@ mod tests {
         let pair1 = backend.device().volume(ChannelId::Input(0), 1).unwrap();
         assert!((serialize::linear_to_db(pair0) - (-20.0)).abs() < 0.01);
         assert!((serialize::linear_to_db(pair1) - (-5.0)).abs() < 0.01);
+        // The source was already routed and the send is not the reference
+        // submix, so the Main fader stays where it was.
         assert!((backend.main_cell(0, 0, 0) - (-20.0)).abs() < 0.01);
     }
 
@@ -1582,7 +1928,10 @@ mod tests {
                     .device()
                     .main_coefficient(channel, block)
                     .expect("main coefficient written");
-                assert!((coefficient - gain).abs() < 0.001, "{channel:?} block {block}");
+                assert!(
+                    (coefficient - gain).abs() < 0.001,
+                    "{channel:?} block {block}"
+                );
             }
         }
     }
@@ -1613,13 +1962,35 @@ mod tests {
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The Main cell is the displayed source fader: a write shifts the
+        // routed sends, so the source needs one routing first.
+        backend.apply(&[(cell_key(0, 4, 0, 0), f32_value(-20.0))]);
         let key = cell_key(0, 0, 0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&key], f32_value(-6.0));
+        // The Main write does not create a cell on output pair 0.
         assert_eq!(blob[&cell_key(0, 2, 0, 0)], f32_value(-300.0));
-        assert!(backend.device().matrix_cell(ChannelId::Input(0), 0).is_none());
+        assert!(backend
+            .device()
+            .matrix_cell(ChannelId::Input(0), 0)
+            .is_none());
+        // The routed send follows the Main delta.
+        assert!((crate::record::value_f32(&blob[&cell_key(0, 4, 0, 0)]) + 6.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_main_cell_write_on_an_unrouted_source_is_a_no_op() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 0, 0, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // A source with no routed send keeps the block default.
+        assert_eq!(blob[&key], f32_value(-65.0));
     }
 
     #[test]
@@ -1637,6 +2008,40 @@ mod tests {
         assert_eq!(blob[&cell_key(0, 0, 0, 1)], f32_value(0.0));
         // The input cell from before the reset is gone.
         assert!(crate::record::value_f32(&blob[&cell_key(0, 2, 0, 0)]) <= -300.0);
+    }
+
+    #[test]
+    fn a_split_output_pair_hard_pans_linked_sources_only() {
+        use crate::record::f32_value;
+        use crate::state_map::{cell_key, channel_key};
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("unlink input pair 0");
+        backend
+            .device_mut()
+            .set_pan(ChannelId::Input(0), 0, 0)
+            .expect("centre input 0");
+        backend
+            .device_mut()
+            .set_pan(ChannelId::Input(1), 0, 0)
+            .expect("centre input 1");
+        let link = channel_key(2, 0, 0x0000, 0);
+        backend.apply(&[(link, f32_value(0.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // A linked source pair is hard-panned into the two mono blocks and
+        // carries the split off sentinel when it is unrouted.
+        assert_eq!(blob[&cell_key(4, 2, 1, 0)], f32_value(-1.0));
+        assert_eq!(blob[&cell_key(4, 3, 1, 0)], f32_value(1.0));
+        assert_eq!(
+            crate::record::value_f32(&blob[&cell_key(4, 2, 0, 0)]),
+            crate::serialize::SPLIT_OFF_DB
+        );
+        // The mono analog inputs keep their centre pan and true silence.
+        assert_eq!(blob[&cell_key(0, 2, 1, 0)], f32_value(0.0));
+        assert_eq!(blob[&cell_key(0, 2, 0, 0)], f32_value(-300.0));
     }
 
     #[test]
@@ -1945,8 +2350,7 @@ mod tests {
         let _ = backend.load_state(&records);
         let level = 20.0 * backend.device().outputs()[6].volume.log10();
         assert!((level + 25.16).abs() < 0.2, "{level}");
-        let blob: std::collections::BTreeMap<_, _> =
-            crate::record::decode_records(&backend.blob())
+        let blob: std::collections::BTreeMap<_, _> = crate::record::decode_records(&backend.blob())
                 .into_iter()
                 .collect();
         assert!((crate::record::value_f32(&blob[&recall]) + 12.0).abs() < 1e-6);
@@ -1955,8 +2359,7 @@ mod tests {
         let _ = backend.apply(&[(recall, f32_value(-10.0))]);
         let level = 20.0 * backend.device().outputs()[6].volume.log10();
         assert!((level + 10.0).abs() < 0.2, "{level}");
-        let blob: std::collections::BTreeMap<_, _> =
-            crate::record::decode_records(&backend.blob())
+        let blob: std::collections::BTreeMap<_, _> = crate::record::decode_records(&backend.blob())
                 .into_iter()
                 .collect();
         assert!((crate::record::value_f32(&blob[&recall]) + 10.0).abs() < 1e-6);
@@ -1970,8 +2373,7 @@ mod tests {
         let key = channel_key(0, 0, 0x0010, 0);
         let _ = backend.load_state(&[(key, f32_value(1.0))]);
         assert!(backend.device().inputs()[0].autoset);
-        let blob: std::collections::BTreeMap<_, _> =
-            crate::record::decode_records(&backend.blob())
+        let blob: std::collections::BTreeMap<_, _> = crate::record::decode_records(&backend.blob())
                 .into_iter()
                 .collect();
         assert_eq!(blob[&key], f32_value(1.0));

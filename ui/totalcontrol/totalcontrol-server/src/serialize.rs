@@ -103,6 +103,10 @@ const NAME_PROPERTIES: [u16; 4] = [0x0001, 0x0101, 0x0201, 0x0301];
 /// source and 0 to clear it.
 const SOLO_BIT: f32 = 64.0;
 
+/// Off level of a cell inside a split output pair.  The host writes this
+/// near-off value when it creates the split pair's cells.
+pub const SPLIT_OFF_DB: f32 = -293.98;
+
 /// A linear gain as the dB the state record carries.
 pub fn linear_to_db(linear: f32) -> f32 {
     if linear <= 0.0 {
@@ -718,6 +722,7 @@ fn push_cells<D: RmeDevice>(
             main,
             0,
             pans,
+            source_linked,
             true,
         );
     }
@@ -736,6 +741,7 @@ fn push_cells<D: RmeDevice>(
                 internal_pair,
                 side,
                 pans,
+                source_linked,
                 output_linked,
             );
         }
@@ -754,20 +760,52 @@ fn push_cell_set<D: RmeDevice>(
     pair: usize,
     side: usize,
     pans: &[i8],
+    source_linked: bool,
     paired: bool,
 ) {
     if dest > u8::MAX as usize || source > u8::MAX as usize {
         return;
     }
     let block = device.matrix_blocks_for_pair(pair)[side];
-    let level = device
-        .matrix_cell(channel, block)
-        .map(linear_to_db)
-        .unwrap_or(-300.0);
+    // The state carries the displayed source level.  Into a linked
+    // destination the client shows the source fader.  Into a split
+    // destination it shows the mono block: a linked source pair keeps the
+    // fader with the +6.02 dB split display offset, a mono source shows the
+    // equal-power panned matrix level.  See the link/rebuild decode in
+    // docs/rme/totalmix-fx-2.1/TotalMixFX/totalmix-blocks-decode.c §8.
+    let fader = device.volume(channel, pair).ok().map(linear_to_db);
+    let level = if paired {
+        fader.unwrap_or(-300.0)
+    } else if source_linked {
+        // A split destination shows the per-block device gain with the
+        // +6.02 dB split display offset; a missing cell is the off sentinel.
+        device
+            .matrix_cell(channel, block)
+            .map(|gain| linear_to_db(gain) + 6.02)
+            .unwrap_or(SPLIT_OFF_DB)
+    } else {
+        device
+            .matrix_cell(channel, block)
+            .map(linear_to_db)
+            .unwrap_or(-300.0)
+    };
     let pan = if paired {
         pan_to_unit(pans.get(pair).copied().unwrap_or(0))
     } else {
-        0.0
+        device
+            .pair_block_balance(channel, block)
+            .map(|balance| balance as f32 / 100.0)
+            .unwrap_or_else(|| {
+                if source_linked {
+                    if side == 0 {
+                        -1.0
+                    } else {
+                        1.0
+                    }
+                } else {
+                    pan_to_unit(pans.get(pair).copied().unwrap_or(0))
+                }
+            })
     };
     let solo = device.solo_at(channel, pair).unwrap_or(false);
     let dest = dest as u8;
@@ -987,7 +1025,7 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
         device
-            .set_matrix_cell(ChannelId::Playback(0), 0, 0.5)
+            .set_volume(ChannelId::Playback(0), 0, 0.5)
             .expect("route playback 0");
         let records = records_of(&serialize(&device));
         let level = crate::record::value_f32(&records[&cell_key(0, 2, 0, 1)]);
