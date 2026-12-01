@@ -398,14 +398,18 @@ fn replay_measured_reset_transitions() {
         }
     }
 
-    // Total Reset is the reference transition.  When the capture carries the
-    // full post-reset state, every reset-owned record must match exactly;
-    // block-5 session scalars are excluded above.
-    if let Some(counts) = per_value.get(&5002) {
-        if counts.state_host > 0 {
-            assert_eq!(counts.state_wrong, 0, "5002 full-state wrong records");
-            assert_eq!(counts.state_missing, 0, "5002 full-state missing records");
-            assert_eq!(counts.state_extra, 0, "5002 full-state TD-only records");
+    // A verified reset owns its full postcondition.  When the capture carries
+    // the exact precondition and the full post-reset state, every owned record
+    // must match.  Values with an open decode (2000 family-2 Main display,
+    // 4/5/6 link rebuild) are reported but not asserted until the law lands.
+    const VERIFIED: &[i64] = &[1, 7, 1000, 3000, 4000, 5002, 5003];
+    for code in VERIFIED {
+        if let Some(counts) = per_value.get(code) {
+            if counts.state_host > 0 {
+                assert_eq!(counts.state_wrong, 0, "{code} full-state wrong records");
+                assert_eq!(counts.state_missing, 0, "{code} full-state missing records");
+                assert_eq!(counts.state_extra, 0, "{code} full-state TD-only records");
+            }
         }
     }
 
