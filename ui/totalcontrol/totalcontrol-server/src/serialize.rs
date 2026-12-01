@@ -460,6 +460,7 @@ pub fn cell_sources<D: RmeDevice>(device: &D) -> Vec<(u8, usize)> {
 /// The source block of a mixer cell: 0 = hardware input, 1 = playback.
 pub const BLOCK_SOURCE_INPUT: u8 = 0;
 pub const BLOCK_SOURCE_PLAYBACK: u8 = 1;
+pub const BLOCK_SOURCE_OUTPUT: u8 = 2;
 
 /// Destination 0 is the Main Out bus.  The hardware output pairs start at
 /// destination 2, so pair `p` channel `s` is `2 + 2p + s`.

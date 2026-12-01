@@ -425,43 +425,62 @@ not mapped.
 
 #### Link rebuild
 
-Splitting a source pair adds the odd channel's cells. The Main destination
-carries the source block's default (-65 dB for a hardware input, 0 dB for a
-playback); every hardware destination starts at -300 dB. The even channel's
-level is unchanged. The pan is -1 on the even destination of each output pair
-and +1 on the odd destination. Linking the pair again removes the odd
-channel's cells.
+A link write stores the written channel's field-0 leaf. The cell values
+change in the same write when the value changes and the channel is the even
+member of its pair. The odd member stores its link leaf only. A write that
+keeps the stored value changes nothing.
 
-Splitting output pair `p` creates destination `2 + 2p` (left) and `3 + 2p`
-(right). The Main destination is unchanged. A linked source pair keeps its
-device gain; the level record adds the +6.02 dB display offset on both mono
-destinations and the pan becomes -1 on the left and +1 on the right. An
-unrouted linked pair carries -293.98 dB. A mono source uses the equal-power
-pan law into the two mono destinations: its level record is the panned matrix
-level with no display offset, its pan stays the source pan, and an unrouted
-mono source stays at -300 dB.
+An input or playback link write (`0x14001fa19`) rebuilds the written pair's
+cells at every destination row `d = 2 … out+1`, skipping an odd row of a
+linked destination pair. The written pair base is `channel & ~1`. The even
+source's cell at `(d, base)` supplies the amplitude `amp = amp(level)` and the
+pan `P`.
 
-Re-linking folds the two block gains into the stereo pair. A linked source
-pair takes the geometric mean of the two device gains and a centre balance. A
-mono source takes the energy sum `sqrt(left^2 + right^2)` and the equal-power
-pan `4/pi * atan2(right, left) - 1`. A source balance set before the split is
-discarded by the split: both blocks are hard-panned and the pair level is
-written to each.
+| Split value | Even source level | Even pan | Odd source level | Odd pan |
+|---|---|---|---|---|
+| linked destination | `20·log10(amp·low)` | -1 | `20·log10(amp·high)` | +1 |
+| split destination | `20·log10(amp·low·0.5)` | 0 | `20·log10(amp·high·0.5)` | 0 |
+
+`low = min(1, 1 − P)` and `high = min(1, 1 + P)`. The odd source's own level
+is not read.
+
+A join value uses `amp_e = amp(L_even)`, `amp_o = amp(L_odd)` and
+`max = max(amp_e, amp_o)`. The balance is `amp_e ≤ amp_o ? 1 − amp_e/amp_o :
+amp_o/amp_e − 1`. The level is `20·log10(max)`, plus `6.02` at a split
+destination. Both source channels receive that level and balance at `d`.
+
+An output link write (`0x140020405`) rebuilds every source into the written
+channel's destination pair. The even member's write runs the rebuild; the odd
+member stores its link leaf only. The normaliser reads the even row.
+
+| Split value | Result |
+|---|---|
+| linked source pair | level `= even-row level + 6.02` (the offset is 0 with M/S) on both rows; pans `-1` on the even row and `+1` on the odd row; the even flags leaf is copied to the odd leaf |
+| split source pair | `even = 20·log10(amp·sin((1 − P)·π/4))`, `odd = 20·log10(amp·sin((P + 1)·π/4))`; pans and flags unchanged |
+
+| Join value | Result |
+|---|---|
+| linked source pair | level `= (L_even + L_odd)/2 − 6.02` (the offset is 0 with M/S), pan `= (P_even + P_odd)/2`; one cell on the even row |
+| split source pair | level `= 10·log10(10^(L_even/10) + 10^(L_odd/10))`, pan `= (P_even + P_odd)/2`; one cell on the even row |
+
+The pair mirror (`0x140009d10`, called with `1`) copies the even source's
+level, pan and flags to the odd source for every linked source pair at every
+served row. It also folds the Main-bus column of a linked output pair. A
+split source pair is not mirrored.
+
+An input or playback link write recomputes the Main display for the written
+pair. An output link write recomputes it for every source. The output fader
+and the Main-bus column are unchanged by Reset Mix 4, 5 and 6.
+
+A direct client cell write stores the sent level, pan and flags leaf. The
+state builder serves that leaf directly; it does not project a split offset or
+a hard pan at read time.
 
 A cell pan write on a split destination sets that mono block's pan field. It
 does not change the block's level, and the other block keeps its own level
-and pan. A linked source pair defaults to -1 on the left block and +1 on the
-right; the Main display pan follows the written pan. A mono source defaults to
-its own pan on both blocks; the Main display pan does not follow a cell pan
-write. A level write to one block sets only that block.
-
-The Main cell is the displayed source fader. A send moves it only when it is
-the first routing of an unrouted source or when it targets the reference
-submix, display output pair 0 (destinations 2 and 3). Every other send sets
-only its own cell. A Main cell write shifts every routed send by the delta,
-and the Main bus audio follows the fader on the assigned Main Out pair. A
-linked source pair is addressed by its even base channel; an odd key is not
-applied.
+and pan. A Main cell write shifts every routed send by the delta, and the Main
+bus audio follows the fader on the assigned Main Out pair. A linked source
+pair is addressed by its even base channel; an odd key is not applied.
 
 The client sets Solo on the cell of the current submix. TD solos the source
 in that destination pair and silences every other source into the same pair.
@@ -923,9 +942,11 @@ display offset or a hard pan. A cell the routing does not touch keeps the
 clear value. The state builder reads these stored leaves directly. It does
 not clear the extra Main-bus source row.
 The Main display of a source is the highest routed send level, floored at
-the host display default `-65` dB; its pan is the mean of the routed
-destination pans. A source with no routing therefore shows `-65` dB and pan
-`0`, for hardware inputs and playbacks alike. `-65` dB is a display default
+the host display default `-65` dB. Its pan is the mean of the contributing
+destination pans. A hit contributes a pan only when the source pair is linked
+or the destination pair is linked; a split source into a split destination
+contributes to the level maximum but not to the pan mean. A source with no
+routing shows `-65` dB and pan `0`, for hardware inputs and playbacks alike. `-65` dB is a display default
 for the unrouted state, not a reachable fader position: the fader stops at
 `-64.8` dB. The matrix cell off value is `-300` dB, and a cell is removed
 when its level reaches the bottom of the fader range.

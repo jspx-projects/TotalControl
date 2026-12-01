@@ -16,6 +16,28 @@ use crate::serialize;
 /// The Main Out level the monitor pass writes, `DAT_1401cb100`.
 const RESET_MAIN_OUT_DB: f32 = -10.0;
 
+/// One matrix cell: the three served leaves plus whether the host state
+/// builder serves it at all.  A cell that is not materialised keeps its value
+/// for the link normalisation but is not emitted as a record.
+#[derive(Clone, Copy, Debug)]
+struct CellValue {
+    level: f32,
+    pan: f32,
+    flags: f32,
+    materialised: bool,
+}
+
+impl Default for CellValue {
+    fn default() -> Self {
+        Self {
+            level: 0.0,
+            pan: 0.0,
+            flags: 0.0,
+            materialised: false,
+        }
+    }
+}
+
 /// A backend over a device that implements [`RmeDevice`].
 pub struct CoreBackend<D: RmeDevice + Send> {
     device: D,
@@ -33,25 +55,25 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// Exclusive Solo/PFL.
     pfl_mode: bool,
     pfl_exclusive: bool,
-    /// The Main Out bus cells.  Destination 0 is a separate bus with its own
-    /// cells; the hardware pair assigned as Main Out keeps its own.  A key is
-    /// `(source block, source channel, field)`.  Absent keys use the factory
-    /// default: hardware inputs at -65 dB, playbacks at 0 dB.
-    main_cells: std::collections::BTreeMap<(u8, u8, u8), f32>,
-    /// Explicit off level of one hardware cell, keyed by
-    /// `(source block, source channel, destination)`.  The host state stores
-    /// `-300` after a matrix clear even where the split display offset would
-    /// otherwise turn a missing cell into `-293.98`.
-    cell_off: std::collections::BTreeMap<(u8, u8, u8), f32>,
+    /// The authoritative cell store.  A key is
+    /// `(source block, source channel, wire destination)`.  Destination 0 is
+    /// the Main display row; hardware destinations start at 2.  The host
+    /// model is a leaf store: the state builder serves these three values
+    /// directly and does not project them from the device matrix.
+    cells: std::collections::BTreeMap<(u8, u8, u8), CellValue>,
+    /// The stored field-0 leaf of every channel.  The pair link is displayed
+    /// on the even channel, but both members carry their own leaf; the host
+    /// copies the even fields to the odd member only while the pair is
+    /// linked (`FUN_140009d10`).
+    link_leaves: std::collections::BTreeMap<(u8, u8), bool>,
     /// Served channel leaves the typed device model does not own.  The host
     /// model is a leaf store; these fields (`Auto Set`, `Loopback`, `No Trim`,
     /// `Mirror To`, `Hide State`, `Layout Open`) have no device control but
     /// are served and reset like any other strip field.
     host_fields: std::collections::BTreeMap<[u8; 4], f32>,
-    /// Raw `(level, pan, flags)` written by a reset routing pass.  The host
-    /// state builder reads these three leaves directly; it does not derive a
-    /// split display offset or a hard pan at read time.
-    cell_clear: std::collections::BTreeMap<(u8, u8, u8), (f32, f32, f32)>,
+    /// A saved state is being loaded: a link write stores the leaf without
+    /// running the live transition.
+    loading: bool,
     /// Main records whose state change must not appear in the returned delta.
     /// A hardware send updates the Main display in the served state but the
     /// host sends no Main record for it; the client rebuilds the display.
@@ -150,15 +172,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ext_in: (false, None, 0.0),
             pfl_mode: false,
             pfl_exclusive: false,
-            main_cells: std::collections::BTreeMap::new(),
-            cell_off: std::collections::BTreeMap::new(),
-            cell_clear: std::collections::BTreeMap::new(),
+            cells: std::collections::BTreeMap::new(),
+            link_leaves: std::collections::BTreeMap::new(),
             host_fields: std::collections::BTreeMap::new(),
+            loading: false,
             suppress_delta: std::collections::BTreeSet::new(),
             last_state: None,
             block5,
             block5_pending: std::collections::BTreeMap::new(),
         };
+        backend.seed_cells();
         backend.seed_host_fields();
         backend
     }
@@ -266,6 +289,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for (key, value) in extra {
             if let Some((base, slot, chunk)) = serialize::block5_chunk(&self.device, &key) {
                 self.write_block5_chunk(base, slot, chunk, value);
+            } else if let Some(block) = crate::state_map::cell_source_block(&key) {
+                if key[0] <= 2 {
+                    let cell = self
+                        .cells
+                        .entry((block, key[2], key[1]))
+                        .or_default();
+                    match key[0] {
+                        0 => cell.level = value_f32(&value),
+                        1 => cell.pan = value_f32(&value),
+                        _ => cell.flags = value_f32(&value),
+                    }
+                    cell.materialised = true;
+                }
             } else {
                 self.extra.push((key, value));
             }
@@ -379,31 +415,170 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// The value of one Main bus cell.
-    fn main_cell(&self, source_block: u8, source: u8, field: u8) -> f32 {
-        self.main_cells
-            .get(&(source_block, source, field))
-            .copied()
-            .unwrap_or_else(|| Self::main_default(source_block, field))
+    /// Every source channel: hardware inputs then software playbacks.  Unlike
+    /// `serialize::cell_sources`, this includes the hidden odd side of a
+    /// linked pair, because the link law folds both members of a pair.
+    fn all_sources(&self) -> Vec<(u8, usize)> {
+        let mut sources = Vec::new();
+        for index in 0..self.device.inputs().len() {
+            sources.push((serialize::BLOCK_SOURCE_INPUT, index));
+        }
+        for index in 0..self.device.playbacks().len() {
+            sources.push((serialize::BLOCK_SOURCE_PLAYBACK, index));
+        }
+        sources
     }
 
-    /// Every Main bus record, from the current source set.
-    fn main_records(&self) -> Vec<Record> {
-        let mut records = Vec::new();
-        for (source_block, source) in serialize::cell_sources(&self.device) {
-            for field in 0..3u8 {
-                records.push((
-                    crate::state_map::cell_key(source as u8, 0, field, source_block),
-                    crate::record::f32_value(self.main_cell(source_block, source as u8, field)),
-                ));
+    /// Whether the host serves one cell record.  The source odd side of a
+    /// linked pair and the odd side of a linked output pair are hidden.
+    fn cell_displayed(&self, source_block: u8, source: usize, dest: usize) -> bool {
+        if source % 2 == 1 {
+            let linked = match source_block {
+                serialize::BLOCK_SOURCE_INPUT => self.device.input_pair_linked(source / 2),
+                serialize::BLOCK_SOURCE_PLAYBACK => self.device.playback_linked(source / 2),
+                _ => false,
+            };
+            if linked {
+                return false;
             }
         }
-        records
+        if dest < HARDWARE_DESTINATION_BASE {
+            return true;
+        }
+        let offset = dest - HARDWARE_DESTINATION_BASE;
+        let display_pair = offset / 2;
+        let side = offset % 2;
+        if side == 1 {
+            let order = self.device.output_display_order();
+            let internal = order.get(display_pair).copied().unwrap_or(display_pair);
+            if self.device.output_linked(internal) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// One cell from the store.  Absent cells use the host descriptor
+    /// default: level, pan and flags zero.
+    fn cell(&self, source_block: u8, source: usize, dest: usize) -> CellValue {
+        self.cells
+            .get(&(source_block, source as u8, dest as u8))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// One store cell, mutably.
+    fn cell_mut(&mut self, source_block: u8, source: usize, dest: usize) -> &mut CellValue {
+        self.cells
+            .entry((source_block, source as u8, dest as u8))
+            .or_default()
+    }
+
+    /// Store one complete cell value.
+    fn set_cell(
+        &mut self,
+        source_block: u8,
+        source: usize,
+        dest: usize,
+        level: f32,
+        pan: f32,
+        flags: f32,
+    ) {
+        self.cells.insert(
+            (source_block, source as u8, dest as u8),
+            CellValue {
+                level,
+                pan,
+                flags,
+                materialised: self.cell_displayed(source_block, source, dest),
+            },
+        );
+    }
+
+    /// Seed the cell store from the device model.  The initial state is the
+    /// serializer's projection of the device matrix; after this point the
+    /// store is authoritative and the matrix is only a hardware mirror.
+    fn seed_cells(&mut self) {
+        // The host constructor runs `reset_mix(model, 5, 2)`, whose matrix
+        // clear leaves every hardware cell at -300 / 0 / 0 before the
+        // straight-playback routing writes the routed cells.
+        let hardware = self.device.outputs().len();
+        for (block, source) in self.all_sources() {
+            for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + hardware {
+                self.cells.insert(
+                    (block, source as u8, dest as u8),
+                    CellValue {
+                        level: -300.0,
+                        pan: 0.0,
+                        flags: 0.0,
+                        materialised: false,
+                    },
+                );
+            }
+        }
+        let records = decode_records(&serialize::serialize(&self.device));
+        for (key, value) in records {
+            let Some(block) = crate::state_map::cell_source_block(&key) else {
+                continue;
+            };
+            let field = key[0];
+            if field > 2 {
+                continue;
+            }
+            let entry = self
+                .cells
+                .entry((block, key[2], key[1]))
+                .or_default();
+            match field {
+                0 => entry.level = value_f32(&value),
+                1 => entry.pan = value_f32(&value),
+                2 => entry.flags = value_f32(&value),
+                _ => {}
+            }
+            entry.materialised = true;
+        }
+        // Destination 0 is the Main display and the serializer keeps it out
+        // of the device blob.  Seed the factory display: hardware inputs at
+        // -65 dB, playbacks at 0 dB.
+        for (block, source) in self.all_sources() {
+            let level = Self::main_default(block, 0);
+            let materialised = self.cell_displayed(block, source, 0);
+            self.cells.insert(
+                (block, source as u8, 0),
+                CellValue {
+                    level,
+                    pan: 0.0,
+                    flags: 0.0,
+                    materialised,
+                },
+            );
+        }
+        for (block, source) in self.all_sources() {
+            let linked = self.source_linked(block, source);
+            self.link_leaves.insert((block, source as u8), linked);
+        }
+    }
+
+    /// The value of one Main bus cell.
+    fn main_cell(&self, source_block: u8, source: u8, field: u8) -> f32 {
+        let cell = self.cell(source_block, source as usize, 0);
+        match field {
+            0 => cell.level,
+            1 => cell.pan,
+            _ => cell.flags,
+        }
     }
 
     /// Set one Main bus cell.
     fn set_main_cell(&mut self, source_block: u8, source: u8, field: u8, value: f32) {
-        self.main_cells.insert((source_block, source, field), value);
+        let cell = self.cell_mut(source_block, source as usize, 0);
+        match field {
+            0 => cell.level = value,
+            1 => cell.pan = value,
+            2 => cell.flags = value,
+            _ => {}
+        }
+        cell.materialised = true;
     }
 
     /// Set one Main bus cell without returning it in this write's delta.
@@ -422,7 +597,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if delta == 0.0 {
             return;
         }
-        for pair in self.device.routed_pairs_for(channel) {
+        let (block, source) = match channel {
+            ChannelId::Input(index) => (serialize::BLOCK_SOURCE_INPUT, index),
+            ChannelId::Playback(index) => (serialize::BLOCK_SOURCE_PLAYBACK, index),
+            ChannelId::Output(_) => return,
+        };
+        let order = self.device.output_display_order();
+        let linked = match channel {
+            ChannelId::Input(index) => self.device.input_pair_linked(index / 2),
+            ChannelId::Playback(index) => self.device.playback_linked(index / 2),
+            ChannelId::Output(_) => false,
+        };
+        let pairs: Vec<usize> = self.device.routed_pairs_for(channel);
+        for pair in pairs {
             let Ok(volume) = self.device.volume(channel, pair) else {
                 continue;
             };
@@ -431,6 +618,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let _ = self.device.set_volume(channel, pair, 0.0);
             } else {
                 let _ = self.device.set_volume(channel, pair, db_to_linear(level));
+            }
+            // The served cell level follows the same delta.  A linked
+            // destination has one cell; a split destination has one per side.
+            let display = internal_to_display(&order, pair);
+            let sides = if self.device.output_linked(pair) { 1 } else { 2 };
+            for side in 0..sides {
+                let dest = HARDWARE_DESTINATION_BASE + display * 2 + side;
+                let cell_level = self.cell(block, source, dest).level;
+                if cell_level > -200.0 || linked {
+                    let materialised = self.cell_displayed(block, source, dest);
+                    let cell = self.cell_mut(block, source, dest);
+                    cell.level = (cell_level + delta).max(-300.0);
+                    cell.materialised = materialised;
+                }
             }
         }
     }
@@ -540,69 +741,107 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Rebuild the Main display from the routing, as `cell_helper_a` does.
+    /// Rebuild the Main display for one source, as `cell_helper_a` does.
     ///
     /// The level is the highest routed send, floored at the host display
     /// default -65 dB. The pan is the mean of the routed destination pans.
     /// A source with no routing therefore shows -65 dB and pan 0, hardware
     /// input and playback alike. The -65 is a display default, not a
     /// reachable fader position and not the cell off value.
-    fn recompute_main_display(&mut self) {
-        let sources = serialize::cell_sources(&self.device);
-        let pairs = self.device.output_pair_count();
-        for (source_block, source) in sources {
-            let channel = if source_block == serialize::BLOCK_SOURCE_INPUT {
-                ChannelId::Input(source)
-            } else {
-                ChannelId::Playback(source)
-            };
-            let mut level = -65.0f32;
-            let mut pan_sum = 0.0f32;
-            let mut count = 0usize;
-            // `cell_helper_a` scans only the destination pairs the class
-            // routability row declares present.  A linked pair contributes
-            // its even destination; a split pair contributes both sides.
-            let pairs = pairs.min(self.device.main_display_pairs());
-            for pair in 0..pairs {
-                let linked_output = self.device.output_linked(pair);
-                let blocks = self.device.matrix_blocks_for_pair(pair);
-                let sides = if linked_output { 1 } else { 2 };
-                for block in blocks.into_iter().take(sides) {
-                    let Some(gain) = self.device.matrix_cell(channel, block) else {
-                        continue;
-                    };
-                    if gain <= 0.0 {
-                        continue;
-                    }
-                    let db = 20.0 * gain.log10();
-                    if db <= -200.0 {
-                        continue;
-                    }
-                    if db > level {
-                        level = db;
-                    }
-                    let pan = if linked_output {
-                        self.device
-                            .pan(channel, pair)
-                            .map(serialize::pan_to_unit)
-                            .unwrap_or(0.0)
-                    } else {
-                        self.device
-                            .pair_block_balance(channel, block)
-                            .map(|balance| balance as f32 / 100.0)
-                            .unwrap_or(0.0)
-                    };
-                    pan_sum += pan;
+    fn recompute_main_source(&mut self, source_block: u8, source: usize) {
+        let pairs = self.device.output_pair_count().min(self.device.main_display_pairs());
+        let mut level = -65.0f32;
+        let mut pan_sum = 0.0f32;
+        let mut count = 0usize;
+        for pair in 0..pairs {
+            let order = self.device.output_display_order();
+            let internal = order.get(pair).copied().unwrap_or(pair);
+            let sides = if self.device.output_linked(internal) { 1 } else { 2 };
+            for side in 0..sides {
+                let dest = HARDWARE_DESTINATION_BASE + pair * 2 + side;
+                let cell = self.cell(source_block, source, dest);
+                if cell.level <= -200.0 {
+                    continue;
+                }
+                if cell.level > level {
+                    level = cell.level;
+                }
+                // `cell_helper_a` counts a pan only when the source pair
+                // is linked or the destination pair is linked.  A split
+                // source into a split destination contributes level but
+                // not pan.
+                let source_linked = match source_block {
+                    serialize::BLOCK_SOURCE_INPUT => self.device.input_pair_linked(source / 2),
+                    serialize::BLOCK_SOURCE_PLAYBACK => self.device.playback_linked(source / 2),
+                    _ => false,
+                };
+                if source_linked || self.device.output_linked(internal) {
+                    pan_sum += cell.pan;
                     count += 1;
                 }
             }
-            let pan = if count > 0 {
-                pan_sum / count as f32
-            } else {
-                0.0
-            };
-            self.set_main_cell(source_block, source as u8, 0, level);
-            self.set_main_cell(source_block, source as u8, 1, pan);
+        }
+        let pan = if count > 0 {
+            pan_sum / count as f32
+        } else {
+            0.0
+        };
+        self.set_main_cell(source_block, source as u8, 0, level);
+        self.set_main_cell(source_block, source as u8, 1, pan);
+    }
+
+    /// Rebuild the Main display for one written source pair.  A group-0/1
+    /// link write runs cell_helper_a for the written pair only.
+    fn recompute_main_pair(&mut self, block: u8, base: usize) {
+        let count = if block == serialize::BLOCK_SOURCE_INPUT {
+            self.device.inputs().len()
+        } else {
+            self.device.playbacks().len()
+        };
+        for source in base..=(base + 1).min(count.saturating_sub(1)) {
+            if source >= count {
+                continue;
+            }
+            self.recompute_main_source(block, source);
+        }
+    }
+
+    /// Rebuild the Main display for every source.
+    fn recompute_main_display(&mut self) {
+        for (source_block, source) in self.all_sources() {
+            self.recompute_main_source(source_block, source);
+        }
+    }
+
+    /// The pair mirror `FUN_140009d10(model, 1)`: for every linked source
+    /// pair, copy the even source's level, pan and flags cells to the odd
+    /// source at every served destination row.  A served row is an even
+    /// destination row, or any row of a split destination pair.
+    fn mirror_linked_source_cells(&mut self) {
+        let outputs = self.device.outputs().len();
+        let order = self.device.output_display_order();
+        for (block, source) in self.all_sources() {
+            if source % 2 != 0 || !self.source_linked(block, source) {
+                continue;
+            }
+            for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+                let offset = dest - HARDWARE_DESTINATION_BASE;
+                let display_pair = offset / 2;
+                let side = offset % 2;
+                let internal = order.get(display_pair).copied().unwrap_or(display_pair);
+                if side == 1 && self.device.output_linked(internal) {
+                    continue;
+                }
+                let even = self.cell(block, source, dest);
+                self.set_cell(
+                    block,
+                    source + 1,
+                    dest,
+                    even.level,
+                    even.pan,
+                    even.flags,
+                );
+            }
         }
     }
 
@@ -631,29 +870,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn blob(&self) -> Vec<u8> {
         let mut records = decode_records(&serialize::serialize(&self.device));
-        // The host state builder reads the three cell leaves directly.  A
-        // reset routing pass stores level, pan and flags; the serializer's
-        // split display offset and hard pan must not replace them.
-        for (key, value) in &mut records {
-            let Some(block) = crate::state_map::cell_source_block(key) else {
-                continue;
-            };
-            if key[1] < 2 {
+        // The cell store is authoritative.  The serializer still derives the
+        // factory matrix from the device, but every served cell leaf comes
+        // from here so a reset or a load keeps the stored value.
+        records.retain(|(key, _)| crate::state_map::cell_source_block(key).is_none());
+        for (&(block, source, dest), cell) in &self.cells {
+            if !cell.materialised {
                 continue;
             }
-            if let Some((level, pan, flags)) = self.cell_clear.get(&(block, key[2], key[1])) {
-                match key[0] {
-                    0 => *value = f32_value(*level),
-                    1 => *value = f32_value(*pan),
-                    2 => *value = f32_value(*flags),
-                    _ => {}
-                }
+            let dest = dest as usize;
+            let source = source as usize;
+            if !self.cell_displayed(block, source, dest) {
+                continue;
             }
-            if key[0] == 0 {
-                if let Some(level) = self.cell_off.get(&(block, key[2], key[1])) {
-                    *value = f32_value(*level);
-                }
-            }
+            records.push((
+                crate::state_map::cell_key(source as u8, dest as u8, 0, block),
+                f32_value(cell.level),
+            ));
+            records.push((
+                crate::state_map::cell_key(source as u8, dest as u8, 1, block),
+                f32_value(cell.pan),
+            ));
+            records.push((
+                crate::state_map::cell_key(source as u8, dest as u8, 2, block),
+                f32_value(cell.flags),
+            ));
         }
         // Host-only strip leaves.  They have no device control, but the host
         // serves them; a loaded or reset value must be part of the state.
@@ -684,9 +925,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 records.push((*key, f32_value(*value)));
             }
         }
-        // The Main bus is destination 0.  It is a separate bus and the
-        // server owns it; the device does not serialize it.
-        records.extend(self.main_records());
+        // The Main bus is destination 0 and is part of the cell store above.
         records.push((
             [0x23, 0, 0, 0x30],
             f32_value(if self.pfl_mode { 1.0 } else { 0.0 }),
@@ -907,12 +1146,16 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // keep the saved cell gains.
         let mut ordered: Vec<&Record> = records.iter().collect();
         ordered.sort_by_key(|(key, _)| load_rank(key));
+        self.loading = true;
         for (key, value) in ordered {
             if *key == SEQUENCE_KEY {
                 continue;
             }
             let property = key[0] as u16 | (key[1] as u16) << 8;
             if serialize::block5_chunk(&self.device, key).is_some() {
+                continue;
+            }
+            if is_reset_command(key) {
                 continue;
             }
             if is_level_action(key) {
@@ -932,6 +1175,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if !changed.is_empty() {
             self.sequence = self.sequence.wrapping_add(1);
         }
+        self.loading = false;
         for (key, value) in records {
             let element = key[2] as u16 | (key[3] as u16) << 8;
             let property = key[0] as u16 | (key[1] as u16) << 8;
@@ -963,29 +1207,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // The state builder reads the three cell leaves directly.  A saved
         // state is a set of leaves, not a device topology, so the stored
         // value must win over any split-offset or paired-destination
-        // projection at serialization time.
-        for (key, value) in records {
-            let Some(block) = crate::state_map::cell_source_block(key) else {
-                continue;
-            };
-            let dest = key[1];
-            let field = key[0];
-            if dest < 2 || field > 2 {
-                continue;
-            }
-            let source = key[2];
-            self.cell_off.remove(&(block, source, dest));
-            let entry = self
-                .cell_clear
-                .entry((block, source, dest))
-                .or_insert((-300.0, 0.0, 0.0));
-            match field {
-                0 => entry.0 = value_f32(value),
-                1 => entry.1 = value_f32(value),
-                2 => entry.2 = value_f32(value),
-                _ => {}
-            }
-        }
+        // projection at serialization time.  `write` already stored every
+        // cell record above.
         // A hardware cell level write moves the Main display to the same
         // absolute value.  The saved Main cells are the final display and
         // must win over that side effect, whatever order the file uses.
@@ -1071,7 +1294,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let element = key[2] as u16 | (key[3] as u16) << 8;
         let kind = key[3] & 0x7f;
         let number = value_f32(&value);
-
         if kind == 0x42 {
             let channel = display_to_internal(&self.device, (element & 0xff) as usize);
             // The client carries the selected submix in the property high
@@ -1186,16 +1408,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ChannelId::Output(_) => sources,
                 };
             }
-            // A live cell write supersedes the raw values a reset routing
-            // pass stored for this cell.
-            for target in &sources {
-                let index = match target {
-                    ChannelId::Input(index) | ChannelId::Playback(index) => *index,
-                    ChannelId::Output(_) => continue,
-                };
-                self.cell_clear
-                    .remove(&(source_block, index as u8, dest as u8));
-            }
+            // A live cell write replaces the stored leaf for the addressed
+            // source channel.  The host state builder serves the stored value,
+            // so no reset-derived sentinel survives the write.
+            let source_indexes: Vec<usize> = sources
+                .iter()
+                .filter_map(|target| match target {
+                    ChannelId::Input(index) | ChannelId::Playback(index) => Some(*index),
+                    ChannelId::Output(_) => None,
+                })
+                .collect();
             // A hardware send writes only its own cell.  The Main display
             // moves only on a Main cell write or on a reset.
             match field {
@@ -1230,25 +1452,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             let _ = self.device.set_matrix_cell(*target, block, gain);
                         }
                     }
-                    for target in &sources {
-                        let index = match target {
-                            ChannelId::Input(index) | ChannelId::Playback(index) => *index,
-                            ChannelId::Output(_) => continue,
-                        };
-                        if gain <= 0.0 {
-                            // The state value is -300 for an off cell, except
-                            // the split-created sentinel -293.98 which the
-                            // host stores as its own value.
-                            let level = if (number + serialize::SPLIT_OFF_DB).abs() <= 0.1 {
-                                number
-                            } else {
-                                -300.0
-                            };
-                            self.cell_off
-                                .insert((source_block, index as u8, dest as u8), level);
-                        } else {
-                            self.unmark_cell(source_block, index, dest);
-                        }
+                    for &index in &source_indexes {
+                        let materialised = self.cell_displayed(source_block, index, dest);
+                        let cell = self.cell_mut(source_block, index, dest);
+                        cell.level = number;
+                        cell.materialised = materialised;
                     }
                     if gain > 0.0 && (was_unrouted || reference) {
                         // The host updates the Main display for the first
@@ -1302,6 +1510,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             number.clamp(-1.0, 1.0),
                         );
                     }
+                    for &index in &source_indexes {
+                        let materialised = self.cell_displayed(source_block, index, dest);
+                        let cell = self.cell_mut(source_block, index, dest);
+                        cell.pan = number;
+                        cell.materialised = materialised;
+                    }
                     true
                 }
                 2 => {
@@ -1309,6 +1523,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // scoped to the destination pair (submix).
                     let on = (number.round() as i64 & 0x40) != 0;
                     let _ = self.device.set_solo_at(channel, pair, on);
+                    for &index in &source_indexes {
+                        let materialised = self.cell_displayed(source_block, index, dest);
+                        let cell = self.cell_mut(source_block, index, dest);
+                        cell.flags = number;
+                        cell.materialised = materialised;
+                    }
                     true
                 }
                 _ => false,
@@ -1345,45 +1565,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             };
             let on = number >= 0.5;
             if property == 0x0000 {
-                return match block {
-                    0 => {
-                        let _ = self.device.set_input_pair_linked(channel / 2, on);
-                        true
-                    }
-                    1 => {
-                        let pair = channel / 2;
-                        let was_linked = self.device.playback_linked(pair);
-                        let _ = self.device.set_playback_linked(pair, on);
-                        if was_linked != on {
-                            // A split playback pair hard-pans the two new mono
-                            // channels in the Main bus; re-linking centres them.
-                            for (source, pan) in [(pair * 2, -1.0), (pair * 2 + 1, 1.0)] {
-                                self.set_main_cell(
-                                    serialize::BLOCK_SOURCE_PLAYBACK,
-                                    source as u8,
-                                    1,
-                                    if on { 0.0 } else { pan },
-                                );
-                            }
-                        }
-                        true
-                    }
-                    2 => {
-                        // Splitting changes the cell display and, for a mono
-                        // source, the equal-power matrix law.  The model
-                        // derives both from the link state.
-                        let pair = channel / 2;
-                        let was_linked = self.device.output_linked(pair);
-                        let _ = self.device.set_output_linked(pair, on);
-                        if was_linked != on {
-                            self.move_split_main_display(pair, !on);
-                        }
-                        true
-                    }
-                    _ => false,
-                };
-            }
-            if (0x0015..=0x002f).contains(&property) {
+                if block <= 2 {
+                    self.write_link(block, channel, on);
+                    return true;
+                }
+            } else if (0x0015..=0x002f).contains(&property) {
                 let written = match block {
                     0 => self
                         .device
@@ -1407,6 +1593,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 return written;
             }
             let hardware = self.sync_scalar_field(id, block, channel, property, on, number);
+            if property == 0x000a && block <= 1 {
+                let scope = self.device.solo(id).unwrap_or(false);
+                let outputs = self.device.outputs().len();
+                for dest in 0..HARDWARE_DESTINATION_BASE + outputs {
+                    let cell = self.cell_mut(block, channel, dest);
+                    let bits = cell.flags as i64;
+                    cell.flags = if scope {
+                        (bits | 0x40) as f32
+                    } else {
+                        (bits & !0x40) as f32
+                    };
+                }
+            }
             let model = match block {
                 0 => self
                     .device
@@ -1552,6 +1751,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .set_solo_at(ChannelId::Playback(index), pair, false);
             }
         }
+        for cell in self.cells.values_mut() {
+            cell.flags = 0.0;
+        }
     }
 
     /// Restore the factory pair links: inputs 1/2 and 3/4 are mono, every
@@ -1566,6 +1768,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         for pair in 0..(self.device.outputs().len() + 1) / 2 {
             let _ = self.device.set_output_linked(pair, true);
+        }
+        for (block, source) in self.all_sources() {
+            let linked = self.source_linked(block, source);
+            self.link_leaves.insert((block, source as u8), linked);
         }
     }
 
@@ -1625,36 +1831,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Mark every hardware cell as explicitly off.  A matrix clear writes the
-    /// `-300` state value to every input and playback cell, including a cell
-    /// whose split destination would otherwise display `-293.98`.
+    /// Mark every hardware cell as the reset clear leaves it: level `-300`,
+    /// pan `0` and flags `0` for every input and playback source.
     fn mark_all_cells_off(&mut self) {
-        let sources = serialize::cell_sources(&self.device);
+        let sources = self.all_sources();
         let outputs = self.device.outputs().len();
-        self.cell_off.clear();
         for (block, source) in sources {
-            for dest in 0..outputs * 2 {
-                self.cell_clear.insert(
-                    (block, source as u8, (dest + 2) as u8),
-                    (-300.0, 0.0, 0.0),
-                );
+            for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+                self.set_cell(block, source, dest, -300.0, 0.0, 0.0);
             }
         }
-    }
-
-    /// Clear every raw cell override of one source and destination.  A live
-    /// client write supersedes the state produced by an earlier reset.
-    fn unmark_cell(&mut self, block: u8, source: usize, dest: usize) {
-        self.cell_off.remove(&(block, source as u8, dest as u8));
-        self.cell_clear.remove(&(block, source as u8, dest as u8));
     }
 
     /// Write one routed cell exactly as the reset routing pass stores it:
     /// level `0`, pan `0`, flags `0`.
     fn route_cell(&mut self, block: u8, source: usize, dest: usize) {
-        self.cell_off.remove(&(block, source as u8, dest as u8));
-        self.cell_clear
-            .insert((block, source as u8, dest as u8), (0.0, 0.0, 0.0));
+        self.set_cell(block, source, dest, 0.0, 0.0, 0.0);
     }
 
     /// The family routing pass resets input and playback width.
@@ -1702,23 +1894,275 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         Some(pair) == main || Some(pair) == main_b || Some(pair) == phones
     }
 
+    /// Whether a source pair is linked currently.
+    fn source_linked(&self, block: u8, source: usize) -> bool {
+        match block {
+            serialize::BLOCK_SOURCE_INPUT => self.device.input_pair_linked(source / 2),
+            serialize::BLOCK_SOURCE_PLAYBACK => self.device.playback_linked(source / 2),
+            serialize::BLOCK_SOURCE_OUTPUT => self.device.output_linked(source / 2),
+            _ => false,
+        }
+    }
+
+    /// The M/S leaf of a source channel (strip field 8).
+    fn ms_on(&self, block: u8, source: usize) -> bool {
+        match block {
+            serialize::BLOCK_SOURCE_INPUT => self
+                .device
+                .inputs()
+                .get(source)
+                .map(|channel| channel.ms_proc)
+                .unwrap_or(false),
+            serialize::BLOCK_SOURCE_PLAYBACK => self
+                .device
+                .playbacks()
+                .get(source)
+                .map(|channel| channel.ms_proc)
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// The two monitor input pairs the join pass skips.  Their block-3 fields
+    /// are not decoded; an unset assignment is `-1`, so no pair is skipped on
+    /// the captured UCX state.  Open: the field identity (cells law open item).
+    fn is_monitor_input_pair(&self, _pair: usize) -> bool {
+        false
+    }
+
+    /// The dB to amplitude helper `FUN_1400067d0`.
+    fn cell_amp(level: f32) -> f32 {
+        if level >= 6.0 {
+            2.0
+        } else if level > -65.0 {
+            10f32.powf(0.05 * level)
+        } else {
+            0.0
+        }
+    }
+
+    fn level_from_amp(amp: f32) -> f32 {
+        if amp > 0.0 {
+            20.0 * amp.log10()
+        } else {
+            -300.0
+        }
+    }
+
+    /// `10*log10(10^(a/10) + 10^(b/10))`, the split-source power sum.
+    fn power_sum(a: f32, b: f32) -> f32 {
+        let sum = 10f32.powf(a / 10.0) + 10f32.powf(b / 10.0);
+        if sum > 0.0 {
+            10.0 * sum.log10()
+        } else {
+            -300.0
+        }
+    }
+
+    /// The group-2 normalisation: a link write on an output channel rebuilds
+    /// every source's cells into that output's destination pair.  A joined
+    /// source pair folds to one cell; a split source pair fans out with the
+    /// sine pan law when the destination splits.  Only the even output member
+    /// rebuilds; the odd member stores its link leaf and nothing else
+    /// (verified at 0x14002088c with Reset Mix 4).
+    fn normalise_output_pair(&mut self, channel: usize, joined: bool) {
+        if channel % 2 == 1 {
+            return;
+        }
+        let dest = HARDWARE_DESTINATION_BASE + (channel & !1);
+        let sources = self.all_sources();
+        for (block, source) in sources {
+            let source_linked = self.source_linked(block, source);
+            if joined {
+                if source % 2 == 1 {
+                    continue;
+                }
+                let even = self.cell(block, source, dest);
+                let odd = self.cell(block, source, dest + 1);
+                if source_linked {
+                    let offset = if self.ms_on(block, source) { 0.0 } else { 6.02 };
+                    let level = (even.level + odd.level) * 0.5 - offset;
+                    let pan = (even.pan + odd.pan) * 0.5;
+                    self.set_cell(block, source, dest, level, pan, odd.flags);
+                } else {
+                    let level = Self::power_sum(even.level, odd.level);
+                    let pan = (even.pan + odd.pan) * 0.5;
+                    self.set_cell(block, source, dest, level, pan, even.flags);
+                }
+            } else {
+                // The normaliser reads the even destination row for every
+                // source, whether the written channel is even or odd.
+                let cell = self.cell(block, source, dest);
+                if source_linked {
+                    if source % 2 == 1 {
+                        // The pair mirror copies the even source's cells.
+                        continue;
+                    }
+                    let offset = if self.ms_on(block, source) { 0.0 } else { 6.02 };
+                    let level = cell.level + offset;
+                    self.set_cell(block, source, dest, level, -1.0, cell.flags);
+                    self.set_cell(block, source, dest + 1, level, 1.0, cell.flags);
+                } else {
+                    let amp = Self::cell_amp(cell.level);
+                    let pan = cell.pan;
+                    let a = (1.0 - pan) * std::f32::consts::FRAC_PI_4;
+                    let b = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+                    let level_even = Self::level_from_amp(amp * a.sin());
+                    let level_odd = Self::level_from_amp(amp * b.sin());
+                    self.set_cell(block, source, dest, level_even, cell.pan, cell.flags);
+                    let other = self.cell(block, source, dest + 1);
+                    self.set_cell(block, source, dest + 1, level_odd, other.pan, other.flags);
+                }
+            }
+        }
+    }
+
+    /// The group-0/1 normalisation: a link write on an input or playback
+    /// channel rebuilds that source pair's cells across every destination row.
+    /// The even source's cell supplies the amplitude and pan for both members;
+    /// the split law is the linear clamp, not the sine (verified at
+    /// 0x14001ff16 and 0x14001fa2d).
+    fn normalise_source_pair(&mut self, block: u8, channel: usize, joined: bool) {
+        let base = channel & !1;
+        let outputs = self.device.outputs().len();
+        let order = self.device.output_display_order();
+        for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+            let offset = dest - HARDWARE_DESTINATION_BASE;
+            let display_pair = offset / 2;
+            let side = offset % 2;
+            let internal = order.get(display_pair).copied().unwrap_or(display_pair);
+            let output_linked = self.device.output_linked(internal);
+            if side == 1 && output_linked {
+                continue;
+            }
+            let even = self.cell(block, base, dest);
+            let odd = self.cell(block, base + 1, dest);
+            if joined {
+                let amp_even = Self::cell_amp(even.level);
+                let amp_odd = Self::cell_amp(odd.level);
+                let max = amp_even.max(amp_odd);
+                let balance = if max > 0.0 {
+                    if amp_even <= amp_odd {
+                        1.0 - amp_even / amp_odd
+                    } else {
+                        amp_odd / amp_even - 1.0
+                    }
+                } else {
+                    0.0
+                };
+                let mut level = Self::level_from_amp(max);
+                if !output_linked {
+                    level += 6.02;
+                }
+                self.set_cell(block, base, dest, level, balance, even.flags);
+                self.set_cell(block, base + 1, dest, level, balance, even.flags);
+            } else {
+                let amp = Self::cell_amp(even.level);
+                let pan = even.pan;
+                let low = (1.0 - pan).min(1.0);
+                let high = (pan + 1.0).min(1.0);
+                let (level_even, level_odd, pan_even, pan_odd) = if output_linked {
+                    (
+                        Self::level_from_amp(amp * low),
+                        Self::level_from_amp(amp * high),
+                        -1.0,
+                        1.0,
+                    )
+                } else {
+                    (
+                        Self::level_from_amp(amp * low * 0.5),
+                        Self::level_from_amp(amp * high * 0.5),
+                        0.0,
+                        0.0,
+                    )
+                };
+                self.set_cell(block, base, dest, level_even, pan_even, even.flags);
+                self.set_cell(block, base + 1, dest, level_odd, pan_odd, odd.flags);
+            }
+        }
+    }
+
+    /// Write one pair link through the host transition: store the link, run
+    /// the cell normalisation for an actual change, then rebuild the Main
+    /// display.  A link write that keeps the value does not rebuild.
+    fn write_link(&mut self, block: u8, source: usize, joined: bool) {
+        let current = if self.loading {
+            self.source_linked(block, source)
+        } else {
+            self.link_leaves
+                .get(&(block, source as u8))
+                .copied()
+                .unwrap_or_else(|| self.source_linked(block, source))
+        };
+        if current == joined {
+            return;
+        }
+        let pair = source / 2;
+        if block == serialize::BLOCK_SOURCE_OUTPUT && !joined && self.is_monitor_output_pair(pair) {
+            return;
+        }
+        if block == serialize::BLOCK_SOURCE_INPUT && joined && self.is_monitor_input_pair(pair) {
+            return;
+        }
+        match block {
+            serialize::BLOCK_SOURCE_INPUT => {
+                let _ = self.device.set_input_pair_linked(pair, joined);
+            }
+            serialize::BLOCK_SOURCE_PLAYBACK => {
+                let _ = self.device.set_playback_linked(pair, joined);
+            }
+            serialize::BLOCK_SOURCE_OUTPUT => {
+                let _ = self.device.set_output_linked(pair, joined);
+            }
+            _ => return,
+        }
+        self.link_leaves.insert((block, source as u8), joined);
+        if joined {
+            // `FUN_140009d10` copies the even member's fields to the odd
+            // member while the pair is linked.
+            self.link_leaves.insert((block, (source & !1) as u8), joined);
+            self.link_leaves.insert((block, (source | 1) as u8), joined);
+        }
+        if self.loading {
+            return;
+        }
+        // Only the even member rebuilds the cells; the odd member stores its
+        // link leaf and nothing else (verified at 0x14002088c and 0x14001ff16).
+        if source % 2 == 0 {
+            if block == serialize::BLOCK_SOURCE_OUTPUT {
+                self.normalise_output_pair(source, joined);
+            } else {
+                self.normalise_source_pair(block, source, joined);
+            }
+        }
+        self.mirror_linked_source_cells();
+        if block == serialize::BLOCK_SOURCE_OUTPUT {
+            // The output link path recomputes the whole Main display.
+            self.recompute_main_display();
+        } else {
+            // The input/playback link path recomputes the written pair only.
+            self.recompute_main_pair(block, source & !1);
+        }
+    }
+
+
     /// Selector 4: every channel split. Playback and output monitor pairs are
     /// left unchanged.
     fn set_links_mono(&mut self) {
-        for pair in 0..(self.device.inputs().len() + 1) / 2 {
-            let _ = self.device.set_input_pair_linked(pair, false);
+        for channel in 0..self.device.inputs().len() {
+            self.write_link(serialize::BLOCK_SOURCE_INPUT, channel, false);
         }
-        for pair in 0..(self.device.playbacks().len() + 1) / 2 {
-            if self.is_monitor_output_pair(pair) {
+        for channel in 0..self.device.playbacks().len() {
+            if self.is_monitor_output_pair(channel / 2) {
                 continue;
             }
-            let _ = self.device.set_playback_linked(pair, false);
+            self.write_link(serialize::BLOCK_SOURCE_PLAYBACK, channel, false);
         }
-        for pair in 0..(self.device.outputs().len() + 1) / 2 {
-            if self.is_monitor_output_pair(pair) {
+        for channel in 0..self.device.outputs().len() {
+            if self.is_monitor_output_pair(channel / 2) {
                 continue;
             }
-            let _ = self.device.set_output_linked(pair, false);
+            self.write_link(serialize::BLOCK_SOURCE_OUTPUT, channel, false);
         }
     }
 
@@ -1729,13 +2173,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// linked here.
     fn set_links_stereo(&mut self) {
         for pair in 0..(self.device.outputs().len() + 1) / 2 {
-            let _ = self.device.set_output_linked(pair, true);
+            self.write_link(serialize::BLOCK_SOURCE_OUTPUT, pair * 2, true);
         }
         for pair in 0..(self.device.inputs().len() + 1) / 2 {
-            let _ = self.device.set_input_pair_linked(pair, true);
+            self.write_link(serialize::BLOCK_SOURCE_INPUT, pair * 2, true);
         }
         for pair in 0..(self.device.playbacks().len() + 1) / 2 {
-            let _ = self.device.set_playback_linked(pair, true);
+            self.write_link(serialize::BLOCK_SOURCE_PLAYBACK, pair * 2, true);
         }
     }
 
@@ -1743,13 +2187,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// links every output pair before the input and playback transitions.
     fn set_links_admon(&mut self) {
         for pair in 0..(self.device.outputs().len() + 1) / 2 {
-            let _ = self.device.set_output_linked(pair, true);
+            self.write_link(serialize::BLOCK_SOURCE_OUTPUT, pair * 2, true);
         }
-        for pair in 0..(self.device.inputs().len() + 1) / 2 {
-            let _ = self.device.set_input_pair_linked(pair, false);
+        for channel in 0..self.device.inputs().len() {
+            self.write_link(serialize::BLOCK_SOURCE_INPUT, channel, false);
         }
         for pair in 0..(self.device.playbacks().len() + 1) / 2 {
-            let _ = self.device.set_playback_linked(pair, true);
+            self.write_link(serialize::BLOCK_SOURCE_PLAYBACK, pair * 2, true);
         }
     }
 
@@ -1784,14 +2228,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             crate::reset_ops::RoutingMode::Keep => {}
             crate::reset_ops::RoutingMode::ClearCells => {
                 self.drop_extra_cells();
-                self.main_cells.clear();
                 self.device.clear_all_routings();
                 self.mark_all_cells_off();
                 self.reset_width();
             }
             crate::reset_ops::RoutingMode::StraightPlayback => {
                 self.drop_extra_cells();
-                self.main_cells.clear();
                 self.device.clear_all_routings();
                 self.mark_all_cells_off();
                 self.reset_width();
@@ -1799,7 +2241,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             crate::reset_ops::RoutingMode::StraightPlaybackToMain => {
                 self.drop_extra_cells();
-                self.main_cells.clear();
                 self.device.clear_all_routings();
                 self.mark_all_cells_off();
                 self.reset_width();
@@ -2877,6 +3318,149 @@ mod tests {
         // The mono analog inputs keep their centre pan and true silence.
         assert_eq!(blob[&cell_key(0, 2, 1, 0)], f32_value(0.0));
         assert_eq!(blob[&cell_key(0, 2, 0, 0)], f32_value(-300.0));
+    }
+
+    #[test]
+    fn a_split_source_into_a_split_destination_uses_the_sine_fan_out() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split output pair 1");
+        // The even destination row of output channel 2 is destination 4.
+        let level = -20.0f32;
+        let pan = 0.25f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, level, pan, 0.0);
+        backend.normalise_output_pair(2, false);
+        let amp = 10f32.powf(0.05 * level);
+        let even = 20.0 * (amp * ((1.0 - pan) * std::f32::consts::FRAC_PI_4).sin()).log10();
+        let odd = 20.0 * (amp * ((pan + 1.0) * std::f32::consts::FRAC_PI_4).sin()).log10();
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!(
+            (value_f32(&blob[&cell_key(0, 4, 0, 0)]) - even).abs() < 0.05,
+            "even got {} want {even}",
+            value_f32(&blob[&cell_key(0, 4, 0, 0)])
+        );
+        assert!(
+            (value_f32(&blob[&cell_key(0, 5, 0, 0)]) - odd).abs() < 0.05,
+            "odd got {} want {odd}",
+            value_f32(&blob[&cell_key(0, 5, 0, 0)])
+        );
+    }
+
+    #[test]
+    fn an_odd_output_link_write_does_not_rebuild_cells() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split output pair 1");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -20.0, 0.25, 0.0);
+        let before = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4);
+        // The odd member stores its link leaf only; the even member rebuilds.
+        backend.normalise_output_pair(3, false);
+        let after = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4);
+        assert_eq!(before.level, after.level);
+        assert_eq!(before.pan, after.pan);
+    }
+
+    #[test]
+    fn a_group_zero_split_uses_the_linear_clamp_not_the_sine() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("join output pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.0, 0.0, 0.0);
+        backend.normalise_source_pair(serialize::BLOCK_SOURCE_INPUT, 0, false);
+        // pan 0 -> low = high = 1, so both sides are 0 dB.  The sine law
+        // would give -3.01 dB.
+        assert!((backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level).abs() < 0.001);
+        assert!((backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 2).level).abs() < 0.001);
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).pan, -1.0);
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 2).pan, 1.0);
+    }
+
+    #[test]
+    fn the_pair_mirror_copies_linked_source_cells_to_the_odd_member() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("join input pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.5, 3.0);
+        backend.mirror_linked_source_cells();
+        let odd = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 2);
+        assert_eq!(odd.level, -12.0);
+        assert_eq!(odd.pan, 0.5);
+        assert_eq!(odd.flags, 3.0);
+    }
+
+    #[test]
+    fn a_joined_source_into_a_split_destination_adds_the_offset() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("join input pair 0");
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split output pair 1");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -18.0, 0.0, 0.0);
+        backend.normalise_output_pair(2, false);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&blob[&cell_key(0, 4, 0, 0)]),
+            -11.98,
+            "even level"
+        );
+        assert_eq!(
+            value_f32(&blob[&cell_key(0, 5, 0, 0)]),
+            -11.98,
+            "odd level"
+        );
+        assert_eq!(value_f32(&blob[&cell_key(0, 4, 1, 0)]), -1.0);
+        assert_eq!(value_f32(&blob[&cell_key(0, 5, 1, 0)]), 1.0);
+    }
+
+    #[test]
+    fn the_main_display_pan_counts_only_linked_pairs() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split output pair 0");
+        backend
+            .device_mut()
+            .set_output_linked(1, true)
+            .expect("join output pair 1");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -10.0, 0.5, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -20.0, -0.5, 0.0);
+        backend.recompute_main_display();
+        // Pair 0 is split and the source pair is split, so its pan is not
+        // counted.  Pair 1 is linked and supplies the whole pan mean.
+        assert!((backend.main_cell(0, 0, 1) + 0.5).abs() < 0.001);
+        assert!((backend.main_cell(0, 0, 0) + 10.0).abs() < 0.001);
     }
 
     #[test]
@@ -4105,7 +4689,10 @@ mod tests {
             .is_none());
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        assert_eq!(value_f32(&records[&cell]), -300.0);
+        // A direct cell write stores the sent leaf: the host does not
+        // replace the value at read time.  The routing itself is removed at
+        // the -65 dB threshold.
+        assert_eq!(value_f32(&records[&cell]), -65.0);
     }
 
     #[test]
