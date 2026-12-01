@@ -227,6 +227,7 @@ pub const IF0: DeviceProfile = DeviceProfile {
     meters: METERS,
     layout: LAYOUT,
     requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
     channel_width: true,
     dsp: true,

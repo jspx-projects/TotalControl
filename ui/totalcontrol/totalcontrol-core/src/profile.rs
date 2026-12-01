@@ -453,6 +453,8 @@ pub struct DeviceProfile {
     pub meters: MeterSpec,
     pub layout: LayoutSpec,
     pub requires: Requirements,
+    /// Block 5 preset and name tables.
+    pub block5: &'static [crate::presets::Block5Table],
     /// Input phase works without an EQ section.
     pub phase_without_eq: bool,
     /// The device has a per-channel width control rather than one global one.

@@ -179,6 +179,7 @@ pub const PC: DeviceProfile = DeviceProfile {
     meters: METERS,
     layout: LAYOUT,
     requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: true,
     channel_width: true,
     dsp: false,

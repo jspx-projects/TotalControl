@@ -373,54 +373,51 @@ pub fn default_block3<D: RmeDevice>(device: &D) -> Vec<Record> {
         .collect()
 }
 
-/// The default factory names of the block 5 name tables.
+/// The slot and chunk of one block 5 name-chunk property for this model.
 ///
-/// The client's menus use complete slot lists.  A slot is four-byte chunks
-/// at `base + 0x100 * chunk + slot`; a chunk after the name is zero.
-pub fn default_block5_names() -> Vec<Record> {
-    const TABLES: &[(&str, u16, usize)] = &[
-        ("Mix", 0x0014, 8),
-        ("EQ Preset", 0x0080, 16),
-        ("Dynamics Preset", 0x0090, 16),
-        ("Reverb Preset", 0x00a0, 16),
-        ("Echo Preset", 0x00b0, 16),
-        ("<Empty>", 0x00c0, 30),
-        ("Room EQ Preset", 0x00e0, 16),
-        ("Layout", 0x2014, 6),
-    ];
-    let mut records = Vec::new();
-    for (prefix, base, slots) in TABLES {
-        for slot in 0..*slots {
-            let name = if *prefix == "<Empty>" {
-                (*prefix).to_string()
-            } else {
-                format!("{prefix} {}", slot + 1)
-            };
-            push_block5_name(&mut records, *base, slot as u16, &name);
+/// A slot is `base + 0x100 * chunk + slot`.  The chunk is the property high
+/// byte, so the first chunk of a named table shares the base property.
+pub fn block5_chunk<D: RmeDevice>(device: &D, key: &[u8; 4]) -> Option<(u16, u16, u16)> {
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    if ((element >> 12) & 0x7) != 5 {
+        return None;
+    }
+    let property = key[0] as u16 | (key[1] as u16) << 8;
+    let chunk = property >> 8;
+    let low = property & 0xff;
+    for table in device.block5_tables() {
+        let base = table.base;
+        let base_low = base & 0xff;
+        let base_chunk = base >> 8;
+        if low >= base_low
+            && low < base_low + table.slots
+            && chunk >= base_chunk
+            && chunk < base_chunk + 8
+        {
+            return Some((base, low - base_low, chunk - base_chunk));
         }
     }
-    records
+    None
 }
 
-fn push_block5_name(records: &mut Vec<Record>, base: u16, slot: u16, name: &str) {
-    let bytes = name.as_bytes();
-    let mut chunks = bytes.len().div_ceil(4);
-    if bytes.len() % 4 == 0 {
-        chunks += 1;
-    }
-    for chunk in 0..chunks {
-        let mut value = [0u8; 4];
-        for (i, byte) in bytes
-            .iter()
-            .skip(chunk * 4)
-            .take(4)
-            .enumerate()
-        {
-            value[i] = *byte;
+/// Every block 5 named slot of this model, with its 32-byte default buffer.
+///
+/// The name is written from byte zero.  The tail after the terminator is
+/// opaque server state; a fresh model starts with zeros and a loaded state
+/// replaces the whole buffer.
+pub fn default_block5_slots<D: RmeDevice>(device: &D) -> Vec<((u16, u16), [u8; 32])> {
+    let mut slots = Vec::new();
+    for table in device.block5_tables() {
+        for slot in 0..table.slots {
+            let name = table.label(slot);
+            let mut buffer = [0u8; 32];
+            let bytes = name.as_bytes();
+            let length = bytes.len().min(buffer.len());
+            buffer[..length].copy_from_slice(&bytes[..length]);
+            slots.push(((table.base, slot), buffer));
         }
-        let property = base + 0x100 * chunk as u16 + slot;
-        records.push((block5_key(property), value));
     }
+    slots
 }
 
 /// The display position of an internal output pair.  The order lists the

@@ -45,6 +45,11 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// The records last handed to the client, for the device-originated
     /// delta. `None` until the first poll seeds it.
     last_state: Option<std::collections::BTreeMap<[u8; 4], [u8; 4]>>,
+    /// The committed 32-byte buffer of every block 5 slot, keyed by
+    /// `(base, slot)`.
+    block5: std::collections::BTreeMap<(u16, u16), [u8; 32]>,
+    /// Chunks of a slot being written. A chunk-7 write commits the buffer.
+    block5_pending: std::collections::BTreeMap<(u16, u16), [u8; 32]>,
 }
 
 /// The device a server run opens.
@@ -123,6 +128,7 @@ impl Device {
 impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
+        let block5 = serialize::default_block5_slots(&device).into_iter().collect();
         Self {
             device,
             extra: Vec::new(),
@@ -133,13 +139,55 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             main_cells: std::collections::BTreeMap::new(),
             suppress_delta: std::collections::BTreeSet::new(),
             last_state: None,
+            block5,
+            block5_pending: std::collections::BTreeMap::new(),
         }
     }
 
     /// Add records that the serializer does not yet produce.
     pub fn with_extra(mut self, extra: Vec<Record>) -> Self {
-        self.extra = extra;
+        for (key, value) in extra {
+            if let Some((base, slot, chunk)) = serialize::block5_chunk(&self.device, &key) {
+                self.write_block5_chunk(base, slot, chunk, value);
+            } else {
+                self.extra.push((key, value));
+            }
+        }
         self
+    }
+
+    /// Store one chunk of a block 5 slot. The chunk-7 write commits it.
+    fn write_block5_chunk(&mut self, base: u16, slot: u16, chunk: u16, value: [u8; 4]) {
+        let key = (base, slot);
+        let mut buffer = self
+            .block5_pending
+            .get(&key)
+            .copied()
+            .or_else(|| self.block5.get(&key).copied())
+            .unwrap_or([0u8; 32]);
+        let start = chunk as usize * 4;
+        buffer[start..start + 4].copy_from_slice(&value);
+        if chunk == 7 {
+            self.block5.insert(key, buffer);
+            self.block5_pending.remove(&key);
+        } else {
+            self.block5_pending.insert(key, buffer);
+        }
+    }
+
+    /// Every block 5 name-chunk record of this model.
+    fn block5_records(&self) -> Vec<Record> {
+        let mut records = Vec::with_capacity(self.block5.len() * 8);
+        for (&(base, slot), buffer) in &self.block5 {
+            for chunk in 0..8u16 {
+                let property = base + 0x100 * chunk + slot;
+                let start = chunk as usize * 4;
+                let mut value = [0u8; 4];
+                value.copy_from_slice(&buffer[start..start + 4]);
+                records.push((serialize::block5_key(property), value));
+            }
+        }
+        records
     }
 
     /// Keep one record the model does not interpret, replacing an earlier
@@ -517,7 +565,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 records.push((key, value));
             }
         }
-        for (key, value) in serialize::default_block5_names() {
+        for (key, value) in self.block5_records() {
             if present.insert(key) {
                 records.push((key, value));
             }
@@ -605,6 +653,26 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // records carry the value.  Dim is kept as a flag without dimming
         // the saved levels a second time.
         let mut changed = Vec::new();
+        // A saved block 5 state carries complete 32-byte slots. Apply every
+        // chunk before the ordered pass; the order of the saved file is not
+        // the client's chunk-0..7 sequence.
+        {
+            let mut block5 = self.block5.clone();
+            for (key, value) in records {
+                let Some((base, slot, chunk)) =
+                    serialize::block5_chunk(&self.device, key)
+                else {
+                    continue;
+                };
+                let key = (base, slot);
+                let mut buffer = block5.get(&key).copied().unwrap_or([0u8; 32]);
+                let start = chunk as usize * 4;
+                buffer[start..start + 4].copy_from_slice(value);
+                block5.insert(key, buffer);
+            }
+            self.block5 = block5;
+            self.block5_pending.clear();
+        }
         // Apply the pair links first.  A split rewrites the mono pans hard
         // left/right; the saved pan and cell records must then win, whatever
         // order the file uses.  A pan edit also drops the per-cell routing
@@ -614,6 +682,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         ordered.sort_by_key(|(key, _)| load_rank(key));
         for (key, value) in ordered {
             if *key == SEQUENCE_KEY {
+                continue;
+            }
+            let property = key[0] as u16 | (key[1] as u16) << 8;
+            if serialize::block5_chunk(&self.device, key).is_some() {
                 continue;
             }
             if is_level_action(key) {
@@ -964,6 +1036,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 return self.write_monitor(property, number);
             }
             if block == 5 {
+                // A name chunk updates the slot buffer; chunk 7 commits it.
+                if let Some((base, slot, chunk)) =
+                    serialize::block5_chunk(&self.device, &key)
+                {
+                    self.write_block5_chunk(base, slot, chunk, value);
+                    return true;
+                }
                 // Block 5 properties 0x0005 and 0x0006 are Reset Mix
                 // commands, not stored table values.
                 return match property {
@@ -3239,6 +3318,13 @@ mod tests {
         let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            blob.keys()
+                .filter(|key| crate::serialize::block5_chunk(&backend.device, key).is_some())
+                .count(),
+            992,
+            "118 named slots and 6 layout slots, eight chunks each"
+        );
         assert_eq!(blob[&block5_key(0x0014)], *b"Mix ");
         assert_eq!(blob[&block5_key(0x0114)], *b"1\0\0\0");
         assert_eq!(blob[&block5_key(0x2014)], *b"Layo");
@@ -3392,9 +3478,17 @@ mod tests {
         let key = block5_key(0x0014);
         let value = *b"ZEQ\0";
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let changed = backend.apply(&[(key, value)]);
-        assert_eq!(changed, vec![(key, value)]);
+        // The client writes all eight chunks of the slot; chunk 7 commits.
+        let mut records = Vec::new();
+        for chunk in 0..8u16 {
+            let value = if chunk == 0 { value } else { [0u8; 4] };
+            records.push((block5_key(0x0014 + 0x100 * chunk), value));
+        }
+        let _ = backend.apply(&records);
         let blob = backend.blob();
+        let before: std::collections::BTreeMap<_, _> =
+            decode_records(&blob).into_iter().collect();
+        assert_eq!(before[&key], value);
 
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let records = decode_records(&blob);
@@ -3402,6 +3496,17 @@ mod tests {
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&restored.blob()).into_iter().collect();
         assert_eq!(records[&key], value);
+    }
+
+    #[test]
+    fn a_block5_chunk_before_chunk_seven_does_not_commit() {
+        use crate::record::value_text;
+        use crate::serialize::block5_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.apply(&[(block5_key(0x0014), *b"ZZZ\0")]);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_text(&records[&block5_key(0x0014)]), "Mix ");
     }
 
     #[test]

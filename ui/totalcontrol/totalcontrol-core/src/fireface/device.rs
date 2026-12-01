@@ -5470,6 +5470,10 @@ impl RmeDevice for Fireface {
         }
     }
 
+    fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
+        self.profile.block5
+    }
+
     fn matrix_uses_display_order(&self) -> bool {
         self.is_uc()
     }

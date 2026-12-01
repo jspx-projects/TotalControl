@@ -557,6 +557,11 @@ pub trait RmeDevice {
         0.0
     }
 
+    /// The block 5 preset and name tables of this model.
+    fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
+        crate::presets::DEFAULT_BLOCK5_TABLES
+    }
+
     /// The UC's matrix columns are already in display order (AN1/2
     /// first, Phones last); the UCX stores them Phones-first.  Used by
     /// the GUI to keep Matrix labels and routing indices aligned.
