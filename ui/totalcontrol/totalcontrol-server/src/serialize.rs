@@ -230,6 +230,8 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             let pan = pan_to_unit(channel.balance);
             records.push((fader_key(n, 0), f32_value(linear_to_db(channel.volume))));
             records.push((fader_key(n, 1), f32_value(pan)));
+            // The third fader property is carried at 0 in the captured states.
+            records.push((fader_key(n, 2), f32_value(0.0)));
         }
     }
 
@@ -940,6 +942,7 @@ mod tests {
         let linked = records_of(&serialize(&device));
         assert!(linked.contains_key(&fader_key(0, 0)));
         assert!(linked.contains_key(&fader_key(0, 1)));
+        assert_eq!(linked[&fader_key(0, 2)], f32_value(0.0));
         assert!(!linked.contains_key(&fader_key(1, 0)));
 
         device.set_output_linked(0, false).expect("split");
