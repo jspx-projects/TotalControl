@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,51 +18,106 @@ use crate::record::{
 };
 use crate::udp;
 
-/// One HTTP request to the Remote server.
-fn request(host: &str, port: u16, path: &str) -> io::Result<Vec<u8>> {
-    let mut stream = TcpStream::connect((host, port))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    write!(stream, "GET {path} HTTP/1.1\r\n\r\n")?;
-    stream.flush()?;
+/// One persistent HTTP connection to the Remote server.
+///
+/// The server leaves a one-shot connection in `CLOSE_WAIT` after the client
+/// closes it, and stops serving the device state once eleven have
+/// accumulated.  One connection therefore serves every request of a session.
+/// A failed exchange reconnects once.
+struct HttpChannel {
+    host: String,
+    port: u16,
+    stream: Mutex<Option<TcpStream>>,
+}
 
-    let mut head = Vec::with_capacity(256);
-    let mut byte = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        stream.read_exact(&mut byte)?;
-        head.push(byte[0]);
-        if head.len() > 4096 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "HTTP head too long",
-            ));
+impl HttpChannel {
+    fn new(host: &str, port: u16) -> Self {
+        Self {
+            host: host.to_string(),
+            port,
+            stream: Mutex::new(None),
         }
     }
-    let text = String::from_utf8_lossy(&head);
-    if !text.starts_with("HTTP/1.1 200") {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("HTTP status: {}", text.lines().next().unwrap_or("")),
-        ));
-    }
-    let length = text
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            if name.eq_ignore_ascii_case("content-length") {
-                value.trim().parse::<usize>().ok()
-            } else {
-                None
+
+    /// One GET on the persistent connection.
+    fn request(&self, path: &str) -> io::Result<Vec<u8>> {
+        let mut slot = self
+            .stream
+            .lock()
+            .map_err(|_| io::Error::other("HTTP lock"))?;
+        let mut last = None;
+        for _ in 0..2 {
+            if slot.is_none() {
+                match TcpStream::connect((self.host.as_str(), self.port)) {
+                    Ok(stream) => {
+                        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                        *slot = Some(stream);
+                    }
+                    Err(error) => {
+                        last = Some(error);
+                        continue;
+                    }
+                }
             }
-        })
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no Content-length"))?;
-    let mut body = vec![0u8; length];
-    stream.read_exact(&mut body)?;
-    Ok(body)
+            let stream = slot.as_mut().expect("stream is open");
+            match self.exchange(stream, path) {
+                Ok(body) => return Ok(body),
+                Err(error) => {
+                    *slot = None;
+                    last = Some(error);
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| io::Error::other("no HTTP request")))
+    }
+
+    fn exchange(&self, stream: &mut TcpStream, path: &str) -> io::Result<Vec<u8>> {
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: {}:{}\r\n\r\n",
+            self.host, self.port
+        )?;
+        stream.flush()?;
+
+        let mut head = Vec::with_capacity(256);
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte)?;
+            head.push(byte[0]);
+            if head.len() > 4096 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "HTTP head too long",
+                ));
+            }
+        }
+        let text = String::from_utf8_lossy(&head);
+        if !text.starts_with("HTTP/1.1 200") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("HTTP status: {}", text.lines().next().unwrap_or("")),
+            ));
+        }
+        let length = text
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                if name.eq_ignore_ascii_case("content-length") {
+                    value.trim().parse::<usize>().ok()
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no Content-length"))?;
+        let mut body = vec![0u8; length];
+        stream.read_exact(&mut body)?;
+        Ok(body)
+    }
 }
 
 /// The device names and ids from `?t=deviceList`.
-fn device_list(host: &str, port: u16) -> io::Result<Vec<(String, u64)>> {
-    let body = request(host, port, "/?t=deviceList")?;
+fn device_list(http: &HttpChannel) -> io::Result<Vec<(String, u64)>> {
+    let body = http.request("/?t=deviceList")?;
     let value: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let list = value
@@ -121,17 +176,20 @@ pub fn nonce(state: &[Record]) -> io::Result<[u8; 3]> {
 }
 
 /// Fetch a device state, retrying while the server returns an empty body.
-fn fetch_state(host: &str, port: u16, name: &str) -> io::Result<Vec<Record>> {
+///
+/// The host answers a burst of state requests with an empty body for a few
+/// seconds, so the retry window covers the cooldown.
+fn fetch_state(http: &HttpChannel, name: &str) -> io::Result<Vec<Record>> {
     let path = device_path(name);
-    for _ in 0..12 {
-        let body = request(host, port, &path)?;
+    for _ in 0..40 {
+        let body = http.request(&path)?;
         if !body.is_empty() {
             let state = decode_records(&body);
             if state.iter().any(|(key, _)| *key == SEQUENCE_KEY) {
                 return Ok(state);
             }
         }
-        thread::sleep(Duration::from_millis(150));
+        thread::sleep(Duration::from_millis(250));
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
@@ -144,14 +202,34 @@ struct PendingSet {
     sequence: u16,
 }
 
-/// A set is dropped when its sequence repeats the host's last set sequence.
-/// Each attempt therefore carries a new sequence and waits for its `09`
-/// acknowledgement before the value is confirmed from the deltas.
-const SET_ACK_TIMEOUT: Duration = Duration::from_millis(500);
+/// A retransmit keeps the pending sequence and body.  The host acknowledges a
+/// repeated sequence without applying it again.  Each attempt waits for its
+/// `09` acknowledgement before the value is confirmed from the deltas.
+const SET_ACK_TIMEOUT: Duration = Duration::from_millis(150);
 /// The device write and its delta follow the set; allow for load.
 const SET_CONFIRM_TIMEOUT: Duration = Duration::from_millis(3000);
-/// Bounded attempts per record set.
-const SET_MAX_ATTEMPTS: u32 = 8;
+/// Bounded attempts per record set.  Only a missing acknowledgement is
+/// retried: an acknowledged frame is final.
+const SET_MAX_ATTEMPTS: u32 = 16;
+
+/// How one set frame ended.
+///
+/// An acknowledged frame is never retried.  The host may keep a value it
+/// already holds, and a lost delta looks like a kept value until the live
+/// state is resynced, so the outcome separates the two cases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetOutcome {
+    /// Every written record that differed from its pre-write value changed.
+    Applied,
+    /// The deltas did not confirm the set, the live state was replaced from
+    /// the full state, and every changed record was then confirmed.
+    AppliedAfterResync,
+    /// The server acknowledged the set and kept every value it held.
+    Unchanged,
+    /// The server acknowledged the set and changed only some of the written
+    /// records; the frame did not take effect as a whole.
+    Partial,
+}
 
 /// Allocate a 12-bit sequence that is unique for the session.
 fn next_sequence(counter: &AtomicU16) -> u16 {
@@ -163,8 +241,10 @@ fn next_sequence(counter: &AtomicU16) -> u16 {
     }
 }
 
-/// Whether a delta value matches a written value.
-fn value_matches(written: &Value, current: &Value) -> bool {
+/// Whether two record values agree within the record tolerance: equal, or
+/// within 0.01 and 1e-5 relative.  A client confirms a write with this rule,
+/// and a differential compares two endpoints with it.
+pub fn value_matches(written: &Value, current: &Value) -> bool {
     if written == current {
         return true;
     }
@@ -214,15 +294,22 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
             sequence,
             registration,
         } = shared;
-        let mut tick: u32 = 0;
+        let mut heartbeat_counter: u8 = 0;
         let mut last_delta: u16 = 0;
         let mut last_event = Instant::now();
+        // A delta can be larger than one MTU: a Total Reset changes every
+        // record and arrives as one frame.  Size the read for the largest
+        // UDP datagram rather than the usual set frame.
+        let mut buf = vec![0u8; 65536];
         while running.load(Ordering::Relaxed) {
-            // One heartbeat every third 10 ms tick, about 33 per second.
-            if tick % 3 == 0 {
+            // The host sends a heartbeat when its counter is zero; a meter
+            // frame or a state delta resets the counter.  The timer is 30 ms.
+            if heartbeat_counter == 0 {
                 let _ = socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target);
+                heartbeat_counter = 3;
+            } else {
+                heartbeat_counter -= 1;
             }
-            let mut buf = [0u8; 2048];
             while let Ok((len, _)) = socket.recv_from(&mut buf) {
                 if len < udp::HEADER_LEN {
                     continue;
@@ -233,9 +320,10 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                 }
                 let frame_sequence = u16::from_le_bytes([buf[4], buf[5]]);
                 match buf[0] {
-                    udp::CMD_DELTA | udp::CMD_DELTA_RETRY => {
+                    udp::CMD_DELTA => {
                         ready.store(true, Ordering::Relaxed);
                         last_event = Instant::now();
+                        heartbeat_counter = 0;
                         if frame_sequence != last_delta {
                             last_delta = frame_sequence;
                             if let Ok(mut state) = live.lock() {
@@ -255,6 +343,13 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                     }
                     udp::CMD_ACK => {
                         last_event = Instant::now();
+                        // The only sets in flight before the client is
+                        // constructed are registrations, so an
+                        // acknowledgement marks the session live.  The host
+                        // acknowledges the registration and sends no delta
+                        // for it; a server that echoes the registration
+                        // record also sends a delta.
+                        ready.store(true, Ordering::Relaxed);
                         if let Ok(mut pending) = pending.lock() {
                             if pending
                                 .as_ref()
@@ -270,6 +365,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                         break;
                     }
                     udp::CMD_METERS => {
+                        heartbeat_counter = 0;
                         if let Ok(mut meters) = meters.lock() {
                             *meters = Some(buf[udp::HEADER_LEN..length].to_vec());
                         }
@@ -277,9 +373,8 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                     _ => {}
                 }
             }
-            // A silent session re-registers after 2.5 s.  The repeat carries
-            // a new sequence because the host drops a repeated set sequence.
-            if last_event.elapsed() >= Duration::from_millis(2500) {
+            // A silent session re-registers after 250 session ticks (7.5 s).
+            if last_event.elapsed() >= Duration::from_millis(7500) {
                 let _ = socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target);
                 let _ = socket.send_to(
                     &udp::frame(udp::CMD_SET, magic, next_sequence(&sequence), &registration),
@@ -287,8 +382,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                 );
                 last_event = Instant::now();
             }
-            tick = tick.wrapping_add(1);
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(30));
         }
     })
 }
@@ -297,6 +391,8 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
 pub struct Client {
     host: String,
     port: u16,
+    /// The persistent HTTP connection: device list and device state.
+    http: HttpChannel,
     pub device: String,
     pub id: u64,
     state: Vec<Record>,
@@ -340,7 +436,8 @@ impl Client {
         device: Option<&str>,
         wait_for_session: bool,
     ) -> io::Result<Self> {
-        let devices = device_list(host, port)?;
+        let http = HttpChannel::new(host, port);
+        let devices = device_list(&http)?;
         let (name, id) = if let Some(wanted) = device {
             devices
                 .into_iter()
@@ -357,7 +454,7 @@ impl Client {
                 .next()
                 .expect("device list is non-empty")
         };
-        let state = fetch_state(host, port, &name)?;
+        let state = fetch_state(&http, &name)?;
         let magic = nonce(&state)?;
 
         let socket = UdpSocket::bind(("0.0.0.0", host_port))?;
@@ -397,11 +494,12 @@ impl Client {
             registration: registration.clone(),
         });
 
-        // The server starts applying set frames only after it has sent the
-        // session's first state delta.  Re-send the registration until the
-        // first delta arrives, then let the session settle before any write.
-        // Every repeat carries a new sequence: the host drops a set whose
-        // sequence equals its last set sequence.
+        // The server starts applying set frames only after it has accepted the
+        // session.  It answers the registration with `09` and may send no
+        // delta for it, so the session is live on the acknowledgement or on
+        // the first delta.  Re-send the registration until one arrives, then
+        // let the session settle before any write.  Every repeat is a new
+        // set, so it carries a new sequence.
         let deadline = Instant::now() + Duration::from_secs(5);
         while wait_for_session && !ready.load(Ordering::Relaxed) && Instant::now() < deadline {
             socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target)?;
@@ -416,7 +514,7 @@ impl Client {
             let _ = thread.join();
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "session did not deliver its first state delta",
+                "the session registration was not acknowledged",
             ));
         }
         thread::sleep(Duration::from_millis(120));
@@ -424,6 +522,7 @@ impl Client {
         Ok(Self {
             host: host.to_string(),
             port,
+            http,
             device: name,
             id,
             state,
@@ -455,6 +554,12 @@ impl Client {
         self.closed.load(Ordering::Relaxed)
     }
 
+    /// Whether the server acknowledged the session registration or sent its
+    /// first state delta.
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Relaxed)
+    }
+
     /// Whether a set is still waiting for its `09` acknowledgement.
     pub fn has_pending_set(&self) -> bool {
         self.pending
@@ -470,24 +575,16 @@ impl Client {
 
     /// Fetch the full state with one HTTP request.
     ///
-    /// This is used for the initial snapshot and for diagnostics.  The live
-    /// client follows the UDP deltas rather than polling this endpoint.
+    /// This is used for the initial snapshot, for diagnostics, and to recover
+    /// the live state when a delta is lost.  A successful fetch replaces the
+    /// live state, so the client never mixes a stale delta into fresh truth.
     pub fn fetch_state(&self) -> io::Result<Vec<Record>> {
-        let path = device_path(&self.device);
-        for _ in 0..8 {
-            let body = request(&self.host, self.port, &path)?;
-            if !body.is_empty() {
-                let state = decode_records(&body);
-                if state.iter().any(|(key, _)| *key == SEQUENCE_KEY) {
-                    return Ok(state);
-                }
-            }
-            thread::sleep(Duration::from_millis(120));
+        let state = fetch_state(&self.http, &self.device)?;
+        if let Ok(mut live) = self.live.lock() {
+            live.clear();
+            live.extend(state.iter().copied());
         }
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "state has no sequence record",
-        ))
+        Ok(state)
     }
 
     /// Read one value from the live state (initial blob plus deltas).
@@ -500,18 +597,33 @@ impl Client {
             .map(value_f32))
     }
 
-    /// Write one or more records with one set frame and confirm them.
+    /// The live state as records, in key order.
+    ///
+    /// This is what a client sees: the state blob at connect plus every
+    /// accepted delta.  A differential reads it instead of fetching the full
+    /// state after each action.
+    pub fn snapshot(&self) -> io::Result<Vec<Record>> {
+        let live = self
+            .live
+            .lock()
+            .map_err(|_| io::Error::other("live state lock"))?;
+        Ok(live.iter().map(|(key, value)| (*key, *value)).collect())
+    }
+
+    /// Write one or more records with one set frame and report the outcome.
     ///
     /// Set frames travel on the UDP channel.  The TCP connection carries
-    /// HTTP requests only.  The host drops a set whose sequence repeats its
-    /// last set sequence, so every attempt carries a new 12-bit sequence.
-    /// The set waits for the `09` acknowledgement, then for the `0b` delta
-    /// that carries the changed record, and retries on a drop or an
-    /// unconfirmed write.  A set to the value a record already holds needs
-    /// no delta and is confirmed by the acknowledgement alone.
-    pub fn set_records(&mut self, records: &[Record]) -> io::Result<()> {
+    /// HTTP requests only.  A retransmit is a `05` frame with the unchanged
+    /// sequence; the host treats a repeated sequence as a retransmit, does
+    /// not apply it again and still acknowledges it.  The set waits for the
+    /// `09` acknowledgement, then for the `0b` deltas that carry each
+    /// changed record.  Only a missing acknowledgement is retried.  An
+    /// acknowledged set that the deltas do not confirm is resolved from the
+    /// full state, because the host sends no second delta for a value it
+    /// already holds.
+    pub fn set_records(&mut self, records: &[Record]) -> io::Result<SetOutcome> {
         if records.is_empty() {
-            return Ok(());
+            return Ok(SetOutcome::Unchanged);
         }
         let target = format!("{}:{}", self.host, self.port);
         let body = encode_records(records);
@@ -519,52 +631,64 @@ impl Client {
         // delta.  Every other record must differ from its pre-write value
         // once the write lands; the host may couple the final value, so the
         // check is that the record changed, not that it holds the raw write.
-        let plan: Vec<(Key, Option<Value>)> = {
+        let plan: Vec<(Key, Value)> = {
             let live = self
                 .live
                 .lock()
                 .map_err(|_| io::Error::other("live state lock"))?;
             records
                 .iter()
-                .map(|(key, value)| match live.get(key) {
-                    Some(old) if !value_matches(value, old) => (*key, Some(*old)),
-                    Some(_) => (*key, None),
-                    None => (*key, None),
+                .filter_map(|(key, value)| match live.get(key) {
+                    Some(old) if !value_matches(value, old) => Some((*key, *old)),
+                    _ => None,
                 })
                 .collect()
         };
+        let sequence = next_sequence(&self.sequence);
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = Some(PendingSet { sequence });
+        }
+        let frame = udp::frame(udp::CMD_SET, self.magic, sequence, &body);
         for _ in 0..SET_MAX_ATTEMPTS {
-            let sequence = next_sequence(&self.sequence);
-            if let Ok(mut pending) = self.pending.lock() {
-                *pending = Some(PendingSet { sequence });
-            }
-            let frame = udp::frame(udp::CMD_SET, self.magic, sequence, &body);
             if let Err(error) = self.socket.send_to(&frame, &target) {
                 if let Ok(mut pending) = self.pending.lock() {
                     *pending = None;
                 }
                 return Err(error);
             }
-            if self.wait_for_ack(sequence) {
-                if self.confirm(&plan) {
-                    return Ok(());
-                }
-                // A lost delta leaves the live map stale, and the host sends
-                // no second delta for a value it already holds.  Resync from
-                // the full state before the next attempt.
-                if self.refresh_live().is_ok() && self.confirm(&plan) {
-                    return Ok(());
-                }
-            } else if self.is_confirmed(&plan) {
-                return Ok(());
+            if !self.wait_for_ack(sequence) {
+                continue;
             }
+            if plan.is_empty() {
+                return Ok(SetOutcome::Unchanged);
+            }
+            if self.confirm(&plan) {
+                return Ok(SetOutcome::Applied);
+            }
+            // A lost delta leaves the live map stale, and the host sends no
+            // second delta for a value it already holds.  Read the full state
+            // instead of resending the set.
+            self.refresh_live().map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("set acknowledged but the state resync failed: {error}"),
+                )
+            })?;
+            let (all, any) = self.plan_progress(&plan);
+            return Ok(if all {
+                SetOutcome::AppliedAfterResync
+            } else if any {
+                SetOutcome::Partial
+            } else {
+                SetOutcome::Unchanged
+            });
         }
         if let Ok(mut pending) = self.pending.lock() {
             *pending = None;
         }
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "set was not acknowledged and confirmed",
+            "set was not acknowledged",
         ))
     }
 
@@ -592,24 +716,29 @@ impl Client {
         false
     }
 
-    /// Whether every record that must change has changed.
-    fn is_confirmed(&self, plan: &[(Key, Option<Value>)]) -> bool {
-        match self.live.lock() {
-            Ok(live) => plan.iter().all(|(key, old)| match old {
-                Some(old) => live
-                    .get(key)
-                    .is_some_and(|current| !value_matches(old, current)),
-                None => true,
-            }),
-            Err(_) => false,
+    /// Whether every record that must change has changed, and whether any
+    /// has.  A record that left the state counts as changed.
+    fn plan_progress(&self, plan: &[(Key, Value)]) -> (bool, bool) {
+        let Ok(live) = self.live.lock() else {
+            return (false, false);
+        };
+        let mut all = true;
+        let mut any = false;
+        for (key, old) in plan {
+            let changed = live
+                .get(key)
+                .map_or(true, |current| !value_matches(old, current));
+            all &= changed;
+            any |= changed;
         }
+        (all, any)
     }
 
     /// Wait for the deltas to change every record that must change.
-    fn confirm(&self, plan: &[(Key, Option<Value>)]) -> bool {
+    fn confirm(&self, plan: &[(Key, Value)]) -> bool {
         let deadline = Instant::now() + SET_CONFIRM_TIMEOUT;
         loop {
-            if self.is_confirmed(plan) {
+            if self.plan_progress(plan).0 {
                 return true;
             }
             if Instant::now() >= deadline {
@@ -631,13 +760,13 @@ impl Client {
         Ok(())
     }
 
-    /// Write one record with a set frame and confirm it.
-    pub fn set(&mut self, key: Key, value: Value) -> io::Result<()> {
+    /// Write one record with a set frame.
+    pub fn set(&mut self, key: Key, value: Value) -> io::Result<SetOutcome> {
         self.set_records(&[(key, value)])
     }
 
     /// Write a binary32 value.
-    pub fn set_f32(&mut self, key: Key, value: f32) -> io::Result<()> {
+    pub fn set_f32(&mut self, key: Key, value: f32) -> io::Result<SetOutcome> {
         self.set(key, f32_value(value))
     }
 
@@ -885,6 +1014,7 @@ mod tests {
         Client {
             host: "127.0.0.1".to_string(),
             port: addr.port(),
+            http: HttpChannel::new("127.0.0.1", addr.port()),
             device: "test".to_string(),
             id: 0,
             state: Vec::new(),
@@ -902,16 +1032,17 @@ mod tests {
     }
 
     #[test]
-    fn a_set_is_retried_with_a_new_sequence_and_confirmed() {
+    fn a_set_is_retried_with_the_same_sequence_and_confirmed() {
         let key = [0x00, 0x0a, 0x00, 0xc1];
         let server = FakeServer::start(2, true, None);
         let mut client = test_client(server.addr, vec![(key, f32_value(-12.0))]);
-        client.set_f32(key, -6.0).expect("confirmed set");
+        let outcome = client.set_f32(key, -6.0).expect("confirmed set");
+        assert_eq!(outcome, SetOutcome::Applied);
         let sets = server.sets.lock().expect("set log");
         assert_eq!(sets.len(), 3, "two drops then one accepted set");
         let sequences: std::collections::BTreeSet<u16> =
             sets.iter().map(|(sequence, _)| *sequence).collect();
-        assert_eq!(sequences.len(), 3, "every attempt has a new sequence");
+        assert_eq!(sequences.len(), 1, "every attempt keeps the same sequence");
         assert!(sets.iter().all(|(_, records)| records.len() == 1));
         assert_eq!(client.get(key).unwrap(), Some(-6.0));
     }
@@ -935,7 +1066,8 @@ mod tests {
         let key = [0x00, 0x0a, 0x00, 0xc1];
         let server = FakeServer::start(0, false, None);
         let mut client = test_client(server.addr, vec![(key, f32_value(-6.0))]);
-        client.set_f32(key, -6.0).expect("acknowledged set");
+        let outcome = client.set_f32(key, -6.0).expect("acknowledged set");
+        assert_eq!(outcome, SetOutcome::Unchanged);
         assert_eq!(server.sets.lock().expect("set log").len(), 1);
     }
 
@@ -944,9 +1076,311 @@ mod tests {
         let key = [0x00, 0x0a, 0x00, 0xc1];
         let server = FakeServer::start(0, true, Some(-20.0));
         let mut client = test_client(server.addr, vec![(key, f32_value(-12.0))]);
-        client
+        let outcome = client
             .set_f32(key, -6.0)
             .expect("the record changed even though the host coupled its value");
+        assert_eq!(outcome, SetOutcome::Applied);
         assert_eq!(client.get(key).unwrap(), Some(-20.0));
+    }
+
+    /// A host that serves the HTTP state and answers the UDP session on one
+    /// port, as TotalMix FX does.
+    struct FakeHost {
+        port: u16,
+        sets: Arc<Mutex<Vec<Vec<Record>>>>,
+        connections: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+        threads: Vec<thread::JoinHandle<()>>,
+    }
+
+    /// One TCP listener and one UDP socket on the same free port number.
+    fn host_sockets() -> (std::net::TcpListener, UdpSocket) {
+        for _ in 0..50 {
+            let udp = UdpSocket::bind(("127.0.0.1", 0)).expect("udp bind");
+            let port = udp.local_addr().expect("udp address").port();
+            if let Ok(tcp) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                return (tcp, udp);
+            }
+        }
+        panic!("no port free for both TCP and UDP");
+    }
+
+    impl FakeHost {
+        /// `apply` stores an accepted set in the served state.  `echo` sends
+        /// the changed records back as a delta.
+        fn start(state: Vec<Record>, apply: bool, echo: bool) -> Self {
+            let (listener, socket) = host_sockets();
+            listener.set_nonblocking(true).expect("listener mode");
+            socket
+                .set_read_timeout(Some(Duration::from_millis(20)))
+                .expect("udp timeout");
+            let port = socket.local_addr().expect("udp address").port();
+            let state = Arc::new(Mutex::new(state));
+            let apply = Arc::new(AtomicBool::new(apply));
+            let echo = Arc::new(AtomicBool::new(echo));
+            let sets = Arc::new(Mutex::new(Vec::new()));
+            let connections = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+
+            let http_thread = {
+                let state = Arc::clone(&state);
+                let connections = Arc::clone(&connections);
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let Ok((mut stream, _)) = listener.accept() else {
+                            thread::sleep(Duration::from_millis(5));
+                            continue;
+                        };
+                        connections.fetch_add(1, Ordering::Relaxed);
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                        // Serve every request on the connection, as the
+                        // Remote server does.
+                        loop {
+                            let mut head = Vec::new();
+                            let mut byte = [0u8; 1];
+                            let mut closed = false;
+                            while !head.ends_with(b"\r\n\r\n") && head.len() <= 4096 {
+                                match stream.read(&mut byte) {
+                                    Ok(1) => head.push(byte[0]),
+                                    Ok(_) => {
+                                        closed = true;
+                                        break;
+                                    }
+                                    Err(error)
+                                        if error.kind() == io::ErrorKind::WouldBlock
+                                            || error.kind() == io::ErrorKind::TimedOut =>
+                                    {
+                                        // Idle between requests: keep the
+                                        // connection open, as the host does.
+                                        if stop.load(Ordering::Relaxed) {
+                                            closed = true;
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => {
+                                        closed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if closed || head.is_empty() {
+                                break;
+                            }
+                            let text = String::from_utf8_lossy(&head);
+                            let body = if text.contains("deviceList") {
+                                br#"["Test Device", 7]"#.to_vec()
+                            } else {
+                                let state = state.lock().expect("fake state");
+                                encode_records(&state)
+                            };
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 200 OK\r\nContent-length: {}\r\n\r\n",
+                                body.len()
+                            );
+                            if stream.write_all(&body).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                })
+            };
+
+            let udp_thread = {
+                let state = Arc::clone(&state);
+                let apply = Arc::clone(&apply);
+                let echo = Arc::clone(&echo);
+                let sets = Arc::clone(&sets);
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    let mut buf = vec![0u8; 65536];
+                    let mut delta_sequence = 0u16;
+                    while !stop.load(Ordering::Relaxed) {
+                        let Ok((len, peer)) = socket.recv_from(&mut buf) else {
+                            continue;
+                        };
+                        if len < udp::HEADER_LEN || buf[0] != udp::CMD_SET {
+                            continue;
+                        }
+                        let magic = [buf[1], buf[2], buf[3]];
+                        let sequence = u16::from_le_bytes([buf[4], buf[5]]);
+                        let records = decode_records(&buf[udp::HEADER_LEN..len]);
+                        sets.lock().expect("set log").push(records.clone());
+                        if apply.load(Ordering::Relaxed) {
+                            let mut state = state.lock().expect("fake state");
+                            for (key, value) in &records {
+                                if udp::is_session_record(key) {
+                                    continue;
+                                }
+                                match state.iter_mut().find(|(existing, _)| existing == key) {
+                                    Some(record) => record.1 = *value,
+                                    None => state.push((*key, *value)),
+                                }
+                            }
+                        }
+                        let ack = udp::frame(udp::CMD_ACK, magic, sequence, &[]);
+                        let _ = socket.send_to(&ack, peer);
+                        if echo.load(Ordering::Relaxed) {
+                            delta_sequence = delta_sequence.wrapping_add(1);
+                            let delta = udp::frame(
+                                udp::CMD_DELTA,
+                                magic,
+                                delta_sequence,
+                                &encode_records(&records),
+                            );
+                            let _ = socket.send_to(&delta, peer);
+                        }
+                    }
+                })
+            };
+
+            Self {
+                port,
+                sets,
+                connections,
+                stop,
+                threads: vec![http_thread, udp_thread],
+            }
+        }
+
+        fn connect(&self) -> Client {
+            Client::connect_with_wait("127.0.0.1", self.port, 0, Some("Test Device"), true)
+                .expect("session connects")
+        }
+
+        /// Accepted HTTP connections; one serves every request.
+        fn connections(&self) -> usize {
+            self.connections.load(Ordering::Relaxed)
+        }
+
+        /// The accepted set frames that write a parameter, excluding the
+        /// session registrations.
+        fn value_sets(&self) -> Vec<Vec<Record>> {
+            self.sets
+                .lock()
+                .expect("set log")
+                .iter()
+                .filter(|records| {
+                    records
+                        .iter()
+                        .any(|(key, _)| !udp::is_session_record(key))
+                })
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl Drop for FakeHost {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            for thread in self.threads.drain(..) {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[test]
+    fn the_registration_acknowledgement_marks_the_session_live() {
+        let mut state: Vec<Record> = (0..400u16)
+            .map(|index| {
+                let [lo, hi] = index.to_le_bytes();
+                ([0x00, lo, 0x10, hi], f32_value(index as f32))
+            })
+            .collect();
+        state.push((SEQUENCE_KEY, f32_value(4096.0)));
+        let host = FakeHost::start(state, true, false);
+        let client = host.connect();
+        // This host sends no registration delta; the acknowledgement alone
+        // marks the session live.
+        assert!(client.is_ready());
+        assert_eq!(client.device, "Test Device");
+        assert_eq!(client.id, 7);
+        assert_eq!(client.state().len(), 401);
+        assert_eq!(client.get(SEQUENCE_KEY).unwrap(), Some(4096.0));
+        // The state is fetched again on the same connection.
+        assert_eq!(client.fetch_state().expect("state refetched").len(), 401);
+        assert_eq!(client.fetch_state().expect("state refetched").len(), 401);
+        assert_eq!(host.connections(), 1, "one connection serves the session");
+    }
+
+    #[test]
+    fn a_set_whose_delta_was_lost_is_confirmed_from_the_full_state() {
+        let key = [0x00, 0x0a, 0x00, 0xc1];
+        let host = FakeHost::start(
+            vec![(SEQUENCE_KEY, f32_value(1.0)), (key, f32_value(-12.0))],
+            true,
+            false,
+        );
+        let mut client = host.connect();
+        let outcome = client.set_f32(key, -6.0).expect("the state was resynced");
+        assert_eq!(outcome, SetOutcome::AppliedAfterResync);
+        assert_eq!(client.get(key).unwrap(), Some(-6.0));
+        assert_eq!(host.value_sets().len(), 1);
+    }
+
+    #[test]
+    fn an_acknowledged_set_that_keeps_the_value_is_not_retried() {
+        let key = [0x00, 0x0a, 0x00, 0xc1];
+        let host = FakeHost::start(
+            vec![(SEQUENCE_KEY, f32_value(1.0)), (key, f32_value(-12.0))],
+            false,
+            false,
+        );
+        let mut client = host.connect();
+        let outcome = client.set_f32(key, -6.0).expect("acknowledged set");
+        assert_eq!(outcome, SetOutcome::Unchanged);
+        assert_eq!(client.get(key).unwrap(), Some(-12.0));
+        assert_eq!(
+            host.value_sets().len(),
+            1,
+            "an acknowledged set is final"
+        );
+    }
+
+    #[test]
+    fn a_delta_larger_than_a_read_buffer_reaches_the_live_state() {
+        let peer = UdpSocket::bind(("127.0.0.1", 0)).expect("peer");
+        let client = test_client(peer.local_addr().expect("peer address"), Vec::new());
+        let records: Vec<Record> = (0..400u16)
+            .map(|index| {
+                let [lo, hi] = index.to_le_bytes();
+                ([0x00, lo, 0x20, hi], f32_value(index as f32))
+            })
+            .collect();
+        let body = encode_records(&records);
+        assert!(body.len() > 2048, "the delta outgrows a usual read buffer");
+        peer.send_to(
+            &udp::frame(udp::CMD_DELTA, client.nonce(), 1, &body),
+            client.socket.local_addr().expect("client address"),
+        )
+        .expect("delta sent");
+        let last = records[records.len() - 1].0;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && client.get(last).unwrap().is_none() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            client.get(last).unwrap(),
+            Some((records.len() - 1) as f32),
+            "the whole delta is applied"
+        );
+    }
+
+    #[test]
+    fn an_acknowledgement_marks_the_session_ready_without_a_delta() {
+        let peer = UdpSocket::bind(("127.0.0.1", 0)).expect("peer");
+        let client = test_client(peer.local_addr().expect("peer address"), Vec::new());
+        assert!(!client.is_ready());
+        peer.send_to(
+            &udp::frame(udp::CMD_ACK, client.nonce(), 1, &[]),
+            client.socket.local_addr().expect("client address"),
+        )
+        .expect("acknowledgement sent");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !client.is_ready() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(client.is_ready());
     }
 }

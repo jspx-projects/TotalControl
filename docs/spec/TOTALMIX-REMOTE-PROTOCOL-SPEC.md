@@ -69,9 +69,11 @@ kept, for example `Fireface-UCX-(1)`. The client builds the URLs
 request line it writes has no leading slash (`GET ?t=deviceList HTTP/1.1`).
 The server accepts either form.
 
-The device list carries every device; the client polls it once per second and
-fetches `?t=all` once when it connects to a device. It fetches `?t=all` again
-with the new id appended when the device id in the device list changes.
+The device list carries every device. TotalMix Remote polls it once per
+second and fetches `?t=all` once when it connects to a device. It fetches
+`?t=all` again with the new id appended when the device id in the device list
+changes. The TotalControl client fetches the device list and the state once
+at connect and follows the state deltas afterwards.
 
 The client also builds URL templates for `?level=%d`, `?new=%d` and
 `?set=%d`. The `?new` form is sent when the meter frame carries the state
@@ -81,12 +83,14 @@ server. The `?level` and `?set` forms have no send site in this build.
 
 ### 3.1 HTTP framing
 
-The client opens one TCP connection per request and sends the request line
-followed by an empty line. It sends no `Host` header.
+The server serves every request of a session on one persistent HTTP/1.1
+connection. The client keeps that connection for the device list and every
+state fetch, and sends `Host: <host>:<port>` with each request.
 
 | Part | Bytes |
 |---|---|
 | Request line | `GET <path> HTTP/1.1` |
+| Request header | `Host: <host>:<port>` |
 | End of request | `\r\n\r\n` |
 | Response status | `HTTP/1.1 200 OK\r\n` |
 | Response header | `Content-length: <n>\r\n` |
@@ -95,7 +99,11 @@ followed by an empty line. It sends no `Host` header.
 
 Header names are case-insensitive; the server writes `Content-length` with a
 lowercase `l`. The response carries no other header. The client reads the
-body by `Content-length` and closes the connection.
+body by `Content-length` and sends its next request on the same connection.
+
+A connection that the client closes after one request stays in `CLOSE_WAIT`
+on the server. The `?t=all` reply was empty after eleven such connections had
+accumulated.
 
 The device list body is the JSON array of every device name followed by one
 host id:
@@ -998,15 +1006,16 @@ with an 8-byte header.
 |---|---|---|---|
 | `01` | 8 | — | Heartbeat, sequence 0 |
 | `05` | 8 + 8 n | n key/value records | Set parameters; a new sequence |
-| `07` | 8 + 8 n | n key/value records | Retransmit the pending set; the same sequence |
+| `07` | 8 + 8 n | n key/value records | Internal retransmit request; the sender writes it as `05` with the same sequence |
 | `0e` | 8 | — | Delta acknowledgement; the delta sequence |
 
-The set sequence is a 12-bit counter. `05` increments it. `07` repeats it.
-A `05` frame whose sequence equals the previous accepted set sequence is
-ignored. A client that retries an unacknowledged set as `05` therefore
-carries the next sequence. The client keeps the pending body and retransmits
-it as `07` until a `09` acknowledgement carries the same sequence. The `0e`
-frame carries the sequence of the `0b` delta it acknowledges.
+The set sequence is a 12-bit counter. `05` increments it. The 2.0 client
+keeps the pending body and requests a retransmit with the internal `07`
+type; the sender writes that frame on the wire as `05` with the unchanged
+sequence. A `05` frame whose sequence equals the previous accepted set
+sequence is a retransmit: the host does not apply its records again and
+still acknowledges it. The `0e` frame carries the sequence of the `0b`
+delta it acknowledges.
 
 The nonce is chosen by the client for the session; the server echoes it. A
 TCP control frame is recognised by the command byte, not by a fixed magic.
@@ -1041,6 +1050,11 @@ evidence that the server applied it is the `0b` delta that carries the changed
 record. A client confirms a write from the deltas and keeps no local
 optimistic value.
 
+An acknowledged set whose written values the server keeps is a result, not a
+lost frame. The server sends no delta for a value it already holds. The client
+reads the full state before it decides, and it sends the set again only when
+the acknowledgement is missing.
+
 A set that changes a parameter writes the device. A set to the value the
 parameter already holds writes nothing. The device write and the `0b` delta
 both follow the set and are produced by later server passes; the first delta
@@ -1049,10 +1063,10 @@ of the session is not a precondition for a set.
 A UDP `0x05` frame carries one or more key/value records. The server
 acknowledges it immediately with `09` and queues the resulting `0b` delta.
 The queued delta is sent when the next heartbeat `01` arrives. A client that
-sends sets but no heartbeat receives the acknowledgement and no delta. The
-real client sends a heartbeat every third 10 ms tick, so the delta follows
-within about one heartbeat. The Control Room set keys equal the state keys in
-§4.8.
+sends sets but no heartbeat receives the acknowledgement and no delta. A live
+client with meter frames sends one heartbeat per 30 ms tick (§5.3), so the
+delta follows within about one tick. The Control Room set keys equal the
+state keys in §4.8.
 
 ## 5.0 Timing
 
@@ -1078,22 +1092,54 @@ still produces both writes.
 The client sends `0e` on the UDP channel to acknowledge each `0b` state
 delta. The sequence is the delta's sequence (§6.3).
 
-The client sends `07` on the UDP channel to retransmit a pending set. The
-sequence is the pending set's sequence. A `09` acknowledgement with that
-sequence completes the set.
+The client requests a pending-set retransmit through the internal `07`
+type. The sender writes the frame as `05` with the pending sequence, so
+command `07` does not appear on the wire in the 2.0 client. A `09`
+acknowledgement with that sequence completes the set.
 
 The server retransmits an unacknowledged `0b` delta as `0d` with the same
-sequence. It waits five ticks, retransmits up to fifteen times, then closes
-the session. The server can also close a session directly with `11`; the
-client then stops the session and keeps no live state.
+sequence. It waits five heartbeats, retransmits up to fifteen times, then
+closes the session. The server can also close a session directly with `11`;
+the client then stops the session and keeps no live state.
 
 ### 5.3 Heartbeat
 
-The client sends command `01` frames with sequence 0. Its timer runs at
-10 ms and it sends one heartbeat every third tick, about 30 ms and 33 per
-second. A heartbeat also drains the server's pending delta queue. A TCP
-control session carries heartbeats at the same rate. The timestamped capture
-of a disconnected host ran at about one per second.
+The client timer runs at 30 ms. Each tick runs the session tick, the meter and
+UI update, then the state-change flush, in that order.
+
+The client sends command `01` frames with sequence 0. The session tick sends a
+heartbeat when its heartbeat counter is zero and then loads 3; otherwise it
+decrements the counter. A full state, a state delta or a meter frame sets the
+counter to zero. A live session whose meter frames arrive therefore sends one
+heartbeat per tick, about 30 ms. A session without meter frames sends one
+heartbeat every four ticks, about 120 ms.
+
+The sender also skips two heartbeat calls after a send. A received meter frame
+clears that skip counter. A heartbeat drains the server's pending delta queue.
+A TCP control session carries heartbeats at the same rate. The timestamped
+capture of a disconnected host ran at about one per second.
+
+The session tick also increments a watchdog counter. At 250 ticks the client
+re-registers the session. At the 30 ms tick this is 7.5 s.
+
+### 5.4 Set batching
+
+The client keeps one change bit per state record. Each timer tick, after the
+session tick, it builds one set body from every set bit and clears the bits as
+it serialises them. It sends the body as `05`. A tick with no set bit sends
+nothing.
+
+The client keeps at most one set in flight. While a set is pending, the flush
+does not build a new body; new changes accumulate in the change bits. A `09`
+acknowledgement with the pending sequence frees the body, and the next tick
+sends the accumulated records as one batch.
+
+A pending body is retransmitted as `05` with the same sequence after five
+waiting ticks; the sixth tick sends the retransmit. The client makes up to
+fifteen retransmits. It then resets the model and ends the session; when no
+UDP data has ever arrived it also shows the no-UDP-data message. The set
+opportunity is one per timer tick when the acknowledgement is immediate; the
+acknowledgement, not a fixed delay, sets the rate.
 
 ## 6. UDP channel
 
@@ -1112,7 +1158,7 @@ Every UDP frame starts with the same 8-byte header as a control frame.
 |---|---|---|---|---|
 | Client → server | `01` | 8 | Heartbeat | 0 |
 | Client → server | `05` | 8 + 8 n | n key/value records; the handshake uses one | 1, 2, 3 … |
-| Client → server | `07` | 8 + 8 n | Retransmit of the pending set | The pending sequence |
+| Client → server | `05` (retransmit) | 8 + 8 n | Same body and sequence as the pending set | The pending sequence |
 | Client → server | `0e` | 8 | Delta acknowledgement | Delta sequence |
 | Server → client | `09` | 8 | Set acknowledgement | Set sequence |
 | Server → client | `0b` | 8 + 8 n | State delta, n records | 1, 2, 3 … |
@@ -1122,6 +1168,9 @@ Every UDP frame starts with the same 8-byte header as a control frame.
 
 The nonce is the low 16 bits of the state sequence. The client sends it and
 the server echoes it in every reply.
+
+A state delta is one datagram. A Total Reset produced one delta of 363
+records, 2912 bytes. The client reads a datagram of up to 65535 bytes.
 
 The client selects the device by the name in the device list. A device name
 the client does not recognise as the name it saved for the host stays
@@ -1139,11 +1188,15 @@ client binds the Remote port number for replies. The TotalMix FX server
 accepts the session from that port, replies there with `09`, and starts the
 meter stream and the state deltas.
 
-The server answers every registration until the session is live. The client
-keeps sending the registration and the heartbeat until the first `0b` state
-delta arrives. A session that receives no delta and no acknowledgement for
-2.5 s re-registers. A set is accepted before the first delta, and a set that
-changes a parameter writes the device (§5.1).
+The server answers every registration until the session is live. The `09`
+acknowledgement of the registration is the signal that the session is live;
+the host sends no `0b` delta for the registration. A server that echoes the
+registration record in a delta makes the session live with that delta as
+well. The client keeps sending the registration and the heartbeat until the
+acknowledgement or the first `0b` state delta arrives. A session that receives
+no meter frame or state update for 250 session ticks re-registers; at the
+30 ms tick this is 7.5 s. A set is accepted before the first delta, and a set
+that changes a parameter writes the device (§5.1).
 
 The server sends every reply to `<client address>:<server port>`:
 
@@ -1174,8 +1227,16 @@ same 8 bytes as a state-blob record: a 4-byte key and a binary32 value.
 | 8 | 8 n | n records of key and value |
 
 The server queues a delta when a parameter changes and sends the queue on the
-next heartbeat. A capture of the matrix sweep contained 203 delta frames,
-sequences 1 to 203, with 477 captured records. The records are the same keys
+next heartbeat. A server tick runs every 20 ms and refreshes the change
+buffer; the `0b` body is built when the heartbeat drains the queue. A session
+has at most one state delta in flight.
+
+The server keeps a 4096-entry ring of changed-record descriptors. An applied
+record advances the ring and records the session that applied it. At drain
+time the server copies the entries accumulated since that session's previous
+send into the pending buffer. The server closes a session when a built delta
+reaches `0xff00` bytes. A capture of the matrix sweep contained 203 delta
+frames, sequences 1 to 203, with 477 captured records. The records are the same keys
 as the state blob. Examples from that capture:
 
 | Key | Meaning | Value |
@@ -1281,11 +1342,12 @@ are not a meter reference.
 ### 6.5 Rate
 
 The client sends one `01` heartbeat and the server answers with one `03`
-meter frame; the capture contained 12175 of each. The client sets the rate. A
-timestamped connected capture (cal3) carried 613 distinct frames in 20.05 s,
-about 30.6 frames per second, one per heartbeat.
-The timestamped capture of a disconnected host ran at about one pair per
-second. State deltas are asynchronous.
+meter frame; the capture contained 12175 of each. The client sets the rate
+with its 30 ms timer. A received meter frame resets the heartbeat counter, so
+a live session sends one heartbeat per tick and receives one meter frame per
+heartbeat. A timestamped connected capture carried heartbeats at a 30 ms
+interval. The timestamped capture of a disconnected host ran at about one
+pair per second. State deltas are asynchronous.
 
 ### 6.6 Server startup state
 
@@ -1354,7 +1416,7 @@ block-3 rows above.
 | Transport, ports, reply addressing | Yes | Yes |
 | Handshake, registration, nonce | Yes | Yes |
 | Frame header, lengths, sequences | Yes | Yes |
-| Client commands `01`, `05`, `07`, `0e` | Yes | Yes |
+| Client commands `01`, `05`, `0e`; `07` is an internal retransmit type sent as `05` | Yes | Yes |
 | Server commands `03`, `09`, `0b`, `0d`, `11` | Yes | Yes |
 | Set/ack and delta/ack rules | Yes | Yes |
 | Retransmit and session-close rules | Yes | Yes |

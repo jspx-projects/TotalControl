@@ -1,10 +1,43 @@
 use crate::capabilities::DeviceCapabilities;
 use crate::channel::{
-    ChannelId, ChannelType, Dynamics, Echo, EqBandType, InputChannel, InputEq, InputLevel,
-    OutputChannel, PlaybackChannel, Reverb, Sensitivity,
+    ChannelId, Dynamics, Echo, EqBandType, InputChannel, InputEq, InputLevel, OutputChannel,
+    PlaybackChannel, Reverb, Sensitivity,
 };
 use crate::error::Error;
 use crate::scene::Scene;
+
+/// Copy the even channel's pair-shared strip into the odd channel.
+///
+/// A re-link folds the split pair back into one strip and the host keeps the
+/// even channel's value, so the odd channel's edits are discarded.  Gain and
+/// phase are per channel and stay as each channel stores them; a split
+/// reveals the odd channel's own strip unchanged.
+pub(crate) fn mirror_input_strip(inputs: &mut [InputChannel], pair: usize) {
+    let left = pair * 2;
+    let right = left + 1;
+    if right >= inputs.len() {
+        return;
+    }
+    let source = inputs[left].clone();
+    let target = &mut inputs[right];
+    target.mute = source.mute;
+    target.solo = source.solo;
+    target.phantom = source.phantom;
+    target.pad = source.pad;
+    target.instrument = source.instrument;
+    target.sensitivity = source.sensitivity;
+    target.level = source.level;
+    target.autoset = source.autoset;
+    target.dynamics = source.dynamics.clone();
+    target.ref_level = source.ref_level;
+    target.eq = source.eq.clone();
+    target.pfl = source.pfl;
+    target.record = source.record;
+    target.trim = source.trim;
+    target.width = source.width;
+    target.ms_proc = source.ms_proc;
+    target.fx_send_db = source.fx_send_db;
+}
 
 /// Host-side Talkback configuration.  These values are deliberately not part
 /// of [`DeviceSettings`] or a scene: they configure how the momentary
@@ -1362,7 +1395,6 @@ pub trait RmeDevice {
     /// mono pans hard-left and hard-right.
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
         let (left, right) = (pair * 2, pair * 2 + 1);
-        let saved = self.inputs().get(left).cloned();
         {
             let v = &mut self.settings_mut().input_pair_link;
             if v.len() <= pair {
@@ -1371,30 +1403,11 @@ pub trait RmeDevice {
             v[pair] = linked;
         }
 
-        if let Some(saved) = saved {
-            if linked {
-                self.set_mute(ChannelId::Input(right), saved.mute)?;
-                self.set_solo(ChannelId::Input(right), saved.solo)?;
-                if saved.channel_type == ChannelType::Mic {
-                    self.set_input_phantom(left, saved.phantom)?;
-                }
-                if saved.has_pad {
-                    self.set_input_pad(left, saved.pad)?;
-                }
-                if saved.has_instrument {
-                    self.set_input_instrument(left, saved.instrument)?;
-                }
-                if let Some(gain) = saved.gain {
-                    self.set_input_gain(left, gain)?;
-                }
-                if let Some(eq) = saved.eq {
-                    self.apply_input_eq(right, &eq)?;
-                }
-                if let Some(dynamics) = saved.dynamics {
-                    self.set_dynamics(ChannelId::Input(right), &dynamics)?;
-                }
-                let _ = self.set_channel_fx_send(ChannelId::Input(right), saved.fx_send_db);
-            }
+        if linked {
+            // A re-link keeps the even channel's pair-shared strip and
+            // discards the odd channel's edits.  A split reveals each
+            // channel's own strip.
+            mirror_input_strip(self.inputs_mut(), pair);
         }
 
         // The linked balance is derived from the two channel volumes, as

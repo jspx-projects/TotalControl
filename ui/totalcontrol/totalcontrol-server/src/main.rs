@@ -22,7 +22,7 @@ use log::info;
 use totalcontrol_server::backend::{Backend, BlobBackend};
 use totalcontrol_server::core_backend::Device as CoreDevice;
 use totalcontrol_server::http::{self, Device};
-use totalcontrol_server::record::Key;
+use totalcontrol_server::record::{parse_key, Key};
 use totalcontrol_server::remote_client::{Client, ProbeStep};
 use totalcontrol_server::udp;
 
@@ -80,24 +80,6 @@ struct Config {
     probe_hold_ms: u64,
     no_session_wait: bool,
     dump_after: Option<PathBuf>,
-}
-
-fn parse_key(text: &str) -> Result<Key, String> {
-    let clean: String = text
-        .trim()
-        .trim_start_matches("0x")
-        .chars()
-        .filter(|ch| !matches!(ch, ' ' | ':' | '-' | '_'))
-        .collect();
-    if clean.len() != 8 {
-        return Err(format!("key {text} is not 8 hex digits"));
-    }
-    let mut key = [0u8; 4];
-    for (index, byte) in key.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&clean[index * 2..index * 2 + 2], 16)
-            .map_err(|_| format!("key {text} is not hex"))?;
-    }
-    Ok(key)
 }
 
 impl Config {

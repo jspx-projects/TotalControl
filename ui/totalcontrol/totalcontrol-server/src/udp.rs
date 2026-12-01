@@ -4,7 +4,7 @@
 //! frame is acknowledged, then the records that changed are sent back as a
 //! delta.  A heartbeat is answered with one meter frame.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
@@ -135,6 +135,10 @@ struct Session {
     last_seen: Instant,
     /// Deltas sent but not yet acknowledged, oldest first.
     pending: VecDeque<PendingDelta>,
+    /// Records waiting for the next heartbeat drain, coalesced by key.
+    outbox: BTreeMap<[u8; 4], [u8; 4]>,
+    /// The last accepted set sequence.  A repeated sequence is a retransmit.
+    last_set_sequence: Option<u16>,
     /// The session received its close frame and is dropped.
     closed: bool,
 }
@@ -261,6 +265,28 @@ fn send_delta(
     session.queue_delta(sequence, body);
 }
 
+/// Add records to the next heartbeat drain.  A later value for the same key
+/// replaces the earlier one.
+fn queue_records(session: &mut Session, records: &[Record]) {
+    for (key, value) in records {
+        session.outbox.insert(*key, *value);
+    }
+}
+
+/// Drain one coalesced delta when no earlier delta is in flight.
+fn flush_outbox(
+    socket: &UdpSocket,
+    session: &mut Session,
+    target: SocketAddr,
+    peer: SocketAddr,
+) {
+    if !session.pending.is_empty() || session.outbox.is_empty() {
+        return;
+    }
+    let records: Vec<Record> = std::mem::take(&mut session.outbox).into_iter().collect();
+    send_delta(socket, session, target, peer, CMD_DELTA, &records);
+}
+
 /// Serve the UDP channel until the process ends.
 pub fn serve(
     socket: UdpSocket,
@@ -278,7 +304,8 @@ pub fn serve(
             Ok(value) => value,
             Err(error)
                 if error.kind() == io::ErrorKind::WouldBlock
-                    || error.kind() == io::ErrorKind::TimedOut =>
+                    || error.kind() == io::ErrorKind::TimedOut
+                    || error.kind() == io::ErrorKind::Interrupted =>
             {
                 let now = Instant::now();
                 let expired: Vec<SocketAddr> = sessions
@@ -320,6 +347,8 @@ pub fn serve(
             sequence: 0,
             last_seen: Instant::now(),
             pending: VecDeque::new(),
+            outbox: BTreeMap::new(),
+            last_set_sequence: None,
             closed: false,
         });
         session.magic = parsed.magic;
@@ -345,7 +374,11 @@ pub fn serve(
                 let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
                 let sent = send_reply_both(&socket, &ack, target, peer)?;
                 debug!("ack {sent} bytes -> {target}");
-                if writes.is_empty() {
+                // A repeated sequence is the client's retransmit.  The host
+                // acknowledges it and does not apply the records again.
+                let repeated = session.last_set_sequence == Some(parsed.sequence);
+                session.last_set_sequence = Some(parsed.sequence);
+                if writes.is_empty() || repeated {
                     continue;
                 }
                 // The registration record is not a device parameter.  It is
@@ -355,10 +388,8 @@ pub fn serve(
                     Ok(mut backend) => apply_set(&mut **backend, &writes),
                     Err(_) => continue,
                 };
-                debug!("set {} record(s), {} echoed", writes.len(), delta.len());
-                if !delta.is_empty() {
-                    send_delta(&socket, session, target, peer, CMD_DELTA, &delta);
-                }
+                debug!("set {} record(s), {} queued", writes.len(), delta.len());
+                queue_records(session, &delta);
             }
             CMD_SET_RETRY => {
                 // The client repeats a set it has not seen acknowledged.
@@ -387,7 +418,7 @@ pub fn serve(
                     if let Ok(mut backend) = backend.lock() {
                         let changed = backend.poll_changes();
                         if !changed.is_empty() {
-                            send_delta(&socket, session, target, peer, CMD_DELTA, &changed);
+                            queue_records(session, &changed);
                         }
                     }
                 }
@@ -411,6 +442,7 @@ pub fn serve(
                 };
                 let sent = send_reply_both(&socket, &frame, target, peer)?;
                 debug!("meters {sent} bytes -> {target}");
+                flush_outbox(&socket, session, target, peer);
             }
             CMD_DELTA_ACK => {
                 session.acknowledge(parsed.sequence);
@@ -484,6 +516,47 @@ mod tests {
     }
 
     #[test]
+    fn an_outbox_sends_one_delta_and_coalesces_while_pending() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+
+        let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+        let client = UdpSocket::bind("127.0.0.1:0").expect("client socket");
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .expect("timeout");
+        let target = client.local_addr().expect("client address");
+        let mut session = Session {
+            magic: [0x5a, 1, 2],
+            sequence: 0,
+            last_seen: Instant::now(),
+            pending: VecDeque::new(),
+            outbox: BTreeMap::new(),
+            last_set_sequence: None,
+            closed: false,
+        };
+        let key = channel_key(0, 0, 0x0002, 0);
+        let mut buf = [0u8; 256];
+
+        queue_records(&mut session, &[(key, f32_value(1.0))]);
+        flush_outbox(&server, &mut session, target, target);
+        let (len, _) = client.recv_from(&mut buf).expect("first delta");
+        assert_eq!(session.pending.len(), 1);
+        assert!(len >= HEADER_LEN);
+
+        queue_records(&mut session, &[(key, f32_value(0.0))]);
+        flush_outbox(&server, &mut session, target, target);
+        assert!(client.recv_from(&mut buf).is_err(), "one delta in flight");
+
+        let sequence = session.pending.front().expect("pending").sequence;
+        session.acknowledge(sequence);
+        flush_outbox(&server, &mut session, target, target);
+        let (len, _) = client.recv_from(&mut buf).expect("second delta");
+        let records = decode_records(&buf[HEADER_LEN..len]);
+        assert_eq!(records, vec![(key, f32_value(0.0))]);
+    }
+
+    #[test]
     fn a_short_datagram_has_no_header() {
         assert!(header(&[0u8; 4]).is_none());
     }
@@ -513,6 +586,8 @@ mod tests {
             sequence: 0,
             last_seen: Instant::now(),
             pending: VecDeque::new(),
+            outbox: BTreeMap::new(),
+            last_set_sequence: None,
             closed: false,
         };
         session.queue_delta(1, vec![0]);
@@ -535,6 +610,8 @@ mod tests {
             sequence: 0,
             last_seen: Instant::now(),
             pending: VecDeque::new(),
+            outbox: BTreeMap::new(),
+            last_set_sequence: None,
             closed: false,
         };
         session.queue_delta(7, vec![0]);
@@ -562,6 +639,8 @@ mod tests {
             sequence: 0,
             last_seen: Instant::now(),
             pending: VecDeque::new(),
+            outbox: BTreeMap::new(),
+            last_set_sequence: None,
             closed: false,
         };
         session.queue_delta(9, vec![0]);

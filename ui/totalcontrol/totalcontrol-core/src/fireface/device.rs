@@ -23,8 +23,9 @@ use crate::channel::{
     OutputChannel, PlaybackChannel, Reverb, Sensitivity,
 };
 use crate::device::{
-    linked_output_volumes, output_balance_from_volumes, output_balance_to_volumes, DeviceSettings,
-    InputSyncState, MeterReading, RmeDevice, SyncInput, TalkbackConfig,
+    linked_output_volumes, mirror_input_strip, output_balance_from_volumes,
+    output_balance_to_volumes, DeviceSettings, InputSyncState, MeterReading, RmeDevice, SyncInput,
+    TalkbackConfig,
 };
 use crate::error::Error;
 use crate::scene::{MatrixOverride, Scene};
@@ -5975,38 +5976,47 @@ impl RmeDevice for Fireface {
         }
         if let Some(saved) = saved {
             if linked {
-                self.set_mute(ChannelId::Input(right), saved.mute)?;
-                self.set_solo(ChannelId::Input(right), saved.solo)?;
+                // Write the odd channel's device registers on the link
+                // transition.  The strip copy below then makes the model
+                // match the host on both link and split.
+                let _ = self.set_mute(ChannelId::Input(right), saved.mute);
+                let _ = self.set_solo(ChannelId::Input(right), saved.solo);
                 if saved.channel_type == ChannelType::Mic {
-                    self.set_input_phantom(left, saved.phantom)?;
+                    let _ = self.set_input_phantom(left, saved.phantom);
                 }
                 if saved.has_pad {
-                    self.set_input_pad(left, saved.pad)?;
+                    let _ = self.set_input_pad(left, saved.pad);
                 }
                 if saved.has_instrument {
-                    self.set_input_instrument(left, saved.instrument)?;
+                    let _ = self.set_input_instrument(left, saved.instrument);
                 }
                 if let Some(gain) = saved.gain {
-                    self.set_input_gain(left, gain)?;
+                    let _ = self.set_input_gain(left, gain);
                 }
                 if let Some(level) = saved.level {
                     if !self.is_uc() {
-                        self.set_input_level(right, level)?;
-                        self.set_input_level(left, level)?;
+                        let _ = self.set_input_level(right, level);
+                        let _ = self.set_input_level(left, level);
                     }
                 }
                 if !self.is_uc() && left < 2 {
-                    self.set_autoset(right, saved.autoset)?;
-                    self.set_autoset(left, saved.autoset)?;
+                    let _ = self.set_autoset(right, saved.autoset);
+                    let _ = self.set_autoset(left, saved.autoset);
                 }
                 if let Some(eq) = saved.eq {
-                    self.apply_input_eq(right, &eq)?;
+                    let _ = self.apply_input_eq(right, &eq);
                 }
                 if let Some(dynamics) = saved.dynamics {
-                    self.set_dynamics(ChannelId::Input(right), &dynamics)?;
+                    let _ = self.set_dynamics(ChannelId::Input(right), &dynamics);
                 }
                 let _ = self.set_channel_fx_send(ChannelId::Input(right), saved.fx_send_db);
             }
+        }
+        if linked {
+            // A re-link keeps the even channel's pair-shared strip and
+            // discards the odd channel's edits.  A split reveals each
+            // channel's own strip.
+            mirror_input_strip(self.inputs_mut(), pair);
         }
         // The linked balance is derived from the two channel volumes, as
         // on an output pair.  A linked source centres the balance; a split

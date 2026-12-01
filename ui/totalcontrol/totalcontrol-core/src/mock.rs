@@ -367,6 +367,17 @@ impl MockDevice {
         }
         Ok(())
     }
+
+    /// The EQ slot of one input.  The mock profile decides whether the
+    /// channel carries EQ; the index alone does not.
+    fn input_eq_mut(&mut self, idx: usize) -> Result<&mut InputEq, Error> {
+        self.inputs
+            .get_mut(idx)
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?
+            .eq
+            .as_mut()
+            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))
+    }
 }
 
 impl RmeDevice for MockDevice {
@@ -1270,9 +1281,6 @@ impl RmeDevice for MockDevice {
         band: usize,
         band_type: EqBandType,
     ) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
@@ -1294,11 +1302,7 @@ impl RmeDevice for MockDevice {
                 band + 1
             )));
         }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        let eq = inp.eq.get_or_insert_with(InputEq::default);
+        let eq = self.input_eq_mut(idx)?;
         eq.bands[band].band_type = band_type;
         if band_type == EqBandType::Off {
             eq.bands[band].gain_db = 0.0;
@@ -1307,89 +1311,45 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
         let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].freq_hz = clamped;
+        self.input_eq_mut(idx)?.bands[band].freq_hz = clamped;
         Ok(())
     }
 
     fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
         let clamped = q.clamp(0.05, 10.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].q = clamped;
+        self.input_eq_mut(idx)?.bands[band].q = clamped;
         Ok(())
     }
 
     fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         if band >= 3 {
             return Err(Error::InvalidChannel(format!("EQ band {band}")));
         }
         let clamped = gain_db.clamp(-24.0, 24.0);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).bands[band].gain_db = clamped;
+        self.input_eq_mut(idx)?.bands[band].gain_db = clamped;
         Ok(())
     }
 
     fn set_eq_low_cut_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).low_cut_enabled = on;
+        self.input_eq_mut(idx)?.low_cut_enabled = on;
         Ok(())
     }
 
     fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
         let clamped = freq_hz.min(20_000);
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq.get_or_insert_with(InputEq::default).low_cut_freq_hz = clamped;
+        self.input_eq_mut(idx)?.low_cut_freq_hz = clamped;
         Ok(())
     }
 
     fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
-        if idx >= 4 {
-            return Err(Error::InvalidChannel(format!("Input {idx} has no EQ")));
-        }
-        let inp = self
-            .inputs
-            .get_mut(idx)
-            .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        inp.eq
-            .get_or_insert_with(InputEq::default)
-            .low_cut_slope_db_oct = slope_db_oct;
+        self.input_eq_mut(idx)?.low_cut_slope_db_oct = slope_db_oct;
         Ok(())
     }
 

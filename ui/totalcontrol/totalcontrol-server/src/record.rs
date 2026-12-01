@@ -51,6 +51,26 @@ pub fn f32_value(number: f32) -> Value {
     number.to_le_bytes()
 }
 
+/// Parse a key from eight hex digits, with optional `0x` prefix and
+/// ` : - _` separators.
+pub fn parse_key(text: &str) -> Result<Key, String> {
+    let clean: String = text
+        .trim()
+        .trim_start_matches("0x")
+        .chars()
+        .filter(|ch| !matches!(ch, ' ' | ':' | '-' | '_'))
+        .collect();
+    if clean.len() != 8 {
+        return Err(format!("key {text} is not 8 hex digits"));
+    }
+    let mut key = [0u8; 4];
+    for (index, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&clean[index * 2..index * 2 + 2], 16)
+            .map_err(|_| format!("key {text} is not hex"))?;
+    }
+    Ok(key)
+}
+
 /// The value of a property key, as the four ASCII bytes it carries.
 pub fn value_text(value: &Value) -> String {
     value
@@ -84,5 +104,14 @@ mod tests {
     #[test]
     fn text_stops_at_the_padding() {
         assert_eq!(value_text(b"Mix\0"), "Mix");
+    }
+
+    #[test]
+    fn a_key_accepts_the_documented_spellings() {
+        assert_eq!(parse_key("00000ec1").unwrap(), [0x00, 0x00, 0x0e, 0xc1]);
+        assert_eq!(parse_key("0x00:0e:0c:c2").unwrap(), [0x00, 0x0e, 0x0c, 0xc2]);
+        assert_eq!(parse_key("00 0e 0c c2").unwrap(), [0x00, 0x0e, 0x0c, 0xc2]);
+        assert!(parse_key("0000").is_err());
+        assert!(parse_key("zzzzzzzz").is_err());
     }
 }

@@ -143,14 +143,49 @@ fn push_name(records: &mut Vec<Record>, block: u8, channel: u8, name: &str) {
     }
 }
 
+/// The group-mask record: the mute and solo group membership bitmask.
+const CHANNEL_GROUP_MASK: u16 = 0x0033;
+
+/// Whether the state carries the channel strip of one channel.
+///
+/// A linked pair is one strip on its even base channel; a split pair has one
+/// strip per channel.  The hidden side of a linked pair keeps only its mono
+/// device values (gain, phase, group mask), as the host serializer's device
+/// path does (`totalmix-blocks-decode.c` section 8.6).
+fn channel_displayed(linked: bool, channel: usize) -> bool {
+    channel % 2 == 0 || !linked
+}
+
+/// The records a hidden channel carries: the mono device values that are not
+/// part of the channel strip.
+fn push_mono_channel(
+    records: &mut Vec<Record>,
+    block: u8,
+    channel: u8,
+    gain: f32,
+    phase: bool,
+) {
+    records.push((channel_key(block, channel, INPUT_GAIN, 0), f32_value(gain)));
+    records.push((
+        channel_key(block, channel, CHANNEL_PHASE, 0),
+        switch(phase),
+    ));
+    // The model has no mute or solo groups, so the mask is zero.  The host
+    // emits the record for every channel, hidden or displayed.
+    records.push((
+        channel_key(block, channel, CHANNEL_GROUP_MASK, 0),
+        f32_value(0.0),
+    ));
+}
+
 /// The stereo-link records of one channel pair.
 ///
-/// The link record is present on both channels: 1 when the pair is linked,
-/// 0 when it is split.
+/// The link record belongs to the displayed channel: both channels of a
+/// split pair, the even base channel of a linked pair.
 fn push_link(records: &mut Vec<Record>, block: u8, pair: usize, linked: bool, channels: usize) {
     let left = pair * 2;
     for channel in [left, left + 1] {
-        if channel >= channels {
+        if channel >= channels || !channel_displayed(linked, channel) {
             continue;
         }
         records.push((
@@ -252,6 +287,16 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
     }
     for (index, channel) in inputs.iter().enumerate() {
         let n = index as u8;
+        if !channel_displayed(device.input_pair_linked(index / 2), index) {
+            push_mono_channel(
+                &mut records,
+                BLOCK_INPUT,
+                n,
+                channel.gain.unwrap_or(0) as f32,
+                channel.phase,
+            );
+            continue;
+        }
         push_name(&mut records, BLOCK_INPUT, n, &channel.name);
         records.push((
             channel_key(BLOCK_INPUT, n, INPUT_MUTE, 0),
@@ -303,6 +348,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             f32_value(channel.gain.unwrap_or(0) as f32),
         ));
         records.push((
+            channel_key(BLOCK_INPUT, n, CHANNEL_GROUP_MASK, 0),
+            f32_value(0.0),
+        ));
+        records.push((
             channel_key(BLOCK_INPUT, n, INPUT_PHANTOM, 0),
             switch(channel.phantom),
         ));
@@ -337,6 +386,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
     }
     for (index, channel) in playbacks.iter().enumerate() {
         let n = index as u8;
+        if !channel_displayed(device.playback_linked(index / 2), index) {
+            push_mono_channel(&mut records, BLOCK_PLAYBACK, n, 0.0, channel.phase);
+            continue;
+        }
         push_name(&mut records, BLOCK_PLAYBACK, n, &channel.name);
         records.push((
             channel_key(BLOCK_PLAYBACK, n, PLAYBACK_MUTE, 0),
@@ -356,6 +409,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         ));
         records.push((
             channel_key(BLOCK_PLAYBACK, n, INPUT_GAIN, 0),
+            f32_value(0.0),
+        ));
+        records.push((
+            channel_key(BLOCK_PLAYBACK, n, CHANNEL_GROUP_MASK, 0),
             f32_value(0.0),
         ));
         records.push((
@@ -399,6 +456,11 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
     }
     for (index, channel) in outputs.iter().enumerate() {
         let n = (internal_to_display(&order, index / 2) * 2 + index % 2) as u8;
+        let linked = device.output_linked(index / 2);
+        if !channel_displayed(linked, index) {
+            push_mono_channel(&mut records, BLOCK_OUTPUT, n, 0.0, channel.phase_l);
+            continue;
+        }
         push_name(&mut records, BLOCK_OUTPUT, n, &channel.name);
         records.push((
             channel_key(BLOCK_OUTPUT, n, OUTPUT_MUTE, 0),
@@ -444,6 +506,10 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             channel_key(BLOCK_OUTPUT, n, OUTPUT_PHASE, 0),
             switch(channel.phase_l),
         ));
+        records.push((
+            channel_key(BLOCK_OUTPUT, n, CHANNEL_GROUP_MASK, 0),
+            f32_value(0.0),
+        ));
         if let Some(eq) = &channel.eq {
             push_eq(&mut records, BLOCK_OUTPUT, n, eq);
         }
@@ -452,7 +518,6 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         }
         // A linked pair has one fader on its left channel.  A split pair
         // has one fader for each channel; its output strip has no balance.
-        let linked = device.output_linked(index / 2);
         if index % 2 == 0 || !linked {
             let pan = if linked {
                 pan_to_unit(channel.balance)
@@ -818,6 +883,55 @@ fn push_cell_set<D: RmeDevice>(
     ));
 }
 
+/// Status records the host serves for a displayed channel when neither the
+/// model serializer nor the seed supplies them.  The seed still wins when it
+/// carries the key.
+pub fn default_channel_status<D: RmeDevice>(device: &D) -> Vec<Record> {
+    // `0x0032` is a static input status record.  A split materialises the
+    // odd channel and carries it at its factory value.
+    const INPUT_STATUS: [u16; 6] = [0x0006, 0x000c, 0x0012, 0x0013, 0x0030, 0x0032];
+    const PLAYBACK_STATUS: [u16; 9] =
+        [0x0005, 0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0014, 0x0030];
+    let mut records = Vec::new();
+
+    for (index, _) in device.inputs().iter().enumerate() {
+        if !channel_displayed(device.input_pair_linked(index / 2), index) {
+            continue;
+        }
+        for property in INPUT_STATUS {
+            records.push((
+                channel_key(BLOCK_INPUT, index as u8, property, 0),
+                f32_value(0.0),
+            ));
+        }
+    }
+    for (index, _) in device.playbacks().iter().enumerate() {
+        if !channel_displayed(device.playback_linked(index / 2), index) {
+            continue;
+        }
+        for property in PLAYBACK_STATUS {
+            records.push((
+                channel_key(BLOCK_PLAYBACK, index as u8, property, 0),
+                f32_value(0.0),
+            ));
+        }
+    }
+    let order = device.output_display_order();
+    for (index, _) in device.outputs().iter().enumerate() {
+        if !channel_displayed(device.output_linked(index / 2), index) {
+            continue;
+        }
+        let n = (internal_to_display(&order, index / 2) * 2 + index % 2) as u8;
+        for property in PLAYBACK_STATUS {
+            records.push((
+                channel_key(BLOCK_OUTPUT, n, property, 0),
+                f32_value(0.0),
+            ));
+        }
+    }
+    records
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,6 +968,45 @@ mod tests {
             out
         };
         assert_eq!(text(&records), "|||");
+    }
+
+    #[test]
+    fn a_linked_pair_keeps_its_strip_on_the_base_channel() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.set_input_pair_linked(0, true).expect("link input pair 0");
+        let records = records_of(&serialize(&device));
+        // The base channel carries the strip and the link record.
+        assert!(records.contains_key(&channel_key(BLOCK_INPUT, 0, CHANNEL_LINK, 0)));
+        assert!(records.contains_key(&channel_key(BLOCK_INPUT, 0, INPUT_MUTE, 0)));
+        // The hidden side keeps only the mono device values.
+        assert!(!records.contains_key(&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)));
+        assert!(!records.contains_key(&channel_key(BLOCK_INPUT, 1, INPUT_MUTE, 0)));
+        assert!(!records.contains_key(&channel_key(BLOCK_INPUT, 1, NAME_PROPERTIES[0], 0)));
+        assert!(records.contains_key(&channel_key(BLOCK_INPUT, 1, INPUT_GAIN, 0)));
+        assert!(records.contains_key(&channel_key(BLOCK_INPUT, 1, CHANNEL_PHASE, 0)));
+        assert!(records.contains_key(&channel_key(BLOCK_INPUT, 1, CHANNEL_GROUP_MASK, 0)));
+
+        // A split pair has a strip on both channels.
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        let records = records_of(&serialize(&device));
+        assert!(records.contains_key(&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)));
+        assert!(records.contains_key(&channel_key(BLOCK_INPUT, 1, INPUT_MUTE, 0)));
+        assert!(records.contains_key(&channel_key(BLOCK_INPUT, 1, NAME_PROPERTIES[0], 0)));
+    }
+
+    #[test]
+    fn a_linked_playback_pair_hides_the_odd_strip() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_playback_linked(0, true)
+            .expect("link playback pair 0");
+        let records = records_of(&serialize(&device));
+        assert!(records.contains_key(&channel_key(BLOCK_PLAYBACK, 0, PLAYBACK_MUTE, 0)));
+        assert!(!records.contains_key(&channel_key(BLOCK_PLAYBACK, 1, PLAYBACK_MUTE, 0)));
+        assert!(records.contains_key(&channel_key(BLOCK_PLAYBACK, 1, INPUT_GAIN, 0)));
+        assert!(records.contains_key(&channel_key(BLOCK_PLAYBACK, 1, CHANNEL_GROUP_MASK, 0)));
     }
 
     #[test]
@@ -922,10 +1075,14 @@ mod tests {
     }
 
     #[test]
-    fn every_input_carries_its_reference_level_record() {
+    fn every_displayed_input_carries_its_reference_level_record() {
         let device = MockDevice::open_ucx().expect("mock opens");
         let records = records_of(&serialize(&device));
         for channel in 0..device.inputs().len() {
+            let linked = device.input_pair_linked(channel / 2);
+            if !channel_displayed(linked, channel) {
+                continue;
+            }
             assert!(
                 records.contains_key(&channel_key(BLOCK_INPUT, channel as u8, INPUT_REFLEVEL, 0)),
                 "input {channel} has no reference-level record"
@@ -1050,17 +1207,18 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_writes_its_link_record_on_both_channels() {
+    fn a_pair_writes_its_link_record_on_the_displayed_channels() {
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.set_input_pair_linked(0, true).expect("link");
         let linked = records_of(&serialize(&device));
         assert_eq!(
             linked[&channel_key(BLOCK_INPUT, 0, CHANNEL_LINK, 0)],
             f32_value(1.0)
         );
-        assert_eq!(
-            linked[&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)],
-            f32_value(1.0)
+        assert!(
+            !linked.contains_key(&channel_key(BLOCK_INPUT, 1, CHANNEL_LINK, 0)),
+            "the hidden side of a linked pair carries no link record"
         );
         device.set_input_pair_linked(0, false).expect("split");
         let split = records_of(&serialize(&device));
