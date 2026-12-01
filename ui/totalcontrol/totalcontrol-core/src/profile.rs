@@ -452,6 +452,13 @@ pub struct DeviceProfile {
     pub preamps: &'static [PreampSpec],
     pub meters: MeterSpec,
     pub layout: LayoutSpec,
+    /// Device-reported layout value (`model+0xc`) when characterised.
+    /// TotalMix writes it from the transport's layout callback and uses it to
+    /// select the Main-display presence row.
+    pub device_layout: Option<u32>,
+    /// Output pairs the Main display scans for that layout, when
+    /// characterised.  `None` means every output pair.
+    pub main_display_pairs: Option<usize>,
     pub requires: Requirements,
     /// Block 5 preset and name tables.
     pub block5: &'static [crate::presets::Block5Table],

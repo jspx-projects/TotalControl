@@ -178,6 +178,8 @@ pub const PC: DeviceProfile = DeviceProfile {
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,
+    device_layout: None,
+    main_display_pairs: None,
     requires: REQUIRES,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: true,

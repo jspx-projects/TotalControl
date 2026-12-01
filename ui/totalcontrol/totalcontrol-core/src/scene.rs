@@ -176,6 +176,8 @@ impl Scene {
                 speaker_b_linked: false,
                 cue_target_pair: None,
                 talk_channel: None,
+                listen_channel: None,
+                reset_balance_pan: false,
                 phones_out: None,
                 fx_send_db: None,
                 reverb: None,

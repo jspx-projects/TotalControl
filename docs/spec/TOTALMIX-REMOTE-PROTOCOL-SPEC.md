@@ -436,6 +436,14 @@ linked destination pair. The written pair base is `channel & ~1`. The even
 source's cell at `(d, base)` supplies the amplitude `amp = amp(level)` and the
 pan `P`.
 
+A join value skips the input pair that contains the block-3 `0x0028` Talk
+Channel or `0x0029` Listen Channel. Those are the monitoring sources, so their
+pairs keep their split state.
+
+The host preference `ResetBalPan` centres the pans instead of writing hard
+left/right. When it is set, the split rebuild writes `0` on both blocks and a
+join writes balance `0`. The default is off.
+
 | Split value | Even source level | Even pan | Odd source level | Odd pan |
 |---|---|---|---|---|
 | linked destination | `20·log10(amp·low)` | -1 | `20·log10(amp·high)` | +1 |
