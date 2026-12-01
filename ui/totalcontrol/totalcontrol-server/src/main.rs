@@ -340,7 +340,7 @@ fn spawn_state_saver(
         let mut last_save = Instant::now();
         loop {
             let blob = match backend.lock() {
-                Ok(mut backend) => backend.blob(),
+                Ok(mut backend) => backend.persist(),
                 Err(_) => return,
             };
             let dirty = blob != last;
@@ -356,7 +356,7 @@ fn spawn_state_saver(
             }
             if SHUTDOWN.load(Ordering::SeqCst) {
                 if let Ok(mut backend) = backend.lock() {
-                    let blob = backend.blob();
+                    let blob = backend.persist();
                     if blob != last {
                         let _ = write_state_atomic(&path, &blob);
                     }
@@ -435,7 +435,7 @@ fn main() {
                         );
                         backend.write_full_mixer();
                         if load_path != default_path {
-                            match write_state_atomic(&default_path, &backend.blob()) {
+                            match write_state_atomic(&default_path, &backend.persist()) {
                                 Ok(()) => info!("state: seeded {}", default_path.display()),
                                 Err(error) => log::warn!("state seed failed: {error}"),
                             }
