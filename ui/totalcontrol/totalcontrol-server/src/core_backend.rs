@@ -227,6 +227,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         !crate::reset_defaults::HIDDEN_FIELDS.contains(&property)
     }
 
+    /// Whether an opaque fader record belongs to the hidden odd side of a
+    /// linked output pair.  A linked pair serves one fader on its even
+    /// channel; an odd-side record is not part of the served state.
+    fn extra_is_hidden_output_fader(&self, key: &[u8; 4]) -> bool {
+        if key[3] & 0x7f != 0x42 {
+            return false;
+        }
+        let display = key[2] as usize;
+        if display % 2 == 0 {
+            return false;
+        }
+        let internal = display_to_internal(&self.device, display);
+        self.device.output_linked(internal / 2)
+    }
+
     /// Keep one record the model does not interpret, replacing an earlier
     /// value for the same key.
     fn remember_extra(&mut self, key: [u8; 4], value: [u8; 4]) {
@@ -614,7 +629,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // record on the hidden side of a linked pair is not part of the served
         // state: the host keeps only the three mono fields there (S1).
         for (key, value) in &self.extra {
-            if self.extra_is_hidden_channel_field(key) {
+            if self.extra_is_hidden_channel_field(key)
+                || self.extra_is_hidden_output_fader(key)
+            {
                 continue;
             }
             if present.insert(*key) {
@@ -797,6 +814,32 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             }
             if !serialized.contains(key) {
                 self.remember_extra(*key, *value);
+            }
+        }
+        // The state builder reads the three cell leaves directly.  A saved
+        // state is a set of leaves, not a device topology, so the stored
+        // value must win over any split-offset or paired-destination
+        // projection at serialization time.
+        for (key, value) in records {
+            let Some(block) = crate::state_map::cell_source_block(key) else {
+                continue;
+            };
+            let dest = key[1];
+            let field = key[0];
+            if dest < 2 || field > 2 {
+                continue;
+            }
+            let source = key[2];
+            self.cell_off.remove(&(block, source, dest));
+            let entry = self
+                .cell_clear
+                .entry((block, source, dest))
+                .or_insert((-300.0, 0.0, 0.0));
+            match field {
+                0 => entry.0 = value_f32(value),
+                1 => entry.1 = value_f32(value),
+                2 => entry.2 = value_f32(value),
+                _ => {}
             }
         }
         // A hardware cell level write moves the Main display to the same
@@ -3748,6 +3791,41 @@ mod tests {
         assert_eq!(records[&level], f32_value(-300.0));
         assert_eq!(records[&pan], f32_value(0.0));
         assert_eq!(records[&flags], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_loaded_cell_leaf_wins_over_the_split_projection() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Playback 6 -> hardware destination 2, stored at an arbitrary level
+        // that the split-aware serializer would otherwise project to -300.
+        let key = cell_key(6, 2, 0, 1);
+        backend.load_state(&[(key, f32_value(-73.035))]);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!(
+            (value_f32(&records[&key]) + 73.035).abs() < 0.02,
+            "loaded cell leaf survived: {}",
+            value_f32(&records[&key])
+        );
+    }
+
+    #[test]
+    fn a_linked_output_hides_a_stale_odd_fader_record() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Field 2 of an output fader is carried opaquely.  The odd side of a
+        // linked pair has no fader, so the stale record is not served.
+        let hidden = fader_key(1, 2);
+        backend.apply(&[(hidden, f32_value(0.0))]);
+        backend.device_mut().set_output_linked(0, true).unwrap();
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!(!records.contains_key(&hidden));
     }
 
     #[test]
