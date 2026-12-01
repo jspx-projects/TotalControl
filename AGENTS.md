@@ -334,6 +334,9 @@ mechanism, FX returns and unsupported controls.
   (`<checkout>-wt/`), never under `/tmp`.
 - Verify with `cargo test -p totalcontrol-core --lib --features alsa` and
   `cargo test -p totalcontrol-gui`.
+- Do not run `cargo fmt` or `rustfmt`, and do not apply formatter-only
+  changes. The tree is not formatter-clean, so keep edits in the surrounding
+  style and leave unrelated formatting alone.
 - When a change resolves or advances a published open work item — a
   `docs/work/` backlog row, a capture request, or an issue — update that item
   in the same branch and pull request: mark it done or remove the request. An
