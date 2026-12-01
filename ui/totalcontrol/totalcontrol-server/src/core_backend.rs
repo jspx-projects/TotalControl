@@ -997,6 +997,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             f32_value(settings.talk_channel.map(|c| c as f32).unwrap_or(-1.0)),
         ));
         records.push((
+            serialize::block3_key(0x0029),
+            f32_value(settings.listen_channel.map(|c| c as f32).unwrap_or(-1.0)),
+        ));
+        records.push((
             [0x25, 0, 0, 0x30],
             f32_value(
                 settings
@@ -1984,8 +1988,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// The two monitor input pairs the join pass skips.  Their block-3 fields
     /// are not decoded; an unset assignment is `-1`, so no pair is skipped on
     /// the captured UCX state.  Open: the field identity (cells law open item).
-    fn is_monitor_input_pair(&self, _pair: usize) -> bool {
-        false
+    fn is_monitor_input_pair(&self, pair: usize) -> bool {
+        // Block-3 0x0028/0x0029 are the Talk and Listen source channels
+        // (`model+0x14b40` and `model+0x14c08`).  The link transition compares
+        // the input pair base, so a source on either channel protects its
+        // whole pair.  -1 means unassigned.
+        let settings = self.device.settings();
+        let talk = settings.talk_channel.map(|channel| channel / 2);
+        let listen = settings.listen_channel.map(|channel| channel / 2);
+        Some(pair) == talk || Some(pair) == listen
     }
 
     /// The dB to amplitude helper `FUN_1400067d0`.
@@ -2028,6 +2039,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return;
         }
         let dest = HARDWARE_DESTINATION_BASE + (channel & !1);
+        let reset_balance_pan = self.device.settings().reset_balance_pan;
         let sources = self.all_sources();
         for (block, source) in sources {
             let source_linked = self.source_linked(block, source);
@@ -2040,11 +2052,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if source_linked {
                     let offset = if self.ms_on(block, source) { 0.0 } else { 6.02 };
                     let level = (even.level + odd.level) * 0.5 - offset;
-                    let pan = (even.pan + odd.pan) * 0.5;
+                    let pan = if reset_balance_pan {
+                        0.0
+                    } else {
+                        (even.pan + odd.pan) * 0.5
+                    };
                     self.set_cell(block, source, dest, level, pan, odd.flags);
                 } else {
                     let level = Self::power_sum(even.level, odd.level);
-                    let pan = (even.pan + odd.pan) * 0.5;
+                    let pan = if reset_balance_pan {
+                        0.0
+                    } else {
+                        (even.pan + odd.pan) * 0.5
+                    };
                     self.set_cell(block, source, dest, level, pan, even.flags);
                 }
             } else {
@@ -2058,8 +2078,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                     let offset = if self.ms_on(block, source) { 0.0 } else { 6.02 };
                     let level = cell.level + offset;
-                    self.set_cell(block, source, dest, level, -1.0, cell.flags);
-                    self.set_cell(block, source, dest + 1, level, 1.0, cell.flags);
+                    let (pan_even, pan_odd) = if reset_balance_pan {
+                        (0.0, 0.0)
+                    } else {
+                        (-1.0, 1.0)
+                    };
+                    self.set_cell(block, source, dest, level, pan_even, cell.flags);
+                    self.set_cell(block, source, dest + 1, level, pan_odd, cell.flags);
                 } else {
                     let amp = Self::cell_amp(cell.level);
                     let pan = cell.pan;
@@ -2082,6 +2107,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// 0x14001ff16 and 0x14001fa2d).
     fn normalise_source_pair(&mut self, block: u8, channel: usize, joined: bool) {
         let base = channel & !1;
+        let reset_balance_pan = self.device.settings().reset_balance_pan;
         let outputs = self.device.outputs().len();
         let order = self.device.output_display_order();
         for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
@@ -2099,7 +2125,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let amp_even = Self::cell_amp(even.level);
                 let amp_odd = Self::cell_amp(odd.level);
                 let max = amp_even.max(amp_odd);
-                let balance = if max > 0.0 {
+                let balance = if reset_balance_pan {
+                    0.0
+                } else if max > 0.0 {
                     if amp_even <= amp_odd {
                         1.0 - amp_even / amp_odd
                     } else {
@@ -2123,8 +2151,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     (
                         Self::level_from_amp(amp * low),
                         Self::level_from_amp(amp * high),
-                        -1.0,
-                        1.0,
+                        if reset_balance_pan { 0.0 } else { -1.0 },
+                        if reset_balance_pan { 0.0 } else { 1.0 },
                     )
                 } else {
                     (
@@ -2490,6 +2518,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x0027 => self.device.set_talkback(on).is_ok(),
             0x0028 => {
                 self.device.settings_mut().talk_channel = (value >= 0.0).then_some(value as usize);
+                true
+            }
+            0x0029 => {
+                self.device.settings_mut().listen_channel =
+                    (value >= 0.0).then_some(value as usize);
                 true
             }
             0x0024 => {
@@ -3663,6 +3696,50 @@ mod tests {
         assert_eq!(odd.level, -12.0);
         assert_eq!(odd.pan, 0.5);
         assert_eq!(odd.flags, 3.0);
+    }
+
+    #[test]
+    fn a_join_skips_the_talk_and_listen_input_pairs() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Start from the captured Total Reset state: input pairs 0 and 1 are
+        // split, every other pair is linked.
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+        backend.device_mut().settings_mut().talk_channel = Some(2); // pair 1
+        backend.device_mut().settings_mut().listen_channel = Some(0); // pair 0
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5.0))]);
+        assert!(!backend.device().input_pair_linked(0), "listen pair stays split");
+        assert!(!backend.device().input_pair_linked(1), "talk pair stays split");
+        assert!(backend.device().input_pair_linked(3), "other pairs join");
+    }
+
+    #[test]
+    fn reset_balance_pan_centres_the_link_pans() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().reset_balance_pan = true;
+        // A split source into a linked destination would normally be -1/+1.
+        backend
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("join output pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.0, 0.0, 0.0);
+        backend.normalise_source_pair(serialize::BLOCK_SOURCE_INPUT, 0, false);
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).pan, 0.0);
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 2).pan, 0.0);
+        // A join would normally write a signed balance.
+        backend.normalise_source_pair(serialize::BLOCK_SOURCE_INPUT, 0, true);
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).pan, 0.0);
+        // The group-2 linked-source split branch uses the same preference.
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("join input pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, 0.0, 0.0, 0.0);
+        backend.normalise_output_pair(2, false);
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4).pan, 0.0);
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 5).pan, 0.0);
     }
 
     #[test]

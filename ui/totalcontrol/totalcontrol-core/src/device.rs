@@ -273,6 +273,13 @@ pub struct DeviceSettings {
     /// Control-room talk channel, as the Remote channel value.
     #[serde(default)]
     pub talk_channel: Option<usize>,
+    /// Control-room listen channel, as the Remote channel value.
+    #[serde(default)]
+    pub listen_channel: Option<usize>,
+    /// TotalMix preference `ResetBalPan`: a link reset centres the pans
+    /// instead of writing hard left/right.  Host-side; no Remote record.
+    #[serde(default)]
+    pub reset_balance_pan: bool,
     /// Control-room Phones assignment, as the Remote channel value.
     #[serde(default)]
     pub phones_out: Option<usize>,

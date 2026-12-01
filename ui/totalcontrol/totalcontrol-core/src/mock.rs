@@ -210,6 +210,8 @@ impl MockDevice {
                 speaker_b_linked: false,
                 cue_target_pair: None,
                 talk_channel: None,
+                listen_channel: None,
+                reset_balance_pan: false,
                 phones_out: None,
                 fx_send_db: None,
                 // A unit with an FX bus starts with both effects in the
@@ -390,14 +392,12 @@ impl RmeDevice for MockDevice {
     }
 
     fn main_display_pairs(&self) -> usize {
-        // UCX routability row for the captured configuration: destination
-        // pairs 0..6 are present, pairs 7..8 are not scanned by the Main
-        // display (`cell_helper_a`, table 0x14019c940 row 55).
-        if self.is_ucx() {
-            7
-        } else {
-            self.output_pair_count()
-        }
+        // The profile carries the characterised presence row for the
+        // device-reported layout (`model+0xc`).  The UCX row for layout 5
+        // scans pairs 0..6 (`cell_helper_a`, table 0x14019c940 row 55).
+        self.profile
+            .main_display_pairs
+            .unwrap_or_else(|| self.output_pair_count())
     }
 
     fn meters(&self) -> Option<Vec<f32>> {

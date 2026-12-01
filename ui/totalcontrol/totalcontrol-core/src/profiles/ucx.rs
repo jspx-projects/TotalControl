@@ -226,6 +226,8 @@ pub const IF0: DeviceProfile = DeviceProfile {
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,
+    device_layout: Some(5),
+    main_display_pairs: Some(7),
     requires: REQUIRES,
     block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: false,
@@ -255,6 +257,14 @@ mod tests {
     fn totalmix_hardware_output_row() {
         // The display row skips the Phones block; TotalControl appends it last.
         assert_eq!(CHANNELS.output_order, &[1, 2, 3, 0, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn ucx_layout_and_main_display_presence_are_characterised() {
+        // The captured unit reports layout 5 (`model+0xc`); that row scans
+        // output pairs 0..6.
+        assert_eq!(super::IF0.device_layout, Some(5));
+        assert_eq!(super::IF0.main_display_pairs, Some(7));
     }
 
     #[test]
