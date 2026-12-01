@@ -1614,8 +1614,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Run one Reset Mix command.  The routing commands use the same matrix
     /// write as a client cell, so the result is one shared transition.
     fn run_reset(&mut self, command: f32) -> bool {
-        // A reset rebuilds the matrix; seeded cell records must not survive.
-        self.drop_extra_cells();
         let command = command.round() as i64;
         let Some(op) = crate::reset_ops::get(command) else {
             return false;
@@ -1643,12 +1641,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match op.routing {
             crate::reset_ops::RoutingMode::Keep => {}
             crate::reset_ops::RoutingMode::ClearCells => {
+                self.drop_extra_cells();
                 self.main_cells.clear();
                 self.device.clear_all_routings();
                 self.mark_all_cells_off();
                 self.reset_width();
             }
             crate::reset_ops::RoutingMode::StraightPlayback => {
+                self.drop_extra_cells();
                 self.main_cells.clear();
                 self.device.clear_all_routings();
                 self.mark_all_cells_off();
@@ -1656,6 +1656,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.straight_playback(false);
             }
             crate::reset_ops::RoutingMode::StraightPlaybackToMain => {
+                self.drop_extra_cells();
                 self.main_cells.clear();
                 self.device.clear_all_routings();
                 self.mark_all_cells_off();
