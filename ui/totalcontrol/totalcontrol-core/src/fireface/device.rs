@@ -23,8 +23,9 @@ use crate::channel::{
     OutputChannel, PlaybackChannel, Reverb, Sensitivity,
 };
 use crate::device::{
-    linked_output_volumes, output_balance_from_volumes, output_balance_to_volumes, DeviceSettings,
-    InputSyncState, MeterReading, RmeDevice, SyncInput, TalkbackConfig,
+    linked_output_volumes, mirror_input_strip, output_balance_from_volumes,
+    output_balance_to_volumes, DeviceSettings, InputSyncState, MeterReading, RmeDevice, SyncInput,
+    TalkbackConfig,
 };
 use crate::error::Error;
 use crate::scene::{MatrixOverride, Scene};
@@ -844,10 +845,7 @@ impl ReadableState {
                                 "AN{} Level: device {}, TotalControl {}",
                                 i + 1,
                                 level.label(),
-                                input
-                                    .level
-                                    .map(InputLevel::label)
-                                    .unwrap_or("-")
+                                input.level.map(InputLevel::label).unwrap_or("-")
                             ));
                         }
                     }
@@ -1324,7 +1322,10 @@ impl Fireface {
             3 => (word >> 20) & 0xF, // word clock
             _ => return internal(),  // internal (7) or unknown source
         };
-        STATE_RATE_MAP.get(index as usize).copied().or_else(internal)
+        STATE_RATE_MAP
+            .get(index as usize)
+            .copied()
+            .or_else(internal)
     }
 
     /// The lock, sync and detected rate of each digital input, read from the
@@ -1833,15 +1834,23 @@ impl Fireface {
                 let ch = self.inputs.get(i)?;
                 let volume = *ch.volumes.get(pair)?;
                 if !self.input_pair_linked(i / 2) {
-                    // An unlinked input is mono: its own source is split
-                    // across the output sides by the pan law.
+                    // An unlinked input is mono.  The UC has no output pan
+                    // table, so its cell carries the equal-power pan.
                     let pan = ch.pans.get(pair).copied().unwrap_or(0);
-                    let (left, right) = if self.output_linked(pair) {
-                        pan_split_equal_power(volume, pan)
-                    } else {
-                        pan_split(volume, pan)
-                    };
+                    let (left, right) = pan_split_equal_power(volume, pan);
                     Some(if block % 2 == 0 { left } else { right })
+                } else if !self.output_linked(pair) {
+                    // A split destination carries one source channel per
+                    // mono block.
+                    let base = i & !1;
+                    let other = base ^ 1;
+                    let left = self.inputs.get(base)?.volumes.get(pair).copied()?;
+                    let right = self.inputs.get(other)?.volumes.get(pair).copied()?;
+                    let balance =
+                        self.inputs[base].pans.get(pair).copied().unwrap_or(0) as f32 / 100.0;
+                    let gl = left * (1.0 - balance.max(0.0));
+                    let gr = right * (1.0 + balance.min(0.0));
+                    Some(if block % 2 == 0 { gl } else { gr })
                 } else {
                     let base = i & !1;
                     let other = base ^ 1;
@@ -1874,7 +1883,17 @@ impl Fireface {
                 let base = i & !1;
                 let other = base ^ 1;
                 let linked = self.playback_linked(base / 2);
-                if linked {
+                if linked && !self.output_linked(pair) {
+                    // A split destination carries one source channel per
+                    // mono block.
+                    let left = self.playbacks.get(base)?.volumes.get(pair).copied()?;
+                    let right = self.playbacks.get(other)?.volumes.get(pair).copied()?;
+                    let balance =
+                        self.playbacks[base].pans.get(pair).copied().unwrap_or(0) as f32 / 100.0;
+                    let gl = left * (1.0 - balance.max(0.0));
+                    let gr = right * (1.0 + balance.min(0.0));
+                    Some(if block % 2 == 0 { gl } else { gr })
+                } else if linked {
                     let left = self.playbacks.get(base)?.volumes.get(pair).copied()?;
                     let right = self.playbacks.get(other)?.volumes.get(pair).copied()?;
                     let left = pan_split(
@@ -1905,18 +1924,14 @@ impl Fireface {
                         rr
                     })
                 } else {
+                    // An unlinked playback channel is mono; the UC has no
+                    // output pan table, so its cell carries the equal-power
+                    // pan.
                     let ch = self.playbacks.get(i)?;
                     let volume = *ch.volumes.get(pair)?;
-                    let (left, right) = pan_split(volume, ch.pans.get(pair).copied().unwrap_or(0));
-                    Some(if block % 2 == i % 2 {
-                        if i % 2 == 0 {
-                            left
-                        } else {
-                            right
-                        }
-                    } else {
-                        0.0
-                    })
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = pan_split_equal_power(volume, pan);
+                    Some(if block % 2 == 0 { left } else { right })
                 }
             }
             ChannelId::Output(_) => None,
@@ -1936,22 +1951,47 @@ impl Fireface {
             ChannelId::Input(i) => {
                 let ch = self.inputs.get(i)?;
                 let volume = *ch.volumes.get(pair)?;
-                if i < 4 {
-                    let (left, right) = pan_split(volume, ch.pans.get(pair).copied().unwrap_or(0));
-                    Some(if side == 0 { left } else { right })
-                } else if side == i % 2 {
-                    Some(volume)
+                if self.input_pair_linked(i / 2) {
+                    if self.output_linked(pair) {
+                        Some(if side == i % 2 { volume } else { 0.0 })
+                    } else {
+                        // A split destination carries the pair level on both
+                        // mono blocks.
+                        Some(volume)
+                    }
                 } else {
-                    Some(0.0)
+                    // An unlinked input is mono; its pan into a linked
+                    // destination uses the balance law and two split
+                    // destinations use the equal-power law.
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = if self.output_linked(pair) {
+                        pan_split(volume, pan)
+                    } else {
+                        pan_split_equal_power(volume, pan)
+                    };
+                    Some(if side == 0 { left } else { right })
                 }
             }
             ChannelId::Playback(i) => {
                 let ch = self.playbacks.get(i)?;
                 let volume = *ch.volumes.get(pair)?;
-                if side == i % 2 {
-                    Some(volume)
+                if self.playback_linked(i / 2) {
+                    if self.output_linked(pair) {
+                        Some(if side == i % 2 { volume } else { 0.0 })
+                    } else {
+                        Some(volume)
+                    }
                 } else {
-                    Some(0.0)
+                    // An unlinked playback channel is mono; its pan into a
+                    // linked destination uses the balance law and two split
+                    // destinations use the equal-power law.
+                    let pan = ch.pans.get(pair).copied().unwrap_or(0);
+                    let (left, right) = if self.output_linked(pair) {
+                        pan_split(volume, pan)
+                    } else {
+                        pan_split_equal_power(volume, pan)
+                    };
+                    Some(if side == 0 { left } else { right })
                 }
             }
             ChannelId::Output(_) => None,
@@ -2252,7 +2292,11 @@ impl Fireface {
     /// state host-side.
     fn control_room_write_speaker_b_state(&mut self, on: bool) -> Result<(), Error> {
         if !self.is_uc() {
-            let value = if on { self.ucx_speaker_b_pair_word() } else { 0 };
+            let value = if on {
+                self.ucx_speaker_b_pair_word()
+            } else {
+                0
+            };
             self.write_word(0x3d00, value)?;
         }
         Ok(())
@@ -3553,7 +3597,10 @@ impl Fireface {
                 // (bit 10 clear) while the mirror read 0 and the unit ran
                 // Optical S/PDIF.
                 self.settings.optical_out_spdif = value == 0;
-                log::info!("UCX optical-format mirror 0x3d41 = {value} -> spdif={}", value == 0);
+                log::info!(
+                    "UCX optical-format mirror 0x3d41 = {value} -> spdif={}",
+                    value == 0
+                );
             }
             0x3d42 => {
                 self.settings.spdif_professional = value != 0;
@@ -4630,10 +4677,8 @@ impl Fireface {
         let left = idx & !1;
         let right = left | 1;
         if right < self.outputs.len() {
-            let balance = output_balance_from_volumes(
-                self.outputs[left].volume,
-                self.outputs[right].volume,
-            );
+            let balance =
+                output_balance_from_volumes(self.outputs[left].volume, self.outputs[right].volume);
             self.outputs[left].balance = balance;
             self.outputs[right].balance = balance;
         }
@@ -4809,8 +4854,7 @@ impl Fireface {
         let channel = ChannelId::Input(idx);
         let pair_soloed = self.soloed_at.iter().any(|(_, pair)| *pair == output);
         let solo_active = !self.soloed.is_empty() || pair_soloed;
-        let allowed = self.soloed.contains(&channel)
-            || self.soloed_at.contains(&(channel, output));
+        let allowed = self.soloed.contains(&channel) || self.soloed_at.contains(&(channel, output));
         if self.muted.contains(&channel) || (solo_active && !allowed) {
             0.0
         } else {
@@ -4826,8 +4870,7 @@ impl Fireface {
         let channel = ChannelId::Playback(idx);
         let pair_soloed = self.soloed_at.iter().any(|(_, pair)| *pair == output);
         let solo_active = !self.soloed.is_empty() || pair_soloed;
-        let allowed = self.soloed.contains(&channel)
-            || self.soloed_at.contains(&(channel, output));
+        let allowed = self.soloed.contains(&channel) || self.soloed_at.contains(&(channel, output));
         if self.muted.contains(&channel) || (solo_active && !allowed) {
             0.0
         } else {
@@ -5016,7 +5059,12 @@ impl Fireface {
     /// Speaker B's FX return moves the other by the same dB delta, keeping
     /// the relative offset. UCX-only (the UC has no FX return); the write is
     /// direct, so it does not re-enter `set_fx_return`.
-    fn couple_speaker_b_fx(&mut self, output: usize, old_db: f32, new_db: f32) -> Result<(), Error> {
+    fn couple_speaker_b_fx(
+        &mut self,
+        output: usize,
+        old_db: f32,
+        new_db: f32,
+    ) -> Result<(), Error> {
         if !self.speaker_b_linked || self.speaker_b_coupling_suppressed || self.is_uc() {
             return Ok(());
         }
@@ -5411,8 +5459,29 @@ impl RmeDevice for Fireface {
         PAIRS
     }
 
+    fn main_display_pairs(&self) -> usize {
+        // UCX routability row for the captured configuration: destination
+        // pairs 0..6 are present, pairs 7..8 are not scanned by the Main
+        // display (`cell_helper_a`, table 0x14019c940 row 55).
+        match self.model {
+            Model::Ucx => 7,
+            Model::Uc => self.output_pair_count(),
+        }
+    }
+
     fn output_display_order(&self) -> Vec<usize> {
         self.profile.output_order().to_vec()
+    }
+
+    fn factory_main_out_channel(&self) -> f32 {
+        match self.model {
+            Model::Ucx => 6.0,
+            Model::Uc => 0.0,
+        }
+    }
+
+    fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
+        self.profile.block5
     }
 
     fn matrix_uses_display_order(&self) -> bool {
@@ -5604,11 +5673,19 @@ impl RmeDevice for Fireface {
 
     /// Drop every routing the model holds, for Reset Mix.
     fn clear_all_routings(&mut self) {
+        // The host matrix clear writes level -300, pan 0 and flags 0 for
+        // every input and playback source.  The model stores the level in
+        // `volumes`, the pan in `pans`/`balance` and the flag in the solo
+        // scope, so all three are cleared here as one transition.
         for input in self.inputs.iter_mut() {
             input.volumes.iter_mut().for_each(|v| *v = 0.0);
+            input.pans.iter_mut().for_each(|p| *p = 0);
+            input.balance.iter_mut().for_each(|b| *b = 0);
         }
         for playback in self.playbacks.iter_mut() {
             playback.volumes.iter_mut().for_each(|v| *v = 0.0);
+            playback.pans.iter_mut().for_each(|p| *p = 0);
+            playback.balance.iter_mut().for_each(|b| *b = 0);
         }
         self.matrix_overrides.clear();
     }
@@ -5741,6 +5818,33 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if block >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        let gain = gain.clamp(0.0, 2.0);
+        let source = Self::matrix_source_index(channel)
+            .ok_or_else(|| Error::InvalidChannel("output is not a matrix source".into()))?;
+        if !self.is_uc() {
+            let source_kind = match channel {
+                ChannelId::Input(i) => Source::Input(i),
+                ChannelId::Playback(i) => Source::Playback(self.playbacks[i].id),
+                ChannelId::Output(_) => {
+                    return Err(Error::InvalidChannel(
+                        "output is not a matrix source".into(),
+                    ))
+                }
+            };
+            return self.ucx_write_matrix(block as u8, source_kind, gain as f64);
+        }
+        self.uc_write_matrix(block, source, gain)
+    }
+
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
         let batch = self.begin_write_batch();
         let pan = pan.clamp(-100, 100);
@@ -5752,7 +5856,7 @@ impl RmeDevice for Fireface {
                 self.inputs[idx].pans[output] = pan;
                 self.clear_mono_input_cells(idx);
                 self.clear_pair_overrides(ChannelId::Input(idx), output);
-                if idx >= 4 {
+                if self.input_pair_linked(idx / 2) {
                     self.inputs[idx ^ 1].pans[output] = pan;
                 }
                 if self.muted.contains(&ChannelId::Input(idx)) {
@@ -5901,48 +6005,53 @@ impl RmeDevice for Fireface {
         }
         if let Some(saved) = saved {
             if linked {
-                self.set_mute(ChannelId::Input(right), saved.mute)?;
-                self.set_solo(ChannelId::Input(right), saved.solo)?;
+                // Write the odd channel's device registers on the link
+                // transition.  The strip copy below then makes the model
+                // match the host on both link and split.
+                let _ = self.set_mute(ChannelId::Input(right), saved.mute);
+                let _ = self.set_solo(ChannelId::Input(right), saved.solo);
                 if saved.channel_type == ChannelType::Mic {
-                    self.set_input_phantom(left, saved.phantom)?;
+                    let _ = self.set_input_phantom(left, saved.phantom);
                 }
                 if saved.has_pad {
-                    self.set_input_pad(left, saved.pad)?;
+                    let _ = self.set_input_pad(left, saved.pad);
                 }
                 if saved.has_instrument {
-                    self.set_input_instrument(left, saved.instrument)?;
+                    let _ = self.set_input_instrument(left, saved.instrument);
                 }
                 if let Some(gain) = saved.gain {
-                    self.set_input_gain(left, gain)?;
+                    let _ = self.set_input_gain(left, gain);
                 }
                 if let Some(level) = saved.level {
                     if !self.is_uc() {
-                        self.set_input_level(right, level)?;
-                        self.set_input_level(left, level)?;
+                        let _ = self.set_input_level(right, level);
+                        let _ = self.set_input_level(left, level);
                     }
                 }
                 if !self.is_uc() && left < 2 {
-                    self.set_autoset(right, saved.autoset)?;
-                    self.set_autoset(left, saved.autoset)?;
+                    let _ = self.set_autoset(right, saved.autoset);
+                    let _ = self.set_autoset(left, saved.autoset);
                 }
                 if let Some(eq) = saved.eq {
-                    self.apply_input_eq(right, &eq)?;
+                    let _ = self.apply_input_eq(right, &eq);
                 }
                 if let Some(dynamics) = saved.dynamics {
-                    self.set_dynamics(ChannelId::Input(right), &dynamics)?;
+                    let _ = self.set_dynamics(ChannelId::Input(right), &dynamics);
                 }
                 let _ = self.set_channel_fx_send(ChannelId::Input(right), saved.fx_send_db);
             }
         }
-        // The linked balance is derived from the two channel volumes, as
-        // on an output pair.  The mono pans stay as they are when linking;
-        // splitting puts them hard left/right.
-        if !linked {
-            for output in 0..self.output_pair_count() {
-                self.set_pan(ChannelId::Input(left), output, -100)?;
-                self.set_pan(ChannelId::Input(right), output, 100)?;
-            }
+        if linked {
+            // A re-link keeps the even channel's pair-shared strip and
+            // discards the odd channel's edits.  A split reveals each
+            // channel's own strip.
+            mirror_input_strip(self.inputs_mut(), pair);
         }
+        // The linked balance is derived from the two channel volumes, as
+        // on an output pair.  A linked source centres the balance; a split
+        // source is hard left/right on a linked destination and centred on
+        // a split destination.
+        self.refresh_source_pans(ChannelId::Input(left), ChannelId::Input(right), linked);
         Ok(())
     }
 
@@ -6163,6 +6272,32 @@ impl RmeDevice for Fireface {
         }
     }
 
+    fn reset_names(&mut self) -> Result<(), Error> {
+        let channels = self.profile().channels;
+        for (index, spec) in channels.inputs.iter().enumerate() {
+            if let Some(channel) = self.inputs.get_mut(index) {
+                channel.name = spec.name.to_string();
+            }
+        }
+        for (pair, spec) in channels.playback_pairs.iter().enumerate() {
+            if let Some(channel) = self.playbacks.get_mut(pair * 2) {
+                channel.name = spec.left.to_string();
+            }
+            if let Some(channel) = self.playbacks.get_mut(pair * 2 + 1) {
+                channel.name = spec.right.to_string();
+            }
+        }
+        for (pair, spec) in channels.outputs.iter().enumerate() {
+            if let Some(channel) = self.outputs.get_mut(pair * 2) {
+                channel.name = spec.left.to_string();
+            }
+            if let Some(channel) = self.outputs.get_mut(pair * 2 + 1) {
+                channel.name = spec.right.to_string();
+            }
+        }
+        Ok(())
+    }
+
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
         // Solo is a monitoring state, not a fader move.  While any channel
         // is soloed, every other input/playback send is written as zero; the
@@ -6292,10 +6427,7 @@ impl RmeDevice for Fireface {
                 self.soloed_at.remove(&(target, pair));
             }
             let any = self.soloed.contains(&target)
-                || self
-                    .soloed_at
-                    .iter()
-                    .any(|(scoped, _)| *scoped == target);
+                || self.soloed_at.iter().any(|(scoped, _)| *scoped == target);
             match target {
                 ChannelId::Input(idx) => {
                     if let Some(channel) = self.inputs.get_mut(idx) {
@@ -6419,8 +6551,7 @@ impl RmeDevice for Fireface {
         // DDS = 0x5f5e10000000 / (base * (1 + pitch / 100)).
         let pitch = pitch_percent.clamp(-5.0, 5.0);
         let dds_for = |base: u32| {
-            (0x5f5e10000000u64 as f64 / (base as f64 * (1.0 + pitch as f64 / 100.0))).round()
-                as u64
+            (0x5f5e10000000u64 as f64 / (base as f64 * (1.0 + pitch as f64 / 100.0))).round() as u64
         };
         if self.info.iso {
             let (base, family) = match self.settings.sample_rate {
@@ -9880,8 +10011,14 @@ mod tests {
         dev.ucx_write_output_mode(4, false).unwrap();
         dev.ucx_write_output_mode(5, false).unwrap();
         let w = written_words(&writes);
-        assert!(w.contains(&(0x1402, 2)), "inactive B left stays monitor-muted");
-        assert!(w.contains(&(0x1502, 2)), "inactive B right stays monitor-muted");
+        assert!(
+            w.contains(&(0x1402, 2)),
+            "inactive B left stays monitor-muted"
+        );
+        assert!(
+            w.contains(&(0x1502, 2)),
+            "inactive B right stays monitor-muted"
+        );
         // The active Main pair is not monitor-muted while Speaker B is off.
         writes.lock().unwrap().clear();
         dev.ucx_write_output_mode(2, false).unwrap();
@@ -9896,8 +10033,14 @@ mod tests {
         dev.ucx_write_output_mode(2, false).unwrap();
         dev.ucx_write_output_mode(3, false).unwrap();
         let w = written_words(&writes);
-        assert!(w.contains(&(0x1202, 2)), "inactive Main left stays monitor-muted");
-        assert!(w.contains(&(0x1302, 2)), "inactive Main right stays monitor-muted");
+        assert!(
+            w.contains(&(0x1202, 2)),
+            "inactive Main left stays monitor-muted"
+        );
+        assert!(
+            w.contains(&(0x1302, 2)),
+            "inactive Main right stays monitor-muted"
+        );
         writes.lock().unwrap().clear();
         dev.ucx_write_output_mode(4, false).unwrap();
         assert!(
@@ -12335,6 +12478,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unlinked_input_pair_keeps_independent_pans() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(2, false).unwrap();
+        dev.set_pan(ChannelId::Input(4), 0, -100).unwrap();
+        dev.set_pan(ChannelId::Input(5), 0, 100).unwrap();
+        assert_eq!(dev.pan(ChannelId::Input(4), 0).unwrap(), -100);
+        assert_eq!(dev.pan(ChannelId::Input(5), 0).unwrap(), 100);
+    }
+
+    #[test]
     fn uc_front_panel_input_event_with_byte3_bit7_is_decoded() {
         let (mut dev, _writes) = open(Model::Uc);
         // Captured i1 gain event: channel 0, 21 dB, byte 3 bit 7 set,
@@ -13316,20 +13469,32 @@ mod tests {
     fn state_word_internal_ignores_the_external_fields() {
         // Internal top byte 2 (48 kHz) with arbitrary external-source fields.
         let w = (7 << 9) | (2 << 24) | (5 << 12) | (6 << 16) | (1 << 20);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(48_000));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(48_000)
+        );
     }
 
     #[test]
     fn state_word_external_sources_decode_their_own_field() {
         // SPDIF coax (source 1), index 5 -> 88.2 kHz in bits 12–15.
         let w = (1 << 9) | (5 << 12);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(88_200));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(88_200)
+        );
         // Optical (source 2), index 6 -> 96 kHz in bits 16–19.
         let w = (2 << 9) | (6 << 16);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(96_000));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(96_000)
+        );
         // Word clock (source 3), index 1 -> 44.1 kHz in bits 20–23.
         let w = (3 << 9) | (1 << 20);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(44_100));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(44_100)
+        );
     }
 
     #[test]
@@ -13343,7 +13508,10 @@ mod tests {
         // SPDIF coax source with an out-of-table index (15); the internal top
         // byte (1 -> 44.1 kHz) is the defensive fallback.
         let w = (1 << 9) | (15 << 12) | (1 << 24);
-        assert_eq!(Fireface::decode_state_word_rate(&state_word(w)), Some(44_100));
+        assert_eq!(
+            Fireface::decode_state_word_rate(&state_word(w)),
+            Some(44_100)
+        );
     }
 
     #[test]

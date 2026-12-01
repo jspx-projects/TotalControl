@@ -69,9 +69,11 @@ kept, for example `Fireface-UCX-(1)`. The client builds the URLs
 request line it writes has no leading slash (`GET ?t=deviceList HTTP/1.1`).
 The server accepts either form.
 
-The device list carries every device; the client polls it once per second and
-fetches `?t=all` once when it connects to a device. It fetches `?t=all` again
-with the new id appended when the device id in the device list changes.
+The device list carries every device. TotalMix Remote polls it once per
+second and fetches `?t=all` once when it connects to a device. It fetches
+`?t=all` again with the new id appended when the device id in the device list
+changes. The TotalControl client fetches the device list and the state once
+at connect and follows the state deltas afterwards.
 
 The client also builds URL templates for `?level=%d`, `?new=%d` and
 `?set=%d`. The `?new` form is sent when the meter frame carries the state
@@ -81,12 +83,14 @@ server. The `?level` and `?set` forms have no send site in this build.
 
 ### 3.1 HTTP framing
 
-The client opens one TCP connection per request and sends the request line
-followed by an empty line. It sends no `Host` header.
+The server serves every request of a session on one persistent HTTP/1.1
+connection. The client keeps that connection for the device list and every
+state fetch, and sends `Host: <host>:<port>` with each request.
 
 | Part | Bytes |
 |---|---|
 | Request line | `GET <path> HTTP/1.1` |
+| Request header | `Host: <host>:<port>` |
 | End of request | `\r\n\r\n` |
 | Response status | `HTTP/1.1 200 OK\r\n` |
 | Response header | `Content-length: <n>\r\n` |
@@ -95,7 +99,21 @@ followed by an empty line. It sends no `Host` header.
 
 Header names are case-insensitive; the server writes `Content-length` with a
 lowercase `l`. The response carries no other header. The client reads the
-body by `Content-length` and closes the connection.
+body by `Content-length` and sends its next request on the same connection.
+
+The server owns ten state sessions per device. A `?t=all` request allocates
+one session and sets its countdown to 750 server ticks. A registered UDP
+Remote client also occupies one session. A session returns to the pool when
+its countdown reaches zero. The server tick runs on a 20 ms period, so the
+nominal lifetime is 15 s; the measured lifetime under the VM timer is about
+26 s.
+
+A `?t=all` request when all ten sessions are occupied returns
+`HTTP/1.1 200 OK` with `Content-length: 0`. A new TCP connection does not
+allocate a free session and does not bypass the pool. A client that needs
+many exact state blobs waits for a session to return to the pool, or reads
+the registered session's state deltas. `?t=deviceList` does not allocate a
+state session and remains available while the pool is exhausted.
 
 The device list body is the JSON array of every device name followed by one
 host id:
@@ -368,14 +386,36 @@ Open item: the meaning of the type codes 1, 2 and 3.
 
 ### 4.6 Mixer cell
 
-A mixer cell stores a send from a source to a destination. The source is the
-low byte of the element; the destination is the high byte of the property.
-The element is `0x4000 | source`, plus the record-group and mono-block bits
-of §4.11.
+A mixer cell stores a send from one source to one output channel. The key is
+`00 <dest> <src> <kind>`.
+
+| Key byte | Meaning |
+|---|---|
+| 0 | Field: 0 send level, 1 send pan, 2 cell flag bitmask |
+| 1 | Destination: 0 = Main Out; `2 + 2p + s` = hardware output pair `p`, channel `s` |
+| 2 | Source: mono channel index within its source block |
+| 3 | `0x40 | group << 7 | source block` |
+
+Destination 0 is the Main Out monitor bus. The hardware output pairs start at
+destination 2, so the UC's nine pairs occupy destinations 2 … 19. The Main
+bus is a stereo destination addressed by its base channel 0, and it carries
+the cells of the output pair assigned as Main Out. A write to either
+destination reaches the same model cells, so both records change together.
+
+Bit 0 of the kind byte is the source block: 0 addresses a hardware input,
+1 addresses a software playback. Input 4 and playback 4 therefore have the
+same source byte and differ in the kind byte. Bit 6 is always set for a
+cell. Bit 7 is the odd-parity bit of the four-byte key (§4.11); it is not a
+parameter.
+
+A linked pair is addressed by its even base channel and stands for both
+channels. An unlinked pair is addressed per channel. A linked output pair is
+addressed by its even base channel; a split output pair has one destination
+channel per record.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
-| 0 | Send level | dB, -300 = off |
+| 0 | Send level | dB; -64.9 is the lowest routed cell; -65 and below removes the routing; -300 = off; -293.98 = a created split cell with no routing |
 | 1 | Send pan | -1 … 1 |
 | 2 | Cell flag bitmask | Bit 6 (`64`) = Solo; 0 = no solo. Other bits are unmapped; one captured cell carried 65600 |
 
@@ -383,9 +423,84 @@ The level and the pan of one cell are in opposite record groups. A reader
 must search both blocks for both records. Other property bytes exist and are
 not mapped.
 
+#### Link rebuild
+
+A link write stores the written channel's field-0 leaf. The cell values
+change in the same write when the value changes and the channel is the even
+member of its pair. The odd member stores its link leaf only. A write that
+keeps the stored value changes nothing.
+
+An input or playback link write (`0x14001fa19`) rebuilds the written pair's
+cells at every destination row `d = 2 … out+1`, skipping an odd row of a
+linked destination pair. The written pair base is `channel & ~1`. The even
+source's cell at `(d, base)` supplies the amplitude `amp = amp(level)` and the
+pan `P`.
+
+| Split value | Even source level | Even pan | Odd source level | Odd pan |
+|---|---|---|---|---|
+| linked destination | `20·log10(amp·low)` | -1 | `20·log10(amp·high)` | +1 |
+| split destination | `20·log10(amp·low·0.5)` | 0 | `20·log10(amp·high·0.5)` | 0 |
+
+`low = min(1, 1 − P)` and `high = min(1, 1 + P)`. The odd source's own level
+is not read.
+
+A join value uses `amp_e = amp(L_even)`, `amp_o = amp(L_odd)` and
+`max = max(amp_e, amp_o)`. The balance is `amp_e ≤ amp_o ? 1 − amp_e/amp_o :
+amp_o/amp_e − 1`. The level is `20·log10(max)`, plus `6.02` at a split
+destination. Both source channels receive that level and balance at `d`.
+
+An output link write (`0x140020405`) rebuilds every source into the written
+channel's destination pair. The even member's write runs the rebuild; the odd
+member stores its link leaf only. The normaliser reads the even row.
+
+| Split value | Result |
+|---|---|
+| linked source pair | level `= even-row level + 6.02` (the offset is 0 with M/S) on both rows; pans `-1` on the even row and `+1` on the odd row; the even flags leaf is copied to the odd leaf |
+| split source pair | `even = 20·log10(amp·sin((1 − P)·π/4))`, `odd = 20·log10(amp·sin((P + 1)·π/4))`; pans and flags unchanged |
+
+| Join value | Result |
+|---|---|
+| linked source pair | level `= (L_even + L_odd)/2 − 6.02` (the offset is 0 with M/S), pan `= (P_even + P_odd)/2`; one cell on the even row |
+| split source pair | level `= 10·log10(10^(L_even/10) + 10^(L_odd/10))`, pan `= (P_even + P_odd)/2`; one cell on the even row |
+
+The pair mirror (`0x140009d10`, called with `1`) copies the even source's
+level, pan and flags to the odd source for every linked source pair at every
+served row. It also folds the Main-bus column of a linked output pair. A
+split source pair is not mirrored.
+
+An input or playback link write recomputes the Main display for the written
+pair. An output link write recomputes it for every source. The output fader
+and the Main-bus column are unchanged by Reset Mix 4, 5 and 6.
+
+A direct client cell write stores the sent level, pan and flags leaf. The
+state builder serves that leaf directly; it does not project a split offset or
+a hard pan at read time.
+
+A cell pan write on a split destination sets that mono block's pan field. It
+does not change the block's level, and the other block keeps its own level
+and pan. A Main cell write shifts every routed send by the delta, and the Main
+bus audio follows the fader on the assigned Main Out pair. A linked source
+pair is addressed by its even base channel; an odd key is not applied.
+
 The client sets Solo on the cell of the current submix. TD solos the source
 in that destination pair and silences every other source into the same pair.
 Other pairs keep their mix. Bit 6 is set only on the cells of the soloed pair.
+
+A captured UC state shows the straight-playback default: playback pair `p`
+is at destination `2 + 2p`, the Main bus at 0 carries every playback, and the
+phones pair (AN 7/8) is hardware pair 3 at destination 8.
+
+The Main bus is a separate destination. Every captured state (UC, UCX II and
+UFX) carries the same default cells for it: every hardware input at -65 dB
+and every playback at 0 dB. The output pair assigned as Main Out keeps its
+own cells; the Main bus does not copy them. TD serves the Main bus from its
+own cells, keeps the assigned pair's cells unchanged, and writes the Main
+levels to that pair's DSP coefficients.
+
+A loopback measurement on the UCX confirms the audio path: with the Main bus
+assigned to AN 5/6 and playback pair 0 routed to it, a Main cell change from
+0 dB to -6 dB attenuated the loopback output by 0.5013 (-6.00 dB) on both
+channels.
 
 ### 4.7 Output fader
 
@@ -411,10 +526,11 @@ The key is the record that the control updates.
 | Input 4 gain | `05 00 40 00` | Gain |
 | Input 4 width | `09 00 40 00` | Width |
 | Input 0 mute | `02 00 00 00` | Mute |
-| Input 4 send level | `00 0e 04 40` | Source 4 to destination 14 |
-| Input 5 send level | `00 0e 05 c0` | Source 5 to destination 14 |
+| Input 4 send level | `00 0e 04 40` | Input source 4 to hardware pair 6, left |
+| Input 5 send level | `00 0e 05 c0` | Input source 5 to hardware pair 6, left |
+| Playback 0 send level | `00 0a 00 c1` | Playback source 0 to hardware pair 4, left |
 | Input 0 PFL | `0a 00 00 80` | 1 = PFL on |
-| Input 0 solo | `02 02 00 40` | Cell bit 6: 64 = solo on, 0 = off |
+| Input 0 solo | `02 02 00 40` | Source 0 to hardware pair 0, left; cell bit 6: 64 = solo on, 0 = off |
 | Output 12 volume | `00 00 0c c2` | Output 12 volume |
 | Output 10 pan | `01 00 0a 42` | Output 10 pan |
 | Main out | `11 00 00 b0` | Monitor main out channel |
@@ -470,13 +586,14 @@ The output fader carries the channel in two forms:
 | Client set frame | `00 n ch 42` or `00 n ch c2` |
 | State record | `00 00 ch 42` or `00 00 ch c2` |
 
-`ch` is the output channel. `n` is the submix selected in the client view; it
-is not part of the control, and the server matches the write by `ch`. The low
-byte of the element holds the channel in both forms. The state record group
-for a channel is part of the state key; the client form does not select it.
-The channel and the value agree between the two forms. A capture showed
-`n = ch + 2` for one fader and `n = 14` for the phones at channel 6, so `n`
-follows the selected submix, not the channel.
+`ch` is the output channel. `n` is the destination index of §4.6 for the
+submix selected in the client view; it is not part of the control, and the
+server matches the write by `ch`. The low byte of the element holds the
+channel in both forms. The state record group for a channel is part of the
+state key; the client form does not select it. The channel and the value
+agree between the two forms. A capture showed `n = ch + 2` for a hardware
+pair and `n = 0` for the Main bus, so `n` follows the selected submix, not
+the channel.
 
 A server matches the client form to the state record by the channel and
 writes that record. A state delta may carry either form; a client applies
@@ -488,26 +605,28 @@ server writes both `0x1a` output levels and both `0x12` masters. An unlinked
 pair writes the single channel.
 
 State serialization follows the same rule. A linked pair emits one fader
-record on its left channel. A split pair emits one fader record for each
-channel. The pan property of a split pair is `0`; the split output strip has
-no balance.
+record on its left channel; its pan property is the pair balance. A split
+pair emits one fader record for each channel. Both channels carry the balance
+the pair held when it split, so a split pair that was at a non-zero balance
+shows the same pan on both channels. A later fader-pan write on a split pair
+changes the addressed channel's balance.
 
 A silent pair keeps its last balance. The two zero levels no longer carry the
 ratio, so a move out of silence rebuilds both channels from the stored
 balance; the second channel does not stay at zero.
 
-### 4.11 Record groups and mono blocks
+### 4.11 Record groups and the key parity bit
 
-The fourth key byte of a mixer record carries two bits:
+The fourth key byte of a mixer record carries three things:
 
 | Bit | Meaning |
 |---|---|
-| 7 | Record group |
-| 0 | Mono block inside the output pair |
+| 7 | Odd-parity bit of the four-byte key |
+| 6 | Set for every mixer cell |
+| 0 | Source block: 0 = hardware input, 1 = software playback |
 
-`parity(n)` is the number of set bits of `n` modulo two.
-
-A channel record and an output fader share one rule.  The key is
+A channel record and an output fader share the same group rule in bit 7.
+`parity(n)` is the number of set bits of `n` modulo two. The key is
 `<property> <element>`, the element carries the channel and the block, and
 
 ```text
@@ -522,23 +641,28 @@ group = c(block) ^ parity(channel) ^ parity(property)
 | 4 | 1 | Output fader, kind `0x42` |
 
 For a channel record the channel is `element >> 4` and the element low nibble
-is the record kind.  For an output fader the channel is the element low byte,
+is the record kind. For an output fader the channel is the element low byte,
 the property is `0` for the volume, `1` for the pan and `2` for property 2,
 and the kind is `0x42 | group << 7`.
 
-A mixer cell has its own rule.  The key is `00 <dest> <src> <kind>`, the
+A mixer cell has its own rule. The key is `00 <dest> <src> <kind>`, the
 property low byte is the field (`0` level, `1` pan, `2` property 2) and the
-kind is `0x40 | group << 7 | block`:
+kind is `0x40 | group << 7 | source block`:
 
 ```text
-group = parity(src) ^ parity(dest) ^ block ^ parity(field)
+group = parity(src) ^ parity(dest) ^ source block ^ parity(field)
 ```
 
-A writer computes the key from the parameter; no table is needed.  A reader
-uses the same rule to verify a key it receives.
+The group bit is the bit that makes the 32-bit key have odd parity. The host
+validates that parity when it applies a set frame; a value written with the
+wrong group bit is ignored. A writer computes the bit from the parameter, and
+a reader uses the same rule to verify a key it receives.
 
 The rules were checked against 13621 channel and fader records and 5292 cell
-records from eleven state blobs of the same unit, with no mismatch.
+records from eleven state blobs of the same unit, with no mismatch. The mixer
+cell rule was confirmed against the TotalMix FX 2.1 server: the set-frame
+parser masks the kind byte to its low two bits, and the state-record builder
+sets bit 7 from the parity of the whole key.
 
 ### 4.12 Block 5 table
 
@@ -592,7 +716,13 @@ property = base + 0x100 * chunk + slot
 
 Chunk `c` holds bytes `4 * c` through `4 * c + 3` of the buffer. The name is
 the NUL-terminated prefix. Bytes after the terminator are opaque server state
-and the client preserves them.
+and the client preserves them. A name comparison uses the prefix only. A name
+write replaces the new prefix and its terminator; it does not clear the old
+suffix beyond the terminator.
+
+The 32-byte slot is the name buffer. The EQ, Dynamics, Reverb, Echo and Room
+EQ preset values are a separate preset pool; they are not stored in the slot
+tail. A Reset Mix opcode does not write the block-5 named slots.
 
 The server sends every slot, so each table is a complete list rather than a
 delta. A `Mix` slot is a mixer snapshot; the label is independent of the
@@ -666,6 +796,10 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x000a` | Preset recall | `0a 00 00 d0` | Family offset + zero-based slot |
 | `0x000b` | Preset store | `0b 00 00 50` | Family offset + zero-based slot |
 | `0x000c` | Factory preset apply | `0c 00 00 d0` | `channel * 1000 + factory index` |
+
+The reset channel names action writes an empty name prefix into every channel
+strip name. It leaves each old suffix after the terminator unchanged. It does
+not write the block-5 named slots.
 
 The client undo button sends the sequence key `00 00 00 d0` with value 0.0.
 The server must treat that set as an undo command, not as a sequence write.
@@ -750,38 +884,114 @@ separate channel record: EQ enable `0x0016` = 1.0 and Dynamics enable
 ### 4.12.6 Reset commands
 
 The `Options > Reset Mix` menu writes block 5 property `0x0005` with a
-selector. Total Reset and Total Reset w/o Room EQ also write `0x0006` = 0.0.
-Reset channel names writes only `0x0006` = 0.0.
+value. A Reset Mix opcode does not write the channel names. Reset channel
+names is a separate action and writes only `0x0006` = 0.0.
 
-| Menu item | Command |
-|---|---|
-| Straight playback with all to Main Out | `0x0005` = 3000.0 |
-| Straight playback | `0x0005` = 2000.0 |
-| Clear all submixes | `0x0005` = 1000.0 |
-| Clear all channel effects | `0x0005` = 4000.0 |
-| Clear channel effects w/o Room EQ | `0x0005` = 1.0 |
-| Set output volumes | `0x0005` = 7.0 |
-| Reset channel names | `0x0006` = 0.0 |
-| Set all channels mono | `0x0005` = 4.0 |
-| Set all channels stereo | `0x0005` = 5.0 |
-| Set inputs mono / outputs stereo (ADM) | `0x0005` = 6.0 |
-| Total Reset | `0x0005` = 5002.0 and `0x0006` = 0.0 |
-| Total Reset w/o Room EQ | `0x0005` = 5003.0 and `0x0006` = 0.0 |
+The value is two independent axes:
 
-Clear all submixes = 1000, Reset channel names = `0x0006` and Total Reset =
-5002 were captured. The remaining selectors are the constants in the client
-reset handler.
+```text
+family   = value / 1000
+selector = value % 1000
+```
 
-The reset commands are actions. TD must run the reset on its live state and
-device; the selector is not stored as state.
+The selector chooses the channel field pass and the link transition. The
+family chooses the matrix, width and monitor transition. The handler is a
+transition table over those axes, not a menu switch.
+
+#### Field pass
+
+| Selector | Fields | Notes |
+|---|---|---|
+| 0 | none | the family pass still runs |
+| 1, 3, 7 | `0x15..0x2f` | EQ and dynamics |
+| 2 | `0x00..0x54` | full strip |
+| 8 | `0x00..0x34` | output field `0x05` skipped |
+| 4, 5, 6 | none | link pass instead |
+
+Every field pass also writes four leaves outside the range for every input
+and playback: `0x0b` FX send off, `0x09` width 1, `0x07` phase 0, `0x08`
+M/S 0. Outputs write `0x03` FX return `-65`, `0x07` phase 0 and `0x34` Room
+EQ. Selector 3 writes output `0x0c` instead of `0x34`.
+
+#### Link pass
+
+| Selector | Inputs | Playbacks | Outputs |
+|---|---|---|---|
+| 4 mono | every channel split | every channel split, monitor pairs kept | every channel split, monitor pairs kept |
+| 5 stereo | even channels joined, two monitor input pairs kept | every even channel joined | every even channel joined |
+| 6 ADM | every channel split | every even channel joined | every even channel joined |
+
+A link rebuild runs only when the link value actually changes. A write that
+keeps the value does not rebuild the pans.
+
+#### Family pass
+
+| Family | Matrix clear | Width | Straight routing | Monitor |
+|---|---|---|---|---|
+| 0 | no | no | no | no |
+| 1 | yes | yes | no | no |
+| 2 | yes | yes | yes | no |
+| 3 | yes | yes | yes, family-3 exception | no |
+| 4 | no | no | no | yes |
+| 5 | yes | yes | yes | yes |
+
+The matrix clear writes level `-300` dB, pan `0` and flags `0` for every
+input and playback source. The straight playback routing then writes level
+`0`, pan `0` and flags `0` into each routed cell; it does not write the split
+display offset or a hard pan. A cell the routing does not touch keeps the
+clear value. The state builder reads these stored leaves directly. It does
+not clear the extra Main-bus source row.
+The Main display of a source is the highest routed send level, floored at
+the host display default `-65` dB. Its pan is the mean of the contributing
+destination pans. A hit contributes a pan only when the source pair is linked
+or the destination pair is linked; a split source into a split destination
+contributes to the level maximum but not to the pan mean. A source with no
+routing shows `-65` dB and pan `0`, for hardware inputs and playbacks alike. `-65` dB is a display default
+for the unrouted state, not a reachable fader position: the fader stops at
+`-64.8` dB. The matrix cell off value is `-300` dB, and a cell is removed
+when its level reaches the bottom of the fader range.
+
+The monitor pass clears the Main-bus source cells and then writes MainChannel
+`-10` dB and MainBChannel/Phones `-20` dB. The served output fader is the
+Main-bus send level to that output. Selector 3 takes the clear branch without
+the monitor levels, so every output fader, including Main Out, is 0 dB.
+
+#### Value table
+
+| Value | family | selector | Field pass | Link | Matrix/width | Monitor | Settings |
+|---|---:|---:|---|---|---|---|---|
+| 1000 | 1 | 0 | none | none | clear | none | no |
+| 2000 | 2 | 0 | none | none | clear + straight | none | no |
+| 3000 | 3 | 0 | none | none | clear + straight, family-3 exception | none | no |
+| 4000 | 4 | 0 | none | none | none | Main recall, others 0 dB | no |
+| 1 | 0 | 1 | `0x15..0x2f` + extras | none | none | none | no |
+| 7 | 0 | 7 | `0x15..0x2f` + extras | none | none | none | no |
+| 4 | 0 | 4 | none | mono | none | none | no |
+| 5 | 0 | 5 | none | stereo | none | none | no |
+| 6 | 0 | 6 | none | ADM | none | none | no |
+| 5002 | 5 | 2 | `0x00..0x54` + extras | factory | clear + straight | Main recall, others 0 dB | yes |
+| 5003 | 5 | 3 | `0x15..0x2f` + extras | none | clear + straight | every output 0 dB | no |
+
+The settings pass resets block-3 indices 1..64 from the descriptor defaults,
+sets the 32 monitor reset flags, and runs the model-class output Room EQ
+pass. The Control Room indices are part of that range. The factory MainChannel
+is profile data; on the UCX it is channel 6.
+
+The menu item text is presentation. The value's family and selector are the
+normative transition, and the table above is the measured host behaviour. On
+the UCX value 1 and value 7 have the same served effect because the UCX does
+not expose Room EQ.
 
 #### Open items
 
 | Item | Observation | Missing mapping |
 |---|---|---|
-| Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>`. The rename writer covers the seven tables above | Their role and the client action that renames them |
+| Menu-name mapping | The client constants and the host case order are not proven to follow the visible menu order for the effects group. TD applies the value transition, not the name | A host probe per value settles the names |
+| Room EQ class | The UCX does not expose it. The reset handler runs a model-class output pass on models that do | The UCX II and UFX III class range |
+| Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
+| Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded. Properties `0x0001`..`0x0004`, `0x0009`, `0x000d`, `0x0010`..`0x0014` and the page scalar `0x0032` remain unclassified. The recorder UI labels do not map to these properties | Their classification and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded. Properties `0x0001`..`0x0004`, `0x0009`, `0x000d`, `0x0010`..`0x0014` and the page scalar `0x0032` remain unclassified | Their classification and, for DUREC, the transport framing |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table
@@ -905,13 +1115,16 @@ with an 8-byte header.
 |---|---|---|---|
 | `01` | 8 | — | Heartbeat, sequence 0 |
 | `05` | 8 + 8 n | n key/value records | Set parameters; a new sequence |
-| `07` | 8 + 8 n | n key/value records | Retransmit the pending set; the same sequence |
+| `07` | 8 + 8 n | n key/value records | Internal retransmit request; the sender writes it as `05` with the same sequence |
 | `0e` | 8 | — | Delta acknowledgement; the delta sequence |
 
-The set sequence is a 12-bit counter. `05` increments it. `07` repeats it.
-The client keeps the pending body and retransmits it as `07` until a `09`
-acknowledgement carries the same sequence. The `0e` frame carries the
-sequence of the `0b` delta it acknowledges.
+The set sequence is a 12-bit counter. `05` increments it. The 2.0 client
+keeps the pending body and requests a retransmit with the internal `07`
+type; the sender writes that frame on the wire as `05` with the unchanged
+sequence. A `05` frame whose sequence equals the previous accepted set
+sequence is a retransmit: the host does not apply its records again and
+still acknowledges it. The `0e` frame carries the sequence of the `0b`
+delta it acknowledges.
 
 The nonce is chosen by the client for the session; the server echoes it. A
 TCP control frame is recognised by the command byte, not by a fixed magic.
@@ -937,14 +1150,19 @@ The control key carries the selected submix destination in the property
 by the channel and takes the record group from §4.11.
 
 The send level and the send pan of a cell use different record groups. The
-control key is the level record of the cell, so its block is `0x40` for one
-source and `0xc0` for the next. The pan is the property-1 record in the other
-group.
+control key is the level record of the cell. Its kind byte differs between
+adjacent sources because the parity bit changes with the source index. The
+pan is the property-1 record in the other group.
 
 A `09` acknowledgement confirms that the server received the frame. The
 evidence that the server applied it is the `0b` delta that carries the changed
 record. A client confirms a write from the deltas and keeps no local
 optimistic value.
+
+An acknowledged set whose written values the server keeps is a result, not a
+lost frame. The server sends no delta for a value it already holds. The client
+reads the full state before it decides, and it sends the set again only when
+the acknowledgement is missing.
 
 A set that changes a parameter writes the device. A set to the value the
 parameter already holds writes nothing. The device write and the `0b` delta
@@ -954,10 +1172,10 @@ of the session is not a precondition for a set.
 A UDP `0x05` frame carries one or more key/value records. The server
 acknowledges it immediately with `09` and queues the resulting `0b` delta.
 The queued delta is sent when the next heartbeat `01` arrives. A client that
-sends sets but no heartbeat receives the acknowledgement and no delta. The
-real client sends a heartbeat every third 10 ms tick, so the delta follows
-within about one heartbeat. The Control Room set keys equal the state keys in
-§4.8.
+sends sets but no heartbeat receives the acknowledgement and no delta. A live
+client with meter frames sends one heartbeat per 30 ms tick (§5.3), so the
+delta follows within about one tick. The Control Room set keys equal the
+state keys in §4.8.
 
 ## 5.0 Timing
 
@@ -983,22 +1201,54 @@ still produces both writes.
 The client sends `0e` on the UDP channel to acknowledge each `0b` state
 delta. The sequence is the delta's sequence (§6.3).
 
-The client sends `07` on the UDP channel to retransmit a pending set. The
-sequence is the pending set's sequence. A `09` acknowledgement with that
-sequence completes the set.
+The client requests a pending-set retransmit through the internal `07`
+type. The sender writes the frame as `05` with the pending sequence, so
+command `07` does not appear on the wire in the 2.0 client. A `09`
+acknowledgement with that sequence completes the set.
 
 The server retransmits an unacknowledged `0b` delta as `0d` with the same
-sequence. It waits five ticks, retransmits up to fifteen times, then closes
-the session. The server can also close a session directly with `11`; the
-client then stops the session and keeps no live state.
+sequence. It waits five heartbeats, retransmits up to fifteen times, then
+closes the session. The server can also close a session directly with `11`;
+the client then stops the session and keeps no live state.
 
 ### 5.3 Heartbeat
 
-The client sends command `01` frames with sequence 0. Its timer runs at
-10 ms and it sends one heartbeat every third tick, about 30 ms and 33 per
-second. A heartbeat also drains the server's pending delta queue. A TCP
-control session carries heartbeats at the same rate. The timestamped capture
-of a disconnected host ran at about one per second.
+The client timer runs at 30 ms. Each tick runs the session tick, the meter and
+UI update, then the state-change flush, in that order.
+
+The client sends command `01` frames with sequence 0. The session tick sends a
+heartbeat when its heartbeat counter is zero and then loads 3; otherwise it
+decrements the counter. A full state, a state delta or a meter frame sets the
+counter to zero. A live session whose meter frames arrive therefore sends one
+heartbeat per tick, about 30 ms. A session without meter frames sends one
+heartbeat every four ticks, about 120 ms.
+
+The sender also skips two heartbeat calls after a send. A received meter frame
+clears that skip counter. A heartbeat drains the server's pending delta queue.
+A TCP control session carries heartbeats at the same rate. The timestamped
+capture of a disconnected host ran at about one per second.
+
+The session tick also increments a watchdog counter. At 250 ticks the client
+re-registers the session. At the 30 ms tick this is 7.5 s.
+
+### 5.4 Set batching
+
+The client keeps one change bit per state record. Each timer tick, after the
+session tick, it builds one set body from every set bit and clears the bits as
+it serialises them. It sends the body as `05`. A tick with no set bit sends
+nothing.
+
+The client keeps at most one set in flight. While a set is pending, the flush
+does not build a new body; new changes accumulate in the change bits. A `09`
+acknowledgement with the pending sequence frees the body, and the next tick
+sends the accumulated records as one batch.
+
+A pending body is retransmitted as `05` with the same sequence after five
+waiting ticks; the sixth tick sends the retransmit. The client makes up to
+fifteen retransmits. It then resets the model and ends the session; when no
+UDP data has ever arrived it also shows the no-UDP-data message. The set
+opportunity is one per timer tick when the acknowledgement is immediate; the
+acknowledgement, not a fixed delay, sets the rate.
 
 ## 6. UDP channel
 
@@ -1017,7 +1267,7 @@ Every UDP frame starts with the same 8-byte header as a control frame.
 |---|---|---|---|---|
 | Client → server | `01` | 8 | Heartbeat | 0 |
 | Client → server | `05` | 8 + 8 n | n key/value records; the handshake uses one | 1, 2, 3 … |
-| Client → server | `07` | 8 + 8 n | Retransmit of the pending set | The pending sequence |
+| Client → server | `05` (retransmit) | 8 + 8 n | Same body and sequence as the pending set | The pending sequence |
 | Client → server | `0e` | 8 | Delta acknowledgement | Delta sequence |
 | Server → client | `09` | 8 | Set acknowledgement | Set sequence |
 | Server → client | `0b` | 8 + 8 n | State delta, n records | 1, 2, 3 … |
@@ -1027,6 +1277,14 @@ Every UDP frame starts with the same 8-byte header as a control frame.
 
 The nonce is the low 16 bits of the state sequence. The client sends it and
 the server echoes it in every reply.
+
+A state delta is one datagram. A Total Reset produced one delta of 363
+records, 2912 bytes. The client reads a datagram of up to 65535 bytes.
+
+A set frame is one datagram and its length field is 16 bits, so it carries at
+most 8191 records. The measured host accepted a set of 2000 records, 16008
+bytes including the header. The server receive buffer covers the full 16-bit
+frame length.
 
 The client selects the device by the name in the device list. A device name
 the client does not recognise as the name it saved for the host stays
@@ -1044,11 +1302,15 @@ client binds the Remote port number for replies. The TotalMix FX server
 accepts the session from that port, replies there with `09`, and starts the
 meter stream and the state deltas.
 
-The server answers every registration until the session is live. The client
-keeps sending the registration and the heartbeat until the first `0b` state
-delta arrives. A session that receives no delta and no acknowledgement for
-2.5 s re-registers. A set is accepted before the first delta, and a set that
-changes a parameter writes the device (§5.1).
+The server answers every registration until the session is live. The `09`
+acknowledgement of the registration is the signal that the session is live;
+the host sends no `0b` delta for the registration. A server that echoes the
+registration record in a delta makes the session live with that delta as
+well. The client keeps sending the registration and the heartbeat until the
+acknowledgement or the first `0b` state delta arrives. A session that receives
+no meter frame or state update for 250 session ticks re-registers; at the
+30 ms tick this is 7.5 s. A set is accepted before the first delta, and a set
+that changes a parameter writes the device (§5.1).
 
 The server sends every reply to `<client address>:<server port>`:
 
@@ -1060,6 +1322,11 @@ The server sends every reply to `<client address>:<server port>`:
 The reply's own source port is free; the capture shows a dynamic port (56793
 and 64337 in two sessions), and a server bound to the host port is accepted
 as well.
+
+A server never sends a reply to its own bound address. A copy sent there
+returns on the receive path as a frame from the server itself, opens a
+session against itself, and consumes the receive budget that belongs to the
+client.
 
 On one machine the client and the server use the same port number on
 different loopback addresses. The server binds `127.0.0.2`; the client binds
@@ -1079,8 +1346,16 @@ same 8 bytes as a state-blob record: a 4-byte key and a binary32 value.
 | 8 | 8 n | n records of key and value |
 
 The server queues a delta when a parameter changes and sends the queue on the
-next heartbeat. A capture of the matrix sweep contained 203 delta frames,
-sequences 1 to 203, with 477 captured records. The records are the same keys
+next heartbeat. A server tick runs every 20 ms and refreshes the change
+buffer; the `0b` body is built when the heartbeat drains the queue. A session
+has at most one state delta in flight.
+
+The server keeps a 4096-entry ring of changed-record descriptors. An applied
+record advances the ring and records the session that applied it. At drain
+time the server copies the entries accumulated since that session's previous
+send into the pending buffer. The server closes a session when a built delta
+reaches `0xff00` bytes. A capture of the matrix sweep contained 203 delta
+frames, sequences 1 to 203, with 477 captured records. The records are the same keys
 as the state blob. Examples from that capture:
 
 | Key | Meaning | Value |
@@ -1186,11 +1461,12 @@ are not a meter reference.
 ### 6.5 Rate
 
 The client sends one `01` heartbeat and the server answers with one `03`
-meter frame; the capture contained 12175 of each. The client sets the rate. A
-timestamped connected capture (cal3) carried 613 distinct frames in 20.05 s,
-about 30.6 frames per second, one per heartbeat.
-The timestamped capture of a disconnected host ran at about one pair per
-second. State deltas are asynchronous.
+meter frame; the capture contained 12175 of each. The client sets the rate
+with its 30 ms timer. A received meter frame resets the heartbeat counter, so
+a live session sends one heartbeat per tick and receives one meter frame per
+heartbeat. A timestamped connected capture carried heartbeats at a 30 ms
+interval. The timestamped capture of a disconnected host ran at about one
+pair per second. State deltas are asynchronous.
 
 ### 6.6 Server startup state
 
@@ -1259,7 +1535,7 @@ block-3 rows above.
 | Transport, ports, reply addressing | Yes | Yes |
 | Handshake, registration, nonce | Yes | Yes |
 | Frame header, lengths, sequences | Yes | Yes |
-| Client commands `01`, `05`, `07`, `0e` | Yes | Yes |
+| Client commands `01`, `05`, `0e`; `07` is an internal retransmit type sent as `05` | Yes | Yes |
 | Server commands `03`, `09`, `0b`, `0d`, `11` | Yes | Yes |
 | Set/ack and delta/ack rules | Yes | Yes |
 | Retransmit and session-close rules | Yes | Yes |
@@ -1326,7 +1602,7 @@ outside the repository.
 | Layout recall trace | one `05` record `0e 00 00 50` with the zero-based layout index; Layout 5 sent 4.0 |
 | Layout store trace | one `05` record `0f 00 00 d0` with the layout index; observed values 1, 2 and 5 |
 | Undo trace | the client undo button sends `00 00 00 d0` with value 0.0 |
-| Reset trace | Clear all submixes `0x0005`=1000, Reset channel names `0x0006`=0, Total Reset `0x0005`=5002 + `0x0006`=0 |
+| Reset trace | Clear all submixes `0x0005`=1000; Reset channel names `0x0006`=0; Total Reset `0x0005`=5002 only |
 | Preset trace | user store/recall keys and family offsets; factory apply key and channel/index encoding |
 | Processor enable trace | EQ enable `0x0016` and Dynamics enable `0x0025` with value 1.0 |
 | Offline model states | block 3 defaults, 1012-default and 1027-workspace block 5 counts, and the Room EQ range on UFX III and UCX II |

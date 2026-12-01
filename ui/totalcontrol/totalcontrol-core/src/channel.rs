@@ -77,6 +77,18 @@ pub struct InputChannel {
     /// 0x100`).  Independent of [`Self::phase`].
     #[serde(default)]
     pub phase_r: bool,
+    /// Host-side "Rev Return" field `0x0003`.  The host serves and stores it
+    /// on every input; it is not a preamp control.  Default -65 dB.
+    #[serde(default = "default_fx_return_db")]
+    pub rev_return_db: f32,
+    /// Host-side talkback destination field `0x0011`.  Served on every
+    /// input; default -1 (none).
+    #[serde(default = "default_talkback_select_f32")]
+    pub talkback_select: f32,
+    /// Host-side "Chan Gain" field `0x0005` for channels with no device
+    /// preamp.  The served leaf exists on all 18 inputs.
+    #[serde(default)]
+    pub gain_value: f32,
     /// Right-side preamp gain in raw units (`NN07 + 0x100`), used only
     /// when the pair is split.  `None` means it follows [`Self::gain`].
     #[serde(default)]
@@ -472,6 +484,14 @@ pub struct PlaybackChannel {
     /// the M/S encoder.  Playback has no register, only the matrix.
     #[serde(default)]
     pub ms_proc: bool,
+    /// Host-side "Rev Return" field `0x0003`.  Served and stored on every
+    /// playback; default -65 dB.
+    #[serde(default = "default_fx_return_db")]
+    pub rev_return_db: f32,
+    /// Host-side "Chan Gain" field `0x0005`.  Served and stored on every
+    /// playback; default 0.
+    #[serde(default)]
+    pub gain_value: f32,
     /// Phase invert on the playback strip.
     #[serde(default)]
     pub phase: bool,
@@ -490,6 +510,10 @@ pub struct PlaybackChannel {
 
 fn default_talkback_select() -> i8 {
     -1
+}
+
+fn default_talkback_select_f32() -> f32 {
+    -1.0
 }
 
 /// A physical hardware output (stereo pair) on the device.
@@ -549,6 +573,13 @@ pub struct OutputChannel {
     /// Host-side monitoring flag; it writes no register by itself.
     #[serde(default)]
     pub talkback: bool,
+    /// Talkback source selected for this output strip. `-1` = none.
+    #[serde(default = "default_talkback_select")]
+    pub talkback_select: i8,
+    /// Host-side "Chan Gain" field `0x0005` on the output strip.  The
+    /// output strip carries the leaf; default 0.
+    #[serde(default)]
+    pub gain_value: f32,
     pub mute: bool,
     pub solo: bool,
     /// CUE engaged — this output's own dedicated playback pair (`PB
@@ -586,6 +617,9 @@ impl InputChannel {
             gain_max: None,
             phase: false,
             phase_r: false,
+            rev_return_db: default_fx_return_db(),
+            talkback_select: default_talkback_select_f32(),
+            gain_value: 0.0,
             gain_right: None,
             ref_level: 0,
             eq: None,
@@ -618,6 +652,8 @@ impl PlaybackChannel {
             phase: false,
             pfl: false,
             record: false,
+            rev_return_db: default_fx_return_db(),
+            gain_value: 0.0,
             talkback_select: default_talkback_select(),
             mute: false,
             solo: false,
@@ -645,6 +681,8 @@ impl OutputChannel {
             phase_r: false,
             no_trim: false,
             talkback: false,
+            talkback_select: default_talkback_select(),
+            gain_value: 0.0,
             mute: false,
             solo: false,
             cue: false,

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Headless TotalControl server: one device model served to every front-end"
 license = "GPL-3.0-only"
+default-run = "totalcontrol-server"
 
 [features]
 default = ["alsa"]

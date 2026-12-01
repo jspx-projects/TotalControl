@@ -1,10 +1,43 @@
 use crate::capabilities::DeviceCapabilities;
 use crate::channel::{
-    ChannelId, ChannelType, Dynamics, Echo, EqBandType, InputChannel, InputEq, InputLevel,
-    OutputChannel, PlaybackChannel, Reverb, Sensitivity,
+    ChannelId, Dynamics, Echo, EqBandType, InputChannel, InputEq, InputLevel, OutputChannel,
+    PlaybackChannel, Reverb, Sensitivity,
 };
 use crate::error::Error;
 use crate::scene::Scene;
+
+/// Copy the even channel's pair-shared strip into the odd channel.
+///
+/// A re-link folds the split pair back into one strip and the host keeps the
+/// even channel's value, so the odd channel's edits are discarded.  Gain and
+/// phase are per channel and stay as each channel stores them; a split
+/// reveals the odd channel's own strip unchanged.
+pub(crate) fn mirror_input_strip(inputs: &mut [InputChannel], pair: usize) {
+    let left = pair * 2;
+    let right = left + 1;
+    if right >= inputs.len() {
+        return;
+    }
+    let source = inputs[left].clone();
+    let target = &mut inputs[right];
+    target.mute = source.mute;
+    target.solo = source.solo;
+    target.phantom = source.phantom;
+    target.pad = source.pad;
+    target.instrument = source.instrument;
+    target.sensitivity = source.sensitivity;
+    target.level = source.level;
+    target.autoset = source.autoset;
+    target.dynamics = source.dynamics.clone();
+    target.ref_level = source.ref_level;
+    target.eq = source.eq.clone();
+    target.pfl = source.pfl;
+    target.record = source.record;
+    target.trim = source.trim;
+    target.width = source.width;
+    target.ms_proc = source.ms_proc;
+    target.fx_send_db = source.fx_send_db;
+}
 
 /// Host-side Talkback configuration.  These values are deliberately not part
 /// of [`DeviceSettings`] or a scene: they configure how the momentary
@@ -54,6 +87,24 @@ pub(crate) fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) 
     let left = volume * if balance > 0.0 { 1.0 - balance } else { 1.0 };
     let right = volume * if balance < 0.0 { 1.0 + balance } else { 1.0 };
     (left, right)
+}
+
+/// Combine the two mono block gains of an unlinked source into the stereo
+/// pair on re-link.  TotalMix sums the energy and derives the equal-power
+/// pan from the two gains.
+pub(crate) fn fold_split_mono(left: f32, right: f32) -> (f32, i8) {
+    let left = left.max(0.0);
+    let right = right.max(0.0);
+    let level = (left * left + right * right).sqrt().clamp(0.0, 2.0);
+    let pan = if level <= 0.0 {
+        0
+    } else {
+        let theta = right.atan2(left);
+        ((theta * 4.0 / std::f32::consts::PI - 1.0) * 100.0)
+            .round()
+            .clamp(-100.0, 100.0) as i8
+    };
+    (level, pan)
 }
 
 fn linear_to_db(v: f32) -> f32 {
@@ -490,12 +541,33 @@ pub trait RmeDevice {
     /// Number of physical stereo output pairs on this device.
     fn output_pair_count(&self) -> usize;
 
+    /// Number of output pairs the Main display scans.  TotalMix scans only
+    /// the destination pairs its class routability row declares present
+    /// (`cell_helper_a`); a cell into an absent pair does not move the Main
+    /// display.  Defaults to every pair.
+    fn main_display_pairs(&self) -> usize {
+        self.output_pair_count()
+    }
+
     /// Hardware-output display order: each entry is the output-pair index
     /// shown at that position in the mixer's bottom row.  Defaults to the
     /// device block order; models whose TotalMix row is ordered differently
     /// override it.
     fn output_display_order(&self) -> Vec<usize> {
         (0..self.output_pair_count()).collect()
+    }
+
+    /// The factory Main Out display channel that Reset Mix restores.
+    ///
+    /// The value is block-3 property `0x0011` in display-channel units.  A
+    /// backend that does not carry the profile value returns `0.0`.
+    fn factory_main_out_channel(&self) -> f32 {
+        0.0
+    }
+
+    /// The block 5 preset and name tables of this model.
+    fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
+        crate::presets::DEFAULT_BLOCK5_TABLES
     }
 
     /// The UC's matrix columns are already in display order (AN1/2
@@ -594,6 +666,18 @@ pub trait RmeDevice {
         self.set_volume(channel, block / 2, gain)
     }
 
+    /// Write one matrix coefficient to the device without changing the
+    /// model.  The Main Out bus uses this to reach the output pair assigned
+    /// as Main while that pair keeps its own stored cells.
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        self.set_matrix_cell(channel, block, gain)
+    }
+
     /// The two mono matrix blocks of an output pair.  The default pair
     /// order is block 2p/2p+1; the UCX uses its display/DSP block order.
     fn matrix_blocks_for_pair(&self, pair: usize) -> [usize; 2] {
@@ -652,22 +736,37 @@ pub trait RmeDevice {
     }
 
     /// Reset each source's stored balance for a freshly split output pair.
-    /// The left mono output keeps the left source and the right output the
-    /// right source, matching TotalMix's hard-L/R reset on the link change.
+    /// A linked source pair keeps the left source in the left mono output and
+    /// the right source in the right output.  A mono source has no balance:
+    /// its cell pan is its own pan on both blocks.
     fn reset_pair_block_balances(&mut self, pair: usize) {
         let blocks = self.matrix_blocks_for_pair(pair);
         for i in 0..self.inputs().len() {
+            let linked = self.input_pair_linked(i / 2);
+            let pan = self
+                .inputs()
+                .get(i)
+                .and_then(|c| c.pans.get(pair))
+                .copied()
+                .unwrap_or(0);
             if let Some(c) = self.inputs_mut().get_mut(i) {
                 ensure_balance_len(&mut c.balance, blocks[1]);
-                c.balance[blocks[0]] = -100;
-                c.balance[blocks[1]] = 100;
+                c.balance[blocks[0]] = if linked { -100 } else { pan };
+                c.balance[blocks[1]] = if linked { 100 } else { 0 };
             }
         }
         for i in 0..self.playbacks().len() {
+            let linked = self.playback_linked(i / 2);
+            let pan = self
+                .playbacks()
+                .get(i)
+                .and_then(|c| c.pans.get(pair))
+                .copied()
+                .unwrap_or(0);
             if let Some(c) = self.playbacks_mut().get_mut(i) {
                 ensure_balance_len(&mut c.balance, blocks[1]);
-                c.balance[blocks[0]] = -100;
-                c.balance[blocks[1]] = 100;
+                c.balance[blocks[0]] = if linked { -100 } else { pan };
+                c.balance[blocks[1]] = if linked { 100 } else { 0 };
             }
         }
     }
@@ -709,8 +808,7 @@ pub trait RmeDevice {
                 }
                 let left_cell = self.matrix_cell(cid, blocks[0]).unwrap_or(0.0);
                 let right_cell = self.matrix_cell(cid, blocks[1]).unwrap_or(0.0);
-                let level = left_cell.max(right_cell);
-                let pan = output_balance_from_volumes(left_cell, right_cell);
+                let (level, pan) = fold_split_mono(left_cell, right_cell);
                 self.set_volume(cid, pair, level)?;
                 self.set_pan(cid, pair, pan)?;
             }
@@ -738,8 +836,7 @@ pub trait RmeDevice {
                 }
                 let left_cell = self.matrix_cell(cid, blocks[0]).unwrap_or(0.0);
                 let right_cell = self.matrix_cell(cid, blocks[1]).unwrap_or(0.0);
-                let level = left_cell.max(right_cell);
-                let pan = output_balance_from_volumes(left_cell, right_cell);
+                let (level, pan) = fold_split_mono(left_cell, right_cell);
                 self.set_volume(cid, pair, level)?;
                 self.set_pan(cid, pair, pan)?;
             }
@@ -763,6 +860,11 @@ pub trait RmeDevice {
 
     /// Set solo state for a channel.
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error>;
+
+    /// Restore the factory channel names.
+    fn reset_names(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 
     /// Get solo state for a channel.
     fn solo(&self, channel: ChannelId) -> Result<bool, Error>;
@@ -1193,7 +1295,49 @@ pub trait RmeDevice {
             }
             self.fold_pair_sources(pair)?;
         } else {
+            self.split_pair_sources(pair)?;
             self.reset_pair_block_balances(pair);
+        }
+        Ok(())
+    }
+
+    /// Materialise the per-block cells when an output pair is split.  A
+    /// linked source pair keeps its send gain; a mono source feeds two mono
+    /// destinations and takes the equal-power -3.01 dB law.
+    fn split_pair_sources(&mut self, pair: usize) -> Result<(), Error> {
+        let blocks = self.matrix_blocks_for_pair(pair);
+        let mono = std::f32::consts::FRAC_1_SQRT_2;
+        for i in 0..self.inputs().len() {
+            let gain = self
+                .volume(ChannelId::Input(i), pair)
+                .unwrap_or(0.0);
+            if gain <= 0.0 {
+                continue;
+            }
+            let level = if self.input_pair_linked(i / 2) {
+                gain
+            } else {
+                gain * mono
+            };
+            for &block in &blocks {
+                self.set_matrix_cell(ChannelId::Input(i), block, level)?;
+            }
+        }
+        for i in 0..self.playbacks().len() {
+            let gain = self
+                .volume(ChannelId::Playback(i), pair)
+                .unwrap_or(0.0);
+            if gain <= 0.0 {
+                continue;
+            }
+            let level = if self.playback_linked(i / 2) {
+                gain
+            } else {
+                gain * mono
+            };
+            for &block in &blocks {
+                self.set_matrix_cell(ChannelId::Playback(i), block, level)?;
+            }
         }
         Ok(())
     }
@@ -1282,13 +1426,43 @@ pub trait RmeDevice {
         Ok(())
     }
 
+    /// Rebuild the pan of one source pair for every destination after its
+    /// link state changes.  A linked output pair carries the pair balance:
+    /// centre when the source is linked, hard left/right when split.  A split
+    /// output pair carries one pan per mono block: hard left/right for a
+    /// linked source, and centre for a split source.
+    fn refresh_source_pans(&mut self, left: ChannelId, right: ChannelId, linked: bool) {
+        for output in 0..self.output_pair_count() {
+            let blocks = self.matrix_blocks_for_pair(output);
+            if self.output_linked(output) {
+                let (l, r) = if linked { (0, 0) } else { (-100, 100) };
+                let _ = self.set_pan(left, output, l);
+                let _ = self.set_pan(right, output, r);
+            } else if linked {
+                for channel in [left, right] {
+                    let _ = self.set_pair_block_balance(channel, blocks[0], -100);
+                    let _ = self.set_pair_block_balance(channel, blocks[1], 100);
+                }
+            } else {
+                for channel in [left, right] {
+                    let _ = self.set_pair_block_balance(channel, blocks[0], 0);
+                    let _ = self.set_pair_block_balance(channel, blocks[1], 0);
+                }
+            }
+        }
+    }
+
     /// Sets whether input pair `pair` is linked. Linking uses the left
     /// channel as the preamp reference and keeps both channel volumes; the
     /// linked balance is derived from those volumes. Splitting sets the two
     /// mono pans hard-left and hard-right.
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
         let (left, right) = (pair * 2, pair * 2 + 1);
-        let saved = self.inputs().get(left).cloned();
+        // The derived pan rebuild is transition-gated: a link write that
+        // keeps the value is a no-op, as in the host setter.
+        if self.input_pair_linked(pair) == linked {
+            return Ok(());
+        }
         {
             let v = &mut self.settings_mut().input_pair_link;
             if v.len() <= pair {
@@ -1297,41 +1471,18 @@ pub trait RmeDevice {
             v[pair] = linked;
         }
 
-        if let Some(saved) = saved {
-            if linked {
-                self.set_mute(ChannelId::Input(right), saved.mute)?;
-                self.set_solo(ChannelId::Input(right), saved.solo)?;
-                if saved.channel_type == ChannelType::Mic {
-                    self.set_input_phantom(left, saved.phantom)?;
-                }
-                if saved.has_pad {
-                    self.set_input_pad(left, saved.pad)?;
-                }
-                if saved.has_instrument {
-                    self.set_input_instrument(left, saved.instrument)?;
-                }
-                if let Some(gain) = saved.gain {
-                    self.set_input_gain(left, gain)?;
-                }
-                if let Some(eq) = saved.eq {
-                    self.apply_input_eq(right, &eq)?;
-                }
-                if let Some(dynamics) = saved.dynamics {
-                    self.set_dynamics(ChannelId::Input(right), &dynamics)?;
-                }
-                let _ = self.set_channel_fx_send(ChannelId::Input(right), saved.fx_send_db);
-            }
+        if linked {
+            // A re-link keeps the even channel's pair-shared strip and
+            // discards the odd channel's edits.  A split reveals each
+            // channel's own strip.
+            mirror_input_strip(self.inputs_mut(), pair);
         }
 
         // The linked balance is derived from the two channel volumes, as
-        // on an output pair.  The mono pans stay as they are when linking;
-        // splitting puts them hard left/right.
-        if !linked {
-            for output in 0..self.output_pair_count() {
-                self.set_pan(ChannelId::Input(left), output, -100)?;
-                self.set_pan(ChannelId::Input(right), output, 100)?;
-            }
-        }
+        // on an output pair.  A linked source centres the balance; a split
+        // source is hard left/right on a linked destination and centred on
+        // a split destination.
+        self.refresh_source_pans(ChannelId::Input(left), ChannelId::Input(right), linked);
         Ok(())
     }
 
@@ -1463,6 +1614,10 @@ pub trait RmeDevice {
     /// Sets whether playback pair `pair` is linked — the inverse of
     /// [`Self::set_stereo_split`], which already writes both channels.
     fn set_playback_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        // A link write that keeps the value does not rebuild the pans.
+        if self.playback_linked(pair) == linked {
+            return Ok(());
+        }
         let (left, right) = (pair * 2, pair * 2 + 1);
         let saved = self.playbacks().get(left).cloned();
         self.set_stereo_split(pair * 2, !linked)?;
@@ -1478,15 +1633,11 @@ pub trait RmeDevice {
             }
         }
 
-        // The linked balance is derived from the two channel volumes.  The
-        // mono pans stay as they are when linking; splitting puts them hard
-        // left/right.
-        if !linked {
-            for output in 0..self.output_pair_count() {
-                self.set_pan(ChannelId::Playback(left), output, -100)?;
-                self.set_pan(ChannelId::Playback(right), output, 100)?;
-            }
-        }
+        // The linked balance is derived from the two channel volumes.  A
+        // linked source centres the balance; a split source is hard
+        // left/right on a linked destination and centred on a split
+        // destination.
+        self.refresh_source_pans(ChannelId::Playback(left), ChannelId::Playback(right), linked);
         Ok(())
     }
 

@@ -179,6 +179,7 @@ pub const PC: DeviceProfile = DeviceProfile {
     meters: METERS,
     layout: LAYOUT,
     requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
     phase_without_eq: true,
     channel_width: true,
     dsp: false,
@@ -208,8 +209,8 @@ mod tests {
     #[test]
     fn hardware_output_row_is_numeric_ascending_with_phones_at_out_7_8() {
         // Out 1/2 AN1/2, 3/4 AN3/4, 5/6 AN5/6, 7/8 the phones (TotalMix
-        // default name "PH 7/8"), then SPDIF and ADAT.  The display order is
-        // the block order.
+        // default name "PH 7/8", the unbalanced front-panel jack pair), then
+        // SPDIF and ADAT.  The display order is the block order.
         assert_eq!(CHANNELS.output_order, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(CHANNELS.outputs[3].left, "PH 7");
         assert_eq!(CHANNELS.outputs[3].right, "PH 8");

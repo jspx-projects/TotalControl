@@ -1370,15 +1370,17 @@ until their monitoring writes are mapped.
 
 | Entry | Effect |
 |---|---|
-| Straight playback with all to Main Out | playbacks 1:1 to the outputs, each also mixed to Main; nothing else routed |
-| Straight playback | playbacks 1:1 to the outputs, nothing else routed |
-| Clear all submixes | every input and playback send set to nothing |
-| Clear channel effects | EQ, low cut, dynamics, auto level, reverb, echo and width off |
-| Set output volumes | outputs 0 dB; Main and Speaker B −10 dB |
+| Straight playback with all to Main Out | playbacks 1:1 to the outputs, each also mixed to Main; widths normalized; nothing else routed |
+| Straight playback | playbacks 1:1 to the outputs; widths normalized; nothing else routed |
+| Clear all submixes | every input and playback send cleared; widths normalized |
+| Clear all channel effects | EQ, low cut, dynamics, auto level, phase, M/S, width and FX send off; output FX return and phase off |
+| Clear channel effects w/o Room EQ | the same channel effects on a model with Room EQ; the Room EQ filter range is left unchanged |
+| Set output volumes | every output 0 dB; Main Out at the recall level (−10 dB by default) |
 | Reset channel names | user names cleared |
 | Set all channels mono/stereo | the stereo or mono mode of every pair |
-| Set inputs mono, outputs stereo | the ADM layout |
-| Total reset | straight playback to Main, nothing else routed, effects off, output volumes set |
+| Set inputs mono, outputs stereo | the ADM layout: inputs split, playbacks and outputs joined |
+| Total reset | straight playback to Main, effects off, settings and Main bus restored, output volumes set |
+| Total reset w/o Room EQ | the same, without resetting the Room EQ filter range |
 
 Choosing one rewrites the whole mixer in one go.
 

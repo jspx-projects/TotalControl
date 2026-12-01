@@ -348,6 +348,59 @@ for the tool list, build flags and runtime dependencies, and
 method. Measurement data is not committed; the tools write to a directory you
 choose.
 
+### Matrix differential (`tm-diff`)
+
+`ui/totalcontrol/totalcontrol-server/examples/tm-diff.rs` applies one action
+script to two Remote endpoints and compares them. It links the real
+`remote_client::Client`, so the transport under test is the one the server
+uses. Every run starts and ends with a Total Reset on both endpoints.
+
+```text
+cargo run -p totalcontrol-server --example tm-diff -- \
+    --a <reference-host>:<port> --a-bind <port> \
+    --b <model-host>:<port> --b-bind <port> \
+    --random 100 --seed 7 --report run.json
+```
+
+| Flag | Meaning |
+|---|---|
+| `--a`, `--b` | `<host>:<port>` of the reference and the model |
+| `--a-bind`, `--b-bind` | local UDP ports; they must differ |
+| `--a-device`, `--b-device` | device name; the only offered device is the default |
+| `--script` | JSON action script instead of a random campaign |
+| `--random`, `--seed` | generate actions; the seed reproduces the campaign |
+| `--settle-ms` | wait after each set before the fetch; default 100 |
+| `--reset-settle-ms` | wait after a Total Reset; default 1000 |
+| `--no-reset` | keep the current state |
+| `--report` | write the JSON report |
+| `--show` | rows per action in the summary; default 8 |
+
+A script holds actions only; endpoint addresses stay on the command line so a
+script carries no bench address:
+
+```json
+{"actions": [
+  {"label": "input 1 fader", "set": [["000000c1", -6.0]]},
+  {"label": "object form",   "set": [{"key": "00004000", "value": 1.0}]},
+  {"label": "raw bytes",     "set": [["0000c020", "00000000"]]}
+]}
+```
+
+A key is eight hex digits. A value is a number (binary32) or eight hex digits
+(the raw bytes). One action is one set frame, so a multi-record action is a
+list. A random action addresses only keys present on both endpoints and uses
+the reference endpoint's wire key, so both endpoints receive the same frame.
+
+The comparison has two parts. For each action, the records the reference
+changed and the records the model changed must agree, and any cell difference
+the action introduced or changed is reported. At a Total Reset, the absolute
+values of the cell, fader, link and mute records must agree. Sequence and
+clock/status records are ignored. The report keeps every record written and
+every difference with both values.
+
+Exit status is 0 when the endpoints agree, 1 when they differ, and 2 on an
+error. The tool leaves both endpoints in a Total Reset.
+
 ### Cushion and gate probe
 
 `tools/alsa-cushion-probe.c` opens playback and capture directly, controls
