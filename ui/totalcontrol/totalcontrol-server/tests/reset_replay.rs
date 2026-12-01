@@ -402,7 +402,7 @@ fn replay_measured_reset_transitions() {
     // the exact precondition and the full post-reset state, every owned record
     // must match.  Values with an open decode (2000 family-2 Main display,
     // 4/5/6 link rebuild) are reported but not asserted until the law lands.
-    const VERIFIED: &[i64] = &[1, 7, 1000, 3000, 4000, 5002, 5003];
+    const VERIFIED: &[i64] = &[1, 7, 1000, 2000, 3000, 4000, 5002, 5003];
     for code in VERIFIED {
         if let Some(counts) = per_value.get(code) {
             if counts.state_host > 0 {

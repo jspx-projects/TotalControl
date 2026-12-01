@@ -389,6 +389,17 @@ impl RmeDevice for MockDevice {
         self.profile.output_pair_count()
     }
 
+    fn main_display_pairs(&self) -> usize {
+        // UCX routability row for the captured configuration: destination
+        // pairs 0..6 are present, pairs 7..8 are not scanned by the Main
+        // display (`cell_helper_a`, table 0x14019c940 row 55).
+        if self.is_ucx() {
+            7
+        } else {
+            self.output_pair_count()
+        }
+    }
+
     fn meters(&self) -> Option<Vec<f32>> {
         Some(self.input_meters.clone())
     }

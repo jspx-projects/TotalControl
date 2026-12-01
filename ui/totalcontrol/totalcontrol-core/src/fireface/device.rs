@@ -5459,6 +5459,16 @@ impl RmeDevice for Fireface {
         PAIRS
     }
 
+    fn main_display_pairs(&self) -> usize {
+        // UCX routability row for the captured configuration: destination
+        // pairs 0..6 are present, pairs 7..8 are not scanned by the Main
+        // display (`cell_helper_a`, table 0x14019c940 row 55).
+        match self.model {
+            Model::Ucx => 7,
+            Model::Uc => self.output_pair_count(),
+        }
+    }
+
     fn output_display_order(&self) -> Vec<usize> {
         self.profile.output_order().to_vec()
     }

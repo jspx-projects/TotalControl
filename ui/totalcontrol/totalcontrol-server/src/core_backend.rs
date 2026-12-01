@@ -453,9 +453,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let mut level = -65.0f32;
             let mut pan_sum = 0.0f32;
             let mut count = 0usize;
+            // `cell_helper_a` scans only the destination pairs the class
+            // routability row declares present.  A linked pair contributes
+            // its even destination; a split pair contributes both sides.
+            let pairs = pairs.min(self.device.main_display_pairs());
             for pair in 0..pairs {
                 let linked_output = self.device.output_linked(pair);
-                for block in self.device.matrix_blocks_for_pair(pair) {
+                let blocks = self.device.matrix_blocks_for_pair(pair);
+                let sides = if linked_output { 1 } else { 2 };
+                for block in blocks.into_iter().take(sides) {
                     let Some(gain) = self.device.matrix_cell(channel, block) else {
                         continue;
                     };
@@ -463,6 +469,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         continue;
                     }
                     let db = 20.0 * gain.log10();
+                    if db <= -200.0 {
+                        continue;
+                    }
                     if db > level {
                         level = db;
                     }

@@ -541,6 +541,14 @@ pub trait RmeDevice {
     /// Number of physical stereo output pairs on this device.
     fn output_pair_count(&self) -> usize;
 
+    /// Number of output pairs the Main display scans.  TotalMix scans only
+    /// the destination pairs its class routability row declares present
+    /// (`cell_helper_a`); a cell into an absent pair does not move the Main
+    /// display.  Defaults to every pair.
+    fn main_display_pairs(&self) -> usize {
+        self.output_pair_count()
+    }
+
     /// Hardware-output display order: each entry is the output-pair index
     /// shown at that position in the mixer's bottom row.  Defaults to the
     /// device block order; models whose TotalMix row is ordered differently
