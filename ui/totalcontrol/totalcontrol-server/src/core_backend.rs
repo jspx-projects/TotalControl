@@ -43,6 +43,11 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// `-300` after a matrix clear even where the split display offset would
     /// otherwise turn a missing cell into `-293.98`.
     cell_off: std::collections::BTreeMap<(u8, u8, u8), f32>,
+    /// Served channel leaves the typed device model does not own.  The host
+    /// model is a leaf store; these fields (`Auto Set`, `Loopback`, `No Trim`,
+    /// `Mirror To`, `Hide State`, `Layout Open`) have no device control but
+    /// are served and reset like any other strip field.
+    host_fields: std::collections::BTreeMap<[u8; 4], f32>,
     /// Raw `(level, pan, flags)` written by a reset routing pass.  The host
     /// state builder reads these three leaves directly; it does not derive a
     /// split display offset or a hard pan at read time.
@@ -138,7 +143,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
         let block5 = serialize::default_block5_slots(&device).into_iter().collect();
-        Self {
+        let mut backend = Self {
             device,
             extra: Vec::new(),
             sequence: 1,
@@ -148,10 +153,111 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             main_cells: std::collections::BTreeMap::new(),
             cell_off: std::collections::BTreeMap::new(),
             cell_clear: std::collections::BTreeMap::new(),
+            host_fields: std::collections::BTreeMap::new(),
             suppress_delta: std::collections::BTreeSet::new(),
             last_state: None,
             block5,
             block5_pending: std::collections::BTreeMap::new(),
+        };
+        backend.seed_host_fields();
+        backend
+    }
+
+    /// The served leaves of a channel that the typed device model does not
+    /// own.  `None` for every field the typed model handles.
+    fn host_only(block: u8, property: u16) -> Option<f32> {
+        match (block, property) {
+            (0, 0x0006 | 0x000c | 0x0012 | 0x0013 | 0x0030 | 0x0032) => Some(0.0),
+            (1, 0x0006 | 0x000c | 0x000d | 0x0012 | 0x0013 | 0x0014 | 0x0030) => {
+                Some(0.0)
+            }
+            (2, 0x0006 | 0x000c | 0x000d | 0x000e | 0x0012 | 0x0013 | 0x0030) => {
+                Some(0.0)
+            }
+            _ => None,
+        }
+    }
+
+    /// The display channel of one internal channel, or `None` when the odd
+    /// side of a linked pair is not displayed.
+    fn displayed_channel(&self, block: u8, internal: usize) -> Option<usize> {
+        let linked = match block {
+            0 => self.device.input_pair_linked(internal / 2),
+            1 => self.device.playback_linked(internal / 2),
+            2 => self.device.output_linked(internal / 2),
+            _ => return None,
+        };
+        if internal % 2 == 1 && linked {
+            return None;
+        }
+        Some(match block {
+            2 => {
+                let order = self.device.output_display_order();
+                let pair = internal / 2;
+                let display = order.get(pair).copied().unwrap_or(pair);
+                display * 2 + internal % 2
+            }
+            _ => internal,
+        })
+    }
+
+    /// Seed the host-only leaves at their descriptor defaults for every
+    /// channel.  Hidden odd sides are stored too; the serializer filters them
+    /// by the current link state.
+    fn seed_host_fields(&mut self) {
+        let families = [
+            (0u8, self.device.inputs().len()),
+            (1, self.device.playbacks().len()),
+            (2, self.device.outputs().len()),
+        ];
+        for (block, count) in families {
+            for channel in 0..count {
+                let Some(display) = self.displayed_channel(block, channel) else {
+                    continue;
+                };
+                for property in 0..=0x54u16 {
+                    if let Some(default) = Self::host_only(block, property) {
+                        self.host_fields.insert(
+                            crate::state_map::channel_key(
+                                block,
+                                display as u8,
+                                property,
+                                0,
+                            ),
+                            default,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reset the host-only leaves in `[start, end]` for every channel.
+    fn reset_host_fields(&mut self, start: u16, end: u16) {
+        let families = [
+            (0u8, self.device.inputs().len()),
+            (1, self.device.playbacks().len()),
+            (2, self.device.outputs().len()),
+        ];
+        for (block, count) in families {
+            for channel in 0..count {
+                let Some(display) = self.displayed_channel(block, channel) else {
+                    continue;
+                };
+                for property in start..=end {
+                    if let Some(default) = Self::host_only(block, property) {
+                        self.host_fields.insert(
+                            crate::state_map::channel_key(
+                                block,
+                                display as u8,
+                                property,
+                                0,
+                            ),
+                            default,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -547,6 +653,35 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 if let Some(level) = self.cell_off.get(&(block, key[2], key[1])) {
                     *value = f32_value(*level);
                 }
+            }
+        }
+        // Host-only strip leaves.  They have no device control, but the host
+        // serves them; a loaded or reset value must be part of the state.
+        for (key, value) in &self.host_fields {
+            let element = key[2] as u16 | (key[3] as u16) << 8;
+            let block = ((element >> 12) & 0x7) as u8;
+            if block > 2 {
+                continue;
+            }
+            let display = ((element >> 4) & 0xff) as usize;
+            let internal = if block == 2 {
+                display_to_internal(&self.device, display)
+            } else {
+                display
+            };
+            let linked = match block {
+                0 => self.device.input_pair_linked(internal / 2),
+                1 => self.device.playback_linked(internal / 2),
+                2 => self.device.output_linked(internal / 2),
+                _ => false,
+            };
+            if display % 2 == 1 && linked {
+                continue;
+            }
+            if let Some(record) = records.iter_mut().find(|(existing, _)| existing == key) {
+                record.1 = f32_value(*value);
+            } else {
+                records.push((*key, f32_value(*value)));
             }
         }
         // The Main bus is destination 0.  It is a separate bus and the
@@ -1296,6 +1431,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 _ => false,
             };
             model || hardware
+                || if Self::host_only(block, property).is_some() {
+                    self.host_fields.insert(key, number);
+                    true
+                } else {
+                    false
+                }
         }
     }
 
@@ -1387,6 +1528,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Reset the scalar strip defaults of every family over a field range.
     fn reset_channel_fields(&mut self, start: u16, end: u16) {
         reset_defaults::reset_channel_defaults(&mut self.device, start, end);
+        self.reset_host_fields(start, end);
     }
 
     /// Clear the solo flag of every matrix cell.
@@ -3836,6 +3978,30 @@ mod tests {
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert!(!records.contains_key(&hidden));
+    }
+
+    #[test]
+    fn host_only_strip_fields_are_served_and_reset() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let keys = [
+            channel_key(0, 0, 0x0006, 0),
+            channel_key(0, 0, 0x0032, 0),
+            channel_key(1, 0, 0x0006, 0),
+            channel_key(2, 0, 0x0006, 0),
+        ];
+        let fresh: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        for key in keys {
+            assert_eq!(value_f32(&fresh[&key]), 0.0, "{key:02x?} is served");
+        }
+        backend.apply(&[(keys[0], f32_value(1.0))]);
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+        let after: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&after[&keys[0]]), 0.0);
     }
 
     #[test]
