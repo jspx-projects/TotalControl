@@ -549,6 +549,9 @@ pub struct OutputChannel {
     /// Host-side monitoring flag; it writes no register by itself.
     #[serde(default)]
     pub talkback: bool,
+    /// Talkback source selected for this output strip. `-1` = none.
+    #[serde(default = "default_talkback_select")]
+    pub talkback_select: i8,
     pub mute: bool,
     pub solo: bool,
     /// CUE engaged — this output's own dedicated playback pair (`PB
@@ -645,6 +648,7 @@ impl OutputChannel {
             phase_r: false,
             no_trim: false,
             talkback: false,
+            talkback_select: default_talkback_select(),
             mute: false,
             solo: false,
             cue: false,

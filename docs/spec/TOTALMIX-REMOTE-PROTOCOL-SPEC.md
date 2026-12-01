@@ -843,46 +843,103 @@ separate channel record: EQ enable `0x0016` = 1.0 and Dynamics enable
 ### 4.12.6 Reset commands
 
 The `Options > Reset Mix` menu writes block 5 property `0x0005` with a
-selector. Total Reset and Total Reset w/o Room EQ also write `0x0006` = 0.0.
+value. Total Reset and Total Reset w/o Room EQ also write `0x0006` = 0.0.
 Reset channel names writes only `0x0006` = 0.0.
 
-| Menu item | Command |
-|---|---|
-| Straight playback with all to Main Out | `0x0005` = 3000.0 |
-| Straight playback | `0x0005` = 2000.0 |
-| Clear all submixes | `0x0005` = 1000.0 |
-| Clear all channel effects | `0x0005` = 4000.0 |
-| Clear channel effects w/o Room EQ | `0x0005` = 1.0 |
-| Set output volumes | `0x0005` = 7.0 |
-| Reset channel names | `0x0006` = 0.0 |
-| Set all channels mono | `0x0005` = 4.0 |
-| Set all channels stereo | `0x0005` = 5.0 |
-| Set inputs mono / outputs stereo (ADM) | `0x0005` = 6.0 |
-| Total Reset | `0x0005` = 5002.0 and `0x0006` = 0.0 |
-| Total Reset w/o Room EQ | `0x0005` = 5003.0 and `0x0006` = 0.0 |
+The value is two independent axes:
 
-Clear all submixes = 1000, Reset channel names = `0x0006` and Total Reset =
-5002 were captured. The remaining selectors are the constants in the client
-reset handler.
+```text
+family   = value / 1000
+selector = value % 1000
+```
 
-The reset commands are actions. TD must run the reset on its live state and
-device; the selector is not stored as state.
+The selector chooses the channel field pass and the link transition. The
+family chooses the matrix, width and monitor transition. The handler is a
+transition table over those axes, not a menu switch.
 
-TD applies the routing, link and playback resets (`0x0005` = 1000, 4, 5, 6,
-2000, 3000, 5002 and 5003) on the live state. The routing commands use the
-matrix write of §4.6, so a reset reaches the client as the ordinary cell
-records of §4.11. Straight playback routes every playback channel 1:1 to the
-hardware outputs. The 3000, 5002 and 5003 selectors also mix every playback
-to Main Out and restore the factory Main bus defaults.
+#### Field pass
+
+| Selector | Fields | Notes |
+|---|---|---|
+| 0 | none | the family pass still runs |
+| 1, 3, 7 | `0x15..0x2f` | EQ and dynamics |
+| 2 | `0x00..0x54` | full strip |
+| 8 | `0x00..0x34` | output field `0x05` skipped |
+| 4, 5, 6 | none | link pass instead |
+
+Every field pass also writes four leaves outside the range for every input
+and playback: `0x0b` FX send off, `0x09` width 1, `0x07` phase 0, `0x08`
+M/S 0. Outputs write `0x03` FX return `-65`, `0x07` phase 0 and `0x34` Room
+EQ. Selector 3 writes output `0x0c` instead of `0x34`.
+
+#### Link pass
+
+| Selector | Inputs | Playbacks | Outputs |
+|---|---|---|---|
+| 4 mono | every channel split | every channel split, monitor pairs kept | every channel split, monitor pairs kept |
+| 5 stereo | even channels joined, two monitor input pairs kept | every even channel joined | every even channel joined |
+| 6 ADM | every channel split | every even channel joined | every even channel joined |
+
+A link rebuild runs only when the link value actually changes. A write that
+keeps the value does not rebuild the pans.
+
+#### Family pass
+
+| Family | Matrix clear | Width | Straight routing | Monitor |
+|---|---|---|---|---|
+| 0 | no | no | no | no |
+| 1 | yes | yes | no | no |
+| 2 | yes | yes | yes | no |
+| 3 | yes | yes | yes, family-3 exception | no |
+| 4 | no | no | no | yes |
+| 5 | yes | yes | yes | yes |
+
+The matrix clear writes level `-300` dB, pan `0` and flags `0` for every
+input and playback source. It does not clear the extra Main-bus source row.
+The Main display therefore falls back to its default: hardware inputs
+`-65` dB, playbacks `0` dB.
+
+The monitor pass clears the Main-bus source cells and then writes MainChannel
+`-10` dB and MainBChannel/Phones `-20` dB. The served output fader is the
+Main-bus send level to that output. Selector 3 takes the clear branch without
+the monitor levels, so every output fader, including Main Out, is 0 dB.
+
+#### Value table
+
+| Value | family | selector | Field pass | Link | Matrix/width | Monitor | Settings |
+|---|---:|---:|---|---|---|---|---|
+| 1000 | 1 | 0 | none | none | clear | none | no |
+| 2000 | 2 | 0 | none | none | clear + straight | none | no |
+| 3000 | 3 | 0 | none | none | clear + straight, family-3 exception | none | no |
+| 4000 | 4 | 0 | none | none | none | Main recall, others 0 dB | no |
+| 1 | 0 | 1 | `0x15..0x2f` + extras | none | none | none | no |
+| 7 | 0 | 7 | `0x15..0x2f` + extras | none | none | none | no |
+| 4 | 0 | 4 | none | mono | none | none | no |
+| 5 | 0 | 5 | none | stereo | none | none | no |
+| 6 | 0 | 6 | none | ADM | none | none | no |
+| 5002 | 5 | 2 | `0x00..0x54` + extras | factory | clear + straight | Main recall, others 0 dB | yes |
+| 5003 | 5 | 3 | `0x15..0x2f` + extras | none | clear + straight | every output 0 dB | no |
+
+The settings pass resets block-3 indices 1..64 from the descriptor defaults,
+sets the 32 monitor reset flags, and runs the model-class output Room EQ
+pass. The factory MainChannel is profile data; on the UCX it is channel 6.
+
+The menu item text is presentation. The value's family and selector are the
+normative transition, and the table above is the measured host behaviour. On
+the UCX value 1 and value 7 have the same served effect because the UCX does
+not expose Room EQ.
 
 #### Open items
 
 | Item | Observation | Missing mapping |
 |---|---|---|
-| Effect and name resets | `0x0005` = 4000, `0x0005` = 1 and `0x0006` are stored opaquely and not applied | The effect and name reset handlers |
-| Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>`. The rename writer covers the seven tables above | Their role and the client action that renames them |
+| Menu-name mapping | The client constants and the host case order are not proven to follow the visible menu order for the effects group. TD applies the value transition, not the name | A host probe per value settles the names |
+| Room EQ class | The UCX does not expose it. The reset handler runs a model-class output pass on models that do | The UCX II and UFX III class range |
+| Block-3 topology | The host resets MainChannel to the profile factory, MainB/Phones to -1, CueTo to 0, External In channel/gain to -1/-3, Talk/Listen to -1 | A per-profile factory monitor assignment |
+| Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
+| Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded. Properties `0x0001`..`0x0004`, `0x0009`, `0x000d`, `0x0010`..`0x0014` and the page scalar `0x0032` remain unclassified. The recorder UI labels do not map to these properties | Their classification and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded. Properties `0x0001`..`0x0004`, `0x0009`, `0x000d`, `0x0010`..`0x0014` and the page scalar `0x0032` remain unclassified | Their classification and, for DUREC, the transport framing |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table

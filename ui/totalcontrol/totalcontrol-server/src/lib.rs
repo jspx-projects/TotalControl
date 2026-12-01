@@ -12,6 +12,8 @@ pub mod http;
 pub mod meter;
 pub mod record;
 pub mod remote_client;
+pub mod reset_defaults;
+pub mod reset_ops;
 pub mod serialize;
 pub mod state_map;
 pub mod udp;

@@ -1395,6 +1395,11 @@ pub trait RmeDevice {
     /// mono pans hard-left and hard-right.
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
         let (left, right) = (pair * 2, pair * 2 + 1);
+        // The derived pan rebuild is transition-gated: a link write that
+        // keeps the value is a no-op, as in the host setter.
+        if self.input_pair_linked(pair) == linked {
+            return Ok(());
+        }
         {
             let v = &mut self.settings_mut().input_pair_link;
             if v.len() <= pair {
@@ -1546,6 +1551,10 @@ pub trait RmeDevice {
     /// Sets whether playback pair `pair` is linked — the inverse of
     /// [`Self::set_stereo_split`], which already writes both channels.
     fn set_playback_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        // A link write that keeps the value does not rebuild the pans.
+        if self.playback_linked(pair) == linked {
+            return Ok(());
+        }
         let (left, right) = (pair * 2, pair * 2 + 1);
         let saved = self.playbacks().get(left).cloned();
         self.set_stereo_split(pair * 2, !linked)?;
