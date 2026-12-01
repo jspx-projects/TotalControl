@@ -95,6 +95,19 @@ struct Counts {
     missing: usize,
     wrong: usize,
     extra: usize,
+    /// A host postcondition equal to the value sent to build the dirty state.
+    /// A large set can leave late deltas in the capture, so a mismatch on
+    /// such a record is a capture artifact, not a model transition.
+    suspect: usize,
+    wrong_suspect: usize,
+    clean_trials: usize,
+    clean_host: usize,
+    clean_matched: usize,
+    /// Full post-reset state, when the capture carries `after`.
+    state_host: usize,
+    state_wrong: usize,
+    state_missing: usize,
+    state_extra: usize,
 }
 
 #[test]
@@ -114,6 +127,8 @@ fn replay_measured_reset_transitions() {
     let mut failure_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
     let mut examples: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut extra_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
+    let mut state_fail_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
+    let mut state_extra_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
     let mut extra_examples: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut ran = 0;
 
@@ -145,6 +160,10 @@ fn replay_measured_reset_transitions() {
                 )
             })
             .collect();
+        let dirty_values: BTreeMap<Key, f32> = dirty
+            .iter()
+            .map(|(key, value)| (*key, value_f32(value)))
+            .collect();
         dirty.sort_by_key(|(key, _)| (!is_link(key), *key));
         backend.apply(&dirty);
 
@@ -165,13 +184,17 @@ fn replay_measured_reset_transitions() {
             let key = parse_key_hex(key);
             let expected = value.as_f64().expect("value") as f32;
             counts.host += 1;
+            let suspect = dirty_values
+                .get(&key)
+                .is_some_and(|dirty| near(*dirty, expected));
+            if suspect {
+                counts.suspect += 1;
+            }
+            let mut mismatch = false;
             match after.get(&key) {
                 Some(actual) if near(*actual, expected) => counts.matched += 1,
                 Some(actual) => {
-                    counts.wrong += 1;
-                    *failure_classes
-                        .entry((code, class(&key), property(&key)))
-                        .or_default() += 1;
+                    mismatch = true;
                     trial_samples.entry((class(&key), property(&key))).or_insert_with(|| {
                         format!(
                             "  WRONG   {:02x}{:02x}{:02x}{:02x} {} 0x{:04x}: host {expected} td {actual}",
@@ -180,16 +203,23 @@ fn replay_measured_reset_transitions() {
                     });
                 }
                 None => {
-                    counts.missing += 1;
-                    *failure_classes
-                        .entry((code, class(&key), property(&key)))
-                        .or_default() += 1;
+                    mismatch = true;
                     trial_samples.entry((class(&key), property(&key))).or_insert_with(|| {
                         format!(
                             "  MISSING {:02x}{:02x}{:02x}{:02x} {} 0x{:04x}: host {expected}",
                             key[0], key[1], key[2], key[3], class(&key), property(&key)
                         )
                     });
+                }
+            }
+            if mismatch {
+                if suspect {
+                    counts.wrong_suspect += 1;
+                } else {
+                    counts.wrong += 1;
+                    *failure_classes
+                        .entry((code, class(&key), property(&key)))
+                        .or_default() += 1;
                 }
             }
         }
@@ -219,6 +249,39 @@ fn replay_measured_reset_transitions() {
                 }
             }
         }
+        // A full-state capture is the exact reference; compare every record.
+        if let Some(host_after) = entry.get("after").and_then(|value| value.as_object()) {
+            let mut host_keys = std::collections::BTreeSet::new();
+            for (key, value) in host_after {
+                let key = parse_key_hex(key);
+                host_keys.insert(key);
+                let expected = value.as_f64().unwrap_or(f32::NAN as f64) as f32;
+                counts.state_host += 1;
+                match after.get(&key) {
+                    Some(actual) if near(*actual, expected) => {}
+                    Some(_) => {
+                        counts.state_wrong += 1;
+                        *state_fail_classes
+                            .entry((code, class(&key), property(&key)))
+                            .or_default() += 1;
+                    }
+                    None => {
+                        counts.state_missing += 1;
+                        *state_fail_classes
+                            .entry((code, class(&key), property(&key)))
+                            .or_default() += 1;
+                    }
+                }
+            }
+            for key in after.keys() {
+                if !host_keys.contains(key) {
+                    counts.state_extra += 1;
+                    *state_extra_classes
+                        .entry((code, class(key), property(key)))
+                        .or_default() += 1;
+                }
+            }
+        }
         // Keep one full trial per value for the diagnosis.
         let header = format!(
             "  (trial {name}; dirty {}; host changed {}; td changed {})",
@@ -238,8 +301,8 @@ fn replay_measured_reset_transitions() {
 
     println!("\n=== reset replay: {ran} trials ===");
     println!(
-        "{:>6} {:>7} {:>8} {:>8} {:>7} {:>7} {:>7}",
-        "value", "host", "matched", "missing", "wrong", "extra", "match%"
+        "{:>6} {:>7} {:>8} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7}",
+        "value", "host", "matched", "missing", "wrong", "extra", "suspect", "wrongS", "match%"
     );
     for (code, counts) in &per_value {
         let pct = if counts.host == 0 {
@@ -248,9 +311,47 @@ fn replay_measured_reset_transitions() {
             100.0 * counts.matched as f64 / counts.host as f64
         };
         println!(
-            "{:>6} {:>7} {:>8} {:>8} {:>7} {:>7} {:>6.1}%",
-            code, counts.host, counts.matched, counts.missing, counts.wrong, counts.extra, pct
+            "{:>6} {:>7} {:>8} {:>8} {:>7} {:>7} {:>7} {:>7} {:>6.1}%",
+            code,
+            counts.host,
+            counts.matched,
+            counts.missing,
+            counts.wrong,
+            counts.extra,
+            counts.suspect,
+            counts.wrong_suspect,
+            pct
         );
+    }
+
+    if per_value.values().any(|counts| counts.state_host > 0) {
+        println!("\n=== full post-reset state ===");
+        println!(
+            "{:>6} {:>8} {:>7} {:>8} {:>7}",
+            "value", "host", "wrong", "missing", "tdExtra"
+        );
+        for (code, counts) in &per_value {
+            if counts.state_host == 0 {
+                continue;
+            }
+            println!(
+                "{:>6} {:>8} {:>7} {:>8} {:>7}",
+                code, counts.state_host, counts.state_wrong, counts.state_missing, counts.state_extra
+            );
+        }
+    }
+
+    if !state_fail_classes.is_empty() {
+        println!("\n--- full-state failures (value, class, property) ---");
+        for ((code, class, property), count) in state_fail_classes.iter().take(40) {
+            println!("{code:>6} {class:<9} 0x{property:04x}: {count}");
+        }
+    }
+    if !state_extra_classes.is_empty() {
+        println!("\n--- TD-only state records (value, class, property) ---");
+        for ((code, class, property), count) in state_extra_classes.iter().take(40) {
+            println!("{code:>6} {class:<9} 0x{property:04x}: {count}");
+        }
     }
 
     println!("\n--- failure classes (value, class, property) ---");

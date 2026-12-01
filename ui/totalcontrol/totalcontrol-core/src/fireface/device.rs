@@ -5463,6 +5463,13 @@ impl RmeDevice for Fireface {
         self.profile.output_order().to_vec()
     }
 
+    fn factory_main_out_channel(&self) -> f32 {
+        match self.model {
+            Model::Ucx => 6.0,
+            Model::Uc => 0.0,
+        }
+    }
+
     fn matrix_uses_display_order(&self) -> bool {
         self.is_uc()
     }

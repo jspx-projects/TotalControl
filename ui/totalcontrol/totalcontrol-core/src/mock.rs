@@ -461,6 +461,14 @@ impl RmeDevice for MockDevice {
         }
     }
 
+    fn factory_main_out_channel(&self) -> f32 {
+        if self.is_ucx() {
+            6.0
+        } else {
+            0.0
+        }
+    }
+
     fn matrix_uses_display_order(&self) -> bool {
         self.is_uc()
     }

@@ -549,6 +549,14 @@ pub trait RmeDevice {
         (0..self.output_pair_count()).collect()
     }
 
+    /// The factory Main Out display channel that Reset Mix restores.
+    ///
+    /// The value is block-3 property `0x0011` in display-channel units.  A
+    /// backend that does not carry the profile value returns `0.0`.
+    fn factory_main_out_channel(&self) -> f32 {
+        0.0
+    }
+
     /// The UC's matrix columns are already in display order (AN1/2
     /// first, Phones last); the UCX stores them Phones-first.  Used by
     /// the GUI to keep Matrix labels and routing indices aligned.

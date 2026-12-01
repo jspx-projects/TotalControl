@@ -292,7 +292,7 @@ pub fn block3_key(property: u16) -> [u8; 4] {
 
 /// The factory defaults of the block 3 table, from the server descriptor
 /// template at `0x1401e8f60`.
-pub fn default_block3() -> Vec<Record> {
+pub fn default_block3<D: RmeDevice>(device: &D) -> Vec<Record> {
     const DEFAULTS: &[(u16, f32)] = &[
         (0x0000, 0.0),
         (0x0001, 1.0),
@@ -362,7 +362,14 @@ pub fn default_block3() -> Vec<Record> {
     ];
     DEFAULTS
         .iter()
-        .map(|(property, value)| (block3_key(*property), f32_value(*value)))
+        .map(|(property, value)| {
+            let value = if *property == 0x0011 {
+                device.factory_main_out_channel()
+            } else {
+                *value
+            };
+            (block3_key(*property), f32_value(value))
+        })
         .collect()
 }
 

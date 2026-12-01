@@ -512,7 +512,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 records.push((key, value));
             }
         }
-        for (key, value) in serialize::default_block3() {
+        for (key, value) in serialize::default_block3(&self.device) {
             if present.insert(key) {
                 records.push((key, value));
             }
@@ -1166,6 +1166,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn clear_solos(&mut self) {
         let pairs = self.device.output_pair_count();
         for index in 0..self.device.inputs().len() {
+            // PFL uses the channel-level solo scope (pair `usize::MAX`), so
+            // clearing only the pair scopes leaves the cell flag set.
+            let _ = self.device.set_solo(ChannelId::Input(index), false);
             for pair in 0..pairs {
                 let _ = self
                     .device
@@ -1173,6 +1176,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         for index in 0..self.device.playbacks().len() {
+            let _ = self.device.set_solo(ChannelId::Playback(index), false);
             for pair in 0..pairs {
                 let _ = self
                     .device
@@ -1267,7 +1271,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// index 65 stay. The capability-dependent meter pre/post record 0x001e
     /// is preserved when the unit serves it.
     fn reset_block3_settings(&mut self) {
-        let defaults = serialize::default_block3();
+        let defaults = serialize::default_block3(&self.device);
         for (key, value) in defaults {
             let property = key[0] as u16 | (key[1] as u16) << 8;
             if !(1..=0x40).contains(&property) || property == 0x001e {
@@ -1276,9 +1280,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // Monitor fields are device-backed; keep the live assignment
             // fields that TD has not decoded yet (MainChannel, MainB,
             // Phones, Cue, External In, Talk/Listen).
+            // The factory Main Out is profile data and is written.  The
+            // remaining monitor assignments keep their live value until
+            // their topology fields are decoded.
             if matches!(
                 property,
-                0x0011..=0x0019 | 0x0024..=0x0029
+                0x0012..=0x0019 | 0x0024..=0x0029
             ) {
                 continue;
             }
@@ -3300,7 +3307,7 @@ mod tests {
             (0x000e, 0.0),
             (0x000f, 1.0),
             (0x0010, 1.0),
-            (0x0011, 0.0),
+            (0x0011, 6.0),
             (0x0012, -1.0),
             (0x0013, -1.0),
             (0x0014, -1.0),
@@ -3348,8 +3355,9 @@ mod tests {
             (0x0040, 0.6),
             (0x0041, 0.0),
         ];
+        let device = MockDevice::open_ucx().expect("mock opens");
         let blob: std::collections::BTreeMap<_, _> =
-            crate::serialize::default_block3().into_iter().collect();
+            crate::serialize::default_block3(&device).into_iter().collect();
         assert_eq!(EXPECTED.len(), 62);
         for (property, value) in EXPECTED {
             assert_eq!(
@@ -3426,13 +3434,51 @@ mod tests {
             (pan, f32_value(-50.0)),
             (flags, f32_value(64.0)),
         ]);
-        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(1000.0))]);
+        // A dirty global solo must not survive the settings pass.
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0002),
+            f32_value(1.0),
+        )]);
+        // PFL uses the channel-level solo scope; the reset must clear it.
+        backend.apply(&[(
+            crate::state_map::channel_key(0, 4, 0x000a, 0),
+            f32_value(1.0),
+        )]);
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
 
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(records[&level], f32_value(-300.0));
         assert_eq!(records[&pan], f32_value(0.0));
         assert_eq!(records[&flags], f32_value(0.0));
+    }
+
+    #[test]
+    fn total_reset_clears_a_hidden_channel_fx_return() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 1, 0x0003, 0);
+        backend.apply(&[(key, f32_value(-21.3))]);
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&key]), -65.0);
+    }
+
+    #[test]
+    fn total_reset_clears_a_digital_input_gain() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 16, 0x0005, 0);
+        backend.apply(&[(key, f32_value(63.0))]);
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&key]), 0.0);
     }
 
     #[test]
