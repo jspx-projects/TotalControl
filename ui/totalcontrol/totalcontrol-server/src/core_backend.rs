@@ -13,6 +13,9 @@ use crate::meter;
 use crate::record::{decode_records, encode_records, f32_value, value_f32, Record, SEQUENCE_KEY};
 use crate::serialize;
 
+/// The Main Out level the monitor pass writes, `DAT_1401cb100`.
+const RESET_MAIN_OUT_DB: f32 = -10.0;
+
 /// A backend over a device that implements [`RmeDevice`].
 pub struct CoreBackend<D: RmeDevice + Send> {
     device: D,
@@ -159,9 +162,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         &self.device
     }
 
-    /// The factory default of one Main bus cell: every hardware input is
-    /// routed at the fader minimum and every playback at unity.  Pan and the
-    /// flag field default to zero.
+    /// The fallback of one Main bus cell.  An unrouted source shows the host
+    /// display default -65 dB; a routed playback shows its send level.  Pan
+    /// and the flag field default to zero.
     fn main_default(source_block: u8, field: u8) -> f32 {
         match field {
             0 if source_block == serialize::BLOCK_SOURCE_INPUT => -65.0,
@@ -328,6 +331,63 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn apply_main_to_device(&mut self) {
         for (source_block, source) in serialize::cell_sources(&self.device) {
             self.apply_main_source(source_block, source);
+        }
+    }
+
+    /// Rebuild the Main display from the routing, as `cell_helper_a` does.
+    ///
+    /// The level is the highest routed send, floored at the host display
+    /// default -65 dB. The pan is the mean of the routed destination pans.
+    /// A source with no routing therefore shows -65 dB and pan 0, hardware
+    /// input and playback alike. The -65 is a display default, not a
+    /// reachable fader position and not the cell off value.
+    fn recompute_main_display(&mut self) {
+        let sources = serialize::cell_sources(&self.device);
+        let pairs = self.device.output_pair_count();
+        for (source_block, source) in sources {
+            let channel = if source_block == serialize::BLOCK_SOURCE_INPUT {
+                ChannelId::Input(source)
+            } else {
+                ChannelId::Playback(source)
+            };
+            let mut level = -65.0f32;
+            let mut pan_sum = 0.0f32;
+            let mut count = 0usize;
+            for pair in 0..pairs {
+                let linked_output = self.device.output_linked(pair);
+                for block in self.device.matrix_blocks_for_pair(pair) {
+                    let Some(gain) = self.device.matrix_cell(channel, block) else {
+                        continue;
+                    };
+                    if gain <= 0.0 {
+                        continue;
+                    }
+                    let db = 20.0 * gain.log10();
+                    if db > level {
+                        level = db;
+                    }
+                    let pan = if linked_output {
+                        self.device
+                            .pan(channel, pair)
+                            .map(serialize::pan_to_unit)
+                            .unwrap_or(0.0)
+                    } else {
+                        self.device
+                            .pair_block_balance(channel, block)
+                            .map(|balance| balance as f32 / 100.0)
+                            .unwrap_or(0.0)
+                    };
+                    pan_sum += pan;
+                    count += 1;
+                }
+            }
+            let pan = if count > 0 {
+                pan_sum / count as f32
+            } else {
+                0.0
+            };
+            self.set_main_cell(source_block, source as u8, 0, level);
+            self.set_main_cell(source_block, source as u8, 1, pan);
         }
     }
 
@@ -705,11 +765,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     true
                 }
                 1 => {
-                    let _ = self.device.set_pan(
-                        ChannelId::Output(channel),
-                        0,
-                        (number * 100.0).clamp(-100.0, 100.0) as i8,
-                    );
+                    // The output fader pan is the pair balance. A linked
+                    // pair has one balance on both channels; a split pair
+                    // keeps one balance per channel.
+                    let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
+                    let linked = self.device.output_linked(channel / 2);
+                    let targets: Vec<usize> = if linked {
+                        vec![channel & !1, channel | 1]
+                    } else {
+                        vec![channel]
+                    };
+                    let outputs = self.device.outputs_mut();
+                    for target in targets {
+                        if let Some(output) = outputs.get_mut(target) {
+                            output.balance = balance;
+                        }
+                    }
                     true
                 }
                 _ => false,
@@ -799,12 +870,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // value without it.  A mono source shows the actual
                     // per-block matrix level.
                     let split = !self.device.output_linked(pair);
-                    let gain_db = if split && linked {
-                        number - 6.02
+                    // The fader minimum is -64.9 dB. A write at -65 dB or
+                    // below removes the routing; the off record is -300.
+                    let gain = if number <= -65.0 {
+                        0.0
                     } else {
-                        number
+                        let gain_db = if split && linked {
+                            number - 6.02
+                        } else {
+                            number
+                        };
+                        db_to_linear(gain_db)
                     };
-                    let gain = db_to_linear(gain_db);
                     let was_unrouted = self.device.routed_pairs_for(channel).is_empty();
                     let reference = dest - HARDWARE_DESTINATION_BASE < 2;
                     if !split {
@@ -1132,14 +1209,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Total Reset writes the recall listening level to the Main Out pair.
-    /// Every other output fader is 0 dB.
-    fn set_main_out_recall_level(&mut self) {
+    /// The monitor pass writes the factory Main Out level. It is a constant,
+    /// not the current recall setting: value 4000 does not reset the settings
+    /// table, and the host still writes -10 dB over a dirtied recall level.
+    fn set_main_out_monitor_level(&mut self) {
         let Some(main) = self.device.settings().main_out else {
             return;
         };
-        let recall = self.device.settings().recall_db;
-        let gain = db_to_linear(recall);
+        let gain = db_to_linear(RESET_MAIN_OUT_DB);
         let _ = self.device.set_output_volume(main, 0, gain);
         let _ = self.device.set_output_volume(main, 1, gain);
     }
@@ -1301,6 +1378,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             crate::reset_ops::LinkMode::Admon => self.set_links_admon(),
             crate::reset_ops::LinkMode::FromFieldPass => self.set_factory_links(),
         }
+        let clears_routing = !matches!(op.routing, crate::reset_ops::RoutingMode::Keep);
         match op.routing {
             crate::reset_ops::RoutingMode::Keep => {}
             crate::reset_ops::RoutingMode::ClearCells => {
@@ -1325,13 +1403,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             crate::reset_ops::MonitorMode::Keep => {}
             crate::reset_ops::MonitorMode::SetOutputVolumes => {
                 self.set_output_volumes();
-                self.set_main_out_recall_level();
+                self.set_main_out_monitor_level();
             }
             crate::reset_ops::MonitorMode::ClearAndZero => {
                 self.set_output_volumes();
             }
         }
-        if op.solos {
+        // A routing reset rebuilds the Main display from the new routing.
+        if clears_routing {
+            self.recompute_main_display();
+        }
+        // The matrix clear writes flags 0 for every cell, so a routing reset
+        // clears the solo scope as well as the level and pan.
+        if op.solos || clears_routing {
             self.clear_solos();
         }
         self.apply_main_to_device();
@@ -3327,5 +3411,110 @@ mod tests {
     #[test]
     fn an_unknown_device_is_rejected() {
         assert!(Device::open("nonexistent").is_err());
+    }
+
+    #[test]
+    fn a_matrix_clear_zeros_cell_pan_and_flags() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let level = cell_key(4, 2, 0, 0);
+        let pan = cell_key(4, 2, 1, 0);
+        let flags = cell_key(4, 2, 2, 0);
+        backend.apply(&[
+            (level, f32_value(-6.0)),
+            (pan, f32_value(-50.0)),
+            (flags, f32_value(64.0)),
+        ]);
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(1000.0))]);
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(records[&level], f32_value(-300.0));
+        assert_eq!(records[&pan], f32_value(0.0));
+        assert_eq!(records[&flags], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_cell_at_the_off_threshold_is_removed() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let cell = cell_key(0, 2, 0, 0);
+
+        backend.apply(&[(cell, f32_value(-64.9))]);
+        assert!(backend
+            .device()
+            .matrix_cell(ChannelId::Input(0), 0)
+            .is_some());
+
+        backend.apply(&[(cell, f32_value(-65.0))]);
+        assert!(backend
+            .device()
+            .matrix_cell(ChannelId::Input(0), 0)
+            .is_none());
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&cell]), -300.0);
+    }
+
+    #[test]
+    fn a_routing_reset_falls_back_to_the_main_display_default() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(1000.0))]);
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(records[&cell_key(0, 0, 0, 0)], f32_value(-65.0));
+        assert_eq!(records[&cell_key(0, 0, 0, 1)], f32_value(-65.0));
+    }
+
+    #[test]
+    fn the_monitor_pass_uses_the_factory_main_level() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::fader_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().main_out = Some(3);
+        backend.device_mut().settings_mut().recall_db = -20.0;
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(4000.0))]);
+
+        let main = backend.device().settings().main_out.expect("main out");
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let level = value_f32(&records[&fader_key((main * 2) as u8, 0)]);
+        assert!((level + 10.0).abs() < 0.01, "{level}");
+    }
+
+    #[test]
+    fn a_split_output_pair_carries_the_balance_on_both_faders() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::{channel_key, fader_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(fader_key(0, 1), f32_value(0.4))]);
+        backend.apply(&[(channel_key(2, 0, 0x0000, 0), f32_value(0.0))]);
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let left = value_f32(&records[&fader_key(0, 1)]);
+        let right = value_f32(&records[&fader_key(1, 1)]);
+        assert!((left - 0.4).abs() < 0.01, "{left}");
+        assert!((right - 0.4).abs() < 0.01, "{right}");
+    }
+
+    #[test]
+    fn straight_playback_to_main_sets_the_main_display_to_unity() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(3000.0))]);
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        for playback in [0u8, 2, 4, 6, 8] {
+            let level = value_f32(&records[&cell_key(playback, 0, 0, 1)]);
+            assert!(level.abs() < 0.01, "playback {playback}: {level}");
+        }
     }
 }

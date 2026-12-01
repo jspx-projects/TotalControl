@@ -405,7 +405,7 @@ channel per record.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
-| 0 | Send level | dB; -300 = off; -293.98 = a created split cell with no routing |
+| 0 | Send level | dB; -64.9 is the lowest routed cell; -65 and below removes the routing; -300 = off; -293.98 = a created split cell with no routing |
 | 1 | Send pan | -1 … 1 |
 | 2 | Cell flag bitmask | Bit 6 (`64`) = Solo; 0 = no solo. Other bits are unmapped; one captured cell carried 65600 |
 
@@ -576,9 +576,11 @@ server writes both `0x1a` output levels and both `0x12` masters. An unlinked
 pair writes the single channel.
 
 State serialization follows the same rule. A linked pair emits one fader
-record on its left channel. A split pair emits one fader record for each
-channel. The pan property of a split pair is `0`; the split output strip has
-no balance.
+record on its left channel; its pan property is the pair balance. A split
+pair emits one fader record for each channel. Both channels carry the balance
+the pair held when it split, so a split pair that was at a non-zero balance
+shows the same pan on both channels. A later fader-pan write on a split pair
+changes the addressed channel's balance.
 
 A silent pair keeps its last balance. The two zero levels no longer carry the
 ratio, so a move out of silence rebuilds both channels from the stored
@@ -896,8 +898,13 @@ keeps the value does not rebuild the pans.
 
 The matrix clear writes level `-300` dB, pan `0` and flags `0` for every
 input and playback source. It does not clear the extra Main-bus source row.
-The Main display therefore falls back to its default: hardware inputs
-`-65` dB, playbacks `0` dB.
+The Main display of a source is the highest routed send level, floored at
+the host display default `-65` dB; its pan is the mean of the routed
+destination pans. A source with no routing therefore shows `-65` dB and pan
+`0`, for hardware inputs and playbacks alike. `-65` dB is a display default
+for the unrouted state, not a reachable fader position: the fader stops at
+`-64.8` dB. The matrix cell off value is `-300` dB, and a cell is removed
+when its level reaches the bottom of the fader range.
 
 The monitor pass clears the Main-bus source cells and then writes MainChannel
 `-10` dB and MainBChannel/Phones `-20` dB. The served output fader is the
@@ -1229,6 +1236,11 @@ the server echoes it in every reply.
 A state delta is one datagram. A Total Reset produced one delta of 363
 records, 2912 bytes. The client reads a datagram of up to 65535 bytes.
 
+A set frame is one datagram and its length field is 16 bits, so it carries at
+most 8191 records. The measured host accepted a set of 2000 records, 16008
+bytes including the header. The server receive buffer covers the full 16-bit
+frame length.
+
 The client selects the device by the name in the device list. A device name
 the client does not recognise as the name it saved for the host stays
 unregistered: the client fetches the state but sends no UDP frame. The
@@ -1265,6 +1277,11 @@ The server sends every reply to `<client address>:<server port>`:
 The reply's own source port is free; the capture shows a dynamic port (56793
 and 64337 in two sessions), and a server bound to the host port is accepted
 as well.
+
+A server never sends a reply to its own bound address. A copy sent there
+returns on the receive path as a frame from the server itself, opens a
+session against itself, and consumes the receive budget that belongs to the
+client.
 
 On one machine the client and the server use the same port number on
 different loopback addresses. The server binds `127.0.0.2`; the client binds

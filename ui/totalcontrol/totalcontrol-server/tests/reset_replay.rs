@@ -1,0 +1,278 @@
+//! Replay the measured Reset Mix trials through the TotalControl model.
+//!
+//! The host capture is local only. Point `RESET_TRANSITION_JSON` at the
+//! local capture file and run:
+//!
+//! ```text
+//! cargo test -p totalcontrol-server --test reset_replay -- --ignored --nocapture
+//! ```
+//!
+//! Each trial carries the records sent to build the dirty state and the
+//! records the host reported as changed after the reset. The replay applies
+//! the same records to a fresh UCX model, applies the reset value, and
+//! compares the model's postcondition with the host's.
+//!
+//! `REPLAY_ONLY` filters on the trial name (`value@trial`), for example
+//! `REPLAY_ONLY=4000@`. `REPLAY_LIMIT` caps the number of trials.
+
+use std::collections::BTreeMap;
+
+use totalcontrol_core::mock::MockDevice;
+use totalcontrol_server::backend::Backend;
+use totalcontrol_server::core_backend::CoreBackend;
+use totalcontrol_server::record::{decode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY};
+
+const RESET_KEY: Key = [0x05, 0x00, 0x00, 0xd0];
+const RESET_NAMES_KEY: Key = [0x06, 0x00, 0x00, 0xd0];
+
+fn parse_key_hex(text: &str) -> Key {
+    let bytes = (0..4)
+        .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    [bytes[0], bytes[1], bytes[2], bytes[3]]
+}
+
+fn state(backend: &CoreBackend<MockDevice>) -> BTreeMap<Key, f32> {
+    decode_records(&backend.blob())
+        .into_iter()
+        .filter(|(key, _)| *key != SEQUENCE_KEY)
+        .map(|(key, value)| (key, value_f32(&value)))
+        .collect()
+}
+
+/// The class name the probe uses, from the key's block nibble.
+fn class(key: &Key) -> &'static str {
+    match (key[3] >> 4) & 7 {
+        0 => "input",
+        1 => "playback",
+        2 => "output",
+        3 => "settings",
+        4 => {
+            if key[3] & 0x02 != 0 {
+                "fader"
+            } else {
+                "cell"
+            }
+        }
+        5 => "block5",
+        6 => "block6",
+        _ => "block7",
+    }
+}
+
+fn property(key: &Key) -> u16 {
+    key[0] as u16 | (key[1] as u16) << 8
+}
+
+/// A link record has property 0 and the family block in its kind nibble.
+fn is_link(key: &Key) -> bool {
+    property(key) == 0 && matches!((key[3] >> 4) & 7, 0..=2)
+}
+
+fn clean(backend: &mut CoreBackend<MockDevice>) {
+    backend.apply(&[
+        (RESET_KEY, f32_value(5002.0)),
+        (RESET_NAMES_KEY, f32_value(0.0)),
+    ]);
+}
+
+fn apply_reset(backend: &mut CoreBackend<MockDevice>, value: f32) {
+    let mut records = vec![(RESET_KEY, f32_value(value))];
+    if value == 5002.0 || value == 5003.0 {
+        records.push((RESET_NAMES_KEY, f32_value(0.0)));
+    }
+    backend.apply(&records);
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 0.02
+}
+
+#[derive(Default)]
+struct Counts {
+    host: usize,
+    matched: usize,
+    missing: usize,
+    wrong: usize,
+    extra: usize,
+}
+
+#[test]
+#[ignore = "needs RESET_TRANSITION_JSON pointing at the local host capture"]
+fn replay_measured_reset_transitions() {
+    let path = std::env::var("RESET_TRANSITION_JSON")
+        .expect("set RESET_TRANSITION_JSON to the local capture");
+    let text = std::fs::read_to_string(&path).expect("read capture");
+    let data: serde_json::Value = serde_json::from_str(&text).expect("parse capture");
+    let only = std::env::var("REPLAY_ONLY").unwrap_or_default();
+    let limit: usize = std::env::var("REPLAY_LIMIT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(usize::MAX);
+
+    let mut per_value: BTreeMap<i64, Counts> = BTreeMap::new();
+    let mut failure_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
+    let mut examples: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    let mut extra_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
+    let mut extra_examples: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    let mut ran = 0;
+
+    for (name, entry) in data.as_object().expect("object of trials") {
+        if !only.is_empty() && !name.contains(&only) {
+            continue;
+        }
+        if ran >= limit {
+            break;
+        }
+        ran += 1;
+        let value = entry["value"].as_f64().expect("value") as f32;
+        let code = value.round() as i64;
+        let counts = per_value.entry(code).or_default();
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        clean(&mut backend);
+
+        // The capture is sorted, so the host's send order is not preserved.
+        // Links go first, as the probe sent them; the remainder is applied in
+        // key order. Order sensitivity is checked separately.
+        let dirty_object = entry["dirty_values"].as_object().expect("dirty_values");
+        let mut dirty: Vec<Record> = dirty_object
+            .iter()
+            .map(|(key, value)| {
+                (
+                    parse_key_hex(key),
+                    f32_value(value.as_f64().expect("value") as f32),
+                )
+            })
+            .collect();
+        dirty.sort_by_key(|(key, _)| (!is_link(key), *key));
+        backend.apply(&dirty);
+
+        let before = state(&backend);
+        apply_reset(&mut backend, value);
+        let after = state(&backend);
+
+        let mut td_changed: BTreeMap<Key, f32> = BTreeMap::new();
+        for (key, value) in &after {
+            if before.get(key) != Some(value) {
+                td_changed.insert(*key, *value);
+            }
+        }
+
+        let host_changed = entry["changed"].as_object().expect("changed");
+        let mut trial_samples: BTreeMap<(&'static str, u16), String> = BTreeMap::new();
+        for (key, value) in host_changed {
+            let key = parse_key_hex(key);
+            let expected = value.as_f64().expect("value") as f32;
+            counts.host += 1;
+            match after.get(&key) {
+                Some(actual) if near(*actual, expected) => counts.matched += 1,
+                Some(actual) => {
+                    counts.wrong += 1;
+                    *failure_classes
+                        .entry((code, class(&key), property(&key)))
+                        .or_default() += 1;
+                    trial_samples.entry((class(&key), property(&key))).or_insert_with(|| {
+                        format!(
+                            "  WRONG   {:02x}{:02x}{:02x}{:02x} {} 0x{:04x}: host {expected} td {actual}",
+                            key[0], key[1], key[2], key[3], class(&key), property(&key)
+                        )
+                    });
+                }
+                None => {
+                    counts.missing += 1;
+                    *failure_classes
+                        .entry((code, class(&key), property(&key)))
+                        .or_default() += 1;
+                    trial_samples.entry((class(&key), property(&key))).or_insert_with(|| {
+                        format!(
+                            "  MISSING {:02x}{:02x}{:02x}{:02x} {} 0x{:04x}: host {expected}",
+                            key[0], key[1], key[2], key[3], class(&key), property(&key)
+                        )
+                    });
+                }
+            }
+        }
+        // Records TD changed that the host did not report.
+        let mut trial_extra: Vec<String> = Vec::new();
+        for key in td_changed.keys() {
+            let text = format!(
+                "{:02x}{:02x}{:02x}{:02x}",
+                key[0], key[1], key[2], key[3]
+            );
+            if !host_changed.contains_key(&text) {
+                counts.extra += 1;
+                *extra_classes
+                    .entry((code, class(key), property(key)))
+                    .or_default() += 1;
+                if trial_extra.len() < 16 {
+                    trial_extra.push(format!(
+                        "  EXTRA   {:02x}{:02x}{:02x}{:02x} {} 0x{:04x}: td {}",
+                        key[0],
+                        key[1],
+                        key[2],
+                        key[3],
+                        class(key),
+                        property(key),
+                        td_changed[key]
+                    ));
+                }
+            }
+        }
+        // Keep one full trial per value for the diagnosis.
+        let header = format!(
+            "  (trial {name}; dirty {}; host changed {}; td changed {})",
+            dirty_object.len(),
+            host_changed.len(),
+            td_changed.len()
+        );
+        if !trial_samples.is_empty() && !examples.contains_key(&code) {
+            let mut rows: Vec<String> = trial_samples.into_values().collect();
+            rows.insert(0, header.clone());
+            examples.insert(code, rows);
+        }
+        if !trial_extra.is_empty() && !extra_examples.contains_key(&code) {
+            extra_examples.insert(code, trial_extra);
+        }
+    }
+
+    println!("\n=== reset replay: {ran} trials ===");
+    println!(
+        "{:>6} {:>7} {:>8} {:>8} {:>7} {:>7} {:>7}",
+        "value", "host", "matched", "missing", "wrong", "extra", "match%"
+    );
+    for (code, counts) in &per_value {
+        let pct = if counts.host == 0 {
+            0.0
+        } else {
+            100.0 * counts.matched as f64 / counts.host as f64
+        };
+        println!(
+            "{:>6} {:>7} {:>8} {:>8} {:>7} {:>7} {:>6.1}%",
+            code, counts.host, counts.matched, counts.missing, counts.wrong, counts.extra, pct
+        );
+    }
+
+    println!("\n--- failure classes (value, class, property) ---");
+    for ((code, class, property), count) in &failure_classes {
+        println!("{code:>6} {class:<9} 0x{property:04x}: {count}");
+    }
+
+    for (code, example) in &examples {
+        println!("\n--- value {code} first trial differences ---");
+        for line in example {
+            println!("{line}");
+        }
+    }
+
+    println!("\n--- extra classes (TD changed, host did not) ---");
+    for ((code, class, property), count) in &extra_classes {
+        println!("{code:>6} {class:<9} 0x{property:04x}: {count}");
+    }
+    for (code, example) in &extra_examples {
+        println!("\n--- value {code} first trial extras ---");
+        for line in example {
+            println!("{line}");
+        }
+    }
+}

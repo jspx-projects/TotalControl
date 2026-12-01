@@ -223,14 +223,11 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
                 ));
             }
         }
-        // A linked pair has one fader on its left channel.  A split pair
-        // has one fader for each channel; its output strip has no balance.
+        // A linked pair has one fader on its left channel; its pan is the
+        // pair balance.  A split pair has one fader for each channel and both
+        // carry the balance the pair had when it split.
         if index % 2 == 0 || !linked {
-            let pan = if linked {
-                pan_to_unit(channel.balance)
-            } else {
-                0.0
-            };
+            let pan = pan_to_unit(channel.balance);
             records.push((fader_key(n, 0), f32_value(linear_to_db(channel.volume))));
             records.push((fader_key(n, 1), f32_value(pan)));
         }

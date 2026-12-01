@@ -41,7 +41,12 @@ pub const CMD_SESSION_CLOSE: u8 = 0x11;
 pub const HEADER_LEN: usize = 8;
 
 /// The largest datagram the server reads.
-const MAX_DATAGRAM: usize = 2048;
+///
+/// A Remote set frame can carry the whole state in one datagram: the measured
+/// host accepted 2000 records, 16008 bytes including the header.  The frame
+/// length field is 16 bits, so the receive buffer covers the largest frame the
+/// protocol can express.
+const MAX_DATAGRAM: usize = u16::MAX as usize;
 
 /// The key the client registers its session with, once per connection.
 ///
@@ -189,14 +194,24 @@ fn send_reply(socket: &UdpSocket, frame: &[u8], target: SocketAddr) -> io::Resul
 }
 
 /// Send to the reply address and, when different, to the datagram's source.
+///
+/// The server must never send a frame to its own bound address: it would
+/// receive that frame on the next loop iteration, open a session against
+/// itself, and spend the receive budget parsing its own deltas.  That happens
+/// when the host port and the server's UDP port are the same and the client
+/// sends from a different port, which is exactly the normal Remote client.
 fn send_reply_both(
     socket: &UdpSocket,
     frame: &[u8],
     target: SocketAddr,
     peer: SocketAddr,
 ) -> io::Result<usize> {
-    let sent = send_reply(socket, frame, target)?;
-    if target != peer {
+    let local = socket.local_addr().ok();
+    let mut sent = 0;
+    if Some(target) != local {
+        sent = send_reply(socket, frame, target)?;
+    }
+    if target != peer && Some(peer) != local {
         let _ = socket.send_to(frame, peer);
     }
     Ok(sent)
@@ -656,5 +671,31 @@ mod tests {
         let (len, _) = receiver.recv_from(&mut buf).unwrap();
         assert_eq!(header(&buf[..len]).unwrap().command, CMD_SESSION_CLOSE);
         assert!(sessions.is_empty());
+    }
+
+    #[test]
+    fn the_receive_buffer_covers_a_large_set_frame() {
+        assert!(MAX_DATAGRAM >= HEADER_LEN + 2000 * 8);
+    }
+
+    #[test]
+    fn a_reply_is_not_sent_to_the_server_own_address() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let local = server.local_addr().unwrap();
+        let peer = client.local_addr().unwrap();
+
+        send_reply_both(&server, b"reply", local, peer).unwrap();
+
+        let mut buf = [0u8; 16];
+        let (len, _) = client.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..len], b"reply");
+        server
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        assert!(server.recv_from(&mut buf).is_err(), "the server read its own reply");
     }
 }

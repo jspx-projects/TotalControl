@@ -5652,11 +5652,19 @@ impl RmeDevice for Fireface {
 
     /// Drop every routing the model holds, for Reset Mix.
     fn clear_all_routings(&mut self) {
+        // The host matrix clear writes level -300, pan 0 and flags 0 for
+        // every input and playback source.  The model stores the level in
+        // `volumes`, the pan in `pans`/`balance` and the flag in the solo
+        // scope, so all three are cleared here as one transition.
         for input in self.inputs.iter_mut() {
             input.volumes.iter_mut().for_each(|v| *v = 0.0);
+            input.pans.iter_mut().for_each(|p| *p = 0);
+            input.balance.iter_mut().for_each(|b| *b = 0);
         }
         for playback in self.playbacks.iter_mut() {
             playback.volumes.iter_mut().for_each(|v| *v = 0.0);
+            playback.pans.iter_mut().for_each(|p| *p = 0);
+            playback.balance.iter_mut().for_each(|b| *b = 0);
         }
         self.matrix_overrides.clear();
     }

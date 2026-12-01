@@ -679,11 +679,19 @@ impl RmeDevice for MockDevice {
     }
 
     fn clear_all_routings(&mut self) {
+        // The host matrix clear writes level -300, pan 0 and flags 0 for
+        // every input and playback source.  The model stores the level in
+        // `volumes`, the pan in `pans`/`balance` and the flag in the solo
+        // scope, so all three are cleared here as one transition.
         for input in &mut self.inputs {
             input.volumes.iter_mut().for_each(|volume| *volume = 0.0);
+            input.pans.iter_mut().for_each(|pan| *pan = 0);
+            input.balance.iter_mut().for_each(|balance| *balance = 0);
         }
         for playback in &mut self.playbacks {
             playback.volumes.iter_mut().for_each(|volume| *volume = 0.0);
+            playback.pans.iter_mut().for_each(|pan| *pan = 0);
+            playback.balance.iter_mut().for_each(|balance| *balance = 0);
         }
         self.matrix_overrides.clear();
     }
