@@ -855,8 +855,25 @@ Observed values:
 | Reverb recall preset 11 | `0x000a` = 210.0 |
 | Echo recall preset 1 | `0x000a` = 300.0 |
 
+The action value encodes the target channel and the family:
+
+```text
+value = group * 1_000_000 + channel * 1000 + family * 100 + slot
+```
+
+`group` is the channel block (0 input, 1 playback, 2 output), `channel` is
+the channel within that block, `family` is 0 EQ, 1 Dynamics, 2 Reverb,
+3 Echo or 4 Room EQ, and `slot` is 0..15. Reverb and Echo are block-3
+properties, so their actions carry group 0 and channel 0.
+
+A store copies the live values of the family's property list into the slot.
+It changes no mixer value and emits no delta. A recall writes the slot values
+through the ordinary setters, so the changed records appear in the delta. The
+preset pool is host state; it is not a block-5 slot. The 32-byte block-5 slot
+is only the name.
+
 A factory preset is applied with property `0x000c`. The value is
-`channel * 1000 + family offset + one-based factory index`.
+`group * 1_000_000 + channel * 1000 + family * 100 + one-based factory index`.
 
 | Family | Offset |
 |---|---:|
@@ -880,6 +897,12 @@ The host tables are at `0x1401ec230` (EQ), `0x1401eb530` (Dynamics),
 A factory preset selection does not enable the processor. Enabling is a
 separate channel record: EQ enable `0x0016` = 1.0 and Dynamics enable
 `0x0025` = 1.0.
+
+Block-3 properties `0x002c`..`0x0040` are the Reverb and Echo parameters.
+They are served as ordinary settings records and also drive the device DSP.
+The served value is the stored value; the descriptor table is only the reset
+baseline. A store or recall uses the same property list for the Reverb
+(`0x002d`..`0x0039`) and Echo (`0x003b`..`0x0040`) families.
 
 ### 4.12.6 Reset commands
 

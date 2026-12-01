@@ -232,6 +232,12 @@ The live state file is the per-unit store. It carries the same complete
 record set as the future scene projection, so the scene layer changes the
 representation, not the record coverage.
 
+Host-only state that the Remote protocol does not carry is persisted in the
+same live state file as private records. The effect preset pool is the first
+such state: a store or recall changes it, but a client never receives it. A
+private record is filtered out before a client load and is never served in the
+state blob.
+
 ## 6. Complete GUI state
 
 The GUI state restores the durable presentation state:

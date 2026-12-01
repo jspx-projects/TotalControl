@@ -10,7 +10,7 @@ use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice};
 use crate::backend::Backend;
 use crate::reset_defaults;
 use crate::meter;
-use crate::record::{decode_records, encode_records, f32_value, value_f32, Record, SEQUENCE_KEY};
+use crate::record::{decode_records, encode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY};
 use crate::serialize;
 
 /// The Main Out level the monitor pass writes, `DAT_1401cb100`.
@@ -71,6 +71,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// `Mirror To`, `Hide State`, `Layout Open`) have no device control but
     /// are served and reset like any other strip field.
     host_fields: std::collections::BTreeMap<[u8; 4], f32>,
+    /// The block-5 preset payload pool: `(family, slot) -> property -> value`.
+    /// A store copies the live model values into a slot; a recall writes them
+    /// back.  The pool is host state, not a served record.
+    presets: std::collections::BTreeMap<(u8, u8), std::collections::BTreeMap<u16, f32>>,
     /// A saved state is being loaded: a link write stores the leaf without
     /// running the live transition.
     loading: bool,
@@ -175,6 +179,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             cells: std::collections::BTreeMap::new(),
             link_leaves: std::collections::BTreeMap::new(),
             host_fields: std::collections::BTreeMap::new(),
+            presets: std::collections::BTreeMap::new(),
             loading: false,
             suppress_delta: std::collections::BTreeSet::new(),
             last_state: None,
@@ -1040,6 +1045,24 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         encode_records(&records)
     }
 
+    fn persist(&self) -> Vec<u8> {
+        let mut records = decode_records(&self.blob());
+        for (&(family, slot), values) in &self.presets {
+            let Some(entry) = Self::preset_family(family) else {
+                continue;
+            };
+            for (index, &property) in entry.properties.iter().enumerate() {
+                if let Some(value) = values.get(&property) {
+                    records.push((
+                        preset_record_key(family, slot, index as u8),
+                        f32_value(*value),
+                    ));
+                }
+            }
+        }
+        encode_records(&records)
+    }
+
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
         // The served state is the record set the client sees.  A write can
         // add or remove records as well as change values (a split adds the
@@ -1113,6 +1136,26 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn load_state(&mut self, records: &[Record]) -> Vec<Record> {
+        // Host-only state travels in private records next to the served
+        // records.  It is persisted with the live state but never served to
+        // a client, so it is split off before the client load.
+        let mut client_records = Vec::with_capacity(records.len());
+        self.presets.clear();
+        for (key, value) in records {
+            if let Some((family, slot, index)) = parse_preset_record_key(key) {
+                if let Some(entry) = Self::preset_family(family) {
+                    if let Some(&property) = entry.properties.get(index as usize) {
+                        self.presets
+                            .entry((family, slot))
+                            .or_default()
+                            .insert(property, value_f32(value));
+                    }
+                }
+                continue;
+            }
+            client_records.push((*key, *value));
+        }
+        let records: &[Record] = &client_records;
         // A saved state already contains the level each action produced.
         // Replaying Recall would move the monitor fader to the recall
         // target, so the action records are skipped and their level
@@ -1547,10 +1590,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     return true;
                 }
                 // Block 5 properties 0x0005 and 0x0006 are Reset Mix
-                // commands, not stored table values.
+                // commands, not stored table values.  The preset actions are
+                // consumed: store copies the live effects into the pool,
+                // recall applies a pool slot, factory applies the static
+                // table.  The action record itself is never state.
                 return match property {
                     0x0005 => self.run_reset(number),
                     0x0006 => self.device.reset_names().is_ok(),
+                    0x000a => {
+                        self.recall_preset(number);
+                        true
+                    }
+                    0x000b => {
+                        self.store_preset(number);
+                        true
+                    }
+                    0x000c => {
+                        self.factory_preset(number);
+                        true
+                    }
                     _ => false,
                 };
             }
@@ -2357,6 +2415,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// unsupported rather than silently accepted.
     fn write_monitor(&mut self, property: u16, value: f32) -> bool {
         let on = value >= 0.5;
+        // Reverb and Echo are block-3 properties 0x2c..0x40.  They are
+        // served as ordinary settings records and also drive the device DSP.
+        // The served value is kept in the extra store so a write wins over
+        // the descriptor default; `default_block3` stays the reset baseline.
+        if (0x2c..=0x40).contains(&property) {
+            let updated = if property <= 0x39 {
+                let mut reverb = self.device.settings().reverb.unwrap_or_default();
+                if totalcontrol_core::presets::set_reverb_property(&mut reverb, property, value) {
+                    self.device.settings_mut().reverb = Some(reverb);
+                    let _ = self.device.set_reverb(&reverb);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                let mut echo = self.device.settings().echo.unwrap_or_default();
+                if totalcontrol_core::presets::set_echo_property(&mut echo, property, value) {
+                    self.device.settings_mut().echo = Some(echo);
+                    let _ = self.device.set_echo(&echo);
+                    true
+                } else {
+                    false
+                }
+            };
+            if updated {
+                self.remember_extra(serialize::block3_key(property), f32_value(value));
+            }
+            return updated;
+        }
         match property {
             0x0010 => self.device.set_speaker_b_linked(on).is_ok(),
             0x0011 => {
@@ -2427,6 +2514,150 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Decode a block-5 preset action value.
+    ///
+    /// `value = group * 1_000_000 + channel * 1000 + family * 100 + slot`
+    /// for store and recall, and the same shape with a one-based factory
+    /// index for the factory action (`apply_set_body` case 10/11/12).
+    fn preset_action(value: f32) -> (u8, usize, u8, u8) {
+        let raw = value.round().max(0.0) as i64;
+        let group = (raw / 1_000_000).min(2) as u8;
+        let channel = ((raw % 1_000_000) / 1000) as usize;
+        let family = ((raw % 1000) / 100) as u8;
+        let slot = (raw % 100) as u8;
+        (group, channel, family, slot)
+    }
+
+    fn preset_family(family: u8) -> Option<&'static totalcontrol_core::presets::PresetFamily> {
+        totalcontrol_core::presets::PRESET_FAMILIES
+            .iter()
+            .find(|entry| entry.family == family)
+    }
+
+    /// One block-3 value in state units: the stored value first, then the
+    /// descriptor default.
+    fn block3_value(&self, property: u16) -> f32 {
+        let key = serialize::block3_key(property);
+        if let Some((_, value)) = self.extra.iter().rev().find(|(stored, _)| *stored == key) {
+            return value_f32(value);
+        }
+        serialize::default_block3(&self.device)
+            .into_iter()
+            .find(|(stored, _)| *stored == key)
+            .map(|(_, value)| value_f32(&value))
+            .unwrap_or(0.0)
+    }
+
+    /// Read one preset property from the live model.
+    fn preset_read(&self, group: u8, channel: usize, family: u8, property: u16) -> Option<f32> {
+        match family {
+            0 | 1 => match group {
+                0 => self
+                    .device
+                    .inputs()
+                    .get(channel)
+                    .and_then(|input| reset_defaults::read_input(input, property)),
+                1 => self
+                    .device
+                    .playbacks()
+                    .get(channel)
+                    .and_then(|playback| reset_defaults::read_playback(playback, property)),
+                2 => self
+                    .device
+                    .outputs()
+                    .get(channel)
+                    .and_then(|output| reset_defaults::read_output(output, property, channel % 2)),
+                _ => None,
+            },
+            2 | 3 => Some(self.block3_value(property)),
+            // Room EQ is not part of the UCX output strip.
+            _ => None,
+        }
+    }
+
+    /// Write one preset property into the live model.
+    fn preset_write(&mut self, group: u8, channel: usize, family: u8, property: u16, value: f32) {
+        match family {
+            0 | 1 => {
+                let written = match group {
+                    0 => self
+                        .device
+                        .inputs_mut()
+                        .get_mut(channel)
+                        .map(|input| reset_defaults::write_input(input, property, value))
+                        .unwrap_or(false),
+                    1 => self
+                        .device
+                        .playbacks_mut()
+                        .get_mut(channel)
+                        .map(|playback| reset_defaults::write_playback(playback, property, value))
+                        .unwrap_or(false),
+                    2 => self
+                        .device
+                        .outputs_mut()
+                        .get_mut(channel)
+                        .map(|output| {
+                            reset_defaults::write_output(output, property, value, channel % 2)
+                        })
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                if written {
+                    self.sync_dsp(group, channel);
+                }
+            }
+            2 | 3 => {
+                let _ = self.write(serialize::block3_key(property), f32_value(value));
+            }
+            _ => {}
+        }
+    }
+
+    /// Store the live effect values of one family into a preset slot.
+    fn store_preset(&mut self, value: f32) {
+        let (group, channel, family, slot) = Self::preset_action(value);
+        let Some(entry) = Self::preset_family(family) else {
+            return;
+        };
+        if slot >= 16 {
+            return;
+        }
+        let mut stored = std::collections::BTreeMap::new();
+        for &property in entry.properties {
+            if let Some(current) = self.preset_read(group, channel, family, property) {
+                stored.insert(property, current);
+            }
+        }
+        self.presets.insert((family, slot), stored);
+    }
+
+    /// Recall one preset slot into the live effect values.
+    fn recall_preset(&mut self, value: f32) {
+        let (group, channel, family, slot) = Self::preset_action(value);
+        let Some(stored) = self.presets.get(&(family, slot)).cloned() else {
+            return;
+        };
+        for (property, value) in stored {
+            self.preset_write(group, channel, family, property, value);
+        }
+    }
+
+    /// Apply one one-based factory preset slot from the static table.
+    fn factory_preset(&mut self, value: f32) {
+        let (group, channel, family, index) = Self::preset_action(value);
+        let Some(entry) = Self::preset_family(family) else {
+            return;
+        };
+        if index == 0 || index > 16 {
+            return;
+        }
+        let slot = (index - 1) as usize;
+        for (position, &property) in entry.properties.iter().enumerate() {
+            let value = entry.factory[position][slot];
+            self.preset_write(group, channel, family, property, value);
+        }
+    }
+
     fn channel(&self, block: u8, index: usize) -> Option<ChannelId> {
         match block {
             0 if index < self.device.inputs().len() => Some(ChannelId::Input(index)),
@@ -2435,6 +2666,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             _ => None,
         }
     }
+}
+
+/// The private record key of one preset-pool entry.  The element selects
+/// block 7, which no client record uses, and the property packs the family,
+/// slot and property-list index.  These records are written to the live state
+/// file and never served to a client.
+fn preset_record_key(family: u8, slot: u8, index: u8) -> Key {
+    let property = 0x2000u16
+        + (family as u16) * 0x400
+        + (slot as u16) * 0x20
+        + index as u16;
+    let [prop_lo, prop_hi] = property.to_le_bytes();
+    [prop_lo, prop_hi, 0x00, 0x70]
+}
+
+/// Decode a private preset-pool record key.
+fn parse_preset_record_key(key: &Key) -> Option<(u8, u8, u8)> {
+    if key[2] != 0x00 || key[3] != 0x70 {
+        return None;
+    }
+    let property = u16::from_le_bytes([key[0], key[1]]);
+    let payload = property.checked_sub(0x2000)?;
+    let family = (payload / 0x400) as u8;
+    let rest = payload % 0x400;
+    let slot = (rest / 0x20) as u8;
+    let index = (rest % 0x20) as u8;
+    Some((family, slot, index))
 }
 
 /// Whether a set or state key has the odd parity the host requires.
@@ -4116,6 +4374,98 @@ mod tests {
             .iter()
             .any(|(changed_key, _)| *changed_key == channel_key(0, 1, 0x0002, 0)));
         assert!(!backend.device().input_pair_linked(0));
+    }
+
+    #[test]
+    fn a_reverb_block3_write_reaches_the_device_and_is_served() {
+        use crate::record::{f32_value, value_f32};
+        use crate::serialize::block3_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = block3_key(0x002e);
+        let changed = backend.apply(&[(key, f32_value(300.0))]);
+        assert!(changed.iter().any(|(changed_key, _)| *changed_key == key));
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&blob[&key]), 300.0);
+        assert_eq!(backend.device().settings().reverb.unwrap().pre_delay_ms, 300);
+    }
+
+    #[test]
+    fn a_preset_store_and_recall_round_trips_the_eq() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let gain = channel_key(0, 0, 0x001b, 0);
+        backend.apply(&[(gain, f32_value(-12.0))]);
+        // EQ, channel 0, family 0, slot 0.
+        let store = block5_key(0x000b);
+        let changed = backend.apply(&[(store, f32_value(0.0))]);
+        assert!(changed.is_empty(), "store must not change the mixer");
+        backend.apply(&[(gain, f32_value(6.0))]);
+        let recall = block5_key(0x000a);
+        backend.apply(&[(recall, f32_value(0.0))]);
+        let eq = backend.device().inputs()[0].eq.expect("input 0 EQ");
+        assert!((eq.bands[0].gain_db + 12.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_reverb_preset_store_and_recall_round_trips_the_pool() {
+        use crate::record::f32_value;
+        use crate::serialize::{block3_key, block5_key};
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pre_delay = block3_key(0x002e);
+        backend.apply(&[(pre_delay, f32_value(123.0))]);
+        // Reverb is family 2; group/channel are ignored.
+        backend.apply(&[(block5_key(0x000b), f32_value(200.0))]);
+        backend.apply(&[(pre_delay, f32_value(50.0))]);
+        backend.apply(&[(block5_key(0x000a), f32_value(200.0))]);
+        assert_eq!(backend.block3_value(0x002e), 123.0);
+        assert_eq!(backend.device().settings().reverb.unwrap().pre_delay_ms, 123);
+    }
+
+    #[test]
+    fn the_preset_pool_survives_a_state_round_trip() {
+        use crate::record::{decode_records, f32_value};
+        use crate::serialize::{block3_key, block5_key};
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pre_delay = block3_key(0x002e);
+        backend.apply(&[(pre_delay, f32_value(123.0))]);
+        backend.apply(&[(block5_key(0x000b), f32_value(200.0))]);
+        let saved = decode_records(&backend.persist());
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_state(&saved);
+        restored.apply(&[(pre_delay, f32_value(50.0))]);
+        restored.apply(&[(block5_key(0x000a), f32_value(200.0))]);
+        assert_eq!(restored.block3_value(0x002e), 123.0);
+    }
+
+    #[test]
+    fn a_factory_preset_applies_the_static_table() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use totalcontrol_core::presets::PRESET_FAMILIES;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let eq = PRESET_FAMILIES
+            .iter()
+            .find(|family| family.family == 0)
+            .expect("EQ family");
+        let position = eq
+            .properties
+            .iter()
+            .position(|property| *property == 0x001b)
+            .expect("band 1 gain");
+        let expected = eq.factory[position][9]; // factory index 10, zero-based slot 9
+        // EQ factory index 10 on input 0: group 0, channel 0, family 0, index 10.
+        backend.apply(&[(block5_key(0x000c), f32_value(10.0))]);
+        let input = &backend.device().inputs()[0];
+        let gain = input.eq.expect("input 0 EQ").bands[0].gain_db;
+        assert!((gain - expected).abs() < 0.01, "{gain} != {expected}");
     }
 
     #[test]

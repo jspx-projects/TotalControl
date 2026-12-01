@@ -44,6 +44,12 @@ pub trait Backend: Send {
     /// The complete state, as one blob of records.
     fn blob(&self) -> Vec<u8>;
 
+    /// The state to persist, including host-only state that is not served to
+    /// a client.  Defaults to the served blob.
+    fn persist(&self) -> Vec<u8> {
+        self.blob()
+    }
+
     /// Apply records and return the ones that actually changed.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 
