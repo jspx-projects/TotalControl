@@ -198,12 +198,15 @@ fn band_type_from_code(band: usize, code: f32) -> EqBandType {
 pub fn read_input(channel: &InputChannel, property: u16) -> Option<f32> {
     Some(match property {
         0x0002 => switch(channel.mute),
-        0x0003 => -65.0,
+        0x0003 => channel.rev_return_db,
         0x0004 => channel
             .level
             .map(|level| level.code() as f32)
             .unwrap_or(channel.ref_level as f32),
-        0x0005 => channel.gain.unwrap_or(0) as f32,
+        0x0005 => channel
+            .gain
+            .map(|gain| gain as f32)
+            .unwrap_or(channel.gain_value),
         0x0007 => switch(channel.phase),
         0x0008 => switch(channel.ms_proc),
         0x0009 => channel.width,
@@ -213,7 +216,7 @@ pub fn read_input(channel: &InputChannel, property: u16) -> Option<f32> {
         0x000e => switch(channel.instrument),
         0x000f => switch(channel.record),
         0x0010 => switch(channel.autoset),
-        0x0011 => -1.0,
+        0x0011 => channel.talkback_select,
         0x0014 => switch(channel.pad),
         0x0015 => switch(channel.eq.as_ref()?.low_cut_enabled),
         0x0016 => switch(channel.eq.as_ref()?.enabled),
@@ -236,8 +239,8 @@ pub fn read_input(channel: &InputChannel, property: u16) -> Option<f32> {
         0x0027 => channel.dynamics.as_ref()?.auto_headroom_db,
         0x0028 => channel.dynamics.as_ref()?.auto_rise_s,
         0x0029 => channel.dynamics.as_ref()?.gain_db,
-        0x002a => channel.dynamics.as_ref()?.attack_ms as f32 + 1.0,
-        0x002b => channel.dynamics.as_ref()?.release_ms as f32 + 1.0,
+        0x002a => channel.dynamics.as_ref()?.attack_ms as f32,
+        0x002b => channel.dynamics.as_ref()?.release_ms as f32,
         0x002c => channel.dynamics.as_ref()?.comp_threshold_db,
         0x002d => channel.dynamics.as_ref()?.comp_ratio,
         0x002e => channel.dynamics.as_ref()?.exp_threshold_db,
@@ -251,9 +254,9 @@ pub fn read_input(channel: &InputChannel, property: u16) -> Option<f32> {
 pub fn read_playback(channel: &PlaybackChannel, property: u16) -> Option<f32> {
     Some(match property {
         0x0002 => switch(channel.mute),
-        0x0003 => -65.0,
+        0x0003 => channel.rev_return_db,
         0x0004 => 1.0,
-        0x0005 => 0.0,
+        0x0005 => channel.gain_value,
         0x0007 => switch(channel.phase),
         0x0008 => switch(channel.ms_proc),
         0x0009 => channel.width,
@@ -274,7 +277,7 @@ pub fn read_output(channel: &OutputChannel, property: u16, side: usize) -> Optio
         0x0002 => switch(channel.mute),
         0x0003 => channel.fx_return_db,
         0x0004 => channel.ref_level as f32,
-        0x0005 => 0.0,
+        0x0005 => channel.gain_value,
         0x0007 => switch(if side == 0 {
             channel.phase_l
         } else {
@@ -308,8 +311,8 @@ pub fn read_output(channel: &OutputChannel, property: u16, side: usize) -> Optio
         0x0027 => channel.dynamics.as_ref()?.auto_headroom_db,
         0x0028 => channel.dynamics.as_ref()?.auto_rise_s,
         0x0029 => channel.dynamics.as_ref()?.gain_db,
-        0x002a => channel.dynamics.as_ref()?.attack_ms as f32 + 1.0,
-        0x002b => channel.dynamics.as_ref()?.release_ms as f32 + 1.0,
+        0x002a => channel.dynamics.as_ref()?.attack_ms as f32,
+        0x002b => channel.dynamics.as_ref()?.release_ms as f32,
         0x002c => channel.dynamics.as_ref()?.comp_threshold_db,
         0x002d => channel.dynamics.as_ref()?.comp_ratio,
         0x002e => channel.dynamics.as_ref()?.exp_threshold_db,
@@ -324,13 +327,15 @@ pub fn read_output(channel: &OutputChannel, property: u16, side: usize) -> Optio
 pub fn write_input(channel: &mut InputChannel, property: u16, value: f32) -> bool {
     match property {
         0x0002 => channel.mute = on(value),
+        0x0003 => channel.rev_return_db = value,
         0x0004 => {
-            channel.ref_level = value.round().clamp(0.0, 3.0) as u16;
+            channel.ref_level = value.round().clamp(0.0, 4.0) as u16;
             if channel.level.is_some() {
                 channel.level = InputLevel::from_code(channel.ref_level);
             }
         }
         0x0005 => {
+            channel.gain_value = value;
             if channel.gain.is_some() {
                 channel.gain = Some(value.max(0.0).round() as u32);
             }
@@ -344,6 +349,7 @@ pub fn write_input(channel: &mut InputChannel, property: u16, value: f32) -> boo
         0x000e => channel.instrument = on(value),
         0x000f => channel.record = on(value),
         0x0010 => channel.autoset = on(value),
+        0x0011 => channel.talkback_select = value,
         0x0014 => channel.pad = on(value),
         0x0015..=0x0023 => {
             let Some(eq) = channel.eq.as_mut() else {
@@ -353,16 +359,16 @@ pub fn write_input(channel: &mut InputChannel, property: u16, value: f32) -> boo
                 0x0015 => eq.low_cut_enabled = on(value),
                 0x0016 => eq.enabled = on(value),
                 0x0017 => eq.low_cut_slope_db_oct = low_cut_slope_db(value),
-                0x0018 => eq.low_cut_freq_hz = value.round().clamp(0.0, 20_000.0) as u16,
-                0x0019 => eq.bands[0].freq_hz = value.round().clamp(0.0, 20_000.0) as u16,
+                0x0018 => eq.low_cut_freq_hz = value.round().clamp(20.0, 500.0) as u16,
+                0x0019 => eq.bands[0].freq_hz = value.round().clamp(20.0, 20_000.0) as u16,
                 0x001a => eq.bands[0].q = value,
-                0x001b => eq.bands[0].gain_db = value,
-                0x001c => eq.bands[1].freq_hz = value.round().clamp(0.0, 20_000.0) as u16,
+                0x001b => eq.bands[0].gain_db = value.clamp(-20.0, 20.0),
+                0x001c => eq.bands[1].freq_hz = value.round().clamp(20.0, 20_000.0) as u16,
                 0x001d => eq.bands[1].q = value,
-                0x001e => eq.bands[1].gain_db = value,
-                0x001f => eq.bands[2].freq_hz = value.round().clamp(0.0, 20_000.0) as u16,
+                0x001e => eq.bands[1].gain_db = value.clamp(-20.0, 20.0),
+                0x001f => eq.bands[2].freq_hz = value.round().clamp(20.0, 20_000.0) as u16,
                 0x0020 => eq.bands[2].q = value,
-                0x0021 => eq.bands[2].gain_db = value,
+                0x0021 => eq.bands[2].gain_db = value.clamp(-20.0, 20.0),
                 0x0022 => eq.bands[0].band_type = band_type_from_code(0, value),
                 0x0023 => eq.bands[2].band_type = band_type_from_code(2, value),
                 _ => unreachable!(),
@@ -375,16 +381,16 @@ pub fn write_input(channel: &mut InputChannel, property: u16, value: f32) -> boo
             match property {
                 0x0024 => dynamics.auto_level = on(value),
                 0x0025 => dynamics.on = on(value),
-                0x0026 => dynamics.auto_max_gain_db = value,
-                0x0027 => dynamics.auto_headroom_db = value,
-                0x0028 => dynamics.auto_rise_s = value,
-                0x0029 => dynamics.gain_db = value,
-                0x002a => dynamics.attack_ms = value.round().clamp(1.0, 999.0) as u16 - 1,
-                0x002b => dynamics.release_ms = value.round().clamp(1.0, 999.0) as u16 - 1,
-                0x002c => dynamics.comp_threshold_db = value,
-                0x002d => dynamics.comp_ratio = value,
-                0x002e => dynamics.exp_threshold_db = value,
-                0x002f => dynamics.exp_ratio = value,
+                0x0026 => dynamics.auto_max_gain_db = value.clamp(0.0, 18.0),
+                0x0027 => dynamics.auto_headroom_db = value.clamp(3.0, 12.0),
+                0x0028 => dynamics.auto_rise_s = value.clamp(0.1, 9.9),
+                0x0029 => dynamics.gain_db = value.clamp(-30.0, 30.0),
+                0x002a => dynamics.attack_ms = value.round().clamp(0.0, 200.0) as u16,
+                0x002b => dynamics.release_ms = value.round().clamp(100.0, 999.0) as u16,
+                0x002c => dynamics.comp_threshold_db = value.clamp(-60.0, 0.0),
+                0x002d => dynamics.comp_ratio = value.clamp(1.0, 10.0),
+                0x002e => dynamics.exp_threshold_db = value.clamp(-99.0, -20.0),
+                0x002f => dynamics.exp_ratio = value.clamp(1.0, 10.0),
                 _ => unreachable!(),
             }
         }
@@ -398,6 +404,8 @@ pub fn write_input(channel: &mut InputChannel, property: u16, value: f32) -> boo
 pub fn write_playback(channel: &mut PlaybackChannel, property: u16, value: f32) -> bool {
     match property {
         0x0002 => channel.mute = on(value),
+        0x0003 => channel.rev_return_db = value,
+        0x0005 => channel.gain_value = value,
         0x0007 => channel.phase = on(value),
         0x0008 => channel.ms_proc = on(value),
         0x0009 => channel.width = value.clamp(-1.0, 1.0),
@@ -417,6 +425,7 @@ pub fn write_output(channel: &mut OutputChannel, property: u16, value: f32, side
         0x0002 => channel.mute = on(value),
         0x0003 => channel.fx_return_db = value,
         0x0004 => channel.ref_level = value.round().clamp(0.0, 255.0) as u8,
+        0x0005 => channel.gain_value = value,
         0x0007 => {
             if side == 0 {
                 channel.phase_l = on(value);
@@ -438,16 +447,16 @@ pub fn write_output(channel: &mut OutputChannel, property: u16, value: f32, side
                 0x0015 => eq.low_cut_enabled = on(value),
                 0x0016 => eq.enabled = on(value),
                 0x0017 => eq.low_cut_slope_db_oct = low_cut_slope_db(value),
-                0x0018 => eq.low_cut_freq_hz = value.round().clamp(0.0, 20_000.0) as u16,
-                0x0019 => eq.bands[0].freq_hz = value.round().clamp(0.0, 20_000.0) as u16,
+                0x0018 => eq.low_cut_freq_hz = value.round().clamp(20.0, 500.0) as u16,
+                0x0019 => eq.bands[0].freq_hz = value.round().clamp(20.0, 20_000.0) as u16,
                 0x001a => eq.bands[0].q = value,
-                0x001b => eq.bands[0].gain_db = value,
-                0x001c => eq.bands[1].freq_hz = value.round().clamp(0.0, 20_000.0) as u16,
+                0x001b => eq.bands[0].gain_db = value.clamp(-20.0, 20.0),
+                0x001c => eq.bands[1].freq_hz = value.round().clamp(20.0, 20_000.0) as u16,
                 0x001d => eq.bands[1].q = value,
-                0x001e => eq.bands[1].gain_db = value,
-                0x001f => eq.bands[2].freq_hz = value.round().clamp(0.0, 20_000.0) as u16,
+                0x001e => eq.bands[1].gain_db = value.clamp(-20.0, 20.0),
+                0x001f => eq.bands[2].freq_hz = value.round().clamp(20.0, 20_000.0) as u16,
                 0x0020 => eq.bands[2].q = value,
-                0x0021 => eq.bands[2].gain_db = value,
+                0x0021 => eq.bands[2].gain_db = value.clamp(-20.0, 20.0),
                 0x0022 => eq.bands[0].band_type = band_type_from_code(0, value),
                 0x0023 => eq.bands[2].band_type = band_type_from_code(2, value),
                 _ => unreachable!(),
@@ -460,16 +469,16 @@ pub fn write_output(channel: &mut OutputChannel, property: u16, value: f32, side
             match property {
                 0x0024 => dynamics.auto_level = on(value),
                 0x0025 => dynamics.on = on(value),
-                0x0026 => dynamics.auto_max_gain_db = value,
-                0x0027 => dynamics.auto_headroom_db = value,
-                0x0028 => dynamics.auto_rise_s = value,
-                0x0029 => dynamics.gain_db = value,
-                0x002a => dynamics.attack_ms = value.round().clamp(1.0, 999.0) as u16 - 1,
-                0x002b => dynamics.release_ms = value.round().clamp(1.0, 999.0) as u16 - 1,
-                0x002c => dynamics.comp_threshold_db = value,
-                0x002d => dynamics.comp_ratio = value,
-                0x002e => dynamics.exp_threshold_db = value,
-                0x002f => dynamics.exp_ratio = value,
+                0x0026 => dynamics.auto_max_gain_db = value.clamp(0.0, 18.0),
+                0x0027 => dynamics.auto_headroom_db = value.clamp(3.0, 12.0),
+                0x0028 => dynamics.auto_rise_s = value.clamp(0.1, 9.9),
+                0x0029 => dynamics.gain_db = value.clamp(-30.0, 30.0),
+                0x002a => dynamics.attack_ms = value.round().clamp(0.0, 200.0) as u16,
+                0x002b => dynamics.release_ms = value.round().clamp(100.0, 999.0) as u16,
+                0x002c => dynamics.comp_threshold_db = value.clamp(-60.0, 0.0),
+                0x002d => dynamics.comp_ratio = value.clamp(1.0, 10.0),
+                0x002e => dynamics.exp_threshold_db = value.clamp(-99.0, -20.0),
+                0x002f => dynamics.exp_ratio = value.clamp(1.0, 10.0),
                 _ => unreachable!(),
             }
         }

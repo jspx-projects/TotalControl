@@ -1051,8 +1051,8 @@ mod tests {
         assert_eq!(records[&input(DSP_AUTO_HEADROOM)], f32_value(9.0));
         assert_eq!(records[&input(DSP_AUTO_RISE)], f32_value(7.5));
         assert_eq!(records[&input(DSP_GAIN)], f32_value(5.0));
-        assert_eq!(records[&input(DSP_ATTACK)], f32_value(51.0));
-        assert_eq!(records[&input(DSP_RELEASE)], f32_value(501.0));
+        assert_eq!(records[&input(DSP_ATTACK)], f32_value(50.0));
+        assert_eq!(records[&input(DSP_RELEASE)], f32_value(500.0));
         assert_eq!(records[&input(DSP_COMP_THRESHOLD)], f32_value(-40.0));
         assert_eq!(records[&input(DSP_COMP_RATIO)], f32_value(4.0));
         assert_eq!(records[&input(DSP_EXP_THRESHOLD)], f32_value(-70.0));
