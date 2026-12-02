@@ -244,11 +244,18 @@ panel; the two are separate entries.
 
 The menu lists every connected Fireface under **Devices**, with the served
 unit checked.  Selecting a unit starts the daemon on it; selecting another
-unit switches the running daemon to it without stopping the daemon or
-dropping the TotalMix Remote connection.  One unit is served at a time.  A unit whose driver does
-not match the installed build is listed with a warning and cannot be
-selected.  **Start TotalDaemon** and **Stop TotalDaemon** control the daemon
-directly, and the status line names the served unit.
+unit switches the running daemon to it without stopping the daemon.  One unit
+is served at a time.  TotalMix Remote reloads the state and reconnects to the
+new unit.  A unit whose driver does not match the installed build is listed
+with a warning and cannot be selected.  **Start TotalDaemon** and **Stop
+TotalDaemon** control the daemon directly, and the status line names the
+served unit.
+
+TotalMix Remote shows its own connection state in the client title: the
+sample rate while live, `(disconnected)` when the host reports no device, and
+`(offline)` when no Remote data has arrived for about 1.5 seconds.  The
+`disconnected` in the TotalMix FX window title is the host audio device, not
+the Remote link.
 
 The menu opens one settings dialog per page:
 

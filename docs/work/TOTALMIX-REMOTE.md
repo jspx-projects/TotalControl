@@ -34,13 +34,63 @@ Remote daemon state:
 - A daemon restart under a live client still requires quitting and restarting
   the client; a new device id alone does not restart the UDP session.
 
+### 1.1 Server apply and the device journal
+
+The operator reference is the TotalMix FX 2.1 Windows binary. Its Remote set
+path updates the model only: `apply_set_body` and `model_setter` write model
+fields, change bits and the change log, and contain no device call. The model
+notification slots are no-ops. The served state and the deltas are built from
+the model. The device write is a separate downstream consumer; the exact
+consumer is still open (`docs/rme/.../remote_server_model_device_boundary_law.c`
+marks it OPEN).
+
+TD follows that boundary. The UDP receive path acknowledges a set and queues
+it for one ordered apply worker. The worker updates the model and returns; it
+does not wait for a device write. The shared control-I/O worker owns the
+device drain as an ordered journal:
+
+- a word state write coalesces by register address;
+- a vendor state write coalesces by `(request, index)`;
+- a payload request, a control read and a flush are ordered barriers, so
+  state before the barrier is sent before it;
+- state writes never wait for pacing, and the journal is bounded by the
+  device key set rather than by the number of sets.
+
+The state fetch reads the model, so it does not wait while the device
+drains. A fetch raises a gate; the apply worker finishes the set in hand and
+waits for the fetch to read the model before it takes the next set. The
+worker tests cover the slow sink, coalescing and barrier order.
+
+The mock-backend acceptance used the full 1100-trial reset capture at
+ACK-limited speed, with the real TotalMix Remote client live and no cached
+per-host state for the test host:
+
+- the replay completed in 6.65 s with no set-ack timeout;
+- a concurrent observer made 267 `?t=all` requests, and all returned
+  `HTTP 200` with the full state; maximum 74.6 ms, p95 13.6 ms;
+- the immediate post-run `?t=all` returned `HTTP 200` in 5 ms;
+- the client stayed live with zero page faults, while meters and `0e`
+  acknowledgements continued;
+- the server log carried no error, warning or delta-size close.
+
+The real-UCX acceptance ran at 48 kHz with the full 1100-trial reset replay
+at ACK-limited speed:
+
+- the immediate post-replay `?t=all` returned the full state in 0.96 s, and
+  the next fetch returned in 4 ms;
+- the server log carried no warning or error.
+
+Before the fetch gate, a `?t=all` waited for the whole apply backlog: 2.5 s
+after 100 trials and up to 23 s after the full replay, while individual
+applies stayed below 100 ms.
+
 ## 2. The working setup
 
 ### 2.1 Hardware
 
-- One Fireface at a time. The UC is in Win mode and bound to
-  `snd-fireface-uc`; the UCX is powered off.
-- If the UC is captured by a Windows VM, detach it from the VM before the
+- One Fireface at a time. The UC and UCX are both connected on Linux; the
+  daemon serves one of them.
+- If a unit is captured by a Windows VM, detach it from the VM before the
   Linux driver can own it. The card list then shows the Fireface card.
 - Do not power-cycle or reset the unit during a client session unless the
   client is restarted afterwards.
@@ -142,9 +192,18 @@ name requires a matching change in the client's saved device list.
 The server id is the device id in `?t=deviceList`. A new id makes the client
 refetch the state. The client's TCP control session is recognised by the
 command byte and its session nonce, and the server echoes the registration
-record; a daemon restart therefore reconnects the client. If a client process
-is stuck offline, quit it fully from the tray and start it again; closing the
+record.
+
+A daemon process restart breaks the client's registration: the client keeps
+polling the state over HTTP but sends no further UDP datagrams, and it shows
+offline. Quit the client fully from the tray and start it again; closing the
 window only hides it.
+
+A unit switch does not restart the daemon. The settings socket replaces the
+device under the live listeners, the process and ports stay, and the server
+closes every UDP session with `0x11`. The client then refetches the device
+list and state and registers against the new unit. TotalControl discards sets
+that were accepted for the previous unit, so they never reach the new one.
 
 ### 2.6 Known state and autosave
 
@@ -474,17 +533,39 @@ specification records the verified results.
 
 ## 7. Troubleshooting
 
+### Reading the client's connection state
+
+The client title is a sampled display, not a reliable state probe. An
+offline client alternates the last live title with `(offline)` about once
+per second. A single screenshot or one title sample can catch the live
+frame and look healthy. Do not judge the connection from one image or one
+sample.
+
+Use server-side evidence for the session state:
+
+- a `?t=all` fetch;
+- a `05` registration carrying `1e 00 00 b0`;
+- heartbeats and meter frames;
+- deltas and `0e` acknowledgements.
+
+The client keeps polling `?t=deviceList` while it is offline, so a
+device-list request alone does not prove a live session. When a title is
+used, sample it for at least three seconds and require the live suffix in
+every sample.
+
 | Symptom | Cause | Fix |
 |---|---|---|
 | Client stays on "Searching for configured host" | Host name or port in the preferences; reverse DNS | Set `HostName0=127.0.0.2`, `HostPort=7010`, `Enabled0=1`; start through the launcher so `bwrap` provides `/etc/hosts` |
 | State loads, but no registration and no meters | Device name mismatch | Serve the exact saved name; check the client's device list |
 | Client offline after a daemon restart | Control session not re-registered | Quit the client from the tray and start it again; the server accepts the new session |
+| Client crashes at `0x14002abbf` / null channel DSP after a scene or host change | Stale per-host client state in `last.<device>@<host>.xml` (host is the last octet of the host IP) | Back up and rename that file, or connect on a fresh host address; the client rebuilds from the served state |
 | No `set 1e` in the server log | No device session | Check the device name, id and client start order |
 | Port already in use | Both sides bound the same address | Daemon on `127.0.0.2`, client on `127.0.0.1`; keep the shim loaded; never bind the wildcard |
 | `LD_PRELOAD` ignored | Shim architecture does not match Wine | Build/use the shim for the client's PE architecture |
 | Wrong meter levels or over flags | Meter law or bank order | Use the verified law and output display order |
 | No audio from the phones | Fader level, linked pair, Control Room main out | Check the fader, the pair link, and the main output assignment |
 | Client window disappears | It minimizes to the tray | Restore it from the tray |
+| Two client windows | Normal: the mixer and the matrix view of one client process | No action |
 | Wine reports a missing DLL | Missing native runtime | Read `+loaddll`, install the redistributable; ISO extraction is the last resort |
 
 ## 8. Reproduction checklist

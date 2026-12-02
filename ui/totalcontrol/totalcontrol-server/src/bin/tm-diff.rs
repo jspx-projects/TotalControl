@@ -35,7 +35,7 @@ use std::time::Duration;
 use serde_json::{json, Value as Json};
 
 use totalcontrol_server::record::{
-    f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY,
+    f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY, SESSION_ID_KEY,
 };
 use totalcontrol_server::remote_client::{value_matches, Client, SetOutcome};
 
@@ -406,7 +406,7 @@ fn changed_set(
     let mut out = BTreeMap::new();
     let keys: BTreeSet<Key> = before.keys().chain(after.keys()).copied().collect();
     for key in keys {
-        if key == SEQUENCE_KEY || NOISE_BLOCKS.contains(&key[3]) {
+        if key == SEQUENCE_KEY || key == SESSION_ID_KEY || NOISE_BLOCKS.contains(&key[3]) {
             continue;
         }
         let old = before.get(&key).copied();

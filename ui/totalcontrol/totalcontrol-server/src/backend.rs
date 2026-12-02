@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::meter;
 use crate::record::{
     decode_records, encode_records, f32_value, value_f32, Key, Record, Value, SEQUENCE_KEY,
+    SESSION_ID_KEY,
 };
 use crate::state_map::channel_key;
 
@@ -43,6 +44,17 @@ fn link_pair(key: Key) -> Option<Key> {
 pub trait Backend: Send {
     /// The complete state, as one blob of records.
     fn blob(&self) -> Vec<u8>;
+
+    /// The state for one `?t=all` fetch, with that fetch's session id.
+    ///
+    /// The block-5 subcommand 0 record carries the state-session id; its low
+    /// 16 bits are the UDP nonce.  The id belongs to the fetch, not to the
+    /// model, so the HTTP handler substitutes it without touching the model.
+    fn blob_with_session_id(&self, session_id: u32) -> Vec<u8> {
+        let mut blob = self.blob();
+        set_session_id(&mut blob, session_id);
+        blob
+    }
 
     /// The state to persist, including host-only state that is not served to
     /// a client.  Defaults to the served blob.
@@ -113,6 +125,22 @@ pub trait Backend: Send {
     }
 }
 
+/// Put one fetch's state-session id into the block-5 subcommand 0 record.
+///
+/// The record is part of the served blob; the value is a binary32, small
+/// enough to stay exact.  When the blob has no such record, append it.
+pub fn set_session_id(blob: &mut Vec<u8>, session_id: u32) {
+    for offset in (0..blob.len().saturating_sub(7)).step_by(8) {
+        if blob[offset..offset + 4] == SESSION_ID_KEY {
+            blob[offset + 4..offset + 8]
+                .copy_from_slice(&f32_value(session_id as f32));
+            return;
+        }
+    }
+    blob.extend_from_slice(&SESSION_ID_KEY);
+    blob.extend_from_slice(&f32_value(session_id as f32));
+}
+
 /// A backend that keeps the state in memory and serves what it is given.
 ///
 /// It exists so the protocol can be exercised end to end before the device
@@ -155,19 +183,51 @@ impl BlobBackend {
     /// Load a state blob from disk.
     pub fn load(path: &Path) -> io::Result<Self> {
         let mut raw = std::fs::read(path)?;
+        let decoded = decode_records(&raw);
         let mut records = BTreeMap::new();
-        for (key, value) in decode_records(&raw) {
-            records.insert(key, value);
+        for (key, value) in &decoded {
+            records.insert(*key, *value);
         }
-        let base = records.get(&SEQUENCE_KEY).map(value_f32).unwrap_or(0.0) as u32;
+        // A captured blob carries the old combined record at subcommand 0.
+        // The live format keeps the state sequence at subcommand 9 and gives
+        // subcommand 0 to the per-fetch session id.
+        let has_sequence = records.contains_key(&SEQUENCE_KEY);
+        let base = if has_sequence {
+            records.get(&SEQUENCE_KEY)
+        } else {
+            records.get(&SESSION_ID_KEY)
+        }
+        .map(value_f32)
+        .unwrap_or(0.0) as u32;
         let sequence = startup_sequence(base);
         records.insert(SEQUENCE_KEY, f32_value(sequence as f32));
-        for off in (0..raw.len().saturating_sub(7)).step_by(8) {
-            if raw[off..off + 4] == SEQUENCE_KEY {
-                raw[off + 4..off + 8].copy_from_slice(&f32_value(sequence as f32));
-                break;
+        records.insert(SESSION_ID_KEY, f32_value(0.0));
+
+        // Rebuild the raw blob in its original record order.  Replacing the
+        // old combined record in place keeps the channel order the client
+        // builds its layout from.
+        let mut migrated = Vec::with_capacity(raw.len() + 8);
+        let mut wrote_sequence = false;
+        for (key, value) in decoded {
+            if key == SEQUENCE_KEY {
+                migrated.extend_from_slice(&SEQUENCE_KEY);
+                migrated.extend_from_slice(&f32_value(sequence as f32));
+                wrote_sequence = true;
+            } else if key == SESSION_ID_KEY && !has_sequence {
+                migrated.extend_from_slice(&SEQUENCE_KEY);
+                migrated.extend_from_slice(&f32_value(sequence as f32));
+                wrote_sequence = true;
+            } else {
+                migrated.extend_from_slice(&key);
+                migrated.extend_from_slice(&value);
             }
         }
+        if !wrote_sequence {
+            migrated.extend_from_slice(&SEQUENCE_KEY);
+            migrated.extend_from_slice(&f32_value(sequence as f32));
+        }
+        set_session_id(&mut migrated, 0);
+        raw = migrated;
         Ok(Self {
             records,
             sequence,
@@ -313,6 +373,27 @@ mod tests {
         let before = backend.sequence;
         backend.apply(&[([0x11, 0, 0, 0xb0], f32_value(1.0))]);
         assert_eq!(backend.sequence, before.wrapping_add(1));
+    }
+
+    #[test]
+    fn each_state_fetch_gets_its_own_session_id_and_keeps_the_sequence() {
+        let mut backend = BlobBackend::empty();
+        backend.apply(&[([0x11, 0, 0, 0xb0], f32_value(3.0))]);
+        backend.apply(&[(SEQUENCE_KEY, f32_value(41.0))]);
+        let sequence = backend.sequence;
+
+        let first = decode_records(&backend.blob_with_session_id(7));
+        let second = decode_records(&backend.blob_with_session_id(8));
+        let value = |records: &[Record], key: Key| {
+            records
+                .iter()
+                .find(|(candidate, _)| *candidate == key)
+                .map(|(_, value)| value_f32(value))
+        };
+        assert_eq!(value(&first, SESSION_ID_KEY), Some(7.0));
+        assert_eq!(value(&second, SESSION_ID_KEY), Some(8.0));
+        assert_eq!(value(&first, SEQUENCE_KEY), Some(sequence as f32));
+        assert_eq!(value(&second, SEQUENCE_KEY), Some(sequence as f32));
     }
 
     #[test]

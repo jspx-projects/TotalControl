@@ -12,8 +12,16 @@ pub type Value = [u8; 4];
 /// One parameter: its key and its raw value.
 pub type Record = (Key, Value);
 
-/// The sequence record the client uses to detect a state change.
-pub const SEQUENCE_KEY: Key = [0x00, 0x00, 0x00, 0xd0];
+/// The block-5 subcommand 0 record: the state-session id.
+///
+/// Its low 16 bits are the UDP session nonce.  A `?t=all` fetch allocates a
+/// new id, so a new fetch starts a new client session.
+pub const SESSION_ID_KEY: Key = [0x00, 0x00, 0x00, 0xd0];
+
+/// The block-5 subcommand 9 record: the state sequence.
+///
+/// The value is a binary32 counter that advances on every parameter change.
+pub const SEQUENCE_KEY: Key = [0x09, 0x00, 0x00, 0xd0];
 
 /// Bytes in one record.
 pub const RECORD_LEN: usize = 8;
