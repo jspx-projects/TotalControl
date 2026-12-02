@@ -10,6 +10,7 @@ pub mod backend;
 pub mod core_backend;
 pub mod http;
 pub mod meter;
+pub mod mixer_model;
 pub mod record;
 pub mod remote_client;
 pub mod reset_defaults;
