@@ -790,6 +790,10 @@ write removes the matching opaque record.
 - The record blob is a read-only migration input and a Remote export. A reader
   that finds the legacy blob loads it, builds the typed model, and writes the
   typed document on the next save.
+- During the migration, `host_records` carries the existing record set. The
+  carrier is lossless and is removed as the typed host sections are
+  implemented. A typed document that has no `host_records` is rejected until
+  the typed load path exists.
 - A write is atomic through a sibling temporary file and a rename. A failed
   write leaves the previous complete document.
 - The `device_observation` timestamp, firmware and configuration are

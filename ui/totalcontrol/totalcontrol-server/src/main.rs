@@ -381,18 +381,17 @@ fn open_core_unit(
             load_path.display()
         )
     })?;
-    let records = totalcontrol_server::record::decode_records(&blob);
-    let total = records.len();
-    let changed = backend.load_state(&records);
+    let changed = backend
+        .load_live_state(&blob)
+        .map_err(|error| format!("cannot load state {}: {error}", load_path.display()))?;
     info!(
-        "state: {}/{} records from {}",
+        "state: {} changed record(s) from {}",
         changed.len(),
-        total,
         load_path.display()
     );
     backend.write_full_mixer();
     if load_path != default_path {
-        match write_state_atomic(&default_path, &backend.persist()) {
+        match write_state_atomic(&default_path, &backend.persist_live_state()) {
             Ok(()) => info!("state: seeded {}", default_path.display()),
             Err(error) => log::warn!("state seed failed: {error}"),
         }
@@ -434,7 +433,7 @@ fn switch_unit(
         let blob = backend
             .lock()
             .map_err(|_| "the device lock is poisoned".to_string())?
-            .persist();
+            .persist_live_state();
         write_state_atomic(&path, &blob)
             .map_err(|error| format!("cannot save the state: {error}"))?;
     }
@@ -517,7 +516,7 @@ fn spawn_state_saver(
                 continue;
             };
             let blob = match backend.lock() {
-                Ok(mut backend) => backend.persist(),
+                Ok(mut backend) => backend.persist_live_state(),
                 Err(_) => return,
             };
             let dirty = blob != last;
@@ -533,7 +532,7 @@ fn spawn_state_saver(
             }
             if SHUTDOWN.load(Ordering::SeqCst) {
                 if let Ok(mut backend) = backend.lock() {
-                    let blob = backend.persist();
+                    let blob = backend.persist_live_state();
                     if blob != last {
                         let _ = write_state_atomic(&current, &blob);
                     }

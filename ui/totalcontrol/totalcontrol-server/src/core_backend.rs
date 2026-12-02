@@ -1393,6 +1393,35 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         encode_records(&records)
     }
 
+    fn persist_live_state(&self) -> Vec<u8> {
+        let profile = mixer_profile::for_device(&self.device);
+        let mixer = mixer_projection::project(&self.device, profile);
+        let records = decode_records(&self.persist());
+        let order: Vec<Key> = records.iter().map(|(key, _)| *key).collect();
+        crate::live_state::encode(&self.device, profile, &mixer, &records, &order)
+    }
+
+    fn load_live_state(&mut self, data: &[u8]) -> Result<Vec<Record>, String> {
+        let parsed = crate::live_state::parse(data)?;
+        if !parsed.typed {
+            log::info!("state: loading the legacy record blob");
+        }
+        let mut records = parsed.records;
+        if !parsed.record_order.is_empty() {
+            let rank: std::collections::HashMap<Key, usize> = parsed
+                .record_order
+                .iter()
+                .enumerate()
+                .map(|(index, key)| (*key, index))
+                .collect();
+            records.sort_by_key(|(key, _)| rank.get(key).copied().unwrap_or(usize::MAX));
+        }
+        // The typed mixer is written and versioned.  The transitional host
+        // records are the load source until the typed host stores replace
+        // them; the next migration step uses the mixer as the source.
+        Ok(self.load_state(&records))
+    }
+
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
         // The served state is the record set the client sees.  A write can
         // add or remove records as well as change values (a split adds the
@@ -5022,6 +5051,71 @@ mod tests {
             .expect("model mute");
         assert_eq!(field.value, Value::Bool(true));
         assert_eq!(field.meta.sync, Sync::Divergent);
+    }
+
+    fn served_records(blob: &[u8]) -> std::collections::BTreeMap<[u8; 4], [u8; 4]> {
+        decode_records(blob)
+            .into_iter()
+            .filter(|(key, _)| *key != SEQUENCE_KEY && *key != SESSION_ID_KEY)
+            .collect()
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_served_state() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0002, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+
+        let typed = backend.persist_live_state();
+        assert_eq!(typed.first(), Some(&b'{'));
+        let document: serde_json::Value =
+            serde_json::from_slice(&typed).expect("typed live state");
+        assert_eq!(document["schema_version"], 1);
+        assert!(document["mixer"]["channels"].is_object());
+        assert!(!document["host_records"]
+            .as_array()
+            .expect("host records")
+            .is_empty());
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(restored.device().inputs()[0].mute);
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn a_legacy_record_blob_loads_and_is_rewritten_as_typed() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let legacy = backend.persist();
+        assert_ne!(legacy.first(), Some(&b'{'));
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&legacy).expect("legacy load");
+        let typed = restored.persist_live_state();
+        assert_eq!(typed.first(), Some(&b'{'));
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn a_newer_typed_schema_version_is_rejected_without_changing_the_state() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let typed = backend.persist_live_state();
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&typed).expect("typed live state");
+        document["schema_version"] = serde_json::json!(2);
+        let newer = serde_json::to_vec(&document).expect("newer document");
+
+        let before = backend.blob();
+        assert!(backend.load_live_state(&newer).is_err());
+        assert_eq!(backend.blob(), before);
     }
 
     #[test]
