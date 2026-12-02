@@ -375,6 +375,16 @@ pub struct MixerState {
     pub settings: ChannelState,
 }
 
+/// The matrix shape of one device profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatrixTopology {
+    pub sources: usize,
+    pub destinations: usize,
+    pub main_destination: Destination,
+    /// The host stores the served output fader in the matrix fader column.
+    pub fader_column: bool,
+}
+
 /// The value kind of a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
