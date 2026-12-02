@@ -523,7 +523,17 @@ The verified points that matter for the setup:
   from the stored balance after silence;
 - Control Room block-3 keys run the shared actions;
 - UDP: `01` heartbeat → `03` meter, `05` set → `09` ack and `0b` delta,
-  `0e` delta ack; replies go to the client's host port.
+  `0e` delta ack; replies go to the client's host port;
+- a `?t=all` fetch allocates one of ten state sessions and one of thirty UDP
+  entries; the nonce is the low 16 bits of the session id, and a frame is
+  accepted only for a live client IPv4 and nonce;
+- a `?t=all` fetch waits for the apply barrier, so a set accepted before the
+  fetch is in the returned state and is not replayed as a delta;
+- a session that falls behind the 4096-entry change-log ring receives the
+  complete served state as one `0b` delta and continues from the end of the
+  log, instead of being closed;
+- several clients share the model; each session has its own change-log cursor
+  and receives the other sessions' changes, not its own.
 
 The open-items table in the specification tracks what remains undecoded.
 
@@ -560,6 +570,7 @@ every sample.
 | Client offline after a daemon restart | Control session not re-registered | Quit the client from the tray and start it again; the server accepts the new session |
 | Client crashes at `0x14002abbf` / null channel DSP after a scene or host change | Stale per-host client state in `last.<device>@<host>.xml` (host is the last octet of the host IP) | Back up and rename that file, or connect on a fresh host address; the client rebuilds from the served state |
 | No `set 1e` in the server log | No device session | Check the device name, id and client start order |
+| `?t=all` returns an empty body | All ten state sessions are held | Wait one allocation countdown (15 s at the nominal tick); `?t=deviceList` keeps answering |
 | Port already in use | Both sides bound the same address | Daemon on `127.0.0.2`, client on `127.0.0.1`; keep the shim loaded; never bind the wildcard |
 | `LD_PRELOAD` ignored | Shim architecture does not match Wine | Build/use the shim for the client's PE architecture |
 | Wrong meter levels or over flags | Meter law or bank order | Use the verified law and output display order |
@@ -622,6 +633,8 @@ From a clean machine:
 | 2026-11-29 | Cabinet proxy | `CreateDecompressor(4, NULL, &handle)`; `Decompress` 8,651,908 → 29,622,560 bytes and 27,631 → 35,326 bytes; installed client byte-identical; original `cabinet.dll` restored |
 | 2026-11-29 | DirectX 12 | Wine built-in `d3d12` fails the feature-level query; vkd3d-proton satisfies it |
 | 2026-11-29 | Tests | core 389, server 58, GUI 539 |
+| 2026-12-02 | Session pool and nonce model, mock UCX | state fetch allocated session id 1, client registered, meters streamed and a delta was acknowledged; no server warning or error |
+| 2026-12-02 | Two-client differential, mock UCX | two sessions, 100 random actions, 0 state differences; no pool exhaustion |
 
 The USB identity, serial numbers, host names, user names and home paths are
 deliberately absent from this note.

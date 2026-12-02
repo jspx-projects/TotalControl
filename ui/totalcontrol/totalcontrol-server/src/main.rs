@@ -24,6 +24,7 @@ use totalcontrol_server::core_backend::Device as CoreDevice;
 use totalcontrol_server::http::{self, Device};
 use totalcontrol_server::record::{parse_key, Key};
 use totalcontrol_server::remote_client::{Client, ProbeStep};
+use totalcontrol_server::remote_session::{self, RemoteSessions};
 use totalcontrol_server::udp;
 
 const USAGE: &str = "\
@@ -418,6 +419,7 @@ fn switch_unit(
     served: &Arc<RwLock<Device>>,
     state_path: &Arc<Mutex<Option<PathBuf>>>,
     session_epoch: &AtomicU64,
+    remote: &Arc<Mutex<RemoteSessions>>,
     kind: &str,
     extra: Option<&Path>,
     model: &str,
@@ -443,17 +445,20 @@ fn switch_unit(
     // closes every live session with 0x11, and drops the datagram racing with
     // the switch.  A set queued for the old unit is dropped by the apply
     // worker, including one that reaches the backend lock after the swap.
-    session_epoch.fetch_add(1, Ordering::SeqCst);
+    // The served name and the backend swap together so a state fetch cannot
+    // see the new model under the old device name.
+    let epoch = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
     {
+        let mut device = served.write().map_err(|_| "the device lock is poisoned".to_string())?;
         let mut guard = backend
             .lock()
             .map_err(|_| "the device lock is poisoned".to_string())?;
         *guard = opened.backend;
-    }
-    {
-        let mut device = served.write().map_err(|_| "the device lock is poisoned".to_string())?;
         device.name = opened.served_name;
         device.id = new_device_id();
+        if let Ok(mut remote) = remote.lock() {
+            remote.reset_for(epoch);
+        }
         info!("switched to {} as id {}", device.name, device.id);
     }
     if let Ok(mut path) = state_path.lock() {
@@ -470,6 +475,7 @@ fn switch_callback(
     served: Arc<RwLock<Device>>,
     state_path: Arc<Mutex<Option<PathBuf>>>,
     session_epoch: Arc<AtomicU64>,
+    remote: Arc<Mutex<RemoteSessions>>,
 ) -> totalcontrol_server::settings::SwitchFn {
     Arc::new(move |model: &str, serial: Option<&str>| {
         let Some(kind) = kind.as_deref() else {
@@ -480,6 +486,7 @@ fn switch_callback(
             &served,
             &state_path,
             &session_epoch,
+            &remote,
             kind,
             extra.as_deref(),
             model,
@@ -610,6 +617,12 @@ fn main() {
     let save_now = Arc::new(AtomicBool::new(false));
     let session_epoch = Arc::new(AtomicU64::new(0));
     let state_fetch_waiting = Arc::new(AtomicUsize::new(0));
+    let apply_barrier = Arc::new(remote_session::ApplyBarrier::new());
+    let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+    let _session_ticker = remote_session::spawn_ticker(
+        Arc::clone(&remote),
+        Arc::new(AtomicBool::new(false)),
+    );
     install_signal_handlers();
     if state_path
         .lock()
@@ -631,6 +644,7 @@ fn main() {
             Arc::clone(&served),
             Arc::clone(&state_path),
             Arc::clone(&session_epoch),
+            Arc::clone(&remote),
         ),
     );
 
@@ -675,21 +689,32 @@ fn main() {
     };
     info!("udp replies to client port {}", reply_port.unwrap_or(0));
     let udp_backend = Arc::clone(&backend);
+    let udp_remote = Arc::clone(&remote);
     let udp_fetch_gate = Arc::clone(&state_fetch_waiting);
+    let udp_barrier = Arc::clone(&apply_barrier);
     let udp_thread = thread::spawn(move || {
         if let Err(error) = udp::serve(
             socket,
             udp_backend,
+            udp_remote,
             meter_path,
             reply_port,
             save_now,
             session_epoch,
             udp_fetch_gate,
+            udp_barrier,
         ) {
             eprintln!("udp: {error}");
         }
     });
 
-    http::serve(listener, backend, served, state_fetch_waiting);
+    http::serve(
+        listener,
+        backend,
+        served,
+        remote,
+        state_fetch_waiting,
+        apply_barrier,
+    );
     let _ = udp_thread.join();
 }

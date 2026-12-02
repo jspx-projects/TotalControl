@@ -2,14 +2,14 @@
 //!
 //! TotalMix FX is the server.  This module opens the HTTP requests, binds the
 //! host port, registers the UDP session and writes set frames.  The session
-//! nonce is the low 16 bits of the state sequence number, little-endian,
+//! nonce is the low 16 bits of the per-fetch state-session id, little-endian,
 //! after the fixed `5a` byte.  See `docs/spec/TOTALMIX-REMOTE-PROTOCOL-SPEC.md`.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -268,7 +268,12 @@ pub fn value_matches(written: &Value, current: &Value) -> bool {
 /// The state shared between the client and its receive thread.
 struct Shared {
     socket: Arc<UdpSocket>,
-    magic: [u8; 3],
+    /// The session that carries set frames.
+    write_magic: Arc<RwLock<[u8; 3]>>,
+    /// Every live session this client keeps alive.  A fetched state creates a
+    /// new session; the previous ones stay as observers so a write by the
+    /// newest session still reaches the live state.
+    magics: Arc<Mutex<Vec<[u8; 3]>>>,
     target: String,
     live: Arc<Mutex<BTreeMap<Key, Value>>>,
     pending: Arc<Mutex<Option<PendingSet>>>,
@@ -285,7 +290,8 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let Shared {
             socket,
-            magic,
+            write_magic,
+            magics,
             target,
             live,
             pending,
@@ -297,7 +303,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
             registration,
         } = shared;
         let mut heartbeat_counter: u8 = 0;
-        let mut last_delta: u16 = 0;
+        let mut last_delta: BTreeMap<[u8; 3], u16> = BTreeMap::new();
         let mut last_event = Instant::now();
         // A delta can be larger than one MTU: a Total Reset changes every
         // record and arrives as one frame.  Size the read for the largest
@@ -307,7 +313,14 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
             // The host sends a heartbeat when its counter is zero; a meter
             // frame or a state delta resets the counter.  The timer is 30 ms.
             if heartbeat_counter == 0 {
-                let _ = socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target);
+                let sessions = magics
+                    .lock()
+                    .map(|magics| magics.clone())
+                    .unwrap_or_default();
+                for magic in sessions {
+                    let _ =
+                        socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target);
+                }
                 heartbeat_counter = 3;
             } else {
                 heartbeat_counter -= 1;
@@ -321,13 +334,15 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                     continue;
                 }
                 let frame_sequence = u16::from_le_bytes([buf[4], buf[5]]);
+                let frame_magic = [buf[1], buf[2], buf[3]];
                 match buf[0] {
                     udp::CMD_DELTA => {
                         ready.store(true, Ordering::Relaxed);
                         last_event = Instant::now();
                         heartbeat_counter = 0;
-                        if frame_sequence != last_delta {
-                            last_delta = frame_sequence;
+                        let seen = last_delta.get(&frame_magic).copied();
+                        if seen != Some(frame_sequence) {
+                            last_delta.insert(frame_magic, frame_sequence);
                             if let Ok(mut state) = live.lock() {
                                 for record in buf[udp::HEADER_LEN..length].chunks_exact(8) {
                                     let mut key = [0u8; 4];
@@ -339,7 +354,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                             }
                         }
                         let _ = socket.send_to(
-                            &udp::frame(udp::CMD_DELTA_ACK, magic, frame_sequence, &[]),
+                            &udp::frame(udp::CMD_DELTA_ACK, frame_magic, frame_sequence, &[]),
                             &target,
                         );
                     }
@@ -352,19 +367,37 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                         // for it; a server that echoes the registration
                         // record also sends a delta.
                         ready.store(true, Ordering::Relaxed);
-                        if let Ok(mut pending) = pending.lock() {
-                            if pending
-                                .as_ref()
-                                .is_some_and(|set| set.sequence == frame_sequence)
-                            {
-                                *pending = None;
+                        let is_writer = write_magic
+                            .read()
+                            .map(|magic| *magic == frame_magic)
+                            .unwrap_or(false);
+                        if is_writer {
+                            if let Ok(mut pending) = pending.lock() {
+                                if pending
+                                    .as_ref()
+                                    .is_some_and(|set| set.sequence == frame_sequence)
+                                {
+                                    *pending = None;
+                                }
                             }
                         }
                     }
                     udp::CMD_SESSION_CLOSE => {
-                        closed.store(true, Ordering::Relaxed);
-                        running.store(false, Ordering::Relaxed);
-                        break;
+                        // A close of an old observer session only retires
+                        // that observer.  The write session's close is the
+                        // device switch or a fatal session close.
+                        let is_writer = write_magic
+                            .read()
+                            .map(|magic| *magic == frame_magic)
+                            .unwrap_or(false);
+                        if is_writer {
+                            closed.store(true, Ordering::Relaxed);
+                            running.store(false, Ordering::Relaxed);
+                            break;
+                        }
+                        if let Ok(mut magics) = magics.lock() {
+                            magics.retain(|magic| *magic != frame_magic);
+                        }
                     }
                     udp::CMD_METERS => {
                         heartbeat_counter = 0;
@@ -377,11 +410,23 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
             }
             // A silent session re-registers after 250 session ticks (7.5 s).
             if last_event.elapsed() >= Duration::from_millis(7500) {
-                let _ = socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target);
-                let _ = socket.send_to(
-                    &udp::frame(udp::CMD_SET, magic, next_sequence(&sequence), &registration),
-                    &target,
-                );
+                let sessions = magics
+                    .lock()
+                    .map(|magics| magics.clone())
+                    .unwrap_or_default();
+                for magic in sessions {
+                    let _ =
+                        socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target);
+                    let _ = socket.send_to(
+                        &udp::frame(
+                            udp::CMD_SET,
+                            magic,
+                            next_sequence(&sequence),
+                            &registration,
+                        ),
+                        &target,
+                    );
+                }
                 last_event = Instant::now();
             }
             thread::sleep(Duration::from_millis(30));
@@ -400,7 +445,10 @@ pub struct Client {
     state: Vec<Record>,
     /// The live state: the fetched blob plus every accepted delta.
     live: Arc<Mutex<BTreeMap<Key, Value>>>,
-    magic: [u8; 3],
+    /// The session that carries set frames.
+    write_magic: Arc<RwLock<[u8; 3]>>,
+    /// Every session whose deltas feed the live state.
+    magics: Arc<Mutex<Vec<[u8; 3]>>>,
     socket: Arc<UdpSocket>,
     /// The 12-bit set sequence, shared with the receive thread so session
     /// re-registration also carries a new sequence.
@@ -456,25 +504,45 @@ impl Client {
                 .next()
                 .expect("device list is non-empty")
         };
+        // A fetched state allocates a new session.  Two fetches keep the
+        // first session as an observer: the server omits a session's own
+        // records from its delta, so the observer is what makes a write
+        // visible in the client's live state without a second full fetch.
+        let observer_state = fetch_state(&http, &name)?;
+        let observer_magic = nonce(&observer_state)?;
         let state = fetch_state(&http, &name)?;
-        let magic = nonce(&state)?;
+        let write_magic = nonce(&state)?;
+        let magics = if observer_magic == write_magic {
+            vec![write_magic]
+        } else {
+            vec![observer_magic, write_magic]
+        };
 
         let socket = UdpSocket::bind(("0.0.0.0", host_port))?;
         socket.set_nonblocking(true)?;
         let target = format!("{host}:{port}");
         let socket = Arc::new(socket);
         let sequence = Arc::new(AtomicU16::new(1));
-        socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target)?;
         let registration = {
             let mut body = Vec::from(udp::SESSION_KEY);
             body.extend_from_slice(&f32_value(0.0));
             body
         };
-        socket.send_to(
-            &udp::frame(udp::CMD_SET, magic, next_sequence(&sequence), &registration),
-            &target,
-        )?;
+        for magic in &magics {
+            socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, *magic, 0, &[]), &target)?;
+            socket.send_to(
+                &udp::frame(
+                    udp::CMD_SET,
+                    *magic,
+                    next_sequence(&sequence),
+                    &registration,
+                ),
+                &target,
+            )?;
+        }
 
+        let write_magic = Arc::new(RwLock::new(write_magic));
+        let magics = Arc::new(Mutex::new(magics));
         let live: Arc<Mutex<BTreeMap<Key, Value>>> =
             Arc::new(Mutex::new(state.iter().copied().collect()));
         let running = Arc::new(AtomicBool::new(true));
@@ -484,7 +552,8 @@ impl Client {
         let meters: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
         let thread = spawn_session(Shared {
             socket: Arc::clone(&socket),
-            magic,
+            write_magic: Arc::clone(&write_magic),
+            magics: Arc::clone(&magics),
             target: target.clone(),
             live: Arc::clone(&live),
             pending: Arc::clone(&pending),
@@ -504,11 +573,22 @@ impl Client {
         // set, so it carries a new sequence.
         let deadline = Instant::now() + Duration::from_secs(5);
         while wait_for_session && !ready.load(Ordering::Relaxed) && Instant::now() < deadline {
-            socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target)?;
-            socket.send_to(
-                &udp::frame(udp::CMD_SET, magic, next_sequence(&sequence), &registration),
-                &target,
-            )?;
+            let sessions = magics
+                .lock()
+                .map(|magics| magics.clone())
+                .unwrap_or_default();
+            for magic in sessions {
+                socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target)?;
+                socket.send_to(
+                    &udp::frame(
+                        udp::CMD_SET,
+                        magic,
+                        next_sequence(&sequence),
+                        &registration,
+                    ),
+                    &target,
+                )?;
+            }
             thread::sleep(Duration::from_millis(50));
         }
         if wait_for_session && !ready.load(Ordering::Relaxed) {
@@ -529,7 +609,8 @@ impl Client {
             id,
             state,
             live,
-            magic,
+            write_magic,
+            magics,
             socket,
             sequence,
             running,
@@ -546,9 +627,12 @@ impl Client {
         &self.state
     }
 
-    /// The session nonce, for diagnostics.
+    /// The write session's nonce, for diagnostics.
     pub fn nonce(&self) -> [u8; 3] {
-        self.magic
+        self.write_magic
+            .read()
+            .map(|magic| *magic)
+            .unwrap_or([0x5a, 0, 0])
     }
 
     /// Whether the server closed the session with `0x11`.
@@ -586,6 +670,36 @@ impl Client {
             live.clear();
             live.extend(state.iter().copied());
         }
+        // The fetch allocated a new state session.  Move writes to its nonce
+        // and keep the previous session as an observer, so later writes still
+        // reach the live state through another session's delta.
+        let magic = nonce(&state)?;
+        if let Ok(mut write_magic) = self.write_magic.write() {
+            *write_magic = magic;
+        }
+        if let Ok(mut magics) = self.magics.lock() {
+            if !magics.contains(&magic) {
+                magics.push(magic);
+            }
+            let excess = magics.len().saturating_sub(3);
+            if excess > 0 {
+                magics.drain(..excess);
+            }
+        }
+        let target = format!("{}:{}", self.host, self.port);
+        self.socket
+            .send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target)?;
+        let mut registration = Vec::from(udp::SESSION_KEY);
+        registration.extend_from_slice(&f32_value(0.0));
+        self.socket.send_to(
+            &udp::frame(
+                udp::CMD_SET,
+                magic,
+                next_sequence(&self.sequence),
+                &registration,
+            ),
+            &target,
+        )?;
         Ok(state)
     }
 
@@ -650,7 +764,12 @@ impl Client {
         if let Ok(mut pending) = self.pending.lock() {
             *pending = Some(PendingSet { sequence });
         }
-        let frame = udp::frame(udp::CMD_SET, self.magic, sequence, &body);
+        let magic = self
+            .write_magic
+            .read()
+            .map(|magic| *magic)
+            .map_err(|_| io::Error::other("write session lock"))?;
+        let frame = udp::frame(udp::CMD_SET, magic, sequence, &body);
         for _ in 0..SET_MAX_ATTEMPTS {
             if let Err(error) = self.socket.send_to(&frame, &target) {
                 if let Ok(mut pending) = self.pending.lock() {
@@ -1000,9 +1119,12 @@ mod tests {
         let pending: Arc<Mutex<Option<PendingSet>>> = Arc::new(Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));
         let meters: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let write_magic = Arc::new(RwLock::new(magic));
+        let magics = Arc::new(Mutex::new(vec![magic]));
         let thread = spawn_session(Shared {
             socket: Arc::clone(&socket),
-            magic,
+            write_magic: Arc::clone(&write_magic),
+            magics: Arc::clone(&magics),
             target: addr.to_string(),
             live: Arc::clone(&live),
             pending: Arc::clone(&pending),
@@ -1021,7 +1143,8 @@ mod tests {
             id: 0,
             state: Vec::new(),
             live,
-            magic,
+            write_magic,
+            magics,
             socket,
             sequence,
             running,
