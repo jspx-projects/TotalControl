@@ -989,9 +989,10 @@ The scan covers the destination pairs the model presence row declares. On
 the UCX at layout 5 that is display pairs 0..6, wire destinations 2..15. An
 odd destination of a linked output pair does not contribute. A destination
 whose level is at or below `-200` dB does not contribute. A destination whose
-output strip No Trim field (`0x0012`) is set does not contribute. The input
-source selected as the Listen Channel keeps its stored Main display value;
-the scan does not recompute that source.
+output strip No Trim field (`0x0012`) is set does not contribute. A write to
+the output No Trim field recomputes the Main display for every source. The
+input source selected as the Listen Channel keeps its stored Main display
+value; the scan does not recompute that source.
 
 The monitor pass clears the Main-bus source cells and then writes MainChannel
 `-10` dB and MainBChannel/Phones `-20` dB. The served output fader is the

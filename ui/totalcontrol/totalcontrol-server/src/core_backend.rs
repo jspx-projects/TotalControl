@@ -1808,13 +1808,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 _ => false,
             };
-            model || hardware
+            let handled = model
+                || hardware
                 || if Self::host_only(block, property).is_some() {
                     self.host_fields.insert(key, number);
                     true
                 } else {
                     false
+                };
+            // Output No Trim is a real device field and the host re-runs the
+            // Main-display scan for every source after it changes.  A saved
+            // state restores the field without replaying that transition; the
+            // saved Main records then win.
+            if block == 2 && property == 0x0012 {
+                let _ = self.device.set_no_trim(channel, on);
+                if !self.loading && handled {
+                    self.recompute_main_display();
                 }
+            }
+            handled
         }
     }
 
@@ -4030,6 +4042,32 @@ mod tests {
         assert!(
             (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) + 10.0).abs() < 0.001,
             "a No Trim destination must not raise the Main display"
+        );
+    }
+
+    #[test]
+    fn a_no_trim_write_recomputes_the_main_display() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -10.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -5.0, 0.0, 0.0);
+        let key = channel_key(2, 2, 0x0012, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+        assert!(
+            (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) + 10.0).abs() < 0.001,
+            "No Trim must remove the destination from the Main scan"
+        );
+        assert!(backend.device().outputs()[2].no_trim);
+        backend.apply(&[(key, f32_value(0.0))]);
+        assert!(
+            (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) + 5.0).abs() < 0.001,
+            "clearing No Trim must restore the destination to the Main scan"
         );
     }
 
