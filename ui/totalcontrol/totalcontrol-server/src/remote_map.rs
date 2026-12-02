@@ -1,9 +1,10 @@
 //! Remote protocol mapping table.
 //!
 //! This module maps the semantic field identities to the TotalMix Remote
-//! properties and record kinds. It is data only: the server does not read it
-//! yet. The table is deliberately separate from the device map and from the
-//! field registry, so a Remote property number never becomes a state key.
+//! properties and record kinds, and it owns the per-family served property
+//! lists. The serializer reads those lists. The table is deliberately separate
+//! from the device map and from the field registry, so a Remote property
+//! number never becomes a state key.
 
 #![allow(dead_code)]
 
@@ -135,6 +136,84 @@ pub static CHANNEL_ROWS: LazyLock<Vec<ChannelRemoteRow>> = LazyLock::new(|| {
     }
     rows
 });
+
+/// The fields the odd side of a linked pair still serves.
+///
+/// The device serves three properties on both channels of a linked pair:
+/// gain (`0x0005`), phase (`0x0007`) and group mask (`0x0033`). Every other
+/// field is stored once on the even channel.
+static HIDDEN_FIELDS: &[FieldId] = &[
+    FieldId::PreampGain,
+    FieldId::ChannelGain,
+    FieldId::Phase,
+    FieldId::Reserved1,
+];
+
+fn family_index(family: Family) -> usize {
+    match family {
+        Family::Input => 0,
+        Family::Playback => 1,
+        Family::Output => 2,
+    }
+}
+
+/// The Remote channel properties the device serves, by family.
+///
+/// The model builder walks one static order table
+/// (`DAT_1401eded0` in the decoder):
+///
+/// - base fields `0x0000..0x0014` and `0x0030`;
+/// - DSP fields `0x0015..0x002f` when the model has the DSP;
+/// - Room EQ fields `0x0034..0x0054` when the model has Room EQ;
+/// - `0x0032` on input only and `0x0033` on every family.
+///
+/// Name and link records are pushed separately by the serializer, so they
+/// are absent from this list. The map carries the DSP fields for input and
+/// output, so the list is the UCX shape. A model without the DSP serves a
+/// subset; its strip reader has no value for those fields and emits no
+/// record.
+static SERVED_PROPERTIES: LazyLock<[Vec<u16>; 3]> = LazyLock::new(|| {
+    let mut served: [Vec<u16>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for row in CHANNEL_ROWS.iter() {
+        let RemoteKind::Channel { property } = row.kind else {
+            continue;
+        };
+        if row.field == FieldId::Link {
+            continue;
+        }
+        served[family_index(row.family)].push(property);
+    }
+    for properties in &mut served {
+        properties.sort_unstable();
+        properties.dedup();
+    }
+    served
+});
+
+/// The Remote channel properties the device serves, by family.
+pub fn served_properties(family: Family) -> &'static [u16] {
+    &SERVED_PROPERTIES[family_index(family)]
+}
+
+/// The properties the hidden side of a linked pair still carries.
+static HIDDEN_PROPERTIES: LazyLock<Vec<u16>> = LazyLock::new(|| {
+    let mut properties: Vec<u16> = CHANNEL_ROWS
+        .iter()
+        .filter(|row| HIDDEN_FIELDS.contains(&row.field))
+        .filter_map(|row| match row.kind {
+            RemoteKind::Channel { property } => Some(property),
+            _ => None,
+        })
+        .collect();
+    properties.sort_unstable();
+    properties.dedup();
+    properties
+});
+
+/// The properties the hidden side of a linked pair still carries.
+pub fn hidden_properties() -> &'static [u16] {
+    &HIDDEN_PROPERTIES
+}
 
 /// The cell rows: level, pan and flags.
 pub static CELL_ROWS: &[(FieldId, RemoteKind, bool)] = &[
@@ -276,5 +355,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn range(start: u16, end: u16) -> Vec<u16> {
+        (start..=end).collect()
+    }
+
+    #[test]
+    fn served_properties_match_the_decoded_order_table() {
+        let mut input = range(0x0002, 0x0030);
+        input.extend([0x0032, 0x0033]);
+        let mut playback = range(0x0002, 0x0014);
+        playback.extend([0x0030, 0x0033]);
+        let mut output = range(0x0002, 0x0030);
+        output.push(0x0033);
+
+        assert_eq!(served_properties(Family::Input), input);
+        assert_eq!(served_properties(Family::Playback), playback);
+        assert_eq!(served_properties(Family::Output), output);
+    }
+
+    #[test]
+    fn the_extra_served_properties_are_the_status_records() {
+        // The legacy strip constants are the fields the host model reads.
+        // The remaining served properties are status or static records that
+        // serialize.rs emits from its status defaults. Keeping the split
+        // explicit proves the new served list does not change the blob.
+        use crate::reset_defaults::{
+            INPUT_FIELDS, OUTPUT_FIELDS, PLAYBACK_FIELDS,
+        };
+
+        fn extras(family: Family, legacy: &[u16]) -> Vec<u16> {
+            served_properties(family)
+                .iter()
+                .copied()
+                .filter(|property| !legacy.contains(property))
+                .collect()
+        }
+
+        assert_eq!(
+            extras(Family::Input, INPUT_FIELDS),
+            [0x0006, 0x000c, 0x0012, 0x0013, 0x0030, 0x0032]
+        );
+        let status_playback = [0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0014, 0x0030];
+        assert_eq!(extras(Family::Playback, PLAYBACK_FIELDS), status_playback);
+        assert_eq!(extras(Family::Output, OUTPUT_FIELDS), status_playback);
+    }
+
+    #[test]
+    fn hidden_properties_match_the_linked_pair_law() {
+        assert_eq!(hidden_properties(), [0x0005, 0x0007, 0x0033]);
+    }
+
+    #[test]
+    fn the_served_property_lists_are_sorted_and_unique() {
+        for family in [Family::Input, Family::Playback, Family::Output] {
+            let properties = served_properties(family);
+            assert!(properties.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        let hidden = hidden_properties();
+        assert!(hidden.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

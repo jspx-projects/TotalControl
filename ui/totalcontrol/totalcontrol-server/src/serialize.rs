@@ -12,7 +12,9 @@
 
 use totalcontrol_core::{ChannelId, Dynamics, RmeDevice};
 
+use crate::mixer_model::Family;
 use crate::record::{encode_records, f32_value, Record};
+use crate::remote_map::{hidden_properties, served_properties};
 use crate::reset_defaults;
 use crate::state_map::{
     cell_key, channel_key, fader_key, BLOCK_INPUT, BLOCK_OUTPUT, BLOCK_PLAYBACK,
@@ -142,7 +144,7 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
     for (index, channel) in inputs.iter().enumerate() {
         let n = index as u8;
         if !channel_displayed(device.input_pair_linked(index / 2), index) {
-            for property in reset_defaults::HIDDEN_FIELDS {
+            for property in hidden_properties() {
                 if let Some(value) = reset_defaults::read_input(channel, *property) {
                     records.push((
                         channel_key(BLOCK_INPUT, n, *property, 0),
@@ -153,7 +155,7 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             continue;
         }
         push_name(&mut records, BLOCK_INPUT, n, &channel.name);
-        for property in reset_defaults::INPUT_FIELDS {
+        for property in served_properties(Family::Input) {
             if let Some(value) = reset_defaults::read_input(channel, *property) {
                 records.push((
                     channel_key(BLOCK_INPUT, n, *property, 0),
@@ -175,7 +177,7 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
     for (index, channel) in playbacks.iter().enumerate() {
         let n = index as u8;
         if !channel_displayed(device.playback_linked(index / 2), index) {
-            for property in reset_defaults::HIDDEN_FIELDS {
+            for property in hidden_properties() {
                 if let Some(value) = reset_defaults::read_playback(channel, *property) {
                     records.push((
                         channel_key(BLOCK_PLAYBACK, n, *property, 0),
@@ -186,7 +188,7 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             continue;
         }
         push_name(&mut records, BLOCK_PLAYBACK, n, &channel.name);
-        for property in reset_defaults::PLAYBACK_FIELDS {
+        for property in served_properties(Family::Playback) {
             if let Some(value) = reset_defaults::read_playback(channel, *property) {
                 records.push((
                     channel_key(BLOCK_PLAYBACK, n, *property, 0),
@@ -210,7 +212,7 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
         let linked = device.output_linked(index / 2);
         let side = index % 2;
         if !channel_displayed(linked, index) {
-            for property in reset_defaults::HIDDEN_FIELDS {
+            for property in hidden_properties() {
                 if let Some(value) = reset_defaults::read_output(channel, *property, side) {
                     records.push((
                         channel_key(BLOCK_OUTPUT, n, *property, 0),
@@ -221,7 +223,7 @@ pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
             continue;
         }
         push_name(&mut records, BLOCK_OUTPUT, n, &channel.name);
-        for property in reset_defaults::OUTPUT_FIELDS {
+        for property in served_properties(Family::Output) {
             if let Some(value) = reset_defaults::read_output(channel, *property, side) {
                 records.push((
                     channel_key(BLOCK_OUTPUT, n, *property, 0),
@@ -696,6 +698,30 @@ mod tests {
         decode_records(blob).into_iter().collect()
     }
 
+    /// The channel properties actually emitted, one set per family. Name,
+    /// link, cell and fader records are excluded so the result is the served
+    /// strip property set.
+    fn channel_properties(
+        records: &std::collections::BTreeMap<[u8; 4], [u8; 4]>,
+    ) -> [std::collections::BTreeSet<u16>; 3] {
+        let mut sets: [std::collections::BTreeSet<u16>; 3] = Default::default();
+        for key in records.keys() {
+            // Cell and fader keys set bit 6 of the last key byte.
+            if key[3] & 0x40 != 0 {
+                continue;
+            }
+            let property = key[0] as u16 | (key[1] as u16) << 8;
+            if !(0x0002..0x0100).contains(&property) {
+                continue;
+            }
+            let block = (key[3] >> 4) & 0x7;
+            if let Some(set) = sets.get_mut(block as usize) {
+                set.insert(property);
+            }
+        }
+        sets
+    }
+
     #[test]
     fn factory_names_are_left_to_the_client_table() {
         let mut records = Vec::new();
@@ -1096,5 +1122,44 @@ mod tests {
         device.inputs_mut()[0].mute = true;
         let after = records_of(&serialize(&device));
         assert_eq!(after[&key], f32_value(1.0));
+    }
+
+    #[test]
+    fn the_serialized_strip_property_sets_are_unchanged() {
+        use crate::reset_defaults::{INPUT_FIELDS, OUTPUT_FIELDS, PLAYBACK_FIELDS};
+        use std::collections::BTreeSet;
+        use totalcontrol_core::RmeDevice as _;
+
+        for device in [
+            MockDevice::open_ucx().expect("mock opens"),
+            MockDevice::open_uc().expect("mock opens"),
+        ] {
+            let dsp = device.capabilities().protocol_features;
+            let observed = channel_properties(&records_of(&serialize(&device)));
+            for (family, block, legacy) in [
+                (Family::Input, BLOCK_INPUT, INPUT_FIELDS),
+                (Family::Playback, BLOCK_PLAYBACK, PLAYBACK_FIELDS),
+                (Family::Output, BLOCK_OUTPUT, OUTPUT_FIELDS),
+            ] {
+                let mut expected: BTreeSet<u16> = legacy.iter().copied().collect();
+                if !dsp {
+                    // A model without the DSP has no EQ or dynamics leaves,
+                    // so the strip reader emits no record for them.
+                    expected.retain(|property| !(0x0015..=0x002f).contains(property));
+                }
+                assert_eq!(
+                    observed[block as usize],
+                    expected,
+                    "{} / {family:?}",
+                    device.model_name()
+                );
+                let served: BTreeSet<u16> = served_properties(family).iter().copied().collect();
+                assert!(
+                    observed[block as usize].is_subset(&served),
+                    "{} / {family:?} is not covered by the served list",
+                    device.model_name()
+                );
+            }
+        }
     }
 }
