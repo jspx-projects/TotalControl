@@ -740,14 +740,30 @@ the typed `MixerState`; the host stores are carried beside it.
 
 | Field | Contents |
 |---|---|
-| `schema_version` | Integer schema version. The current version is 1. |
+| `schema_version` | Integer schema version. The current version is 2. |
 | `profile` | Model name, profile id and capability version. |
 | `configuration` | Rate band, clock source and transport configuration. |
 | `mixer` | The typed `MixerState` document. |
-| `host` | Snapshots, layouts, presets, groups and masters. Their contents are defined by the state and scene specifications. |
-| `opaque` | Records the model does not interpret, keyed by protocol key. |
+| `host` | The typed host stores: cells, host fields, link leaves, block 5, presets, opaque records, runtime and sequence. |
 | `device_observation` | Optional last-known device values for diagnostics. It is not authoritative and is never used to authorize a write. |
 | `extra` | Unknown top-level fields, preserved on read and write. |
+
+The `host` section carries the stores the mixer owns:
+
+| Section | Contents |
+|---|---|
+| `cells` | The authoritative matrix cell leaves, including hidden sides and the materialised flag. |
+| `host_fields` | Host-only channel fields by block, channel and property. |
+| `link_leaves` | The per-channel link leaf, including hidden sides. |
+| `block5` | Committed 32-byte slot buffers. This is the Remote protocol representation; the semantic label, preset and layout stores replace it. |
+| `presets` | The private effect preset pool: family, slot, property and value. |
+| `opaque` | Records the model does not interpret, keyed by protocol key. |
+| `runtime` | Control Room runtime values: External Input and the PFL mode flags. |
+| `sequence` | The served state sequence. |
+
+The snapshot, layout, group and master libraries are separate live-state
+stores. They are not mixer-state fields and are migrated separately.
+
 
 The mixer document has four maps:
 
@@ -790,10 +806,9 @@ write removes the matching opaque record.
 - The record blob is a read-only migration input and a Remote export. A reader
   that finds the legacy blob loads it, builds the typed model, and writes the
   typed document on the next save.
-- During the migration, `host_records` carries the existing record set. The
-  carrier is lossless and is removed as the typed host sections are
-  implemented. A typed document that has no `host_records` is rejected until
-  the typed load path exists.
+- A schema-1 document carried the whole record set in `host_records`. It is
+  accepted as a migration input and rewritten as schema 2 on the next save.
+  A schema-2 document has no `host_records`.
 - A write is atomic through a sibling temporary file and a rename. A failed
   write leaves the previous complete document.
 - The `device_observation` timestamp, firmware and configuration are
@@ -947,3 +962,5 @@ These items need evidence. None changes the model shape.
 | UCX ADAT and UFX III MADI presence | Configuration expansion | The channel presence at 2x/4x and 64/56 MADI is not captured. |
 | Model profiles | Device profile | UC and UCX are implemented. UFX III, UCX II, UFX/UFX II and Babyface Pro are profile data to be captured. |
 | Main display pan on transitions | Derivation | The stable resets settle the level and pan. Ten pan rows on link transitions `4/5/6`, field passes `1/7` and fader-only `4000` are not settled. |
+| Semantic name and preset stores | Host stores | The `block5` host section is the current protocol-shaped carrier. Channel labels, snapshot and layout names, and preset payloads need semantic sections; the raw 32-byte slots then belong only to the Remote map. |
+| Library stores | Live state | Snapshot, layout, group and master libraries are not yet typed host sections. |

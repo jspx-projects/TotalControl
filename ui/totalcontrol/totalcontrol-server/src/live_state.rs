@@ -1,13 +1,13 @@
 //! Typed live-state document and legacy migration.
 //!
-//! The document is the versioned persistence shape of the mixer model.  This
-//! first implementation writes the typed mixer projection and keeps the
-//! existing record set in a transitional `host_records` carrier.  The carrier
-//! keeps the load lossless while the authoritative stores and typed host
-//! sections are migrated one by one.
+//! The document is the versioned persistence shape of the mixer model.  It
+//! carries the typed mixer state and the typed host stores: the authoritative
+//! cells, host-only channel fields, link leaves, block 5 slots, the private
+//! preset pool, opaque records and the Control Room runtime values.
 //!
-//! A legacy record blob is accepted on load.  It is rewritten as a typed
-//! document on the next save.  The record blob also remains a Remote export.
+//! A schema-1 document carried the whole record set in `host_records`.  It is
+//! accepted as a migration input and rewritten as schema 2 on the next save.
+//! A legacy record blob remains a migration input and a Remote export.
 
 use std::collections::BTreeMap;
 
@@ -15,14 +15,15 @@ use serde::{Deserialize, Serialize};
 use totalcontrol_core::RmeDevice;
 
 use crate::mixer_model::{
-    Authority, CellState, ChannelId, ChannelState, Destination, Family, FieldId, FieldValue,
-    MixerState, MonitorPath, PathId, Persistence, Source, Storage, Value,
+    Authority, CellFlags, CellState, ChannelId, ChannelState, Destination, Family, FieldId,
+    FieldValue, MixerState, MonitorPath, PathId, Persistence, Source, Storage, Sync, Value,
+    ValueMeta, REGISTRY,
 };
 use crate::mixer_profile::DeviceProfile;
 use crate::record::{decode_records, Key, Record};
 
 /// The current typed live-state schema version.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 /// The capability version written into the profile section.
 const CAPABILITY_VERSION: u32 = 1;
 
@@ -52,21 +53,106 @@ pub struct RecordDocument {
     pub value: [u8; 4],
 }
 
+/// One authoritative cell-store leaf.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CellStoreDocument {
+    pub block: u8,
+    pub source: u8,
+    pub destination: u8,
+    pub level: f32,
+    pub pan: f32,
+    pub flags: f32,
+    pub materialised: bool,
+}
+
+/// One host-only channel field, keyed by its wire address.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HostFieldDocument {
+    pub block: u8,
+    pub channel: u8,
+    pub property: u16,
+    pub value: f32,
+}
+
+/// One channel link leaf, including hidden sides.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LinkLeafDocument {
+    pub block: u8,
+    pub channel: u8,
+    pub joined: bool,
+}
+
+/// One committed block-5 slot buffer.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Block5Document {
+    pub base: u16,
+    pub slot: u16,
+    pub bytes: [u8; 32],
+}
+
+/// One private preset-pool entry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PresetDocument {
+    pub family: u8,
+    pub slot: u8,
+    pub property: u16,
+    pub value: f32,
+}
+
+/// Control Room runtime values that are served records but not model fields.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RuntimeDocument {
+    #[serde(default)]
+    pub ext_in_on: bool,
+    #[serde(default)]
+    pub ext_in_source: Option<u32>,
+    #[serde(default)]
+    pub ext_in_gain: f32,
+    #[serde(default)]
+    pub pfl_mode: bool,
+    #[serde(default)]
+    pub pfl_exclusive: bool,
+}
+
+/// The typed host stores.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct HostDocument {
+    #[serde(default)]
+    pub cells: Vec<CellStoreDocument>,
+    #[serde(default)]
+    pub host_fields: Vec<HostFieldDocument>,
+    #[serde(default)]
+    pub link_leaves: Vec<LinkLeafDocument>,
+    #[serde(default)]
+    pub block5: Vec<Block5Document>,
+    #[serde(default)]
+    pub presets: Vec<PresetDocument>,
+    #[serde(default)]
+    pub opaque: Vec<RecordDocument>,
+    #[serde(default)]
+    pub runtime: RuntimeDocument,
+    #[serde(default)]
+    pub sequence: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Document {
     pub schema_version: u32,
     pub profile: ProfileDocument,
     pub configuration: ConfigurationDocument,
-    /// The typed mixer projection.  It is written now and becomes the load
-    /// source when the typed host stores replace `host_records`.
+    /// The typed mixer state.
     pub mixer: serde_json::Value,
-    /// Transitional carrier for the existing record set.  It is lossless and
-    /// will shrink as the stores move into typed sections.
-    pub host_records: Vec<RecordDocument>,
+    /// The typed host stores, from schema 2.
+    #[serde(default)]
+    pub host: Option<HostDocument>,
     /// The served record order.  The Remote client builds its channel list
     /// from it.
     pub record_order: Vec<[u8; 4]>,
     pub device_observation: Option<DeviceObservation>,
+    /// The schema-1 migration carrier.  It is not written by the current
+    /// encoder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_records: Option<Vec<RecordDocument>>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -76,24 +162,29 @@ pub struct Document {
 pub struct Parsed {
     /// The schema version, or zero for a legacy record blob.
     pub schema_version: u32,
-    /// The records to apply.  For a typed document this is the transitional
-    /// host-record carrier.
-    pub records: Vec<Record>,
-    /// The served record order, when the document carries one.
+    /// The typed mixer, from schema 2.
+    pub mixer: Option<MixerState>,
+    /// The typed host stores, from schema 2.
+    pub host: Option<HostDocument>,
+    /// The served record order.
     pub record_order: Vec<Key>,
-    /// Whether the input was a typed document.
-    pub typed: bool,
+    /// The migration records from schema 1 or a legacy blob.
+    pub legacy_records: Vec<Record>,
 }
 
-/// Build the typed document from the current device, profile and state.
-///
-/// `host_records` is the current full record set, including private records.
-/// It is the migration carrier; the typed mixer is written beside it.
+impl Parsed {
+    pub fn typed(&self) -> bool {
+        self.mixer.is_some() && self.host.is_some()
+    }
+}
+
+/// Build the typed document from the current device, profile, mixer and host
+/// stores.
 pub fn encode<D: RmeDevice>(
     device: &D,
     profile: &DeviceProfile,
     mixer: &MixerState,
-    host_records: &[Record],
+    host: HostDocument,
     record_order: &[Key],
 ) -> Vec<u8> {
     let settings = device.settings();
@@ -109,15 +200,10 @@ pub fn encode<D: RmeDevice>(
             pitch_percent: settings.pitch_percent,
         },
         mixer: mixer_document(mixer),
-        host_records: host_records
-            .iter()
-            .map(|(key, value)| RecordDocument {
-                key: *key,
-                value: *value,
-            })
-            .collect(),
+        host: Some(host),
         record_order: record_order.iter().copied().collect(),
         device_observation: None,
+        host_records: None,
         extra: BTreeMap::new(),
     };
     serde_json::to_vec(&document).expect("the live-state document is serializable")
@@ -128,38 +214,49 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
     if data.first() != Some(&b'{') {
         return Ok(Parsed {
             schema_version: 0,
-            records: decode_records(data),
+            mixer: None,
+            host: None,
             record_order: Vec::new(),
-            typed: false,
+            legacy_records: decode_records(data),
         });
     }
     let document: Document = serde_json::from_slice(data)
         .map_err(|error| format!("typed live state is not valid JSON: {error}"))?;
-    if document.schema_version != SCHEMA_VERSION {
-        return Err(format!(
-            "unsupported live-state schema version {} (current {})",
-            document.schema_version, SCHEMA_VERSION
-        ));
+    let record_order = document.record_order.iter().copied().collect();
+    match document.schema_version {
+        1 => {
+            let records = document
+                .host_records
+                .ok_or_else(|| "schema-1 document has no host records".to_string())?;
+            Ok(Parsed {
+                schema_version: 1,
+                mixer: None,
+                host: None,
+                record_order,
+                legacy_records: records
+                    .iter()
+                    .map(|record| (record.key, record.value))
+                    .collect(),
+            })
+        }
+        2 => {
+            let host = document
+                .host
+                .ok_or_else(|| "schema-2 document has no host section".to_string())?;
+            let mixer_document: MixerDocument = serde_json::from_value(document.mixer)
+                .map_err(|error| format!("typed mixer is not valid: {error}"))?;
+            Ok(Parsed {
+                schema_version: 2,
+                mixer: Some(mixer_state(mixer_document)?),
+                host: Some(host),
+                record_order,
+                legacy_records: Vec::new(),
+            })
+        }
+        version => Err(format!(
+            "unsupported live-state schema version {version} (current {SCHEMA_VERSION})"
+        )),
     }
-    if !document.mixer.is_object() {
-        return Err("typed live state has no mixer object".into());
-    }
-    if document.host_records.is_empty() {
-        return Err(
-            "typed live state has no host records; the typed load path is not implemented yet"
-                .into(),
-        );
-    }
-    Ok(Parsed {
-        schema_version: document.schema_version,
-        records: document
-            .host_records
-            .iter()
-            .map(|record| (record.key, record.value))
-            .collect(),
-        record_order: document.record_order.iter().copied().collect(),
-        typed: true,
-    })
 }
 
 fn mixer_document(mixer: &MixerState) -> serde_json::Value {
@@ -191,7 +288,7 @@ fn mixer_document(mixer: &MixerState) -> serde_json::Value {
     .expect("the mixer document is serializable")
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct MixerDocument {
     channels: BTreeMap<String, ChannelDocument>,
     cells: Vec<CellDocument>,
@@ -199,20 +296,20 @@ struct MixerDocument {
     settings: ChannelDocument,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct ChannelDocument {
     fields: BTreeMap<String, FieldDocument>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct FieldDocument {
     value: ValueDocument,
-    authority: &'static str,
-    storage: &'static str,
-    persistence: &'static str,
+    authority: String,
+    storage: String,
+    persistence: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 enum ValueDocument {
     Bool(bool),
@@ -221,7 +318,7 @@ enum ValueDocument {
     Flags(u32),
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct CellDocument {
     source: ChannelKeyDocument,
     destination: DestinationDocument,
@@ -230,29 +327,29 @@ struct CellDocument {
     flags: FieldDocument,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct ChannelKeyDocument {
-    family: &'static str,
+    family: String,
     port: u16,
     lane: u16,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum DestinationDocument {
     Main,
     Output { channel: ChannelKeyDocument },
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct MonitorDocument {
     paths: Vec<PathDocument>,
     global: ChannelDocument,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct PathDocument {
-    kind: &'static str,
+    kind: String,
     index: u16,
     fields: BTreeMap<String, FieldDocument>,
 }
@@ -275,9 +372,9 @@ fn field_document(field: &FieldValue) -> FieldDocument {
             Value::Text(value) => ValueDocument::Text(value.clone()),
             Value::Flags(value) => ValueDocument::Flags(value.bits()),
         },
-        authority: authority_key(field.meta.authority),
-        storage: storage_key(field.meta.storage),
-        persistence: persistence_key(field.meta.persistence),
+        authority: authority_key(field.meta.authority).to_string(),
+        storage: storage_key(field.meta.storage).to_string(),
+        persistence: persistence_key(field.meta.persistence).to_string(),
     }
 }
 
@@ -308,7 +405,7 @@ fn destination_document(destination: Destination) -> DestinationDocument {
 
 fn channel_id_document(id: ChannelId) -> ChannelKeyDocument {
     ChannelKeyDocument {
-        family: family_key(id.family),
+        family: family_key(id.family).to_string(),
         port: id.port.0,
         lane: id.lane,
     }
@@ -316,7 +413,7 @@ fn channel_id_document(id: ChannelId) -> ChannelKeyDocument {
 
 fn path_document(path: PathId, state: &ChannelState) -> PathDocument {
     PathDocument {
-        kind: path_kind_key(path.kind),
+        kind: path_kind_key(path.kind).to_string(),
         index: path.index,
         fields: state
             .fields
@@ -326,8 +423,115 @@ fn path_document(path: PathId, state: &ChannelState) -> PathDocument {
     }
 }
 
+fn mixer_state(document: MixerDocument) -> Result<MixerState, String> {
+    let mut state = MixerState::default();
+    for (key, channel) in document.channels {
+        let id = channel_id_from_key(&key)
+            .ok_or_else(|| format!("typed mixer has an invalid channel key {key}"))?;
+        state.channels.insert(id, channel_state(channel)?);
+    }
+    for cell in document.cells {
+        let source = source_from_document(cell.source)?;
+        let destination = destination_from_document(cell.destination)?;
+        state.cells.insert(
+            (source, destination),
+            CellState {
+                level: field_value(cell.level)?,
+                pan: field_value(cell.pan)?,
+                flags: field_value(cell.flags)?,
+            },
+        );
+    }
+    for path in document.monitor.paths {
+        let kind = path_kind_from_key(&path.kind)
+            .ok_or_else(|| format!("typed mixer has an invalid monitor path {}", path.kind))?;
+        state.monitor.paths.insert(
+            PathId {
+                kind,
+                index: path.index,
+            },
+            channel_state(ChannelDocument {
+                fields: path.fields,
+            })?,
+        );
+    }
+    state.monitor.global = channel_state(document.monitor.global)?;
+    state.settings = channel_state(document.settings)?;
+    Ok(state)
+}
+
+fn channel_state(document: ChannelDocument) -> Result<ChannelState, String> {
+    let mut fields = BTreeMap::new();
+    for (key, value) in document.fields {
+        let field = field_from_key(&key)
+            .ok_or_else(|| format!("typed mixer has an unknown field key {key}"))?;
+        fields.insert(field, field_value(value)?);
+    }
+    Ok(ChannelState { fields })
+}
+
+fn field_value(document: FieldDocument) -> Result<FieldValue, String> {
+    let value = match document.value {
+        ValueDocument::Bool(value) => Value::Bool(value),
+        ValueDocument::Number(value) => Value::Number(value),
+        ValueDocument::Text(value) => Value::Text(value),
+        ValueDocument::Flags(value) => Value::Flags(CellFlags::from_bits(value)),
+    };
+    let authority = authority_from_key(&document.authority)
+        .ok_or_else(|| format!("typed mixer has an unknown authority {}", document.authority))?;
+    let storage = storage_from_key(&document.storage)
+        .ok_or_else(|| format!("typed mixer has an unknown storage {}", document.storage))?;
+    let persistence = persistence_from_key(&document.persistence).ok_or_else(|| {
+        format!(
+            "typed mixer has an unknown persistence {}",
+            document.persistence
+        )
+    })?;
+    let sync = if matches!(authority, Authority::Device) {
+        Sync::Reported
+    } else if matches!(authority, Authority::None) {
+        Sync::Unknown
+    } else {
+        Sync::InSync
+    };
+    Ok(FieldValue {
+        value,
+        meta: ValueMeta::new(authority, sync, storage, persistence),
+    })
+}
+
+fn source_from_document(document: ChannelKeyDocument) -> Result<Source, String> {
+    Ok(Source::Channel(channel_id_from_document(document)?))
+}
+
+fn destination_from_document(document: DestinationDocument) -> Result<Destination, String> {
+    match document {
+        DestinationDocument::Main => Ok(Destination::Main),
+        DestinationDocument::Output { channel } => {
+            Ok(Destination::Output(channel_id_from_document(channel)?))
+        }
+    }
+}
+
+fn channel_id_from_document(document: ChannelKeyDocument) -> Result<ChannelId, String> {
+    let family = family_from_key(&document.family)
+        .ok_or_else(|| format!("typed mixer has an unknown family {}", document.family))?;
+    Ok(ChannelId::new(family, document.port, document.lane))
+}
+
 fn channel_key(id: ChannelId) -> String {
     format!("{}:{}:{}", family_key(id.family), id.port.0, id.lane)
+}
+
+fn channel_id_from_key(key: &str) -> Option<ChannelId> {
+    let mut parts = key.split(':');
+    let family = family_from_key(parts.next()?)?;
+    let port = parts.next()?.parse().ok()?;
+    let lane = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(ChannelId::new(family, port, lane))
 }
 
 /// The stable persistence key of one field.
@@ -350,11 +554,27 @@ fn field_key(id: FieldId) -> String {
     out
 }
 
+fn field_from_key(key: &str) -> Option<FieldId> {
+    REGISTRY
+        .iter()
+        .find(|spec| field_key(spec.id) == key)
+        .map(|spec| spec.id)
+}
+
 fn family_key(family: Family) -> &'static str {
     match family {
         Family::Input => "input",
         Family::Playback => "playback",
         Family::Output => "output",
+    }
+}
+
+fn family_from_key(key: &str) -> Option<Family> {
+    match key {
+        "input" => Some(Family::Input),
+        "playback" => Some(Family::Playback),
+        "output" => Some(Family::Output),
+        _ => None,
     }
 }
 
@@ -367,12 +587,32 @@ fn path_kind_key(kind: MonitorPath) -> &'static str {
     }
 }
 
+fn path_kind_from_key(key: &str) -> Option<MonitorPath> {
+    match key {
+        "main" => Some(MonitorPath::Main),
+        "main_b" => Some(MonitorPath::MainB),
+        "phones" => Some(MonitorPath::Phones),
+        "other" => Some(MonitorPath::Other),
+        _ => None,
+    }
+}
+
 fn authority_key(authority: Authority) -> &'static str {
     match authority {
         Authority::Device => "device",
         Authority::Host => "host",
         Authority::Derived => "derived",
         Authority::None => "none",
+    }
+}
+
+fn authority_from_key(key: &str) -> Option<Authority> {
+    match key {
+        "device" => Some(Authority::Device),
+        "host" => Some(Authority::Host),
+        "derived" => Some(Authority::Derived),
+        "none" => Some(Authority::None),
+        _ => None,
     }
 }
 
@@ -384,12 +624,31 @@ fn storage_key(storage: Storage) -> &'static str {
     }
 }
 
+fn storage_from_key(key: &str) -> Option<Storage> {
+    match key {
+        "primary" => Some(Storage::Primary),
+        "mirrored_cache" => Some(Storage::MirroredCache),
+        "transient" => Some(Storage::Transient),
+        _ => None,
+    }
+}
+
 fn persistence_key(persistence: Persistence) -> &'static str {
     match persistence {
         Persistence::Snapshot => "snapshot",
         Persistence::Reset => "reset",
         Persistence::Device => "device",
         Persistence::Never => "never",
+    }
+}
+
+fn persistence_from_key(key: &str) -> Option<Persistence> {
+    match key {
+        "snapshot" => Some(Persistence::Snapshot),
+        "reset" => Some(Persistence::Reset),
+        "device" => Some(Persistence::Device),
+        "never" => Some(Persistence::Never),
+        _ => None,
     }
 }
 
@@ -405,23 +664,32 @@ mod tests {
     }
 
     #[test]
+    fn every_registry_field_key_is_unique_and_round_trips() {
+        let mut keys = std::collections::BTreeSet::new();
+        for spec in REGISTRY {
+            let key = field_key(spec.id);
+            assert!(keys.insert(key.clone()), "duplicate field key {key}");
+            assert_eq!(field_from_key(&key), Some(spec.id));
+        }
+    }
+
+    #[test]
     fn a_legacy_blob_is_accepted() {
         let records = vec![([0x02, 0, 0, 0x80], [0, 0, 0x80, 0x3f])];
         let blob = crate::record::encode_records(&records);
         let parsed = parse(&blob).expect("legacy blob");
-        assert!(!parsed.typed);
-        assert_eq!(parsed.records, records);
+        assert!(!parsed.typed());
+        assert_eq!(parsed.legacy_records, records);
     }
 
     #[test]
     fn a_newer_schema_version_is_rejected() {
         let document = serde_json::json!({
-            "schema_version": 2,
+            "schema_version": 3,
             "profile": { "model": "Fireface UCX", "capability_version": 1 },
             "configuration": { "sample_rate": 48000, "clock_source": "Internal", "pitch_percent": 0.0 },
             "mixer": {},
-            "host_records": [{ "key": [2, 0, 0, 128], "value": [0, 0, 128, 63] }],
-            "record_order": [[2, 0, 0, 128]],
+            "record_order": [],
             "device_observation": null
         });
         let data = serde_json::to_vec(&document).unwrap();

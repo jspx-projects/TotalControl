@@ -285,7 +285,7 @@ fn push_state_cells<D: RmeDevice>(
     }
 }
 
-fn serialize_state<D: RmeDevice>(
+pub(crate) fn serialize_state<D: RmeDevice>(
     device: &D,
     profile: &DeviceProfile,
     state: &MixerState,
