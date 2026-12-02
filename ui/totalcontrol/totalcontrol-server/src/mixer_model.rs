@@ -522,6 +522,28 @@ const INPUT_OUTPUT: &[Family] = &[Family::Input, Family::Output];
 const PLAYBACK_OUTPUT: &[Family] = &[Family::Playback, Family::Output];
 const INPUT_PLAYBACK: &[Family] = &[Family::Input, Family::Playback];
 
+/// Channel fields the host serves as status or static records.
+///
+/// The mixer model does not own these values. The served state keeps its
+/// seed/default status path for them. `NoTrim` is not in this list: the model
+/// owns No Trim as host state for the Main-display scan, while the served
+/// `0x0012` record still comes from the seed/status path.
+pub const STATUS_FIELDS: &[FieldId] = &[
+    FieldId::Status04,
+    FieldId::Status06,
+    FieldId::Status0b,
+    FieldId::Status0d,
+    FieldId::Status0e,
+    FieldId::Status10,
+    FieldId::Status14,
+    FieldId::ChannelGain,
+    FieldId::Loopback,
+    FieldId::MirrorTo,
+    FieldId::HideState,
+    FieldId::LayoutOpenClose,
+    FieldId::Reserved1,
+];
+
 macro_rules! field {
     ($id:ident, $name:literal, $kind:ident, $unit:ident, $domain:ident, $scopes:expr, $families:expr, $coupling:ident, $role:ident, $hazard:ident) => {
         FieldSpec {
@@ -710,9 +732,13 @@ pub static REGISTRY: &[FieldSpec] = &[
         role: SemanticRole::Config,
         hazard: Hazard::None,
     },
+    // The served cell leaf, not the physical DSP gain. The value includes the
+    // link/split display offset the device stores on the leaf (for example the
+    // +6.02 dB pair-sum offset of a linked source pair at a split destination).
+    // The DSP gain behind the cell is not modelled.
     FieldSpec {
         id: FieldId::CellLevel,
-        name: "Cell level",
+        name: "Cell send level",
         kind: FieldKind::Db,
         unit: Unit::Db,
         domain: Domain::Level,
@@ -876,7 +902,9 @@ pub static REGISTRY: &[FieldSpec] = &[
     field!(Status0e, "Status 0x000e", Status, Code, Code, &[Scope::Channel], PLAYBACK_OUTPUT, Identity, Telemetry, None),
     field!(Status10, "Status 0x0010", Status, Code, Code, &[Scope::Channel], PLAYBACK_OUTPUT, Identity, Telemetry, None),
     field!(Status14, "Status 0x0014", Status, Code, Code, &[Scope::Channel], PLAYBACK_OUTPUT, Identity, Telemetry, None),
-    field!(NoTrim, "No trim", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
+    // Model-owned host state used by the Main-display scan. The wire record
+    // 0x0012 is still owned by the served seed/status path.
+    field!(NoTrim, "No trim", Bool, None, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Config, None),
     field!(MirrorTo, "Mirror to", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
     field!(AutoSet, "AutoSet", Bool, None, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Config, None),
     field!(Phantom, "Phantom", Bool, None, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Config, Physical),

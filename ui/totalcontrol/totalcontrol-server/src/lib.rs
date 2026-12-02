@@ -13,6 +13,7 @@ pub mod http;
 pub mod meter;
 pub mod mixer_model;
 pub mod mixer_profile;
+pub mod mixer_projection;
 pub mod record;
 pub mod remote_client;
 pub mod remote_map;
