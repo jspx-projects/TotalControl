@@ -57,7 +57,9 @@ device drain as an ordered journal:
   device key set rather than by the number of sets.
 
 The state fetch reads the model, so it does not wait while the device
-drains. The worker tests cover the slow sink, coalescing and barrier order.
+drains. A fetch raises a gate; the apply worker finishes the set in hand and
+waits for the fetch to read the model before it takes the next set. The
+worker tests cover the slow sink, coalescing and barrier order.
 
 The mock-backend acceptance used the full 1100-trial reset capture at
 ACK-limited speed, with the real TotalMix Remote client live and no cached
@@ -71,17 +73,24 @@ per-host state for the test host:
   acknowledgements continued;
 - the server log carried no error, warning or delta-size close.
 
-The real-UCX run is the device-level acceptance. It must repeat this replay
-and require the immediate `?t=all` to succeed while the device journal is
-still draining.
+The real-UCX acceptance ran at 48 kHz with the full 1100-trial reset replay
+at ACK-limited speed:
+
+- the immediate post-replay `?t=all` returned the full state in 0.96 s, and
+  the next fetch returned in 4 ms;
+- the server log carried no warning or error.
+
+Before the fetch gate, a `?t=all` waited for the whole apply backlog: 2.5 s
+after 100 trials and up to 23 s after the full replay, while individual
+applies stayed below 100 ms.
 
 ## 2. The working setup
 
 ### 2.1 Hardware
 
-- One Fireface at a time. The UC is in Win mode and bound to
-  `snd-fireface-uc`; the UCX is powered off.
-- If the UC is captured by a Windows VM, detach it from the VM before the
+- One Fireface at a time. The UC and UCX are both connected on Linux; the
+  daemon serves one of them.
+- If a unit is captured by a Windows VM, detach it from the VM before the
   Linux driver can own it. The card list then shows the Fireface card.
 - Do not power-cycle or reset the unit during a client session unless the
   client is restarted afterwards.
