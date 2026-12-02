@@ -8,6 +8,9 @@ use std::io;
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice};
 
 use crate::backend::Backend;
+use crate::mixer_model::{Destination, Family};
+use crate::mixer_profile::{self, DeviceProfile};
+use crate::mixer_projection;
 use crate::reset_defaults;
 use crate::meter;
 use crate::record::{decode_records, encode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY};
@@ -793,50 +796,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Rebuild the Main display for one source, as `cell_helper_a` does.
-    ///
-    /// The level is the highest routed send, floored at the host display
-    /// default -65 dB. The pan is the mean of the routed destination pans.
-    /// A source with no routing therefore shows -65 dB and pan 0, hardware
-    /// input and playback alike. The -65 is a display default, not a
-    /// reachable fader position and not the cell off value.
+    /// Rebuild the Main display for one source with the shared projection
+    /// law. The cell store supplies the level and pan; the device supplies
+    /// the scan set, the link state and the No Trim gate.
     fn recompute_main_source(&mut self, source_block: u8, source: usize) {
-        let pairs = self.device.output_pair_count().min(self.device.main_display_pairs());
-        let mut level = -65.0f32;
-        let mut pan_sum = 0.0f32;
-        let mut count = 0usize;
-        for pair in 0..pairs {
-            let order = self.device.output_display_order();
-            let internal = order.get(pair).copied().unwrap_or(pair);
-            let sides = if self.device.output_linked(internal) { 1 } else { 2 };
-            for side in 0..sides {
-                let dest = HARDWARE_DESTINATION_BASE + pair * 2 + side;
-                let cell = self.cell(source_block, source, dest);
-                if cell.level <= -200.0 {
-                    continue;
-                }
-                if cell.level > level {
-                    level = cell.level;
-                }
-                // `cell_helper_a` counts a pan only when the source pair
-                // is linked or the destination pair is linked.  A split
-                // source into a split destination contributes level but
-                // not pan.
-                let source_linked = match source_block {
-                    serialize::BLOCK_SOURCE_INPUT => self.device.input_pair_linked(source / 2),
-                    serialize::BLOCK_SOURCE_PLAYBACK => self.device.playback_linked(source / 2),
-                    _ => false,
-                };
-                if source_linked || self.device.output_linked(internal) {
-                    pan_sum += cell.pan;
-                    count += 1;
-                }
-            }
-        }
-        let pan = if count > 0 {
-            pan_sum / count as f32
-        } else {
-            0.0
+        let family = match source_block {
+            serialize::BLOCK_SOURCE_INPUT => Family::Input,
+            serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
+            _ => return,
+        };
+        let profile = mixer_profile::for_device(&self.device);
+        let value = {
+            let cells = &self.cells;
+            mixer_projection::main_display(
+                &self.device,
+                profile,
+                family,
+                source,
+                |destination| {
+                    let dest = destination_wire_dest(profile, destination)?;
+                    let cell = cells.get(&(source_block, source as u8, dest as u8))?;
+                    Some((cell.level, cell.pan))
+                },
+            )
+        };
+        let Some((level, pan)) = value else {
+            return;
         };
         self.set_main_cell(source_block, source as u8, 0, level);
         self.set_main_cell(source_block, source as u8, 1, pan);
@@ -1823,13 +1808,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 _ => false,
             };
-            model || hardware
+            let handled = model
+                || hardware
                 || if Self::host_only(block, property).is_some() {
                     self.host_fields.insert(key, number);
                     true
                 } else {
                     false
+                };
+            // Output No Trim is a real device field and the host re-runs the
+            // Main-display scan for every source after it changes.  A saved
+            // state restores the field without replaying that transition; the
+            // saved Main records then win.
+            if block == 2 && property == 0x0012 {
+                let _ = self.device.set_no_trim(channel, on);
+                if !self.loading && handled {
+                    self.recompute_main_display();
                 }
+            }
+            handled
         }
     }
 
@@ -2962,6 +2959,21 @@ fn load_rank(key: &[u8; 4]) -> u8 {
 /// destination 2, so pair `p` channel `s` is `2 + 2p + s`.
 const HARDWARE_DESTINATION_BASE: usize = 2;
 
+/// The wire destination of one projected output channel.
+fn destination_wire_dest(
+    profile: &DeviceProfile,
+    destination: Destination,
+) -> Option<usize> {
+    match destination {
+        Destination::Output(channel) => profile
+            .output_display_order
+            .iter()
+            .position(|candidate| *candidate == channel)
+            .map(|position| HARDWARE_DESTINATION_BASE + position),
+        Destination::Main => None,
+    }
+}
+
 /// Whether a state record is a Reset Mix command.
 fn is_reset_command(key: &[u8; 4]) -> bool {
     let element = key[2] as u16 | (key[3] as u16) << 8;
@@ -4013,6 +4025,67 @@ mod tests {
         // counted.  Pair 1 is linked and supplies the whole pan mean.
         assert!((backend.main_cell(0, 0, 1) + 0.5).abs() < 0.001);
         assert!((backend.main_cell(0, 0, 0) + 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_live_main_display_skips_a_no_trim_destination() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        backend.device_mut().outputs_mut()[2].no_trim = true;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -10.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -5.0, 0.0, 0.0);
+        backend.recompute_main_display();
+        assert!(
+            (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) + 10.0).abs() < 0.001,
+            "a No Trim destination must not raise the Main display"
+        );
+    }
+
+    #[test]
+    fn a_no_trim_write_recomputes_the_main_display() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -10.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -5.0, 0.0, 0.0);
+        let key = channel_key(2, 2, 0x0012, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+        assert!(
+            (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) + 10.0).abs() < 0.001,
+            "No Trim must remove the destination from the Main scan"
+        );
+        assert!(backend.device().outputs()[2].no_trim);
+        backend.apply(&[(key, f32_value(0.0))]);
+        assert!(
+            (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) + 5.0).abs() < 0.001,
+            "clearing No Trim must restore the destination to the Main scan"
+        );
+    }
+
+    #[test]
+    fn the_live_main_display_keeps_the_listen_source() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        backend.device_mut().settings_mut().listen_channel = Some(0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, 0.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0, -12.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 1, -0.5);
+        backend.recompute_main_display();
+        assert_eq!(backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0), -12.0);
+        assert_eq!(backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 1), -0.5);
     }
 
     #[test]
