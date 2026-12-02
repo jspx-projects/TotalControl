@@ -1320,14 +1320,21 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .output_meter_readings(true)
             .or_else(|| self.device.output_meters(true).map(single_reading))
             .unwrap_or_default();
-        let order = self.device.output_display_order();
-        for (slot, (rms, peak, over)) in outputs.iter().take(meter::BANK_SLOTS).enumerate() {
-            let display = internal_to_display(&order, slot / 2) * 2 + slot % 2;
-            words[2 * meter::BANK_SLOTS + display] =
-                meter::word(linear_to_db(*rms), linear_to_db(*peak), *over);
-        }
+        fill_output_meters(&mut words, &outputs);
 
         words
+    }
+}
+
+/// Fill the output bank from the device readings.
+///
+/// The device reports output meters in its TotalMix row order (UCX: AN 1/2
+/// first, Phones fourth), which is exactly the order the meter frame carries.
+/// The reading index is the slot index and no pair remap applies here.
+fn fill_output_meters(words: &mut [u32; meter::SLOTS], outputs: &[MeterReading]) {
+    for (slot, (rms, peak, over)) in outputs.iter().take(meter::BANK_SLOTS).enumerate() {
+        words[2 * meter::BANK_SLOTS + slot] =
+            meter::word(linear_to_db(*rms), linear_to_db(*peak), *over);
     }
 }
 
@@ -2854,6 +2861,31 @@ mod tests {
         let records = decode_records(&blob);
         assert!(records.len() > 100, "{} records", records.len());
         assert_eq!(blob.len(), records.len() * 8);
+    }
+
+    #[test]
+    fn output_meter_slots_keep_the_device_row_order() {
+        // The device reports AN 1/2 first and Phones fourth.  The frame keeps
+        // that order, so slot 0 carries AN 1/2 and slot 6 carries PH 7/8.
+        let mut readings = Vec::new();
+        for step in 0..8 {
+            let db = -10.0 - step as f32 * 10.0;
+            readings.push((db_to_linear(db), db_to_linear(db), false));
+        }
+        let mut words = [0u32; meter::SLOTS];
+        fill_output_meters(&mut words, &readings);
+
+        for (slot, expected) in [-10.0f32, -20.0, -30.0, -40.0, -50.0, -60.0, -70.0, -80.0]
+            .into_iter()
+            .enumerate()
+        {
+            let word = words[2 * meter::BANK_SLOTS + slot];
+            assert!(
+                (meter::peak_db(word) - expected).abs() < 0.05,
+                "slot {slot} reads {} dB, expected {expected} dB",
+                meter::peak_db(word)
+            );
+        }
     }
 
     #[test]

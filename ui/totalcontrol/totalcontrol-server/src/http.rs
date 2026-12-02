@@ -88,6 +88,25 @@ pub fn wants_state(path: &str) -> bool {
     path.starts_with("totalmix/") && path.contains("?t=all")
 }
 
+/// The device name in a `totalmix/<name>?t=...` request.
+fn state_device_name(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("totalmix/")?;
+    rest.split('?').next()
+}
+
+/// Whether a state request names the device the server serves.
+///
+/// The client writes the device name with spaces replaced by hyphens.  A name
+/// the server does not serve must not receive the served unit's state: the
+/// client keeps the names it has seen before, and without this check a stale
+/// name shows the live unit under the wrong title.
+pub fn state_request_matches(path: &str, device_name: &str) -> bool {
+    let Some(requested) = state_device_name(path) else {
+        return false;
+    };
+    requested == device_name.replace(' ', "-")
+}
+
 /// Whether the first bytes are a TCP control frame rather than HTTP.
 ///
 /// A TCP control frame carries a command byte first.  The three magic
@@ -241,6 +260,14 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
         // The Remote client reads the state with ?t=all or ?t=all<id>.
         // The other query forms return an empty reply, as TM does.
         if wants_state(path) {
+            // The client keeps every device name it has seen.  Serve the
+            // state only for the unit this server actually holds, so a stale
+            // name cannot display the live unit's state under another title.
+            if !state_request_matches(path, &device.name) {
+                let _ =
+                    stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
+                return;
+            }
             match backend.lock() {
                 Ok(backend) => backend.blob(),
                 Err(_) => return,
@@ -327,6 +354,30 @@ mod tests {
         assert!(!wants_state("totalmix/Fireface-UC-(1)?new=2"));
         assert!(!wants_state("totalmix/Fireface-UC-(1)?set=2"));
         assert!(!wants_state("?t=deviceList"));
+    }
+
+    #[test]
+    fn the_state_request_must_name_the_served_device() {
+        assert!(state_request_matches(
+            "totalmix/Fireface-UCX-(1)?t=all",
+            "Fireface UCX (1)"
+        ));
+        assert!(state_request_matches(
+            "totalmix/Fireface-UCX-(1)?t=all123",
+            "Fireface UCX (1)"
+        ));
+        assert!(!state_request_matches(
+            "totalmix/Fireface-UC-(1)?t=all",
+            "Fireface UCX (1)"
+        ));
+        assert!(!state_request_matches(
+            "totalmix/?t=all",
+            "Fireface UCX (1)"
+        ));
+        assert!(!state_request_matches(
+            "?t=deviceList",
+            "Fireface UCX (1)"
+        ));
     }
 
     #[test]
