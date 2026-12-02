@@ -1,30 +1,39 @@
 # TotalControl and the Fireface driver for Linux
 
-TotalControl: give linux users total control over their RME devices.
-Full native device support for RME USB devices, using reverse engineered vendor protocols.
-A native linux driver provides device communication and device generated RME/peak VUs.
-  
-In addition we are working towards native support for RMEs TotalMix remote.
-For now this is in development. 
+TotalControl gives Linux users total control over their RME Fireface devices.
 
-We are are own customer with a Fireface UC and UCX, and the development here will slow
-after the support for these devices is at the desired level.
-Unless you are willing to do some work to have your own device supported natively as well.
+Native Linux support for the RME Fireface UC and UCX in normal RME vendor
+mode, with experimental Babyface-classic support. A native Linux kernel
+driver provides device communication and device-generated peak meters.
+
+TotalControl also serves the RME TotalMix Remote client; that server is in
+development.
+
+The project is driven by our own Fireface UC and UCX. Development of other
+devices depends on contributors who can decode, integrate and test their own
+hardware.
 
 ![TotalControl mixer and Control Room driving a Fireface UCX, with the EQ and dynamics panels, sends, and the reverb and echo panels open](ui/totalcontrol/docs/screenshots/mixer-ucx-2026-11.png)
 
 ## Functionality
 
-- **Fireface UC and Fireface UCX support, with experimental Babyface-classic support.**
-- **Complete mixer with Control room** Mixer with channel strips that slide their panels in and out, EQ and dynamics (for the UCX).
+- **Fireface UC and Fireface UCX support**, with experimental Babyface-classic
+  support.
+- **Complete mixer with Control Room.** Channel strips slide their panels in
+  and out; EQ and dynamics are available on the UCX.
 - **MIDI in and out over USB.**
-- supports also Mackie USB
-- Add your own control surface without compiling, including menu items that you want to be shown
-- Experimental support for ARC USB - needs verification
-- **Full OSC support.**  We support two RME OSC dialects: 1.96 and Global OSC, they can be used to control the complete mixer
-- Unique feature: Easy configuration for surround audio - we create a virtual device that you select in your media player and TotalControl is configured automatically
-- Completely documented: end user manual, installation and build, architecture, protocols
-  in other words, easy for you AI to work on support for your own device
+- **MIDI control surfaces.** Mackie Control works today; the RME ARC USB is
+  implemented and awaiting live-unit verification. A JSON definition file
+  lets you add or change a surface without recompiling.
+- **Full OSC support.** OSC 1.96 and Global OSC each control the complete
+  mixer.
+- **Surround made easy.** TotalControl creates a virtual output device;
+  select it in your player and the surround routing is configured for you.
+- **TotalMix Remote server, in development.** The TotalControl daemon can
+  serve the RME TotalMix Remote client.
+- **Completely documented.** End-user manual, installation and build notes,
+  architecture and protocol specifications — the material you and your AI
+  tools need to add support for your own device.
 
 ## Quick start
 
@@ -41,8 +50,9 @@ cargo run -p totalcontrol-gui
 The kernel exposes no ALSA mixer controls; TotalControl uses the hwdep node.
 
 The WirePlumber rule in `ui/totalcontrol/tools/alsa/wireplumber-uc.conf` selects the
-18-channel Pro Audio profile and runs the device in timer-based scheduling.
-Install it as `~/.config/wireplumber/wireplumber.conf.d/60-fireface-uc.conf`
+18-channel Pro Audio profile and disables timer-based scheduling, so the graph
+wakes on the device's period interrupts. Install it as
+`~/.config/wireplumber/wireplumber.conf.d/60-fireface-uc.conf`
 and restart WirePlumber.
 
 ## Documentation
@@ -59,6 +69,14 @@ and restart WirePlumber.
 - [UCX protocol specification](docs/spec/FIREFFACE-UCX-PROTOCOL-SPEC.md).
 - [Babyface-classic protocol specification](docs/spec/BABYFACE-CLASSIC-PROTOCOL-SPEC.md).
 - [OSC 1.96 and Global OSC specification](docs/spec/TOTALCONTROL-OSC-SPEC.md).
+- [MIDI transport specification](docs/spec/TOTALCONTROL-MIDI-SPEC.md) and
+  [controller specification](docs/spec/TOTALCONTROL-CONTROLLER-SPEC.md).
+- [TotalMix Remote protocol specification](docs/spec/TOTALMIX-REMOTE-PROTOCOL-SPEC.md)
+  — the Remote server wire protocol.
+- [State specification](docs/spec/TOTALCONTROL-STATE-SPEC.md) — workspaces,
+  autosave, restore and host settings.
+- [Scene specification](docs/spec/TOTALCONTROL-SCENE-SPEC.md) — the mixer
+  scene, its default, ownership and persistence.
 - [User manual](docs/TOTALCONTROL-Manual.md).
 - [Development tools](docs/DEVELOPMENT-TOOLS.md) — non-user-facing backends,
   capture and probe helpers.
@@ -75,10 +93,12 @@ The kernel module is a transport core:
 - one `snd-hwdep` control node per card.
 
 TotalControl owns the device model: matrix routing, faders, preamps, EQ/dynamics,
-meters, clock/options and scenes. 
+meters, clock/options and scenes. The TotalDaemon process owns the live device
+state and serves the GUI, the Remote client and the settings tools.
 
 - `kernel/` — the kernel transport module.
-- `ui/totalcontrol/` — TotalControl core, GUI and TUI.
+- `ui/totalcontrol/` — TotalControl core, GUI, TUI, Remote server, settings
+  tools and the TotalDaemon.
 - `docs/spec/` — authoritative specifications.
 
 ## Devices
@@ -88,6 +108,8 @@ meters, clock/options and scenes.
 | Fireface UC PC | `0424:3fc5`, `2a39:3fc5`, `2a39:3fce` | interrupt IF0 |
 | Fireface UC AP | `0424:3fc6`, `2a39:3fc6` | isochronous IF0 |
 | Fireface UCX | `0424:3fc9`, `2a39:3fc9` | interrupt IF5 (default) or isochronous IF0 |
+
+Babyface-classic is supported experimentally on its isochronous transport.
 
 The UCX uses the interrupt IF5 interface by default. Set `ucx_if5=0` to
 bind the isochronous IF0 interface instead. IF5 carries the full state dump
@@ -108,10 +130,10 @@ Install the module through DKMS once:
 
 The installer registers the source in `/usr/src/snd-fireface-uc-0.1`, builds
 it for the running kernel, and installs and enables
-`snd-fireface-uc-load.service`.  On Fedora, the kernel package's
-`40-dkms.install` hook rebuilds the module for each new kernel.  No dnf plugin
-or path watcher is needed.  Keep `kernel-devel` installed; the boot unit loads
-the module after DKMS at the next boot.
+`snd-fireface-uc-load.service`. On Fedora, the DKMS install hook
+(`/usr/lib/kernel/install.d/40-dkms.install`) rebuilds the module for each
+new kernel. No dnf plugin or path watcher is needed. Keep `kernel-devel`
+installed; the boot unit loads the module after DKMS at the next boot.
 
 Check the result with:
 
@@ -143,12 +165,14 @@ scripts/uc-48k-gate.sh all
 
 The repository contains separate works under different licenses:
 
-- `kernel/` — the Fireface UC/UCX kernel module, **GPL-2.0-only**, matching the
+- `kernel/` — the Fireface kernel module, **GPL-2.0-only**, matching the
   kernel and the GPL-2.0 sources it builds on.
 - Tools, scripts and documentation — **GPL-3.0-or-later**.  See
   [LICENSE](LICENSE).
 - `ui/totalcontrol/totalcontrol-core` — **MIT**.
 - `ui/totalcontrol/totalcontrol-gui` and `ui/totalcontrol/totalcontrol-tui` — **GPL-3.0-only**.
+- `ui/totalcontrol/totalcontrol-server`, `totaldaemon`,
+  `totalcontrol-settings` and `totalcontrol-layout` — **GPL-3.0-only**.
 
 The UI notices are in [ui/totalcontrol/LICENSE](ui/totalcontrol/LICENSE) and
 [ui/totalcontrol/COPYING](ui/totalcontrol/COPYING).
@@ -172,22 +196,23 @@ This project is built on prior work, and we are grateful to its authors.
 - [rme-fireface-ucx-linux-driver](https://github.com/OroboroModular/rme-fireface-ucx-linux-driver)
   (GPL-2.0-or-later) is the Fireface UCX driver; our UCX transport, register
   model and meter decoding build on it.
+- [realbogart/fireface-ucx-linux](https://github.com/realbogart/fireface-ucx-linux)
+  informed recent driver optimisations.
 
-The Fireface UC/UCX kernel module, the OSC layer and the GUI's mixer and
+The Fireface kernel module, the OSC layer and the GUI's mixer and
 Control Room extensions were developed in this tree.  All Fireface protocol
 knowledge comes from our own USB captures; no RME documentation or code is
 included.  Full notices are in [`THIRD-PARTY.md`](THIRD-PARTY.md).
-
-Most recently we used ideas from this tree from the Realbogart to optimize our driver a bit.
-- [https://github.com/realbogart/fireface-ucx-linux?utm_source=chatgpt.com]
 
 ## How to contribute
 
 Contributions are welcome through pull requests. We integrate accepted
 work, keep `main` safe and own the project documentation. Device contributors
-should do the protocol decode, device integration and testing.
-Also contributors should be willing to do some maintenance for the 
-devices they contribute so we keep everything at a good quality level.
+own the protocol decode, device integration and testing: the model, firmware,
+transport, sample rate and quantum, and confirmation that the user scene and
+`~/.config/totalcontrol/gui.json` are preserved. Contributors should also be
+willing to maintain the devices they contribute so the support stays at a
+good quality level.
 
 We may merge a minimal, device-specific implementation without waiting for full
 support. Full support requires the contributor to test the integrated tree and
