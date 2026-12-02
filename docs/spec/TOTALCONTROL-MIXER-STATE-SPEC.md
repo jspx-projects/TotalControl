@@ -47,7 +47,7 @@ items are named in §14.
 | Device read-back | A transient snapshot of the unit's current settings, read at connect and on a device change. |
 | Device mirror | The last applied device values kept in the live state for comparison and mismatch detection. |
 | Mixer state | The live mixer model: channels, cells, monitor, settings and host-owned values. |
-| Live state | TD's complete current host state. It contains the mixer state, host stores, opaque records and the device mirror. The live state is owned by the state specification. |
+| Live state | TD's complete current host state. It contains the mixer state, host stores, opaque records and the optional device observation. The live state is owned by the state specification. |
 | Action | A transition that changes mixer state. |
 | Write plan | The ordered physical writes an action needs. |
 | Scene | A saved projection of the live state, optionally sparse. |
@@ -720,7 +720,7 @@ input and playback controls redirect to a cell.
 | Store | Content | Owner | Definition |
 |---|---|---|---|
 | Mixer state | Live mixer model | TD, with per-field authority | This specification |
-| Live state | Mixer state, host stores, opaque records and device mirror | TD | State specification |
+| Live state | Mixer state, host stores, opaque records and optional device observation | TD | State specification |
 | Device settings | Unit-owned clock, rate, pitch, preamp and reference values | Device | State and device specifications |
 | Device mirror | Last applied device values for comparison and mismatch detection | TD | State specification |
 | Library | Host scenes, snapshots, presets and explicit workspaces | Host | State and scene specifications |
@@ -729,8 +729,72 @@ input and playback controls redirect to a cell.
 | Session | Per-connection server and client state | Server and client | Protocol specifications |
 
 The live state file persists the mixer state, the host stores, the opaque
-records and the device mirror. The exact file schema is owned by the state
-specification.
+records and the transient device observation. The typed document is defined
+here; the host-store contents are defined by the state and scene
+specifications.
+
+### 9.1 Typed live-state document
+
+The live state is a JSON object with a schema version. The mixer section is
+the typed `MixerState`; the host stores are carried beside it.
+
+| Field | Contents |
+|---|---|
+| `schema_version` | Integer schema version. The current version is 1. |
+| `profile` | Model name, profile id and capability version. |
+| `configuration` | Rate band, clock source and transport configuration. |
+| `mixer` | The typed `MixerState` document. |
+| `host` | Snapshots, layouts, presets, groups and masters. Their contents are defined by the state and scene specifications. |
+| `opaque` | Records the model does not interpret, keyed by protocol key. |
+| `device_observation` | Optional last-known device values for diagnostics. It is not authoritative and is never used to authorize a write. |
+| `extra` | Unknown top-level fields, preserved on read and write. |
+
+The mixer document has four maps:
+
+| Map | Key | Value |
+|---|---|---|
+| `channels` | `family:port:lane` | A channel state: field key to field value. |
+| `cells` | `source → destination` | Level, pan and flags. |
+| `monitor` | path id or `global` | A channel state. |
+| `settings` | field key | A field value. |
+
+A field value is one of:
+
+| Value kind | JSON form |
+|---|---|
+| Bool | Boolean |
+| Number | Number |
+| Text | String |
+| Flags | Integer raw flag word |
+
+A field value carries `authority`, `storage` and `persistence`. `sync` is not
+persisted: the device read-back establishes it at startup. A persisted
+authority is the ownership the value had when it was saved; a host-owned value
+keeps authority Host, a device-backed value keeps authority Device, and a
+derived value keeps authority Derived.
+
+An opaque record carries the 4-byte key, the 4-byte value and its provenance
+(a Remote record or a seed record). It never overrides a typed field. A typed
+write removes the matching opaque record.
+
+### 9.2 Versioning and migration
+
+- `schema_version` is a positive integer. A reader accepts the current version
+  and every older version it has a migration for.
+- A reader rejects a newer version without writing the device or the file. It
+  reports the version mismatch.
+- A new field is additive and has a default so an older file loads. A field
+  that is removed keeps its old name reserved and is never reused.
+- Unknown top-level fields are preserved in `extra`. Unknown mixer fields are
+  stored as opaque records, not dropped.
+- The record blob is a read-only migration input and a Remote export. A reader
+  that finds the legacy blob loads it, builds the typed model, and writes the
+  typed document on the next save.
+- A write is atomic through a sibling temporary file and a rename. A failed
+  write leaves the previous complete document.
+- The `device_observation` timestamp, firmware and configuration are
+  diagnostic. They do not replace the transient device read-back and never
+  authorize a write.
 
 Snapshots store scenes. Workspaces store presentation state. A snapshot,
 layout or preset is not a mixer-state field.
@@ -867,7 +931,7 @@ key handling is a Remote map test, not a state test.
 
 ## 14. Open items
 
-These items need evidence or a decision. None changes the model shape.
+These items need evidence. None changes the model shape.
 
 | Item | Condition | Missing |
 |---|---|---|
@@ -879,5 +943,3 @@ These items need evidence or a decision. None changes the model shape.
 | UCX ADAT and UFX III MADI presence | Configuration expansion | The channel presence at 2x/4x and 64/56 MADI is not captured. |
 | Model profiles | Device profile | UC and UCX are implemented. UFX III, UCX II, UFX/UFX II and Babyface Pro are profile data to be captured. |
 | Main display pan on transitions | Derivation | The stable resets settle the level and pan. Ten pan rows on link transitions `4/5/6`, field passes `1/7` and fader-only `4000` are not settled. |
-| Scene, group, master and preset store boundary | Live state | The live-state specification owns these stores. The exact ownership of group membership and masters is under review. |
-| Live-state persistence encoding | Live state | The current file is a record blob. A typed mixer-state encoding is a migration decision. |

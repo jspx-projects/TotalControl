@@ -16,7 +16,7 @@ the mixer state model is in
 | Term | Meaning |
 |---|---|
 | Device state | The unit's own settings and its six device setups. The unit is the physical owner. |
-| Live state | The complete current host state managed by TD: the mixer, Control Room, snapshots, layouts, groups and masters, the opaque Remote records and the device mirror. TD is the owner. |
+| Live state | The complete current host state managed by TD: the mixer, Control Room, snapshots, layouts, groups and masters, the opaque Remote records and the optional device observation. TD is the owner. |
 | GUI state | The TC-owned presentation state: window, view, selection, panels, zoom and the other GUI-only fields. |
 | Workspace | The complete host state for one unit: the live state plus the GUI state. It is an umbrella term, not a third owner or store. |
 | Current workspace | The workspace in use for the active unit. The live state and the GUI state are read from their own owners. |
@@ -60,20 +60,23 @@ State has three representations and one persisted host owner per field:
 | Representation | Contents | Persisted |
 |---|---|---|
 | The unit | Device settings the unit holds: preamp gain, 48 V, PAD, Inst, references, clock/rate and the six setups | In the unit |
-| Live state | Every value TD controls: the mixer, Control Room, snapshots, layouts, groups and masters, the opaque Remote records and the device mirror | Live state file |
+| Live state | Every value TD controls: the mixer, Control Room, snapshots, layouts, groups and masters, the opaque Remote records and the optional device observation | Live state file |
 | Scene | A saved projection of live state: the mixer values and the device settings a scene recalls | Snapshot slot or explicit workspace |
 | GUI state | Window, view, selection, panels and the other presentation-only fields | GUI state file or explicit workspace |
 | Device read-back | The unit's current settings, read at connect and on a device change | Transient, for comparison |
+| Device observation | Last-known device values, timestamp and firmware, for diagnostics | Optional in the live state file |
 | Host settings | Installation and per-unit operational settings that are not live, GUI or scene state, including the host transport rate and mode | Host settings file |
 | Device profile | Static capabilities, ranges and omissions | Profile |
 | Telemetry | Meters, status flags, meter calibration and the state sequence | Not persisted |
 
 The device read-back is ground truth for startup comparison and mismatch
-detection. It is not a second persisted model of the live state. A scene load
-writes the recallable device settings it carries; a scene does not change the
-clock source, the sample rate or the pitch. A scene load recalls preamp gain
-and 48 V. A scene that omits the `device` section leaves the unit's device
-settings unchanged.
+detection. It is not a second persisted model of the live state. The live
+state may carry the last-known device observation with its timestamp and
+firmware. It is diagnostic; it is never authoritative and never authorizes a
+write. A scene load writes the recallable device settings it carries; a scene
+does not change the clock source, the sample rate or the pitch. A scene load
+recalls preamp gain and 48 V. A scene that omits the `device` section leaves
+the unit's device settings unchanged.
 
 The former `auto.json`, `gui.json`, `Mix <n>.json` and `Layout <n>.json`
 files are migration inputs only. They are not read or written once the live
@@ -392,7 +395,7 @@ Explicit workspaces remain as portable bundles.
 
 | File | Role | Required |
 |---|---|---|
-| `<data>/state/state-<unit-key>.tcstate` | Live state for one unit, owned by TD; includes the device mirror and the opaque Remote records | yes |
+| `<data>/state/state-<unit-key>.tcstate` | Live state for one unit, owned by TD; includes the optional device observation and the opaque Remote records | yes |
 | `<data>/workspaces/current-<unit-key>.tcgui` | GUI state for one unit; autosaved by TC | yes |
 | `$XDG_CONFIG_HOME/totalcontrol/host-settings.json` | Global and per-unit operational settings | yes |
 | `$XDG_CONFIG_HOME/totalcontrol/gui-layout.json` | Presentation/layout definitions | no |
