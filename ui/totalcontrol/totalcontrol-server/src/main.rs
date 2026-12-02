@@ -12,7 +12,7 @@
 use std::env;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -609,6 +609,7 @@ fn main() {
     let state_path = Arc::new(Mutex::new(opened.state_path));
     let save_now = Arc::new(AtomicBool::new(false));
     let session_epoch = Arc::new(AtomicU64::new(0));
+    let state_fetch_waiting = Arc::new(AtomicUsize::new(0));
     install_signal_handlers();
     if state_path
         .lock()
@@ -674,6 +675,7 @@ fn main() {
     };
     info!("udp replies to client port {}", reply_port.unwrap_or(0));
     let udp_backend = Arc::clone(&backend);
+    let udp_fetch_gate = Arc::clone(&state_fetch_waiting);
     let udp_thread = thread::spawn(move || {
         if let Err(error) = udp::serve(
             socket,
@@ -682,11 +684,12 @@ fn main() {
             reply_port,
             save_now,
             session_epoch,
+            udp_fetch_gate,
         ) {
             eprintln!("udp: {error}");
         }
     });
 
-    http::serve(listener, backend, served);
+    http::serve(listener, backend, served, state_fetch_waiting);
     let _ = udp_thread.join();
 }

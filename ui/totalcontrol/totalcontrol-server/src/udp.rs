@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
@@ -412,8 +412,16 @@ fn apply_worker(
     jobs: Receiver<ApplyRequest>,
     results: Sender<ApplyOutcome>,
     epoch: Option<Arc<AtomicU64>>,
+    state_fetch_waiting: Arc<AtomicUsize>,
 ) {
     while let Ok(job) = jobs.recv() {
+        // A state fetch has priority over the set backlog.  Finish the set
+        // already in hand, then let the fetch read the model before taking
+        // the next set.  Without this the worker reacquires the model lock
+        // for every queued set and a fetch waits for the whole backlog.
+        while state_fetch_waiting.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         if let Some(epoch) = &epoch {
             if job.epoch != epoch.load(Ordering::SeqCst) {
                 // The session was closed by a device switch.  The set
@@ -550,6 +558,7 @@ pub fn serve(
     reply_port: Option<u16>,
     save_now: Arc<AtomicBool>,
     session_epoch: Arc<AtomicU64>,
+    state_fetch_waiting: Arc<AtomicUsize>,
 ) -> io::Result<()> {
     serve_with_stop(
         socket,
@@ -559,6 +568,7 @@ pub fn serve(
         save_now,
         None,
         Some(session_epoch),
+        state_fetch_waiting,
     )
 }
 
@@ -571,14 +581,24 @@ fn serve_with_stop(
     save_now: Arc<AtomicBool>,
     stop: Option<Arc<AtomicBool>>,
     session_epoch: Option<Arc<AtomicU64>>,
+    state_fetch_waiting: Arc<AtomicUsize>,
 ) -> io::Result<()> {
     let (job_tx, job_rx) = mpsc::channel::<ApplyRequest>();
     let (result_tx, result_rx) = mpsc::channel::<ApplyOutcome>();
     let worker_backend = Arc::clone(&backend);
     let worker_epoch = session_epoch.as_ref().map(Arc::clone);
+    let worker_fetch_gate = Arc::clone(&state_fetch_waiting);
     if let Err(error) = std::thread::Builder::new()
         .name("remote-apply".into())
-        .spawn(move || apply_worker(worker_backend, job_rx, result_tx, worker_epoch))
+        .spawn(move || {
+            apply_worker(
+                worker_backend,
+                job_rx,
+                result_tx,
+                worker_epoch,
+                worker_fetch_gate,
+            )
+        })
     {
         // The receive loop falls back to applying a set inline because the
         // job channel has no receiver.
@@ -1098,6 +1118,7 @@ mod tests {
                 save_now,
                 Some(server_stop),
                 None,
+                Arc::new(AtomicUsize::new(0)),
             )
             .expect("server");
         });
@@ -1237,6 +1258,7 @@ mod tests {
                 save_now,
                 Some(server_stop),
                 None,
+                Arc::new(AtomicUsize::new(0)),
             )
             .expect("server");
         });
@@ -1314,6 +1336,7 @@ mod tests {
                 save_now,
                 Some(server_stop),
                 None,
+                Arc::new(AtomicUsize::new(0)),
             )
             .expect("server");
         });
@@ -1389,6 +1412,7 @@ mod tests {
                 save_now,
                 Some(server_stop),
                 Some(server_epoch),
+                Arc::new(AtomicUsize::new(0)),
             )
             .expect("server");
         });
@@ -1453,6 +1477,7 @@ mod tests {
                 save_now,
                 Some(server_stop),
                 Some(server_epoch),
+                Arc::new(AtomicUsize::new(0)),
             )
             .expect("server");
         });

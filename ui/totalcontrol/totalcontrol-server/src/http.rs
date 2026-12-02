@@ -6,7 +6,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -215,12 +215,33 @@ fn handle_control(
     );
 }
 
+/// Tell the apply worker that a state fetch is waiting for the model lock.
+///
+/// The apply worker processes a set backlog in a tight loop.  A state fetch
+/// must not wait behind that whole backlog: while this guard is held, the
+/// worker finishes the set it is applying and then waits for the fetch.
+struct FetchGate(Arc<AtomicUsize>);
+
+impl FetchGate {
+    fn enter(waiting: &Arc<AtomicUsize>) -> Self {
+        waiting.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(waiting))
+    }
+}
+
+impl Drop for FetchGate {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Answer one request and close the connection.
 fn handle(
     mut stream: TcpStream,
     backend: Arc<Mutex<Box<dyn Backend>>>,
     device: Arc<RwLock<Device>>,
     state_session: Arc<AtomicU32>,
+    state_fetch_waiting: Arc<AtomicUsize>,
 ) {
     let peer = stream
         .peer_addr()
@@ -281,6 +302,7 @@ fn handle(
                     stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
                 return;
             }
+            let _fetch_gate = FetchGate::enter(&state_fetch_waiting);
             match backend.lock() {
                 Ok(backend) => {
                     // A state fetch allocates the fetch's session id.  Its
@@ -318,6 +340,7 @@ pub fn serve(
     listener: TcpListener,
     backend: Arc<Mutex<Box<dyn Backend>>>,
     device: Arc<RwLock<Device>>,
+    state_fetch_waiting: Arc<AtomicUsize>,
 ) {
     let state_session = Arc::new(AtomicU32::new(1));
     for stream in listener.incoming() {
@@ -326,7 +349,16 @@ pub fn serve(
                 let backend = Arc::clone(&backend);
                 let device = Arc::clone(&device);
                 let state_session = Arc::clone(&state_session);
-                thread::spawn(move || handle(stream, backend, device, state_session));
+                let state_fetch_waiting = Arc::clone(&state_fetch_waiting);
+                thread::spawn(move || {
+                    handle(
+                        stream,
+                        backend,
+                        device,
+                        state_session,
+                        state_fetch_waiting,
+                    )
+                });
             }
             Err(error) => warn!("accept failed: {error}"),
         }
