@@ -6,10 +6,23 @@
 //!
 //! Channels, hardware matrix cells, the Main display row and settings are
 //! projected. Monitor paths are not: the device API has no distinct monitor
-//! level or mute, and the Remote monitor mapping is open. Device cell-array row 1
-//! has no wire record and is omitted. A value is projected only when the
-//! device model carries it; status or static records outside the model stay
-//! unset.
+//! level or mute, and the Remote monitor mapping is open.
+//!
+//! Decisions this projection implements:
+//!
+//! - `Label` holds the user label only. It is empty when the device name is
+//!   the profile factory name, which keeps the current empty-name wire policy.
+//! - `CellLevel` is the served cell leaf, including the link/split display
+//!   offset. The physical DSP gain behind the cell is not modelled.
+//! - `NoTrim` is model-owned host state used by the Main-display scan. The
+//!   served `0x0012` record still comes from the seed/status path.
+//! - Status and static channel records are not projected; the served state
+//!   keeps its seed/status path for them.
+//! - Device cell-array row 1 has no wire record and is omitted.
+//! - The Listen input source keeps its Main display unknown. Reading the
+//!   device's stored row 0 is a later read-path item.
+//! - Only the solo cell flag is decoded. The model preserves the raw flag word
+//!   when it receives one; the device API exposes solo only.
 
 #![allow(dead_code)]
 
@@ -20,12 +33,13 @@ use totalcontrol_core::channel::{
 };
 use totalcontrol_core::RmeDevice;
 
+use crate::driver_map::{self, DeviceWrite};
 use crate::mixer_model::{
     Authority, CellFlags, CellState, ChannelId, ChannelState, Destination, Family, FieldId,
     FieldKind, FieldSpec, FieldValue, MixerState, Persistence, Scope, SemanticRole, Source,
-    Storage, Sync, Value, ValueMeta, REGISTRY,
+    Storage, Sync, Value, ValueMeta, REGISTRY, STATUS_FIELDS,
 };
-use crate::mixer_profile::DeviceProfile;
+use crate::mixer_profile::{ChannelSpec, DeviceProfile};
 use crate::remote_map::{self, RemoteKind};
 use crate::reset_defaults;
 
@@ -40,7 +54,7 @@ pub fn project<D: RmeDevice>(device: &D, profile: &DeviceProfile) -> MixerState 
     let mut state = MixerState::default();
     project_channels(device, profile, &mut state);
     project_cells(device, profile, &mut state);
-    project_settings(device, &mut state);
+    project_settings(device, profile, &mut state);
     state
 }
 
@@ -51,34 +65,50 @@ fn project_channels<D: RmeDevice>(
 ) {
     for (index, channel) in device.inputs().iter().enumerate() {
         if let Some(id) = family_id(profile, Family::Input, index) {
-            state.channels.insert(id, project_input(device, channel, index));
+            state
+                .channels
+                .insert(id, project_input(device, profile, id, channel, index));
         }
     }
     for (index, channel) in device.playbacks().iter().enumerate() {
         if let Some(id) = family_id(profile, Family::Playback, index) {
-            state.channels.insert(id, project_playback(device, channel, index));
+            state
+                .channels
+                .insert(id, project_playback(device, profile, id, channel, index));
         }
     }
     for (index, channel) in device.outputs().iter().enumerate() {
         if let Some(id) = output_id(device, profile, index) {
-            state.channels.insert(id, project_output(device, channel, index));
+            state
+                .channels
+                .insert(id, project_output(device, profile, id, channel, index));
         }
     }
 }
 
 fn project_input<D: RmeDevice>(
     device: &D,
+    profile: &DeviceProfile,
+    id: ChannelId,
     channel: &InputChannel,
     index: usize,
 ) -> ChannelState {
     let mut fields = BTreeMap::new();
+    let label = user_label(profile, id, &channel.name);
     for spec in REGISTRY.iter().filter(|spec| {
         spec.scopes.contains(&Scope::Channel) && spec.families.contains(&Family::Input)
     }) {
+        if STATUS_FIELDS.contains(&spec.id) {
+            continue;
+        }
+        let authority = channel_authority(profile, Family::Input, spec.id);
+        if matches!(authority, Authority::None) {
+            continue;
+        }
         let value = channel_value(
             Family::Input,
             spec,
-            &channel.name,
+            &label,
             device.input_pair_linked(index / 2),
             Some(channel.trim),
             |property| reset_defaults::read_input(channel, property),
@@ -88,7 +118,7 @@ fn project_input<D: RmeDevice>(
                 spec.id,
                 FieldValue {
                     value,
-                    meta: meta_for(spec),
+                    meta: meta_for(spec, authority),
                 },
             );
         }
@@ -98,17 +128,27 @@ fn project_input<D: RmeDevice>(
 
 fn project_playback<D: RmeDevice>(
     device: &D,
+    profile: &DeviceProfile,
+    id: ChannelId,
     channel: &PlaybackChannel,
     index: usize,
 ) -> ChannelState {
     let mut fields = BTreeMap::new();
+    let label = user_label(profile, id, &channel.name);
     for spec in REGISTRY.iter().filter(|spec| {
         spec.scopes.contains(&Scope::Channel) && spec.families.contains(&Family::Playback)
     }) {
+        if STATUS_FIELDS.contains(&spec.id) {
+            continue;
+        }
+        let authority = channel_authority(profile, Family::Playback, spec.id);
+        if matches!(authority, Authority::None) {
+            continue;
+        }
         let value = channel_value(
             Family::Playback,
             spec,
-            &channel.name,
+            &label,
             device.playback_linked(index / 2),
             Some(channel.trim),
             |property| reset_defaults::read_playback(channel, property),
@@ -118,7 +158,7 @@ fn project_playback<D: RmeDevice>(
                 spec.id,
                 FieldValue {
                     value,
-                    meta: meta_for(spec),
+                    meta: meta_for(spec, authority),
                 },
             );
         }
@@ -128,14 +168,24 @@ fn project_playback<D: RmeDevice>(
 
 fn project_output<D: RmeDevice>(
     device: &D,
+    profile: &DeviceProfile,
+    id: ChannelId,
     channel: &OutputChannel,
     index: usize,
 ) -> ChannelState {
     let mut fields = BTreeMap::new();
     let side = index % 2;
+    let label = user_label(profile, id, &channel.name);
     for spec in REGISTRY.iter().filter(|spec| {
         spec.scopes.contains(&Scope::Channel) && spec.families.contains(&Family::Output)
     }) {
+        if STATUS_FIELDS.contains(&spec.id) {
+            continue;
+        }
+        let authority = channel_authority(profile, Family::Output, spec.id);
+        if matches!(authority, Authority::None) {
+            continue;
+        }
         let value = match spec.id {
             FieldId::OutputFaderLevel => Some(Value::Number(linear_to_db(channel.volume))),
             FieldId::OutputFaderBalance => Some(Value::Number(channel.balance as f32 / 100.0)),
@@ -145,7 +195,7 @@ fn project_output<D: RmeDevice>(
             _ => channel_value(
                 Family::Output,
                 spec,
-                &channel.name,
+                &label,
                 device.output_linked(index / 2),
                 None,
                 |property| reset_defaults::read_output(channel, property, side),
@@ -156,7 +206,7 @@ fn project_output<D: RmeDevice>(
                 spec.id,
                 FieldValue {
                     value,
-                    meta: meta_for(spec),
+                    meta: meta_for(spec, authority),
                 },
             );
         }
@@ -167,7 +217,7 @@ fn project_output<D: RmeDevice>(
 fn channel_value<F>(
     family: Family,
     spec: &FieldSpec,
-    name: &str,
+    label: &str,
     linked: bool,
     trim: Option<f32>,
     read: F,
@@ -176,7 +226,7 @@ where
     F: FnOnce(u16) -> Option<f32>,
 {
     match spec.id {
-        FieldId::Label => Some(Value::Text(name.to_string())),
+        FieldId::Label => Some(Value::Text(label.to_string())),
         FieldId::Link => Some(Value::Bool(linked)),
         FieldId::ChannelTrim => trim.map(Value::Number),
         FieldId::OutputFaderLevel
@@ -203,28 +253,120 @@ fn value_from_spec(spec: &FieldSpec, value: f32) -> Value {
     }
 }
 
-fn meta_for(spec: &FieldSpec) -> ValueMeta {
-    if matches!(spec.id, FieldId::Label | FieldId::ChannelTrim | FieldId::NoTrim) {
-        ValueMeta::new(
+fn meta_for(spec: &FieldSpec, authority: Authority) -> ValueMeta {
+    match authority {
+        Authority::Host => ValueMeta::new(
             Authority::Host,
             Sync::InSync,
             Storage::Primary,
             Persistence::Snapshot,
-        )
-    } else if matches!(spec.role, SemanticRole::Telemetry) {
-        ValueMeta::new(
-            Authority::Device,
-            Sync::Reported,
-            Storage::MirroredCache,
-            Persistence::Never,
-        )
+        ),
+        Authority::Device => {
+            if matches!(spec.role, SemanticRole::Telemetry) {
+                ValueMeta::new(
+                    Authority::Device,
+                    Sync::Reported,
+                    Storage::MirroredCache,
+                    Persistence::Never,
+                )
+            } else {
+                ValueMeta::new(
+                    Authority::Device,
+                    Sync::Reported,
+                    Storage::Primary,
+                    Persistence::Snapshot,
+                )
+            }
+        }
+        _ => ValueMeta::default(),
+    }
+}
+
+fn profile_channel<'a>(profile: &'a DeviceProfile, id: ChannelId) -> Option<&'a ChannelSpec> {
+    profile.channels.iter().find(|channel| channel.id == id)
+}
+
+/// The user label of one channel.
+///
+/// The device model carries the display name, not the wire label. The wire
+/// label is empty while the name is the profile factory name. The core
+/// backend prefixes playback names with `PCM ` and output names with `OUT `;
+/// strip that prefix before the comparison.
+fn user_label(profile: &DeviceProfile, id: ChannelId, device_name: &str) -> String {
+    let Some(channel) = profile_channel(profile, id) else {
+        return device_name.to_string();
+    };
+    let comparable = match id.family {
+        Family::Playback => device_name.strip_prefix("PCM ").unwrap_or(device_name),
+        Family::Output => device_name.strip_prefix("OUT ").unwrap_or(device_name),
+        Family::Input => device_name,
+    };
+    if comparable == channel.name {
+        String::new()
     } else {
-        ValueMeta::new(
-            Authority::Device,
-            Sync::Reported,
-            Storage::Primary,
-            Persistence::Snapshot,
-        )
+        device_name.to_string()
+    }
+}
+
+fn driver_map_for(profile: &DeviceProfile) -> &'static driver_map::DriverMap {
+    if profile.model == driver_map::UC.model {
+        &driver_map::UC
+    } else {
+        &driver_map::UCX
+    }
+}
+
+/// The authority of one channel field from the driver map.
+///
+/// A host-only or unsupported write path means the host owns the value. An
+/// open path has no authority yet. Every device write path means the device
+/// owns the value. The served output fader is a fader-column row.
+fn channel_authority(profile: &DeviceProfile, family: Family, field: FieldId) -> Authority {
+    match driver_map_for(profile)
+        .row(family, field)
+        .map(|row| row.write)
+    {
+        Some(DeviceWrite::HostOnly) | Some(DeviceWrite::Unsupported) => Authority::Host,
+        Some(DeviceWrite::Open) | None => other_authority(profile, field),
+        Some(_) => Authority::Device,
+    }
+}
+
+fn other_authority(profile: &DeviceProfile, field: FieldId) -> Authority {
+    let Some((_, ucx, uc, _, _)) = driver_map::OTHER_ROWS
+        .iter()
+        .find(|(id, _, _, _, _)| *id == field)
+    else {
+        return Authority::None;
+    };
+    let write = if profile.model == driver_map::UC.model {
+        *uc
+    } else {
+        *ucx
+    };
+    match write {
+        DeviceWrite::HostOnly | DeviceWrite::Unsupported => Authority::Host,
+        DeviceWrite::Open => Authority::None,
+        _ => Authority::Device,
+    }
+}
+
+fn cell_authority(profile: &DeviceProfile, field: FieldId) -> Authority {
+    let Some((_, ucx, uc, _, _)) = driver_map::CELL_ROWS
+        .iter()
+        .find(|(id, _, _, _, _)| *id == field)
+    else {
+        return Authority::None;
+    };
+    let write = if profile.model == driver_map::UC.model {
+        *uc
+    } else {
+        *ucx
+    };
+    match write {
+        DeviceWrite::HostOnly | DeviceWrite::Unsupported => Authority::Host,
+        DeviceWrite::Open => Authority::None,
+        _ => Authority::Device,
     }
 }
 
@@ -283,6 +425,7 @@ fn project_cells<D: RmeDevice>(
                     let solo = device.solo_at(core, output_pair).unwrap_or(false);
                     insert_cell(
                         state,
+                        profile,
                         source,
                         Destination::Output(destination),
                         level,
@@ -476,6 +619,7 @@ fn project_main_cells<D: RmeDevice>(
             };
             insert_cell(
                 state,
+                profile,
                 source,
                 Destination::Main,
                 max_level,
@@ -489,6 +633,7 @@ fn project_main_cells<D: RmeDevice>(
 
 fn insert_cell(
     state: &mut MixerState,
+    profile: &DeviceProfile,
     source: ChannelId,
     destination: Destination,
     level: f32,
@@ -496,20 +641,29 @@ fn insert_cell(
     solo: bool,
     derived: bool,
 ) {
-    let meta = if derived {
-        ValueMeta::new(
-            Authority::Derived,
-            Sync::InSync,
-            Storage::MirroredCache,
-            Persistence::Never,
-        )
-    } else {
-        ValueMeta::new(
-            Authority::Device,
-            Sync::Reported,
-            Storage::Primary,
-            Persistence::Snapshot,
-        )
+    let derived_meta = ValueMeta::new(
+        Authority::Derived,
+        Sync::InSync,
+        Storage::MirroredCache,
+        Persistence::Never,
+    );
+    let cell_meta = |field: FieldId| {
+        if derived {
+            derived_meta
+        } else {
+            let authority = cell_authority(profile, field);
+            let sync = if matches!(authority, Authority::Host) {
+                Sync::InSync
+            } else {
+                Sync::Reported
+            };
+            ValueMeta::new(
+                authority,
+                sync,
+                Storage::Primary,
+                Persistence::Snapshot,
+            )
+        }
     };
     let flags = CellFlags::from_bits(if solo { CellFlags::SOLO } else { 0 });
     state.cells.insert(
@@ -517,33 +671,43 @@ fn insert_cell(
         CellState {
             level: FieldValue {
                 value: Value::Number(level),
-                meta,
+                meta: cell_meta(FieldId::CellLevel),
             },
             pan: FieldValue {
                 value: Value::Number(pan),
-                meta,
+                meta: cell_meta(FieldId::CellPan),
             },
             flags: FieldValue {
                 value: Value::Flags(flags),
-                meta,
+                meta: cell_meta(FieldId::CellFlags),
             },
         },
     );
 }
 
-fn project_settings<D: RmeDevice>(device: &D, state: &mut MixerState) {
+fn project_settings<D: RmeDevice>(
+    device: &D,
+    profile: &DeviceProfile,
+    state: &mut MixerState,
+) {
     let settings = device.settings();
-    let meta = ValueMeta::new(
-        Authority::Device,
-        Sync::Reported,
-        Storage::Primary,
-        Persistence::Device,
-    );
+    let meta = |field: FieldId| {
+        let authority = other_authority(profile, field);
+        if matches!(authority, Authority::None) {
+            return ValueMeta::default();
+        }
+        let sync = if matches!(authority, Authority::Host) {
+            Sync::InSync
+        } else {
+            Sync::Reported
+        };
+        ValueMeta::new(authority, sync, Storage::Primary, Persistence::Device)
+    };
     state.settings.fields.insert(
         FieldId::SampleRate,
         FieldValue {
             value: Value::Number(settings.sample_rate as f32),
-            meta,
+            meta: meta(FieldId::SampleRate),
         },
     );
     if let Some(index) = settings
@@ -555,7 +719,7 @@ fn project_settings<D: RmeDevice>(device: &D, state: &mut MixerState) {
             FieldId::ClockSource,
             FieldValue {
                 value: Value::Number(index as f32),
-                meta,
+                meta: meta(FieldId::ClockSource),
             },
         );
     }
@@ -563,7 +727,7 @@ fn project_settings<D: RmeDevice>(device: &D, state: &mut MixerState) {
         FieldId::Pitch,
         FieldValue {
             value: Value::Number(settings.pitch_percent),
-            meta,
+            meta: meta(FieldId::Pitch),
         },
     );
 }
@@ -607,8 +771,12 @@ fn linear_to_db(linear: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::Backend;
+    use crate::core_backend::CoreBackend;
     use crate::mixer_model::Address;
     use crate::mixer_profile::{UC, UCX};
+    use crate::record::{decode_records, value_f32};
+    use crate::state_map::channel_key;
     use totalcontrol_core::mock::MockDevice;
 
     fn first_channel(profile: &DeviceProfile, family: Family) -> ChannelId {
@@ -630,6 +798,7 @@ mod tests {
             .iter()
             .filter(|property| dsp || !(0x0015..=0x002f).contains(*property))
             .filter_map(|property| remote_map::channel_field(family, *property))
+            .filter(|field| !STATUS_FIELDS.contains(field))
             .collect();
         fields.push(FieldId::Link);
         fields.push(FieldId::Label);
@@ -641,6 +810,7 @@ mod tests {
                 FieldId::OutputFaderLevel,
                 FieldId::OutputFaderBalance,
                 FieldId::OutputFaderProperty,
+                FieldId::NoTrim,
             ]);
         }
         fields.sort();
@@ -664,6 +834,21 @@ mod tests {
 
     fn close(left: f32, right: f32) -> bool {
         (left - right).abs() < 1e-4
+    }
+
+    fn text(state: &MixerState, channel: ChannelId, field: FieldId) -> String {
+        match &state.channels[&channel].fields[&field].value {
+            Value::Text(value) => value.clone(),
+            other => panic!("{field:?} is {other:?}, not text"),
+        }
+    }
+
+    fn display_channel(profile: &DeviceProfile, id: ChannelId) -> u8 {
+        profile
+            .output_display_order
+            .iter()
+            .position(|candidate| *candidate == id)
+            .expect("profile output row has the channel") as u8
     }
 
     #[test]
@@ -729,14 +914,17 @@ mod tests {
     fn the_projection_keeps_family_specific_field_meanings() {
         let mut device = MockDevice::open_ucx().expect("mock opens");
         device.inputs_mut()[0].gain = Some(21);
-        device.playbacks_mut()[0].gain_value = -4.0;
+        device.playbacks_mut()[0].fx_send_db = -4.0;
         device.outputs_mut()[0].volume = 0.5;
         let state = project(&device, &UCX);
         let input = first_channel(&UCX, Family::Input);
         let playback = first_channel(&UCX, Family::Playback);
         let output = first_channel(&UCX, Family::Output);
         assert_eq!(number(&state, input, FieldId::PreampGain), 21.0);
-        assert_eq!(number(&state, playback, FieldId::ChannelGain), -4.0);
+        assert_eq!(number(&state, playback, FieldId::FxSend), -4.0);
+        assert!(!state.channels[&playback]
+            .fields
+            .contains_key(&FieldId::ChannelGain));
         assert!(close(
             number(&state, output, FieldId::OutputFaderLevel),
             linear_to_db(0.5)
@@ -1127,6 +1315,315 @@ mod tests {
         match &cell.level.value {
             Value::Number(level) => assert!(close(*level, linear_to_db(0.5))),
             other => panic!("hardware level is {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_projection_stores_the_user_label_only() {
+        // The UC keeps its output array in display order, so the factory
+        // names line up with the profile row without the UCX pair mapping.
+        let mut device = MockDevice::open_uc().expect("mock opens");
+        let input = first_channel(&UC, Family::Input);
+        let playback = first_channel(&UC, Family::Playback);
+        let output = first_channel(&UC, Family::Output);
+
+        let state = project(&device, &UC);
+        assert_eq!(text(&state, input, FieldId::Label), "");
+        assert_eq!(text(&state, playback, FieldId::Label), "");
+        assert_eq!(text(&state, output, FieldId::Label), "");
+
+        device.inputs_mut()[0].name = "Vocal".into();
+        device.playbacks_mut()[0].name = "PCM Drums".into();
+        device.outputs_mut()[0].name = "OUT Monitors".into();
+        let state = project(&device, &UC);
+        assert_eq!(text(&state, input, FieldId::Label), "Vocal");
+        assert_eq!(text(&state, playback, FieldId::Label), "PCM Drums");
+        assert_eq!(text(&state, output, FieldId::Label), "OUT Monitors");
+    }
+
+    #[test]
+    fn the_projection_owns_no_trim_as_host_state() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device.outputs_mut()[0].no_trim = true;
+        let output = output_id(&device, &UCX, 0).expect("output id");
+        let display = display_channel(&UCX, output);
+        let state = project(&device, &UCX);
+
+        assert!(boolean(&state, output, FieldId::NoTrim));
+        let meta = &state.channels[&output].fields[&FieldId::NoTrim].meta;
+        assert_eq!(meta.authority, Authority::Host);
+        assert_eq!(meta.persistence, Persistence::Snapshot);
+
+        // The served 0x0012 record still comes from the seed/status path.
+        let backend = CoreBackend::new(device);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let key = channel_key(2, display, 0x0012, 0);
+        assert_eq!(value_f32(&records[&key]), 0.0);
+    }
+
+    #[test]
+    fn the_projection_does_not_claim_status_or_static_fields() {
+        for (device, profile) in [
+            (MockDevice::open_ucx().expect("mock opens"), &UCX),
+            (MockDevice::open_uc().expect("mock opens"), &UC),
+        ] {
+            let state = project(&device, profile);
+            for channel in profile.channels {
+                let projected = &state.channels[&channel.id];
+                for field in STATUS_FIELDS {
+                    assert!(
+                        !projected.fields.contains_key(field),
+                        "{} / {} projects status field {field:?}",
+                        device.model_name(),
+                        channel.name
+                    );
+                }
+            }
+        }
+        let state = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
+        let output = first_channel(&UCX, Family::Output);
+        assert!(state.channels[&output]
+            .fields
+            .contains_key(&FieldId::NoTrim));
+    }
+
+    #[test]
+    fn serving_keeps_the_status_records() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let families: [(u8, &[u16]); 3] = [
+            (0, &[0x0006, 0x000c, 0x0012, 0x0013, 0x0030, 0x0032]),
+            (
+                1,
+                &[0x0005, 0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0014, 0x0030],
+            ),
+            (
+                2,
+                &[0x0005, 0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0014, 0x0030],
+            ),
+        ];
+        for (block, properties) in families {
+            for property in properties {
+                assert!(
+                    records.contains_key(&channel_key(block, 0, *property, 0)),
+                    "status record {block}/{property:#06x} is missing from the served state"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_projection_marks_channel_authority_from_the_driver_map() {
+        for (device, profile) in [
+            (MockDevice::open_ucx().expect("mock opens"), &UCX),
+            (MockDevice::open_uc().expect("mock opens"), &UC),
+        ] {
+            let state = project(&device, profile);
+            for (id, channel) in &state.channels {
+                for (field, value) in &channel.fields {
+                    let expected = channel_authority(profile, id.family, *field);
+                    assert_eq!(
+                        value.meta.authority,
+                        expected,
+                        "{} / {:?} / {field:?}",
+                        device.model_name(),
+                        id,
+                    );
+                    assert!(value.meta.is_legal());
+                }
+            }
+        }
+
+        let ucx = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
+        let input = first_channel(&UCX, Family::Input);
+        let playback = first_channel(&UCX, Family::Playback);
+        let output = first_channel(&UCX, Family::Output);
+        assert_eq!(
+            ucx.channels[&input].fields[&FieldId::PreampGain].meta.authority,
+            Authority::Device
+        );
+        assert_eq!(
+            ucx.channels[&input].fields[&FieldId::Pfl].meta.authority,
+            Authority::Host
+        );
+        assert_eq!(
+            ucx.channels[&input].fields[&FieldId::Record].meta.authority,
+            Authority::Host
+        );
+        assert_eq!(
+            ucx.channels[&input].fields[&FieldId::FxReturn].meta.authority,
+            Authority::Host
+        );
+        assert_eq!(
+            ucx.channels[&playback].fields[&FieldId::Link].meta.authority,
+            Authority::Host
+        );
+        assert_eq!(
+            ucx.channels[&output].fields[&FieldId::MsCoding].meta.authority,
+            Authority::Host
+        );
+
+        let uc = project(&MockDevice::open_uc().expect("mock opens"), &UC);
+        let input = first_channel(&UC, Family::Input);
+        assert_eq!(
+            uc.channels[&input].fields[&FieldId::Mute].meta.authority,
+            Authority::Host
+        );
+        assert_eq!(
+            uc.channels[&input].fields[&FieldId::Phase].meta.authority,
+            Authority::Device
+        );
+    }
+
+    #[test]
+    fn the_projection_marks_cell_authority_from_the_driver_map() {
+        let mut ucx = MockDevice::open_ucx().expect("mock opens");
+        ucx.set_input_pair_linked(0, false).expect("split input");
+        ucx.set_output_linked(0, false).expect("split output");
+        let ucx_state = project(&ucx, &UCX);
+        let source = first_channel(&UCX, Family::Input);
+        let destination = Destination::Output(UCX.output_display_order[0]);
+        let cell = &ucx_state.cells[&(Source::Channel(source), destination)];
+        assert_eq!(cell.level.meta.authority, Authority::Device);
+        assert_eq!(cell.flags.meta.authority, Authority::Device);
+
+        let mut uc = MockDevice::open_uc().expect("mock opens");
+        uc.set_input_pair_linked(0, false).expect("split input");
+        uc.set_output_linked(0, false).expect("split output");
+        let uc_state = project(&uc, &UC);
+        let source = first_channel(&UC, Family::Input);
+        let destination = Destination::Output(UC.output_display_order[0]);
+        let cell = &uc_state.cells[&(Source::Channel(source), destination)];
+        assert_eq!(cell.level.meta.authority, Authority::Device);
+        assert_eq!(cell.flags.meta.authority, Authority::Host);
+    }
+
+    #[test]
+    fn the_projection_marks_the_uc_sample_rate_as_host_state() {
+        let ucx = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
+        let uc = project(&MockDevice::open_uc().expect("mock opens"), &UC);
+        assert_eq!(
+            ucx.settings.fields[&FieldId::SampleRate].meta.authority,
+            Authority::Device
+        );
+        assert_eq!(
+            uc.settings.fields[&FieldId::SampleRate].meta.authority,
+            Authority::Host
+        );
+    }
+
+    #[test]
+    fn the_uc_projection_derives_the_main_display() {
+        let mut linked = MockDevice::open_uc().expect("mock opens");
+        linked
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        linked.inputs_mut()[0].volumes[0] = 0.5;
+        linked.inputs_mut()[0].pans[0] = 50;
+        let state = project(&linked, &UC);
+        let source = first_channel(&UC, Family::Input);
+        let main = &state.cells[&(Source::Channel(source), Destination::Main)];
+        match &main.level.value {
+            Value::Number(level) => assert!(close(*level, linear_to_db(0.5))),
+            other => panic!("main level is {other:?}"),
+        }
+        match &main.pan.value {
+            Value::Number(pan) => assert!(close(*pan, 0.5)),
+            other => panic!("main pan is {other:?}"),
+        }
+
+        let mut split = MockDevice::open_uc().expect("mock opens");
+        split
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        split.inputs_mut()[0].volumes[0] = 0.5;
+        split.inputs_mut()[0].pans[0] = 0;
+        split.set_output_linked(0, false).expect("split output pair");
+        let state = project(&split, &UC);
+        let main = &state.cells[&(Source::Channel(source), Destination::Main)];
+        match &main.level.value {
+            Value::Number(level) => assert!(close(
+                *level,
+                linear_to_db(0.5 * std::f32::consts::FRAC_1_SQRT_2)
+            )),
+            other => panic!("split main level is {other:?}"),
+        }
+        match &main.pan.value {
+            Value::Number(pan) => assert!(close(*pan, 0.0)),
+            other => panic!("split main pan is {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_uc_projected_hardware_cells_match_every_served_cell_record() {
+        use crate::record::{decode_records, value_f32};
+        use crate::state_map::cell_source_block;
+
+        let mut devices = Vec::new();
+
+        let mut linked = MockDevice::open_uc().expect("mock opens");
+        linked.inputs_mut()[0].volumes[0] = 0.5;
+        linked.inputs_mut()[0].pans[0] = 25;
+        devices.push(linked);
+
+        let mut split = MockDevice::open_uc().expect("mock opens");
+        split.inputs_mut()[0].volumes[0] = 0.5;
+        split.inputs_mut()[0].pans[0] = 25;
+        split
+            .set_input_pair_linked(0, false)
+            .expect("split input");
+        split.set_output_linked(0, false).expect("split output");
+        devices.push(split);
+
+        for device in devices {
+            let state = project(&device, &UC);
+            let mut compared = 0;
+            for (key, value) in decode_records(&crate::serialize::serialize(&device)) {
+                let Some(block) = cell_source_block(&key) else {
+                    continue;
+                };
+                let field = key[0];
+                let destination = key[1];
+                let source = key[2];
+                if field > 2 || destination < 2 {
+                    continue;
+                }
+                let family = match block {
+                    0 => Family::Input,
+                    1 => Family::Playback,
+                    _ => continue,
+                };
+                let source = family_id(&UC, family, source as usize).expect("source");
+                let destination = UC.output_display_order[(destination - 2) as usize];
+                let cell = &state.cells[&(
+                    Source::Channel(source),
+                    Destination::Output(destination),
+                )];
+                let projected = match field {
+                    0 => match &cell.level.value {
+                        Value::Number(value) => *value,
+                        other => panic!("level is {other:?}"),
+                    },
+                    1 => match &cell.pan.value {
+                        Value::Number(value) => *value,
+                        other => panic!("pan is {other:?}"),
+                    },
+                    2 => match &cell.flags.value {
+                        Value::Flags(flags) => flags.bits() as f32,
+                        other => panic!("flags are {other:?}"),
+                    },
+                    _ => unreachable!(),
+                };
+                assert!(
+                    close(projected, value_f32(&value)),
+                    "block {block} source {source:?} destination {destination:?} field {field}: {projected} != {}",
+                    value_f32(&value)
+                );
+                compared += 1;
+            }
+            assert!(compared > 0, "{} produced no hardware cells", device.model_name());
         }
     }
 
