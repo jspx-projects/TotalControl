@@ -1267,9 +1267,10 @@ mod tests {
     fn a_split_output_pair_serializes_both_channels() {
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
+        let pair = device.output_display_order()[1];
         device
-            .set_output_linked(1, false)
-            .expect("split output pair 1");
+            .set_output_linked(pair, false)
+            .expect("split the display pair 1");
         let records = records_of(&serialize(&device));
         // Hardware pair 1 is destination 4 (left) and 5 (right).
         assert!(records.contains_key(&cell_key(0, 4, 0, 0)));
@@ -1282,8 +1283,9 @@ mod tests {
     fn a_playback_cell_carries_its_level() {
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
+        let pair = device.output_display_order()[0];
         device
-            .set_volume(ChannelId::Playback(0), 0, 0.5)
+            .set_volume(ChannelId::Playback(0), pair, 0.5)
             .expect("route playback 0");
         let records = records_of(&serialize(&device));
         let level = crate::record::value_f32(&records[&cell_key(0, 2, 0, 1)]);
@@ -1300,7 +1302,8 @@ mod tests {
         assert_eq!(linked[&fader_key(0, 2)], f32_value(0.0));
         assert!(!linked.contains_key(&fader_key(1, 0)));
 
-        device.set_output_linked(0, false).expect("split");
+        let pair = device.output_display_order()[0];
+        device.set_output_linked(pair, false).expect("split");
         let split = records_of(&serialize(&device));
         assert!(split.contains_key(&fader_key(0, 0)));
         assert!(split.contains_key(&fader_key(1, 0)));

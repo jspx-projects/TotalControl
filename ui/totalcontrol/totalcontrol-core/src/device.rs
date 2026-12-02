@@ -684,10 +684,9 @@ pub trait RmeDevice {
     /// only while its level is above -inf (GUI spec 8.1.1), so this follows
     /// the cell gain.
     fn matrix_cell_routed(&self, channel: ChannelId, pair: usize) -> bool {
-        self.matrix_cell(channel, pair * 2).is_some_and(|g| g > 0.0)
-            || self
-                .matrix_cell(channel, pair * 2 + 1)
-                .is_some_and(|g| g > 0.0)
+        self.matrix_blocks_for_pair(pair)
+            .iter()
+            .any(|block| self.matrix_cell(channel, *block).is_some_and(|gain| gain > 0.0))
     }
 
     /// Every pair a source is routed into, in pair order.

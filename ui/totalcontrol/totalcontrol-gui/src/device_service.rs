@@ -2352,12 +2352,13 @@ mod tests {
         );
 
         assert!(mirror.set_volume(ChannelId::Input(0), 0, 0.0));
+        let block = mirror.matrix_blocks_for_pair(0)[0];
         assert!(
             wait_for(|| {
                 while let Ok(snapshot) = updates.try_recv() {
                     mirror.update(snapshot);
                 }
-                mirror.matrix_cell(ChannelId::Input(0), 0).is_none()
+                mirror.matrix_cell(ChannelId::Input(0), block).is_none()
             }),
             "a zero send removes the mirror's routing"
         );

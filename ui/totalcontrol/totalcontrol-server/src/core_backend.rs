@@ -3051,6 +3051,22 @@ mod tests {
     use super::*;
     use crate::record::decode_records;
 
+    /// The matrix block of a wire destination.
+    fn wire_block<D: RmeDevice>(device: &D, dest: usize) -> usize {
+        let internal = display_to_internal(device, dest - HARDWARE_DESTINATION_BASE);
+        device.matrix_blocks_for_pair(internal / 2)[internal % 2]
+    }
+
+    /// The internal output pair of a wire destination.
+    fn wire_pair<D: RmeDevice>(device: &D, dest: usize) -> usize {
+        display_to_internal(device, dest - HARDWARE_DESTINATION_BASE) / 2
+    }
+
+    /// The display channel of an internal output pair.
+    fn display_channel<D: RmeDevice>(device: &D, pair: usize) -> usize {
+        internal_to_display(&device.output_display_order(), pair) * 2
+    }
+
     #[test]
     fn the_mock_backend_serves_a_blob() {
         let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
@@ -3093,9 +3109,10 @@ mod tests {
         let key = cell_key(0, 4, 2, 0);
         assert_eq!(key, [0x02, 0x04, 0x00, 0x40]);
 
+        let pair = wire_pair(backend.device(), 4);
         let changed = backend.apply(&[(key, f32_value(64.0))]);
         assert_eq!(changed, vec![(key, f32_value(64.0))]);
-        assert!(backend.device.solo_at(ChannelId::Input(0), 1).unwrap());
+        assert!(backend.device.solo_at(ChannelId::Input(0), pair).unwrap());
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&cell_key(0, 4, 2, 0)], f32_value(64.0));
@@ -3103,7 +3120,7 @@ mod tests {
 
         let changed = backend.apply(&[(key, f32_value(0.0))]);
         assert_eq!(changed, vec![(key, f32_value(0.0))]);
-        assert!(!backend.device.solo_at(ChannelId::Input(0), 1).unwrap());
+        assert!(!backend.device.solo_at(ChannelId::Input(0), pair).unwrap());
     }
 
     #[test]
@@ -3131,15 +3148,16 @@ mod tests {
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let block = wire_block(backend.device(), 2);
         let key = cell_key(2, 2, 0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
         let left = backend
             .device()
-            .matrix_cell(ChannelId::Input(2), 0)
+            .matrix_cell(ChannelId::Input(2), block)
             .expect("left source is routed");
         let right = backend
             .device()
-            .matrix_cell(ChannelId::Input(3), 1)
+            .matrix_cell(ChannelId::Input(3), block + 1)
             .expect("right source is routed");
         assert!((left - db_to_linear(-6.0)).abs() < 0.001);
         assert!((right - db_to_linear(-6.0)).abs() < 0.001);
@@ -3155,11 +3173,19 @@ mod tests {
             .set_input_pair_linked(0, false)
             .expect("unlink input pair 0");
         let mut backend = CoreBackend::new(device);
+        let pair = wire_pair(backend.device(), 2);
         let key = cell_key(0, 2, 0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
-        assert!(backend.device().volume(ChannelId::Input(0), 0).unwrap() > 0.0);
+        assert!(backend
+            .device()
+            .volume(ChannelId::Input(0), pair)
+            .unwrap()
+            > 0.0);
         assert_eq!(
-            backend.device().volume(ChannelId::Input(1), 0).unwrap(),
+            backend
+                .device()
+                .volume(ChannelId::Input(1), pair)
+                .unwrap(),
             0.0
         );
     }
@@ -3170,11 +3196,12 @@ mod tests {
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let block = wire_block(backend.device(), 2);
         let key = cell_key(0, 2, 0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
         let level = backend
             .device()
-            .matrix_cell(ChannelId::Input(0), 0)
+            .matrix_cell(ChannelId::Input(0), block)
             .expect("pair send is routed");
         assert!((level - db_to_linear(-6.0)).abs() < 0.001);
     }
@@ -3185,19 +3212,21 @@ mod tests {
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
+        let pair = wire_pair(&device, 4);
         device
-            .set_output_linked(1, false)
-            .expect("split output pair 1");
+            .set_output_linked(pair, false)
+            .expect("split the destination pair");
         let mut backend = CoreBackend::new(device);
+        let block = wire_block(backend.device(), 4);
         let key = cell_key(0, 4, 0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
         assert!(backend
             .device()
-            .matrix_cell(ChannelId::Input(0), 2)
+            .matrix_cell(ChannelId::Input(0), block)
             .is_some());
         assert!(backend
             .device()
-            .matrix_cell(ChannelId::Input(0), 3)
+            .matrix_cell(ChannelId::Input(0), block + 1)
             .is_none());
     }
 
@@ -3207,11 +3236,12 @@ mod tests {
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let block = wire_block(backend.device(), 2);
         let cell = cell_key(0, 2, 0, 0);
         backend.apply(&[(cell, f32_value(-6.0))]);
         assert!(backend
             .device()
-            .matrix_cell(ChannelId::Input(0), 0)
+            .matrix_cell(ChannelId::Input(0), block)
             .is_some());
 
         let reset = [0x05, 0x00, 0x00, 0xd0];
@@ -3224,7 +3254,7 @@ mod tests {
             .any(|(key, value)| *key == cell && crate::record::value_f32(value) <= -300.0));
         assert!(backend
             .device()
-            .matrix_cell(ChannelId::Input(0), 0)
+            .matrix_cell(ChannelId::Input(0), block)
             .is_none());
         let after: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
@@ -3588,12 +3618,13 @@ mod tests {
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
         let mut device = MockDevice::open_ucx().expect("mock opens");
+        let target = wire_pair(&device, 4);
         device
             .set_volume(ChannelId::Input(0), 0, db_to_linear(-20.0))
-            .expect("route pair 0");
+            .expect("route the other pair");
         device
-            .set_volume(ChannelId::Input(0), 1, db_to_linear(-30.0))
-            .expect("route pair 1");
+            .set_volume(ChannelId::Input(0), target, db_to_linear(-30.0))
+            .expect("route the target pair");
         device.settings_mut().main_out = Some(0);
         let mut backend = CoreBackend::new(device);
         backend.set_main_cell(0, 0, 0, -20.0);
@@ -3601,7 +3632,10 @@ mod tests {
         backend.apply(&[(cell, f32_value(-5.0))]);
 
         let pair0 = backend.device().volume(ChannelId::Input(0), 0).unwrap();
-        let pair1 = backend.device().volume(ChannelId::Input(0), 1).unwrap();
+        let pair1 = backend
+            .device()
+            .volume(ChannelId::Input(0), target)
+            .unwrap();
         assert!((serialize::linear_to_db(pair0) - (-20.0)).abs() < 0.01);
         assert!((serialize::linear_to_db(pair1) - (-5.0)).abs() < 0.01);
         // The source was already routed and the send is not the reference
@@ -3647,8 +3681,9 @@ mod tests {
         let key = cell_key(0, 0, 0, 1);
         backend.apply(&[(key, f32_value(-6.0))]);
         let gain = db_to_linear(-6.0);
+        let blocks = backend.device().matrix_blocks_for_pair(0);
         for channel in [ChannelId::Playback(0), ChannelId::Playback(1)] {
-            for block in [0, 1] {
+            for block in blocks {
                 let coefficient = backend
                     .device()
                     .main_coefficient(channel, block)
@@ -3673,10 +3708,12 @@ mod tests {
 
         let assign = [0x11, 0x00, 0x00, 0xb0];
         backend.apply(&[(assign, f32_value(2.0))]);
-        assert_eq!(backend.device().settings().main_out, Some(1));
+        let main = backend.device().settings().main_out.expect("new main out");
+        assert_eq!(main, display_to_internal(backend.device(), 2) / 2);
+        let block = backend.device().matrix_blocks_for_pair(main)[0];
         let coefficient = backend
             .device()
-            .main_coefficient(ChannelId::Playback(0), 2)
+            .main_coefficient(ChannelId::Playback(0), block)
             .expect("main coefficient on the new pair");
         assert!((coefficient - db_to_linear(-6.0)).abs() < 0.001);
     }
@@ -3793,7 +3830,8 @@ mod tests {
         );
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        let dest = (2 + 2 * main) as u8;
+        let dest =
+            (HARDWARE_DESTINATION_BASE + display_channel(backend.device(), main)) as u8;
         // Every playback pair base is routed to the Main Out pair at 0 dB,
         // not only the straight-playback pair.
         for source in (0..backend.device().playbacks().len()).step_by(2) {
@@ -4035,7 +4073,8 @@ mod tests {
             .device_mut()
             .set_input_pair_linked(0, false)
             .expect("split input pair 0");
-        backend.device_mut().outputs_mut()[2].no_trim = true;
+        let output = display_to_internal(backend.device(), 4 - HARDWARE_DESTINATION_BASE);
+        backend.device_mut().outputs_mut()[output].no_trim = true;
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -10.0, 0.0, 0.0);
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -5.0, 0.0, 0.0);
         backend.recompute_main_display();
@@ -4057,13 +4096,14 @@ mod tests {
             .expect("split input pair 0");
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -10.0, 0.0, 0.0);
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -5.0, 0.0, 0.0);
+        let output = display_to_internal(backend.device(), 2);
         let key = channel_key(2, 2, 0x0012, 0);
         backend.apply(&[(key, f32_value(1.0))]);
         assert!(
             (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) + 10.0).abs() < 0.001,
             "No Trim must remove the destination from the Main scan"
         );
-        assert!(backend.device().outputs()[2].no_trim);
+        assert!(backend.device().outputs()[output].no_trim);
         backend.apply(&[(key, f32_value(0.0))]);
         assert!(
             (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) + 5.0).abs() < 0.001,
@@ -4512,8 +4552,11 @@ mod tests {
         assert!(!backend.device().settings().mute_fx);
         assert_eq!(backend.device().settings().recall_db, -10.0);
         let recall = super::db_to_linear(-10.0);
-        assert!((backend.device().outputs()[6].volume - recall).abs() < 1e-6);
-        assert!(backend.device().outputs()[0].volume > 0.99);
+        let main = backend.device().settings().main_out.expect("main out");
+        for (index, output) in backend.device().outputs().iter().enumerate() {
+            let expected = if index / 2 == main { recall } else { 1.0 };
+            assert!((output.volume - expected).abs() < 1e-6, "output {index}");
+        }
 
         // 5003: the same field pass and routing, every fader at 0 dB, no
         // settings reset and no link reset.
@@ -4635,7 +4678,8 @@ mod tests {
         let key = channel_key(2, 0, 0x0011, 0);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
         assert_eq!(changed, vec![(key, f32_value(1.0))]);
-        assert_eq!(backend.device().outputs()[0].talkback_select, 1);
+        let channel = display_to_internal(backend.device(), 0);
+        assert_eq!(backend.device().outputs()[channel].talkback_select, 1);
     }
 
     #[test]
@@ -4695,7 +4739,13 @@ mod tests {
         assert_eq!(records[&[0x25, 0, 0, 0x30]], f32_value(6.0));
         assert_eq!(records[&[0x26, 0, 0, 0x30]], f32_value(-3.0));
         assert_eq!(records[&[0x28, 0, 0, 0xb0]], f32_value(3.0));
-        let cue = (internal_to_display(&backend.device().output_display_order(), 2) * 2) as f32;
+        let order = backend.device().output_display_order();
+        let cue = backend
+            .device()
+            .settings()
+            .cue_target_pair
+            .map(|pair| (internal_to_display(&order, pair) * 2) as f32)
+            .unwrap_or(-1.0);
         assert_eq!(records[&[0x19, 0, 0, 0x30]], f32_value(cue));
     }
 
@@ -4843,7 +4893,8 @@ mod tests {
         let key = [0, 14, 6, 0x42];
         let changed = backend.apply_client(&[(key, f32_value(-20.0))]);
         assert_eq!(changed.len(), 1);
-        let volume = backend.device().outputs()[6].volume;
+        let channel = display_to_internal(backend.device(), 6);
+        let volume = backend.device().outputs()[channel].volume;
         assert!((20.0 * volume.log10() + 20.0).abs() < 0.2, "{volume}");
     }
 
@@ -4996,7 +5047,8 @@ mod tests {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let key = fader_key(0, 0);
         backend.apply(&[(key, f32_value(-6.0))]);
-        let volume = backend.device().outputs()[0].volume;
+        let channel = display_to_internal(backend.device(), 0);
+        let volume = backend.device().outputs()[channel].volume;
         assert!((volume - 0.501).abs() < 0.01, "{volume}");
     }
 
@@ -5391,18 +5443,19 @@ mod tests {
         use crate::record::{f32_value, value_f32};
         use crate::state_map::cell_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let block = wire_block(backend.device(), 2);
         let cell = cell_key(0, 2, 0, 0);
 
         backend.apply(&[(cell, f32_value(-64.9))]);
         assert!(backend
             .device()
-            .matrix_cell(ChannelId::Input(0), 0)
+            .matrix_cell(ChannelId::Input(0), block)
             .is_some());
 
         backend.apply(&[(cell, f32_value(-65.0))]);
         assert!(backend
             .device()
-            .matrix_cell(ChannelId::Input(0), 0)
+            .matrix_cell(ChannelId::Input(0), block)
             .is_none());
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
@@ -5435,9 +5488,10 @@ mod tests {
         backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(4000.0))]);
 
         let main = backend.device().settings().main_out.expect("main out");
+        let channel = display_channel(backend.device(), main);
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        let level = value_f32(&records[&fader_key((main * 2) as u8, 0)]);
+        let level = value_f32(&records[&fader_key(channel as u8, 0)]);
         assert!((level + 10.0).abs() < 0.01, "{level}");
     }
 
