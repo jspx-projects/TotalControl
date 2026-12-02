@@ -119,6 +119,51 @@ pub enum FieldId {
     Record,
     EqEnabled,
     DynamicsEnabled,
+    ReferenceLevel,
+    Status04,
+    ChannelGain,
+    Loopback,
+    Status06,
+    Status0b,
+    Status0d,
+    Status0e,
+    Status10,
+    Status14,
+    NoTrim,
+    MirrorTo,
+    AutoSet,
+    Phantom,
+    Instrument,
+    Pad,
+    TalkbackSelect,
+    LowCutEnabled,
+    LowCutSlope,
+    LowCutFreq,
+    EqBand1Freq,
+    EqBand1Q,
+    EqBand1Gain,
+    EqBand2Freq,
+    EqBand2Q,
+    EqBand2Gain,
+    EqBand3Freq,
+    EqBand3Q,
+    EqBand3Gain,
+    EqBand1Type,
+    EqBand3Type,
+    AutoLevelEnabled,
+    AutoMaxGain,
+    AutoHeadroom,
+    AutoRise,
+    CompGain,
+    CompAttack,
+    CompRelease,
+    CompThreshold,
+    CompRatio,
+    ExpThreshold,
+    ExpRatio,
+    HideState,
+    LayoutOpenClose,
+    Reserved1,
     CellLevel,
     CellPan,
     CellFlags,
@@ -393,6 +438,7 @@ pub enum FieldKind {
     Pan,
     Enum,
     Integer,
+    Number,
     Status,
     Label,
 }
@@ -404,6 +450,7 @@ pub enum Unit {
     Linear,
     Hertz,
     Seconds,
+    Milliseconds,
     Ratio,
     Code,
     None,
@@ -470,6 +517,27 @@ const ALL_FAMILIES: &[Family] = &[Family::Input, Family::Playback, Family::Outpu
 const CELL_FAMILIES: &[Family] = &[Family::Input, Family::Playback];
 const OUTPUT_FAMILY: &[Family] = &[Family::Output];
 const INPUT_FAMILY: &[Family] = &[Family::Input];
+const PLAYBACK_FAMILY: &[Family] = &[Family::Playback];
+const INPUT_OUTPUT: &[Family] = &[Family::Input, Family::Output];
+const PLAYBACK_OUTPUT: &[Family] = &[Family::Playback, Family::Output];
+const INPUT_PLAYBACK: &[Family] = &[Family::Input, Family::Playback];
+
+macro_rules! field {
+    ($id:ident, $name:literal, $kind:ident, $unit:ident, $domain:ident, $scopes:expr, $families:expr, $coupling:ident, $role:ident, $hazard:ident) => {
+        FieldSpec {
+            id: FieldId::$id,
+            name: $name,
+            kind: FieldKind::$kind,
+            unit: Unit::$unit,
+            domain: Domain::$domain,
+            scopes: $scopes,
+            families: $families,
+            coupling: Coupling::$coupling,
+            role: SemanticRole::$role,
+            hazard: Hazard::$hazard,
+        }
+    };
+}
 
 /// The seed registry. It defines the core vocabulary; the full 85-field
 /// channel table is populated in the profile slice.
@@ -798,6 +866,51 @@ pub static REGISTRY: &[FieldSpec] = &[
         role: SemanticRole::Config,
         hazard: Hazard::None,
     },
+    field!(ReferenceLevel, "Reference level", Integer, Code, Code, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(Status04, "Status 0x0004", Status, Code, Code, &[Scope::Channel], PLAYBACK_FAMILY, Identity, Telemetry, None),
+    field!(ChannelGain, "Channel gain", Status, Code, Code, &[Scope::Channel], PLAYBACK_OUTPUT, Identity, Telemetry, None),
+    field!(Loopback, "Loopback", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
+    field!(Status06, "Status 0x0006", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
+    field!(Status0b, "Status 0x000b", Status, Code, Code, &[Scope::Channel], OUTPUT_FAMILY, Identity, Telemetry, None),
+    field!(Status0d, "Status 0x000d", Status, Code, Code, &[Scope::Channel], PLAYBACK_OUTPUT, Identity, Telemetry, None),
+    field!(Status0e, "Status 0x000e", Status, Code, Code, &[Scope::Channel], PLAYBACK_OUTPUT, Identity, Telemetry, None),
+    field!(Status10, "Status 0x0010", Status, Code, Code, &[Scope::Channel], PLAYBACK_OUTPUT, Identity, Telemetry, None),
+    field!(Status14, "Status 0x0014", Status, Code, Code, &[Scope::Channel], PLAYBACK_OUTPUT, Identity, Telemetry, None),
+    field!(NoTrim, "No trim", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
+    field!(MirrorTo, "Mirror to", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
+    field!(AutoSet, "AutoSet", Bool, None, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Config, None),
+    field!(Phantom, "Phantom", Bool, None, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Config, Physical),
+    field!(Instrument, "Instrument", Bool, None, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Config, None),
+    field!(Pad, "PAD", Bool, None, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Config, None),
+    field!(TalkbackSelect, "Talkback select", Integer, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Config, None),
+    field!(LowCutEnabled, "Low cut enable", Bool, None, Code, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(LowCutSlope, "Low cut slope", Integer, Code, Code, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(LowCutFreq, "Low cut frequency", Integer, Hertz, Frequency, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand1Freq, "EQ band 1 frequency", Integer, Hertz, Frequency, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand1Q, "EQ band 1 Q", Number, Ratio, Ratio, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand1Gain, "EQ band 1 gain", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand2Freq, "EQ band 2 frequency", Integer, Hertz, Frequency, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand2Q, "EQ band 2 Q", Number, Ratio, Ratio, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand2Gain, "EQ band 2 gain", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand3Freq, "EQ band 3 frequency", Integer, Hertz, Frequency, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand3Q, "EQ band 3 Q", Number, Ratio, Ratio, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand3Gain, "EQ band 3 gain", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand1Type, "EQ band 1 type", Enum, Code, Code, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(EqBand3Type, "EQ band 3 type", Enum, Code, Code, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(AutoLevelEnabled, "Auto level enable", Bool, None, Code, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(AutoMaxGain, "Auto level max gain", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(AutoHeadroom, "Auto level headroom", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(AutoRise, "Auto level rise time", Number, Seconds, Time, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(CompGain, "Compressor gain", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(CompAttack, "Compressor attack", Integer, Milliseconds, Time, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(CompRelease, "Compressor release", Integer, Milliseconds, Time, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(CompThreshold, "Compressor threshold", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(CompRatio, "Compressor ratio", Number, Ratio, Ratio, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(ExpThreshold, "Expander threshold", Db, Db, Level, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(ExpRatio, "Expander ratio", Number, Ratio, Ratio, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
+    field!(HideState, "Hide state", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
+    field!(LayoutOpenClose, "Layout open/close", Status, Code, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Telemetry, None),
+    field!(Reserved1, "Reserved 1", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
 ];
 
 /// Look up one global field.
@@ -954,5 +1067,135 @@ mod tests {
         assert!(state.cells.is_empty());
         assert!(state.monitor.paths.is_empty());
         assert!(state.settings.fields.is_empty());
+    }
+
+    fn sample_channel(family: Family) -> ChannelId {
+        match family {
+            Family::Input => ChannelId::new(Family::Input, 1, 0),
+            Family::Playback => ChannelId::new(Family::Playback, 1, 0),
+            Family::Output => ChannelId::new(Family::Output, 1, 0),
+        }
+    }
+
+    /// The wire property -> semantic field map for the current UCX served set.
+    /// This is a test map, not a registry field: the protocol code stays out
+    /// of the field identity.
+    fn channel_field(property: u16, family: Family) -> Option<FieldId> {
+        use Family::*;
+        Some(match (property, family) {
+            (0x0000, _) => FieldId::Link,
+            (0x0001, _) => FieldId::Label,
+            (0x0002, _) => FieldId::Mute,
+            (0x0003, _) => FieldId::FxReturn,
+            (0x0004, Playback) => FieldId::Status04,
+            (0x0004, Input | Output) => FieldId::ReferenceLevel,
+            (0x0005, Input) => FieldId::PreampGain,
+            (0x0005, Playback | Output) => FieldId::ChannelGain,
+            (0x0006, _) => FieldId::Status06,
+            (0x0007, _) => FieldId::Phase,
+            (0x0008, _) => FieldId::MsCoding,
+            (0x0009, _) => FieldId::Width,
+            (0x000a, _) => FieldId::Pfl,
+            (0x000b, Output) => FieldId::Status0b,
+            (0x000b, Input | Playback) => FieldId::FxSend,
+            (0x000c, _) => FieldId::Loopback,
+            (0x000d, Input) => FieldId::Phantom,
+            (0x000d, Playback | Output) => FieldId::Status0d,
+            (0x000e, Input) => FieldId::Instrument,
+            (0x000e, Playback | Output) => FieldId::Status0e,
+            (0x000f, _) => FieldId::Record,
+            (0x0010, Input) => FieldId::AutoSet,
+            (0x0010, Playback | Output) => FieldId::Status10,
+            (0x0011, _) => FieldId::TalkbackSelect,
+            (0x0012, _) => FieldId::NoTrim,
+            (0x0013, _) => FieldId::MirrorTo,
+            (0x0014, Input) => FieldId::Pad,
+            (0x0014, Playback | Output) => FieldId::Status14,
+            (0x0015, Input | Output) => FieldId::LowCutEnabled,
+            (0x0016, Input | Output) => FieldId::EqEnabled,
+            (0x0017, Input | Output) => FieldId::LowCutSlope,
+            (0x0018, Input | Output) => FieldId::LowCutFreq,
+            (0x0019, Input | Output) => FieldId::EqBand1Freq,
+            (0x001a, Input | Output) => FieldId::EqBand1Q,
+            (0x001b, Input | Output) => FieldId::EqBand1Gain,
+            (0x001c, Input | Output) => FieldId::EqBand2Freq,
+            (0x001d, Input | Output) => FieldId::EqBand2Q,
+            (0x001e, Input | Output) => FieldId::EqBand2Gain,
+            (0x001f, Input | Output) => FieldId::EqBand3Freq,
+            (0x0020, Input | Output) => FieldId::EqBand3Q,
+            (0x0021, Input | Output) => FieldId::EqBand3Gain,
+            (0x0022, Input | Output) => FieldId::EqBand1Type,
+            (0x0023, Input | Output) => FieldId::EqBand3Type,
+            (0x0024, Input | Output) => FieldId::AutoLevelEnabled,
+            (0x0025, Input | Output) => FieldId::DynamicsEnabled,
+            (0x0026, Input | Output) => FieldId::AutoMaxGain,
+            (0x0027, Input | Output) => FieldId::AutoHeadroom,
+            (0x0028, Input | Output) => FieldId::AutoRise,
+            (0x0029, Input | Output) => FieldId::CompGain,
+            (0x002a, Input | Output) => FieldId::CompAttack,
+            (0x002b, Input | Output) => FieldId::CompRelease,
+            (0x002c, Input | Output) => FieldId::CompThreshold,
+            (0x002d, Input | Output) => FieldId::CompRatio,
+            (0x002e, Input | Output) => FieldId::ExpThreshold,
+            (0x002f, Input | Output) => FieldId::ExpRatio,
+            (0x0030, _) => FieldId::HideState,
+            (0x0032, Input) => FieldId::LayoutOpenClose,
+            (0x0033, _) => FieldId::Reserved1,
+            _ => return None,
+        })
+    }
+
+    fn assert_channel_field(property: u16, family: Family) {
+        let id = channel_field(property, family).unwrap_or_else(|| {
+            panic!("no semantic field for property {property:#06x} in {family:?}")
+        });
+        let spec = field(id).unwrap_or_else(|| panic!("field {id:?} is not in the registry"));
+        assert!(
+            spec.families.contains(&family),
+            "field {id:?} does not apply to {family:?}"
+        );
+        let address = Address::Channel {
+            channel: sample_channel(family),
+            field: id,
+        };
+        assert!(address.is_valid(), "invalid address for {id:?} in {family:?}");
+    }
+
+    #[test]
+    fn the_ucx_served_channel_fields_are_in_the_registry() {
+        for &property in crate::reset_defaults::INPUT_FIELDS {
+            assert_channel_field(property, Family::Input);
+        }
+        for &property in crate::reset_defaults::PLAYBACK_FIELDS {
+            assert_channel_field(property, Family::Playback);
+        }
+        for &property in crate::reset_defaults::OUTPUT_FIELDS {
+            assert_channel_field(property, Family::Output);
+        }
+        for &property in crate::reset_defaults::HIDDEN_FIELDS {
+            for family in [Family::Input, Family::Playback, Family::Output] {
+                assert_channel_field(property, family);
+            }
+        }
+
+        let host_only: &[(Family, &[u16])] = &[
+            (
+                Family::Input,
+                &[0x0006, 0x000c, 0x0012, 0x0013, 0x0030, 0x0032],
+            ),
+            (
+                Family::Playback,
+                &[0x0006, 0x000c, 0x000d, 0x0012, 0x0013, 0x0014, 0x0030],
+            ),
+            (
+                Family::Output,
+                &[0x0006, 0x000c, 0x000d, 0x000e, 0x0012, 0x0013, 0x0030],
+            ),
+        ];
+        for (family, properties) in host_only {
+            for &property in *properties {
+                assert_channel_field(property, *family);
+            }
+        }
     }
 }
