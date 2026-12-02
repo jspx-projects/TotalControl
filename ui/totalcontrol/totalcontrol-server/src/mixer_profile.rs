@@ -6,6 +6,13 @@
 
 #![allow(dead_code)]
 
+use totalcontrol_core::capabilities::DeviceCapabilities;
+use totalcontrol_core::presets::Block5Table;
+use totalcontrol_core::profile::{
+    GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet,
+    PreampSpec, ReadPolicy, Requirements, RoutingMode,
+};
+
 use crate::mixer_model::{
     ChannelId, ChannelKind, Destination, DigitalTransport, Family, MatrixTopology, MonitorPath,
     PathId,
@@ -28,7 +35,7 @@ pub struct MonitorPathSpec {
 }
 
 /// The model-specific data behind the mixer state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct DeviceProfile {
     pub model: &'static str,
     pub channels: &'static [ChannelSpec],
@@ -36,6 +43,70 @@ pub struct DeviceProfile {
     pub monitor: &'static [MonitorPathSpec],
     /// Output channels in TotalMix display-row order.
     pub output_display_order: &'static [ChannelId],
+    pub routing: RoutingMode,
+    pub input_ops: OperationSet,
+    pub playback_ops: OperationSet,
+    pub output_ops: OperationSet,
+    pub globals: GlobalSet,
+    pub clock_sources: &'static [&'static str],
+    pub preamps: &'static [PreampSpec],
+    pub meters: MeterSpec,
+    pub layout: LayoutSpec,
+    pub device_layout: Option<u32>,
+    pub main_display_pairs: Option<usize>,
+    pub requires: Requirements,
+    pub block5: &'static [Block5Table],
+    pub phase_without_eq: bool,
+    pub channel_width: bool,
+    pub dsp: bool,
+}
+
+impl DeviceProfile {
+    /// Derive the backend-facing capability view from the profile data.
+    /// This mirrors the core profile derivation so the two stay comparable.
+    pub fn capabilities(&self) -> DeviceCapabilities {
+        let has_input = |operation| self.input_ops.contains(operation);
+        let has_playback = |operation| self.playback_ops.contains(operation);
+        let has_output = |operation| self.output_ops.contains(operation);
+        let has_global = |control| self.globals.contains(control);
+        DeviceCapabilities {
+            protocol_features: self.dsp,
+            eq: has_input(Operation::Eq) || has_output(Operation::Eq),
+            low_cut: has_input(Operation::LowCut) || has_output(Operation::LowCut),
+            loopback: has_output(Operation::Loopback),
+            no_trim: has_output(Operation::NoTrim),
+            talkback: has_global(GlobalControl::Talkback),
+            dim: has_global(GlobalControl::Dim),
+            speaker_b: has_global(GlobalControl::SpeakerB),
+            phase: has_input(Operation::Phase),
+            phase_without_eq: self.phase_without_eq,
+            output_phase: has_output(Operation::Phase),
+            output_balance: has_output(Operation::Balance),
+            stereo_split: has_input(Operation::Link)
+                || has_playback(Operation::Link)
+                || has_output(Operation::Link),
+            matrix_cells: self.routing == RoutingMode::Cell,
+            class_compliant: false,
+            input_phantom: self.preamps.iter().any(|preamp| preamp.phantom),
+            input_pad: self.preamps.iter().any(|preamp| preamp.pad),
+            input_level: self.preamps.iter().any(|preamp| preamp.level),
+            input_autoset: self.preamps.iter().any(|preamp| preamp.autoset),
+            dynamics: has_input(Operation::Dynamics) || has_output(Operation::Dynamics),
+            fx: has_input(Operation::FxSend)
+                && has_playback(Operation::FxSend)
+                && has_output(Operation::FxReturn),
+            pitch: has_global(GlobalControl::Pitch),
+            width: (has_input(Operation::Width) || has_playback(Operation::Width))
+                && !self.channel_width,
+            channel_width: self.channel_width,
+            ms_proc: has_input(Operation::Ms) || has_playback(Operation::Ms),
+            an12: has_global(GlobalControl::An12Link),
+            input_link: false,
+            eq_for_record: has_global(GlobalControl::EqForRecord),
+            optical_out: has_global(GlobalControl::OpticalFormat),
+            word_clock_termination: has_global(GlobalControl::WordClockTermination),
+        }
+    }
 }
 
 const ANALOG_1_2: u16 = 1;
@@ -134,6 +205,285 @@ pub static UCX_CHANNELS: &[ChannelSpec] = &[
     output(OPTICAL, 7, ChannelKind::Digital(DigitalTransport::Adat), "ADAT 8"),
 ];
 
+const UCX_INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Phase,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::Dynamics,
+        Operation::FxSend,
+        Operation::Width,
+        Operation::Ms,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Instrument,
+        Operation::Level,
+        Operation::Autoset,
+    ],
+    &[Operation::Gain],
+);
+
+const UCX_PLAYBACK_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::FxSend,
+        Operation::Width,
+        Operation::Ms,
+    ],
+    &[],
+);
+
+const UCX_OUTPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Volume,
+        Operation::Mute,
+        Operation::Balance,
+        Operation::Phase,
+        Operation::Link,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::Dynamics,
+        Operation::FxReturn,
+        Operation::NoTrim,
+        Operation::Loopback,
+        Operation::TalkbackReceive,
+    ],
+    &[Operation::Volume, Operation::Balance],
+);
+
+const UCX_GLOBALS: GlobalSet = GlobalSet::new(
+    &[
+        GlobalControl::ClockSource,
+        GlobalControl::SampleRate,
+        GlobalControl::OpticalFormat,
+        GlobalControl::SpdifProfessional,
+        GlobalControl::WordClock,
+        GlobalControl::WordClockTermination,
+        GlobalControl::EqForRecord,
+        GlobalControl::Talkback,
+        GlobalControl::Dim,
+        GlobalControl::SpeakerB,
+        GlobalControl::Mono,
+        GlobalControl::Pitch,
+    ],
+    &[],
+);
+
+const UCX_PREAMPS: &[PreampSpec] = &[
+    PreampSpec {
+        input: 0,
+        gain_min: 0.0,
+        gain_max: 65.0,
+        gain_step: 1.0,
+        phantom: true,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 1,
+        gain_min: 0.0,
+        gain_max: 65.0,
+        gain_step: 1.0,
+        phantom: true,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 2,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: true,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 3,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: true,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+];
+
+const UCX_METERS: MeterSpec = MeterSpec {
+    layout: MeterLayout::UcxIf1,
+    hardware: true,
+    playback: true,
+};
+
+const UCX_LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
+
+const UCX_REQUIRES: Requirements = Requirements {
+    min_inputs: 18,
+    min_outputs: 18,
+    min_playback: 18,
+    meter_len: Some(244),
+};
+
+const UC_INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Phase,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Width,
+        Operation::Ms,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Pad,
+        Operation::Instrument,
+    ],
+    &[Operation::Gain],
+);
+
+const UC_PLAYBACK_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Routing,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Link,
+        Operation::Width,
+        Operation::Ms,
+    ],
+    &[],
+);
+
+const UC_OUTPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Volume,
+        Operation::Mute,
+        Operation::Balance,
+        Operation::Phase,
+        Operation::Link,
+        Operation::NoTrim,
+        Operation::Loopback,
+        Operation::TalkbackReceive,
+    ],
+    &[Operation::Volume, Operation::Balance],
+);
+
+const UC_GLOBALS: GlobalSet = GlobalSet::new(
+    &[
+        GlobalControl::ClockSource,
+        GlobalControl::SampleRate,
+        GlobalControl::OpticalFormat,
+        GlobalControl::SpdifProfessional,
+        GlobalControl::WordClock,
+        GlobalControl::WordClockTermination,
+        GlobalControl::Talkback,
+        GlobalControl::Dim,
+        GlobalControl::SpeakerB,
+        GlobalControl::Mono,
+        GlobalControl::Pitch,
+    ],
+    &[],
+);
+
+const UC_PREAMPS: &[PreampSpec] = &[
+    PreampSpec {
+        input: 0,
+        gain_min: 0.0,
+        gain_max: 65.0,
+        gain_step: 1.0,
+        phantom: true,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 1,
+        gain_min: 0.0,
+        gain_max: 65.0,
+        gain_step: 1.0,
+        phantom: true,
+        pad: false,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 2,
+        gain_min: 0.0,
+        gain_max: 18.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: true,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 3,
+        gain_min: 0.0,
+        gain_max: 18.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: true,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+];
+
+const UC_METERS: MeterSpec = MeterSpec {
+    layout: MeterLayout::UcClass1,
+    hardware: true,
+    playback: false,
+};
+
+const UC_LAYOUT: LayoutSpec = LayoutSpec { template: "no-fx" };
+
+const UC_REQUIRES: Requirements = Requirements {
+    min_inputs: 18,
+    min_outputs: 18,
+    min_playback: 18,
+    meter_len: Some(324),
+};
+
 static UCX_MONITOR: &[MonitorPathSpec] = &[
     MonitorPathSpec {
         id: PathId {
@@ -191,6 +541,53 @@ pub static UCX: DeviceProfile = DeviceProfile {
     },
     monitor: UCX_MONITOR,
     output_display_order: UCX_OUTPUT_ROW,
+    routing: RoutingMode::Cell,
+    input_ops: UCX_INPUT_OPS,
+    playback_ops: UCX_PLAYBACK_OPS,
+    output_ops: UCX_OUTPUT_OPS,
+    globals: UCX_GLOBALS,
+    clock_sources: &["Internal", "SPDIF Coaxial", "Optical", "Word Clock"],
+    preamps: UCX_PREAMPS,
+    meters: UCX_METERS,
+    layout: UCX_LAYOUT,
+    device_layout: Some(5),
+    main_display_pairs: Some(7),
+    requires: UCX_REQUIRES,
+    block5: totalcontrol_core::presets::DEFAULT_BLOCK5_TABLES,
+    phase_without_eq: false,
+    channel_width: true,
+    dsp: true,
+};
+
+/// The Fireface UC. It shares the UCX row topology but not the DSP
+/// capabilities, preamps, meters or globals.
+pub static UC: DeviceProfile = DeviceProfile {
+    model: "Fireface UC",
+    channels: UCX_CHANNELS,
+    matrix: MatrixTopology {
+        sources: 36,
+        destinations: 19,
+        main_destination: Destination::Main,
+        fader_column: true,
+    },
+    monitor: UCX_MONITOR,
+    output_display_order: UCX_OUTPUT_ROW,
+    routing: RoutingMode::Cell,
+    input_ops: UC_INPUT_OPS,
+    playback_ops: UC_PLAYBACK_OPS,
+    output_ops: UC_OUTPUT_OPS,
+    globals: UC_GLOBALS,
+    clock_sources: &["Internal", "SPDIF Coaxial", "Optical", "Word Clock", "LTC"],
+    preamps: UC_PREAMPS,
+    meters: UC_METERS,
+    layout: UC_LAYOUT,
+    device_layout: None,
+    main_display_pairs: None,
+    requires: UC_REQUIRES,
+    block5: totalcontrol_core::presets::DEFAULT_BLOCK5_TABLES,
+    phase_without_eq: true,
+    channel_width: true,
+    dsp: false,
 };
 
 #[cfg(test)]
@@ -281,5 +678,164 @@ mod tests {
             .monitor
             .iter()
             .any(|path| path.id.kind == MonitorPath::Phones));
+    }
+
+    use totalcontrol_core::channel::ChannelType;
+    use totalcontrol_core::profile::{ChannelTable, DeviceProfile as CoreProfile};
+
+    const ALL_GLOBALS: [GlobalControl; 13] = [
+        GlobalControl::ClockSource,
+        GlobalControl::SampleRate,
+        GlobalControl::OpticalFormat,
+        GlobalControl::SpdifProfessional,
+        GlobalControl::WordClock,
+        GlobalControl::EqForRecord,
+        GlobalControl::Talkback,
+        GlobalControl::Dim,
+        GlobalControl::SpeakerB,
+        GlobalControl::Mono,
+        GlobalControl::Pitch,
+        GlobalControl::An12Link,
+        GlobalControl::WordClockTermination,
+    ];
+
+    fn ours_names(profile: &DeviceProfile, family: Family) -> Vec<&'static str> {
+        profile
+            .channels
+            .iter()
+            .filter(|channel| channel.id.family == family)
+            .map(|channel| channel.name)
+            .collect()
+    }
+
+    fn core_input_names(table: &ChannelTable) -> Vec<&'static str> {
+        table.inputs.iter().map(|input| input.name).collect()
+    }
+
+    fn core_playback_names(table: &ChannelTable) -> Vec<&'static str> {
+        table
+            .playback_pairs
+            .iter()
+            .flat_map(|pair| [pair.left, pair.right])
+            .collect()
+    }
+
+    fn core_output_row(table: &ChannelTable) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        for &pair in table.output_order {
+            names.push(table.outputs[pair].left);
+            names.push(table.outputs[pair].right);
+        }
+        names
+    }
+
+    fn expected_kind(kind: ChannelType) -> ChannelKind {
+        match kind {
+            ChannelType::Mic => ChannelKind::MicPreamp,
+            ChannelType::Instrument => ChannelKind::Instrument,
+            ChannelType::Line => ChannelKind::Line,
+            ChannelType::SPDIF => ChannelKind::Digital(DigitalTransport::Spdif),
+            ChannelType::ADAT => ChannelKind::Digital(DigitalTransport::Adat),
+        }
+    }
+
+    fn assert_channels(profile: &DeviceProfile, core: &ChannelTable) {
+        let inputs: Vec<_> = profile
+            .channels
+            .iter()
+            .filter(|channel| channel.id.family == Family::Input)
+            .collect();
+        assert_eq!(inputs.len(), core.inputs.len());
+        for (ours, expected) in inputs.iter().zip(core.inputs) {
+            assert_eq!(ours.name, expected.name);
+            assert_eq!(ours.kind, expected_kind(expected.channel_type));
+        }
+        assert_eq!(
+            ours_names(profile, Family::Playback),
+            core_playback_names(core)
+        );
+        assert_eq!(ours_names(profile, Family::Output), core_output_row(core));
+    }
+
+    fn assert_operations(ours: OperationSet, core: OperationSet) {
+        for operation in Operation::ALL {
+            assert_eq!(
+                ours.contains(operation),
+                core.contains(operation),
+                "{operation:?}"
+            );
+            assert_eq!(
+                ours.read_policy(operation),
+                core.read_policy(operation),
+                "{operation:?}"
+            );
+        }
+    }
+
+    fn assert_globals(ours: GlobalSet, core: GlobalSet) {
+        for control in ALL_GLOBALS {
+            assert_eq!(
+                ours.contains(control),
+                core.contains(control),
+                "{control:?}"
+            );
+            assert_eq!(
+                ours.read_policy(control),
+                core.read_policy(control),
+                "{control:?}"
+            );
+        }
+    }
+
+    fn assert_preamps(ours: &[PreampSpec], core: &[PreampSpec]) {
+        assert_eq!(ours.len(), core.len());
+        for (ours, core) in ours.iter().zip(core) {
+            assert_eq!(ours.input, core.input);
+            assert_eq!(ours.gain_min, core.gain_min);
+            assert_eq!(ours.gain_max, core.gain_max);
+            assert_eq!(ours.gain_step, core.gain_step);
+            assert_eq!(ours.phantom, core.phantom);
+            assert_eq!(ours.pad, core.pad);
+            assert_eq!(ours.instrument, core.instrument);
+            assert_eq!(ours.level, core.level);
+            assert_eq!(ours.autoset, core.autoset);
+            assert_eq!(ours.read, core.read);
+        }
+    }
+
+    fn assert_profile(ours: &DeviceProfile, core: &CoreProfile) {
+        assert_channels(ours, core.channels);
+        assert_eq!(ours.clock_sources, core.clock_sources);
+        assert_eq!(ours.routing, core.routing);
+        assert_operations(ours.input_ops, core.input_ops);
+        assert_operations(ours.playback_ops, core.playback_ops);
+        assert_operations(ours.output_ops, core.output_ops);
+        assert_globals(ours.globals, core.globals);
+        assert_preamps(ours.preamps, core.preamps);
+        assert_eq!(ours.meters.layout, core.meters.layout);
+        assert_eq!(ours.meters.hardware, core.meters.hardware);
+        assert_eq!(ours.meters.playback, core.meters.playback);
+        assert_eq!(ours.layout.template, core.layout.template);
+        assert_eq!(ours.device_layout, core.device_layout);
+        assert_eq!(ours.main_display_pairs, core.main_display_pairs);
+        assert_eq!(ours.requires.min_inputs, core.requires.min_inputs);
+        assert_eq!(ours.requires.min_outputs, core.requires.min_outputs);
+        assert_eq!(ours.requires.min_playback, core.requires.min_playback);
+        assert_eq!(ours.requires.meter_len, core.requires.meter_len);
+        assert_eq!(ours.block5, core.block5);
+        assert_eq!(ours.phase_without_eq, core.phase_without_eq);
+        assert_eq!(ours.channel_width, core.channel_width);
+        assert_eq!(ours.dsp, core.dsp);
+        assert_eq!(ours.capabilities(), core.capabilities());
+    }
+
+    #[test]
+    fn the_ucx_profile_matches_the_core_profile() {
+        assert_profile(&UCX, &totalcontrol_core::profiles::ucx::IF0);
+    }
+
+    #[test]
+    fn the_uc_profile_matches_the_core_profile() {
+        assert_profile(&UC, &totalcontrol_core::profiles::uc::PC);
     }
 }
