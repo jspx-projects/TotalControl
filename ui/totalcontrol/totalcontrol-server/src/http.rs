@@ -15,7 +15,7 @@ use log::{debug, warn};
 
 use crate::backend::Backend;
 use crate::record::{decode_records, encode_records};
-use crate::remote_session::RemoteSessions;
+use crate::remote_session::{ApplyBarrier, RemoteSessions};
 use crate::udp;
 
 /// Bytes of request head the server will read before giving up.
@@ -243,6 +243,7 @@ fn handle(
     device: Arc<RwLock<Device>>,
     remote: Arc<Mutex<RemoteSessions>>,
     state_fetch_waiting: Arc<AtomicUsize>,
+    barrier: Arc<ApplyBarrier>,
 ) {
     let peer_addr = stream.peer_addr().ok();
     let peer = peer_addr
@@ -306,31 +307,45 @@ fn handle(
                     stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
                 return;
             }
-            // A state fetch allocates one of the ten state sessions and,
-            // when the table has room, the client's UDP session entry.  The
-            // session id's low 16 bits are the UDP nonce.  A full state pool
-            // returns an empty body, not an error.
-            let allocation = match remote.lock() {
-                Ok(mut remote) => remote.allocate_state(peer_ip),
+            // A full state pool returns an empty body, not an error.
+            let has_room = match remote.lock() {
+                Ok(remote) => remote.has_state_room(),
                 Err(_) => return,
             };
-            match allocation {
-                None => {
-                    debug!("state session pool full for {peer}");
-                    Vec::new()
-                }
-                Some(allocation) => {
-                    if !allocation.udp {
-                        debug!("udp session entry pool full for {peer}");
+            if !has_room {
+                debug!("state session pool full for {peer}");
+                Vec::new()
+            } else {
+                // A state fetch must include every set accepted before it.
+                // Without the barrier the snapshot can omit an apply backlog;
+                // the client then has to receive that backlog as deltas, and
+                // a backlog larger than the change-log ring closes the
+                // session as soon as it connects.
+                barrier.wait();
+                // Keep the apply worker out of the model while the snapshot
+                // and the session cursor are taken together.
+                let _fetch_gate = FetchGate::enter(&state_fetch_waiting);
+                let allocation = match remote.lock() {
+                    Ok(mut remote) => remote.allocate_state(peer_ip),
+                    Err(_) => return,
+                };
+                match allocation {
+                    None => {
+                        debug!("state session pool full for {peer}");
+                        Vec::new()
                     }
-                    debug!(
-                        "state session {} for {peer} (udp entry {})",
-                        allocation.id, allocation.udp
-                    );
-                    let _fetch_gate = FetchGate::enter(&state_fetch_waiting);
-                    match backend.lock() {
-                        Ok(backend) => backend.blob_with_session_id(allocation.id as u32),
-                        Err(_) => return,
+                    Some(allocation) => {
+                        if !allocation.udp {
+                            debug!("udp session entry pool full for {peer}");
+                        }
+                        debug!(
+                            "state session {} for {peer} (udp entry {})",
+                            allocation.id, allocation.udp
+                        );
+                        match backend.lock() {
+                            Ok(backend) => backend.blob_with_session_id(allocation.id as u32),
+                            Err(_) => return,
+                        }
                     }
                 }
             }
@@ -362,6 +377,7 @@ pub fn serve(
     device: Arc<RwLock<Device>>,
     remote: Arc<Mutex<RemoteSessions>>,
     state_fetch_waiting: Arc<AtomicUsize>,
+    barrier: Arc<ApplyBarrier>,
 ) {
     for stream in listener.incoming() {
         match stream {
@@ -370,6 +386,7 @@ pub fn serve(
                 let device = Arc::clone(&device);
                 let remote = Arc::clone(&remote);
                 let state_fetch_waiting = Arc::clone(&state_fetch_waiting);
+                let barrier = Arc::clone(&barrier);
                 thread::spawn(move || {
                     handle(
                         stream,
@@ -377,6 +394,7 @@ pub fn serve(
                         device,
                         remote,
                         state_fetch_waiting,
+                        barrier,
                     )
                 });
             }
@@ -486,6 +504,136 @@ mod tests {
         assert_eq!(
             out,
             b"HTTP/1.1 200 OK\r\nContent-length: 3\r\n\r\nabc".to_vec()
+        );
+    }
+
+    fn body_of(response: &[u8]) -> &[u8] {
+        let end = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("end of response header")
+            + 4;
+        &response[end..]
+    }
+
+    #[test]
+    fn a_fetch_during_an_apply_backlog_returns_a_consistent_state() {
+        use crate::record::{f32_value, value_f32, SESSION_ID_KEY};
+        use crate::remote_session::{ClientKey, CHANGE_LOG_MAX};
+        use std::sync::mpsc::channel;
+
+        // The accepted backlog holds more records than the change-log ring.
+        // Without the barrier the state fetch returns a model snapshot taken
+        // before this backlog is applied, and the new session then has to
+        // receive it as deltas until its cursor falls behind the ring.
+        let sets = 8u64;
+        let records_per_set = CHANGE_LOG_MAX / sets as usize + 1;
+
+        let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(
+            crate::backend::BlobBackend::empty(),
+        )));
+        let device = Arc::new(RwLock::new(Device {
+            name: "Fireface UCX (1)".into(),
+            id: 1,
+        }));
+        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let barrier = Arc::new(ApplyBarrier::new());
+        let gate = Arc::new(AtomicUsize::new(0));
+
+        // The receive path accepted these sets before the fetch arrives.
+        for _ in 0..sets {
+            barrier.accept();
+        }
+
+        let (started_tx, started_rx) = channel();
+        let worker_barrier = Arc::clone(&barrier);
+        let worker_remote = Arc::clone(&remote);
+        let worker_backend = Arc::clone(&backend);
+        let worker = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            // Let the HTTP handler reach the barrier first.
+            thread::sleep(Duration::from_millis(30));
+            for set in 0..sets {
+                let records: Vec<crate::record::Record> = (0..records_per_set)
+                    .map(|index| {
+                        let key = [
+                            (index & 0xff) as u8,
+                            ((index >> 8) & 0xff) as u8,
+                            0,
+                            0xb0,
+                        ];
+                        let value = (set * records_per_set as u64 + index as u64) as f32;
+                        (key, f32_value(value))
+                    })
+                    .collect();
+                let changed = worker_backend.lock().unwrap().apply(&records);
+                worker_remote.lock().unwrap().record(&changed, None);
+                worker_barrier.complete();
+            }
+        });
+        started_rx.recv().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("listener address");
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).expect("connect");
+            stream
+                .write_all(b"GET totalmix/Fireface-UCX-(1)?t=all HTTP/1.1\r\n\r\n")
+                .expect("request");
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).expect("response");
+            response
+        });
+
+        let (stream, _) = listener.accept().expect("accept");
+        handle(
+            stream,
+            backend,
+            device,
+            Arc::clone(&remote),
+            gate,
+            Arc::clone(&barrier),
+        );
+
+        let response = client.join().unwrap();
+        worker.join().unwrap();
+        let body = body_of(&response);
+        assert!(!body.is_empty(), "the fetch returned an empty body");
+
+        let records = decode_records(body);
+        let last_index = records_per_set - 1;
+        let last_key = [
+            (last_index & 0xff) as u8,
+            ((last_index >> 8) & 0xff) as u8,
+            0,
+            0xb0,
+        ];
+        let last_value = (sets * records_per_set as u64 - 1) as f32;
+        let served = records
+            .iter()
+            .find(|(key, _)| *key == last_key)
+            .map(|(_, value)| value_f32(value));
+        assert_eq!(
+            served,
+            Some(last_value),
+            "the fetched state omits the applied backlog"
+        );
+
+        let session_id = records
+            .iter()
+            .find(|(key, _)| *key == SESSION_ID_KEY)
+            .map(|(_, value)| value_f32(value) as u16)
+            .expect("the fetch carries its session id");
+        let key = ClientKey {
+            ip: "127.0.0.1".parse().unwrap(),
+            nonce: session_id,
+        };
+        let mut remote = remote.lock().unwrap();
+        assert!(remote.contains(key), "the fetch allocated no UDP entry");
+        assert_eq!(
+            remote.take_changes(key),
+            Ok(Vec::new()),
+            "the client would receive the backlog a second time"
         );
     }
 }

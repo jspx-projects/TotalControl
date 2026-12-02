@@ -1314,12 +1314,20 @@ The server separates accepting a set from applying it.
   downstream consumer: it coalesces pending state by device key, keeps ordered
   actions as barriers, and drains at the device rate. A state fetch reads the
   model and never waits for a device write.
+- A `?t=all` fetch waits for the apply barrier: every set the receive path
+  accepted before the request has reached the model and the change log. The
+  fetch then allocates its state session at the end of the log. The returned
+  state holds those sets, and the session receives only later changes as
+  deltas.
 - After a set applies, its parameter records are queued to every other live
   session. The origin session receives no echo of its own parameter records.
   The registration record is echoed to the origin session only.
 - A device-originated record is queued to every live session.
 - A session's queued records are sent as one `0b` delta on its next heartbeat,
   in apply order.
+- A session that fell behind the change-log ring is resynced from the model
+  with the complete served state, or closed when that state does not fit one
+  frame (§6.2).
 - A repeated sequence is acknowledged and not queued for apply.
 - A repeated frame that carries the registration record still queues the
   registration echo; only its parameter records are suppressed.
@@ -1456,8 +1464,9 @@ The model is shared; the connection state is per session.
 A record applied by a set carries the origin session index. A delta sent to
 another session carries that record. A delta sent to the origin session does
 not carry it. A device-originated record has no origin and reaches every
-session. A new state session starts its change-log cursor at the current end,
-so it receives only changes made after its state fetch.
+session. A new state session starts its change-log cursor at the end of the
+log after its state fetch's apply barrier, so it receives only changes made
+after the fetch and never replays a set the returned state already holds.
 
 An origin session is caught up when its cursor equals the change-log write
 position. The server advances that cursor past each record the session writes
@@ -1514,10 +1523,16 @@ has at most one state delta in flight.
 The server keeps a 4096-entry ring of changed-record descriptors. An applied
 record advances the ring and records the session that applied it. At drain
 time the server copies the entries accumulated since that session's previous
-send into the pending buffer. The server closes a session when a built delta
-reaches `0xff00` bytes. A capture of the matrix sweep contained 203 delta
-frames, sequences 1 to 203, with 477 captured records. The records are the same keys
-as the state blob. Examples from that capture:
+send into the pending buffer. A state fetch waits for the apply barrier, so a
+set accepted before the fetch is part of the fetched state and is not replayed
+through the ring. When a session's cursor falls below the oldest ring entry,
+the server sends the complete served state as one `0b` delta and moves that
+session's cursor to the end of the log. The resync body carries every served
+record except the sequence record and the session-id record. The server sends
+`11` and frees the session when the delta body reaches `0xff00` bytes.
+A capture of the matrix sweep contained 203 delta frames, sequences 1 to 203,
+with 477 captured records. The records are the same keys as the state blob.
+Examples from that capture:
 
 | Key | Meaning | Value |
 |---|---|---|

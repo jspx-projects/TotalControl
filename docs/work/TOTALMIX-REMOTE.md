@@ -527,6 +527,11 @@ The verified points that matter for the setup:
 - a `?t=all` fetch allocates one of ten state sessions and one of thirty UDP
   entries; the nonce is the low 16 bits of the session id, and a frame is
   accepted only for a live client IPv4 and nonce;
+- a `?t=all` fetch waits for the apply barrier, so a set accepted before the
+  fetch is in the returned state and is not replayed as a delta;
+- a session that falls behind the 4096-entry change-log ring receives the
+  complete served state as one `0b` delta and continues from the end of the
+  log, instead of being closed;
 - several clients share the model; each session has its own change-log cursor
   and receives the other sessions' changes, not its own.
 

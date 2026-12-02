@@ -617,6 +617,7 @@ fn main() {
     let save_now = Arc::new(AtomicBool::new(false));
     let session_epoch = Arc::new(AtomicU64::new(0));
     let state_fetch_waiting = Arc::new(AtomicUsize::new(0));
+    let apply_barrier = Arc::new(remote_session::ApplyBarrier::new());
     let remote = Arc::new(Mutex::new(RemoteSessions::new()));
     let _session_ticker = remote_session::spawn_ticker(
         Arc::clone(&remote),
@@ -690,6 +691,7 @@ fn main() {
     let udp_backend = Arc::clone(&backend);
     let udp_remote = Arc::clone(&remote);
     let udp_fetch_gate = Arc::clone(&state_fetch_waiting);
+    let udp_barrier = Arc::clone(&apply_barrier);
     let udp_thread = thread::spawn(move || {
         if let Err(error) = udp::serve(
             socket,
@@ -700,11 +702,19 @@ fn main() {
             save_now,
             session_epoch,
             udp_fetch_gate,
+            udp_barrier,
         ) {
             eprintln!("udp: {error}");
         }
     });
 
-    http::serve(listener, backend, served, remote, state_fetch_waiting);
+    http::serve(
+        listener,
+        backend,
+        served,
+        remote,
+        state_fetch_waiting,
+        apply_barrier,
+    );
     let _ = udp_thread.join();
 }

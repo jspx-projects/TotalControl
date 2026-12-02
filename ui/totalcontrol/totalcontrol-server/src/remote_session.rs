@@ -8,6 +8,10 @@
 
 use std::collections::VecDeque;
 use std::net::IpAddr;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use log::warn;
 
 use crate::record::{Record, Value};
 
@@ -26,6 +30,96 @@ pub const UDP_ENTRY_TICKS: u32 = 20;
 pub const CHANGE_LOG_MAX: usize = 4096;
 /// The server tick period; the housekeeping count runs every fifth tick.
 pub const SERVER_TICK: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// How long a state fetch waits for the apply barrier before it reads the
+/// model anyway.
+///
+/// The bound exists so a stopped worker cannot hold an HTTP request forever.
+/// A worker that stopped completing jobs also stopped changing the model, so
+/// the snapshot and the change-log cursor still agree.
+const APPLY_BARRIER_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct BarrierCounts {
+    /// Sets the receive path accepted for the apply worker.
+    accepted: u64,
+    /// Accepted sets whose records are in the shared change log.
+    logged: u64,
+}
+
+/// The apply barrier a full-state fetch uses to read a consistent model.
+///
+/// The receive path counts every set it accepts. The receive loop counts the
+/// set again once its applied records are in the change log. A fetch reads
+/// the accepted count, waits for the logged count to reach it, and only then
+/// allocates its state session and takes the model snapshot. The session
+/// cursor therefore starts after every record the snapshot already holds.
+pub struct ApplyBarrier {
+    counts: Mutex<BarrierCounts>,
+    logged: Condvar,
+}
+
+impl Default for ApplyBarrier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ApplyBarrier {
+    pub fn new() -> Self {
+        Self {
+            counts: Mutex::new(BarrierCounts::default()),
+            logged: Condvar::new(),
+        }
+    }
+
+    /// Count a set the receive path accepted for the apply worker.
+    pub fn accept(&self) {
+        if let Ok(mut counts) = self.counts.lock() {
+            counts.accepted = counts.accepted.saturating_add(1);
+        }
+    }
+
+    /// Count a set whose applied records are in the change log and wake a
+    /// waiting fetch.
+    pub fn complete(&self) {
+        if let Ok(mut counts) = self.counts.lock() {
+            counts.logged = counts.logged.saturating_add(1);
+        }
+        self.logged.notify_all();
+    }
+
+    /// Wait until every set accepted before this call is in the change log.
+    ///
+    /// Returns whether the barrier was reached before the timeout.
+    pub fn wait(&self) -> bool {
+        let target = match self.counts.lock() {
+            Ok(counts) => counts.accepted,
+            Err(_) => return false,
+        };
+        let deadline = Instant::now() + APPLY_BARRIER_TIMEOUT;
+        let mut counts = match self.counts.lock() {
+            Ok(counts) => counts,
+            Err(_) => return false,
+        };
+        while counts.logged < target {
+            let now = Instant::now();
+            if now >= deadline {
+                warn!(
+                    "apply barrier not reached: {} of {} accepted set(s) logged",
+                    counts.logged, target
+                );
+                return false;
+            }
+            let (next, _timeout) = match self.logged.wait_timeout(counts, deadline - now) {
+                Ok(value) => value,
+                Err(_) => return false,
+            };
+            counts = next;
+        }
+        true
+    }
+}
 
 /// The identity of one UDP session: the client IPv4 address and the 16-bit
 /// state-session id.  The UDP source port is not part of the key.
@@ -105,6 +199,11 @@ impl RemoteSessions {
             ticks: 0,
             epoch: 0,
         }
+    }
+
+    /// Whether a state fetch can allocate a state session.
+    pub fn has_state_room(&self) -> bool {
+        self.state.iter().any(Option::is_none)
     }
 
     /// Allocate the state session for one `?t=all` fetch and, when the table
@@ -246,6 +345,22 @@ impl RemoteSessions {
     pub fn remove_udp(&mut self, key: ClientKey) {
         if let Some(slot) = self.udp.iter().position(|slot| slot.is_some_and(|s| s.key == key)) {
             self.udp[slot] = None;
+        }
+    }
+
+    /// Move a session's cursor to the end of the change log after a
+    /// full-state resync.
+    ///
+    /// Returns whether the session is still live.  The caller builds the
+    /// resync body from the model; every record in it is already at the end
+    /// of the log, so the session must not receive those records again.
+    pub fn skip_to_end(&mut self, key: ClientKey) -> bool {
+        let end = self.write_index;
+        if let Some(slot) = self.udp.iter_mut().flatten().find(|slot| slot.key == key) {
+            slot.cursor = end;
+            true
+        } else {
+            false
         }
     }
 
@@ -535,6 +650,21 @@ mod tests {
     }
 
     #[test]
+    fn a_resync_moves_the_cursor_to_the_end() {
+        let mut sessions = RemoteSessions::new();
+        let allocation = sessions.allocate_state("127.0.0.2".parse().unwrap()).unwrap();
+        let client = key("127.0.0.2", allocation.id);
+        let record = ([0x11, 0, 0, 0xc0], 1.0f32.to_le_bytes());
+        for _ in 0..=CHANGE_LOG_MAX {
+            sessions.record(&[record], None);
+        }
+        assert_eq!(sessions.take_changes(client), Err(ChangesError::Lost));
+        assert!(sessions.skip_to_end(client));
+        assert_eq!(sessions.take_changes(client), Ok(Vec::new()));
+        assert!(!sessions.skip_to_end(key("127.0.0.3", 7)));
+    }
+
+    #[test]
     fn reset_clears_the_pools_and_the_log() {
         let mut sessions = RemoteSessions::new();
         let allocation = sessions.allocate_state("127.0.0.2".parse().unwrap()).unwrap();
@@ -544,5 +674,94 @@ mod tests {
         assert_eq!(sessions.udp_count(), 0);
         assert_eq!(sessions.write_index(), 0);
         assert!(!sessions.contains(key("127.0.0.2", allocation.id)));
+    }
+
+    #[test]
+    fn the_barrier_returns_when_no_set_is_pending() {
+        let barrier = ApplyBarrier::new();
+        assert!(barrier.wait());
+    }
+
+    #[test]
+    fn a_fetch_waits_for_the_apply_barrier() {
+        use std::sync::mpsc::channel;
+        use std::sync::Arc;
+
+        let barrier = Arc::new(ApplyBarrier::new());
+        barrier.accept();
+        barrier.accept();
+        barrier.complete();
+
+        let (started_tx, started_rx) = channel();
+        let worker_barrier = Arc::clone(&barrier);
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            // The second accepted set is still being applied when the fetch
+            // asks for the barrier.
+            std::thread::sleep(Duration::from_millis(30));
+            worker_barrier.complete();
+        });
+        started_rx.recv().unwrap();
+
+        let started = Instant::now();
+        assert!(barrier.wait());
+        assert!(
+            started.elapsed() >= Duration::from_millis(20),
+            "the barrier returned before the accepted set was logged"
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_session_allocated_after_the_barrier_keeps_the_whole_backlog() {
+        use std::sync::mpsc::channel;
+        use std::sync::Arc;
+
+        let barrier = Arc::new(ApplyBarrier::new());
+        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let accepted = 8;
+        for _ in 0..accepted {
+            barrier.accept();
+        }
+
+        let (started_tx, started_rx) = channel();
+        let worker_barrier = Arc::clone(&barrier);
+        let worker_remote = Arc::clone(&remote);
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            // Every accepted set logs more than a full ring together, which
+            // is the backlog that used to close a newly connected session.
+            let records: Vec<Record> = (0..(CHANGE_LOG_MAX / accepted + 1))
+                .map(|index| {
+                    (
+                        [
+                            (index & 0xff) as u8,
+                            ((index >> 8) & 0xff) as u8,
+                            0,
+                            0xb0,
+                        ],
+                        1.0f32.to_le_bytes(),
+                    )
+                })
+                .collect();
+            for _ in 0..accepted {
+                if let Ok(mut remote) = worker_remote.lock() {
+                    remote.record(&records, None);
+                }
+                worker_barrier.complete();
+            }
+        });
+        started_rx.recv().unwrap();
+
+        assert!(barrier.wait());
+        worker.join().unwrap();
+
+        let mut remote = remote.lock().unwrap();
+        let allocation = remote.allocate_state("127.0.0.2".parse().unwrap()).unwrap();
+        assert_eq!(
+            remote.take_changes(key("127.0.0.2", allocation.id)),
+            Ok(Vec::new()),
+            "the state snapshot already holds the backlog"
+        );
     }
 }

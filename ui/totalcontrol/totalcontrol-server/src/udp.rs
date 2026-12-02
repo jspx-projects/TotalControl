@@ -18,8 +18,10 @@ use log::{debug, warn};
 
 use crate::backend::Backend;
 use crate::meter;
-use crate::record::{decode_records, encode_records, Record};
-use crate::remote_session::{ChangesError, ClientKey, RemoteSessions};
+use crate::record::{
+    decode_records, encode_records, Record, SEQUENCE_KEY, SESSION_ID_KEY,
+};
+use crate::remote_session::{ApplyBarrier, ChangesError, ClientKey, RemoteSessions};
 
 /// Client to server: a heartbeat.
 pub const CMD_HEARTBEAT: u8 = 0x01;
@@ -341,13 +343,15 @@ fn send_delta(
 ///
 /// The registration echo comes from the session itself; parameter changes
 /// come from the shared change log with this session's cursor.  A session
-/// that fell behind the 4096-entry ring is closed so the client refetches the
-/// full state instead of applying a partial delta.
+/// that fell behind the 4096-entry ring is resynced with the complete model
+/// as one `0b` delta when it fits in one frame.  When the complete state does
+/// not fit, the session is closed so the client refetches the full state.
 fn flush_outbox(
     socket: &UdpSocket,
     session: &mut Session,
     key: ClientKey,
     remote: &Arc<Mutex<RemoteSessions>>,
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
     target: SocketAddr,
     peer: SocketAddr,
 ) {
@@ -355,6 +359,7 @@ fn flush_outbox(
         return;
     }
     let mut records = std::mem::take(&mut session.registration);
+    let mut resync = false;
     let changes = match remote.lock() {
         Ok(mut remote) => remote.take_changes(key),
         Err(_) => return,
@@ -366,9 +371,35 @@ fn flush_outbox(
             return;
         }
         Err(ChangesError::Lost) => {
-            warn!("session {key:?} fell behind the change log; closing it");
-            session.closed = true;
-            return;
+            // The client cannot be brought up to date from the ring.  Send
+            // the complete model as one delta and continue from the end of
+            // the log.  The sequence and session-id records belong to the
+            // fetch, not the model.
+            let mut full = match backend.lock() {
+                Ok(backend) => decode_records(&backend.blob()),
+                Err(_) => {
+                    warn!("backend lock is poisoned; cannot resync {key:?}");
+                    session.closed = true;
+                    return;
+                }
+            };
+            full.retain(|(record_key, _)| {
+                *record_key != SEQUENCE_KEY && *record_key != SESSION_ID_KEY
+            });
+            let moved = match remote.lock() {
+                Ok(mut remote) => remote.skip_to_end(key),
+                Err(_) => false,
+            };
+            if !moved {
+                session.closed = true;
+                return;
+            }
+            warn!(
+                "session {key:?} fell behind the change log; resyncing {} record(s)",
+                full.len()
+            );
+            records.extend(full);
+            resync = true;
         }
     }
     if records.is_empty() {
@@ -379,7 +410,8 @@ fn flush_outbox(
         // The host closes a session whose delta outgrows one frame.  The
         // client refetches the full state and registers again.
         warn!(
-            "delta body {} bytes exceeds the limit; closing the session",
+            "{} body {} bytes exceeds the limit; closing the session",
+            if resync { "resync" } else { "delta" },
             body.len()
         );
         session.closed = true;
@@ -469,6 +501,17 @@ fn apply_worker(
                     "drop set {} from {:?} after a device switch",
                     job.sequence, job.key
                 );
+                // The set is finished without an applied record.  A state
+                // fetch waiting on the apply barrier must still be released.
+                let outcome = ApplyOutcome {
+                    key: job.key,
+                    epoch: job.epoch,
+                    sequence: job.sequence,
+                    delta: Vec::new(),
+                };
+                if results.send(outcome).is_err() {
+                    break;
+                }
                 continue;
             }
         }
@@ -489,6 +532,15 @@ fn apply_worker(
                 "drop set {} from {:?} after a device switch",
                 job.sequence, job.key
             );
+            let outcome = ApplyOutcome {
+                key: job.key,
+                epoch: job.epoch,
+                sequence: job.sequence,
+                delta: Vec::new(),
+            };
+            if results.send(outcome).is_err() {
+                break;
+            }
             continue;
         };
         let outcome = ApplyOutcome {
@@ -517,38 +569,41 @@ fn drain_results(
     sessions: &mut HashMap<ClientKey, Session>,
     remote: &Arc<Mutex<RemoteSessions>>,
     epoch: u64,
+    barrier: &ApplyBarrier,
 ) {
     while let Ok(outcome) = results.try_recv() {
-        if outcome.epoch != epoch || outcome.delta.is_empty() {
-            continue;
-        }
-        debug!(
-            "set {} applied, {} record(s) distributed",
-            outcome.sequence,
-            outcome.delta.len()
-        );
-        let registration: Vec<Record> = outcome
-            .delta
-            .iter()
-            .filter(|(key, _)| is_session_record(key))
-            .copied()
-            .collect();
-        if !registration.is_empty() {
-            if let Some(session) = sessions.get_mut(&outcome.key) {
-                session.registration.extend(registration);
+        if outcome.epoch == epoch && !outcome.delta.is_empty() {
+            debug!(
+                "set {} applied, {} record(s) distributed",
+                outcome.sequence,
+                outcome.delta.len()
+            );
+            let registration: Vec<Record> = outcome
+                .delta
+                .iter()
+                .filter(|(key, _)| is_session_record(key))
+                .copied()
+                .collect();
+            if !registration.is_empty() {
+                if let Some(session) = sessions.get_mut(&outcome.key) {
+                    session.registration.extend(registration);
+                }
+            }
+            let parameters: Vec<Record> = outcome
+                .delta
+                .iter()
+                .filter(|(key, _)| !is_session_record(key))
+                .copied()
+                .collect();
+            if !parameters.is_empty() {
+                if let Ok(mut remote) = remote.lock() {
+                    remote.record(&parameters, Some(outcome.key.nonce));
+                }
             }
         }
-        let parameters: Vec<Record> = outcome
-            .delta
-            .iter()
-            .filter(|(key, _)| !is_session_record(key))
-            .copied()
-            .collect();
-        if !parameters.is_empty() {
-            if let Ok(mut remote) = remote.lock() {
-                remote.record(&parameters, Some(outcome.key.nonce));
-            }
-        }
+        // The set is finished, whether it changed a record or was dropped
+        // with its device epoch.  Release a state fetch waiting on it.
+        barrier.complete();
     }
 }
 
@@ -608,6 +663,7 @@ pub fn serve(
     save_now: Arc<AtomicBool>,
     session_epoch: Arc<AtomicU64>,
     state_fetch_waiting: Arc<AtomicUsize>,
+    barrier: Arc<ApplyBarrier>,
 ) -> io::Result<()> {
     serve_with_stop(
         socket,
@@ -619,6 +675,7 @@ pub fn serve(
         None,
         Some(session_epoch),
         state_fetch_waiting,
+        barrier,
     )
 }
 
@@ -633,6 +690,7 @@ fn serve_with_stop(
     stop: Option<Arc<AtomicBool>>,
     session_epoch: Option<Arc<AtomicU64>>,
     state_fetch_waiting: Arc<AtomicUsize>,
+    barrier: Arc<ApplyBarrier>,
 ) -> io::Result<()> {
     let (job_tx, job_rx) = mpsc::channel::<ApplyRequest>();
     let (result_tx, result_rx) = mpsc::channel::<ApplyOutcome>();
@@ -691,7 +749,7 @@ fn serve_with_stop(
             save_now.store(true, Ordering::Relaxed);
             drop_datagram = true;
         }
-        drain_results(&result_rx, &mut sessions, &remote, last_epoch);
+        drain_results(&result_rx, &mut sessions, &remote, last_epoch, &barrier);
         let (read, peer) = match socket.recv_from(&mut buf) {
             Ok(value) => value,
             Err(error)
@@ -699,7 +757,7 @@ fn serve_with_stop(
                     || error.kind() == io::ErrorKind::TimedOut
                     || error.kind() == io::ErrorKind::Interrupted =>
             {
-                drain_results(&result_rx, &mut sessions, &remote, last_epoch);
+                drain_results(&result_rx, &mut sessions, &remote, last_epoch, &barrier);
                 let now = Instant::now();
                 let expired: Vec<ClientKey> = sessions
                     .iter()
@@ -727,7 +785,7 @@ fn serve_with_stop(
             }
             Err(error) => return Err(error),
         };
-        drain_results(&result_rx, &mut sessions, &remote, last_epoch);
+        drain_results(&result_rx, &mut sessions, &remote, last_epoch, &barrier);
         if drop_datagram {
             drop_datagram = false;
             continue;
@@ -869,6 +927,7 @@ fn serve_with_stop(
                         sequence: parsed.sequence,
                         writes,
                     };
+                    barrier.accept();
                     if let Err(mpsc::SendError(request)) = job_tx.send(request) {
                         // The worker is gone.  Apply on the receive loop
                         // rather than drop an accepted set; the protocol
@@ -895,6 +954,8 @@ fn serve_with_stop(
                                 }
                             }
                         }
+                        // The inline apply has reached the change log.
+                        barrier.complete();
                     }
                 }
             }
@@ -957,7 +1018,7 @@ fn serve_with_stop(
                     }
                     None => debug!("meters skipped: no real reading yet"),
                 }
-                flush_outbox(&socket, session, key, &remote, target, peer);
+                flush_outbox(&socket, session, key, &remote, &backend, target, peer);
             }
             CMD_DELTA_ACK => {
                 session.acknowledge(parsed.sequence);
@@ -1139,6 +1200,10 @@ mod tests {
         Arc::new(Mutex::new(RemoteSessions::new()))
     }
 
+    fn test_backend() -> Arc<Mutex<Box<dyn Backend>>> {
+        Arc::new(Mutex::new(Box::new(crate::backend::BlobBackend::empty())))
+    }
+
     fn register(remote: &Arc<Mutex<RemoteSessions>>, magic: [u8; 3]) -> ClientKey {
         let key = ClientKey {
             ip: "127.0.0.1".parse().unwrap(),
@@ -1246,6 +1311,7 @@ mod tests {
                 Some(server_stop),
                 None,
                 Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
             )
             .expect("server");
         });
@@ -1359,6 +1425,89 @@ mod tests {
     }
 
     #[test]
+    fn a_state_fetch_barrier_waits_for_the_apply_worker() {
+        use crate::record::f32_value;
+
+        let (release_tx, release_rx) = mpsc::channel();
+        let gate = Arc::new(Gate {
+            started: std::sync::atomic::AtomicUsize::new(0),
+            release: Mutex::new(release_rx),
+            applied: Mutex::new(Vec::new()),
+        });
+        let backend: Arc<Mutex<Box<dyn Backend>>> =
+            Arc::new(Mutex::new(Box::new(GatedBackend {
+                inner: crate::backend::BlobBackend::empty(),
+                gate: Arc::clone(&gate),
+            })));
+        let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+        let server_addr = server.local_addr().expect("server address");
+        let client = UdpSocket::bind("127.0.0.1:0").expect("client socket");
+        client
+            .set_read_timeout(Some(Duration::from_millis(1000)))
+            .expect("client timeout");
+        let stop = Arc::new(AtomicBool::new(false));
+        let save_now = Arc::new(AtomicBool::new(false));
+        let remote = test_remote();
+        let magic = [0x5a, 0x11, 0x22];
+        register(&remote, magic);
+        let barrier = Arc::new(ApplyBarrier::new());
+        let server_remote = Arc::clone(&remote);
+        let server_stop = Arc::clone(&stop);
+        let server_barrier = Arc::clone(&barrier);
+        let server_thread = std::thread::spawn(move || {
+            serve_with_stop(
+                server,
+                backend,
+                server_remote,
+                None,
+                None,
+                save_now,
+                Some(server_stop),
+                None,
+                Arc::new(AtomicUsize::new(0)),
+                server_barrier,
+            )
+            .expect("server");
+        });
+
+        // The receive path accepts the set and the apply worker starts it.
+        let body = encode_records(&[([0x11, 0, 0, 0xb0], f32_value(1.0))]);
+        client
+            .send_to(&frame(CMD_SET, magic, 5, &body), server_addr)
+            .expect("set");
+        recv_command(&client, CMD_ACK);
+        wait_for(|| gate.started.load(Ordering::SeqCst) == 1);
+
+        // A state fetch asks for the barrier while the apply is still
+        // blocked.  It must not pass until the applied record is logged.
+        let (done_tx, done_rx) = mpsc::channel();
+        let fetch_barrier = Arc::clone(&barrier);
+        let fetch = std::thread::spawn(move || {
+            let reached = fetch_barrier.wait();
+            let _ = done_tx.send(reached);
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "the barrier passed while the apply was still running"
+        );
+
+        release_tx.send(()).expect("release the apply");
+        // Wake the receive loop so it drains the apply outcome.
+        client
+            .send_to(&frame(CMD_HEARTBEAT, magic, 0, &[]), server_addr)
+            .expect("heartbeat");
+        recv_command(&client, CMD_METERS);
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(1000)).unwrap(),
+            "the barrier timed out after the apply completed"
+        );
+        fetch.join().expect("fetch thread");
+
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().expect("server thread");
+    }
+
+    #[test]
     fn a_heartbeat_reuses_a_real_meter_body_while_the_backend_is_busy() {
         use crate::record::f32_value;
 
@@ -1397,6 +1546,7 @@ mod tests {
                 Some(server_stop),
                 None,
                 Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
             )
             .expect("server");
         });
@@ -1481,6 +1631,7 @@ mod tests {
                 Some(server_stop),
                 None,
                 Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
             )
             .expect("server");
         });
@@ -1567,6 +1718,7 @@ mod tests {
                 Some(server_stop),
                 None,
                 Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
             )
             .expect("server");
         });
@@ -1619,6 +1771,7 @@ mod tests {
                 Some(server_stop),
                 Some(server_epoch),
                 Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
             )
             .expect("server");
         });
@@ -1690,6 +1843,7 @@ mod tests {
                 Some(server_stop),
                 Some(server_epoch),
                 Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
             )
             .expect("server");
         });
@@ -1724,8 +1878,9 @@ mod tests {
     }
 
     #[test]
-    fn a_delta_that_outgrows_one_frame_closes_the_session() {
+    fn a_full_state_resync_that_outgrows_one_frame_closes_the_session() {
         use crate::record::f32_value;
+        use crate::remote_session::CHANGE_LOG_MAX;
 
         let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
         let client = UdpSocket::bind("127.0.0.1:0").expect("client socket");
@@ -1733,25 +1888,89 @@ mod tests {
         let remote = test_remote();
         let magic = [0x5a, 1, 2];
         let key = register(&remote, magic);
-        let records: Vec<Record> = (0..(DELTA_BODY_MAX / 8 + 1))
+
+        // The model's complete state is larger than one delta frame.
+        let mut blob = crate::backend::BlobBackend::empty();
+        let model: Vec<Record> = (0..(DELTA_BODY_MAX / 8 + 1))
             .map(|index| {
                 let record_key = [
                     (index & 0xff) as u8,
                     ((index >> 8) & 0xff) as u8,
-                    0,
+                    1,
                     0xb0,
                 ];
                 (record_key, f32_value(index as f32))
             })
             .collect();
-        remote
-            .lock()
-            .expect("remote sessions")
-            .record(&records, None);
+        blob.apply(&model);
+        let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(blob)));
+
+        // The session cursor falls behind the ring, so it cannot be brought
+        // up to date from deltas.
+        let old = ([0x11, 0, 0, 0xb0], f32_value(1.0));
+        for _ in 0..=CHANGE_LOG_MAX {
+            remote.lock().expect("remote sessions").record(&[old], None);
+        }
         let mut session = blank_session(magic, 0);
-        flush_outbox(&server, &mut session, key, &remote, target, target);
+        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
         assert!(session.closed);
         assert!(session.pending.is_empty());
+    }
+
+    #[test]
+    fn a_session_that_fell_behind_is_resynced_with_the_full_state() {
+        use crate::record::f32_value;
+        use crate::remote_session::CHANGE_LOG_MAX;
+        use crate::state_map::channel_key;
+
+        let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+        let client = UdpSocket::bind("127.0.0.1:0").expect("client socket");
+        client
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("timeout");
+        let target = client.local_addr().expect("client address");
+        let remote = test_remote();
+        let magic = [0x5a, 1, 2];
+        let key = register(&remote, magic);
+        let key_a = channel_key(0, 0, 0x0002, 0);
+        let key_b = channel_key(0, 1, 0x0002, 0);
+        let stale = [0x21, 0, 0, 0xb0];
+        let mut buf = vec![0u8; MAX_DATAGRAM];
+
+        let mut blob = crate::backend::BlobBackend::empty();
+        blob.apply(&[
+            (key_a, f32_value(1.0)),
+            (key_b, f32_value(0.0)),
+            (SEQUENCE_KEY, f32_value(41.0)),
+            (SESSION_ID_KEY, f32_value(7.0)),
+        ]);
+        let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(blob)));
+
+        // The ring holds more changes than the session can receive.
+        for _ in 0..=CHANGE_LOG_MAX {
+            remote
+                .lock()
+                .expect("remote sessions")
+                .record(&[(stale, f32_value(1.0))], None);
+        }
+
+        let mut session = blank_session(magic, 0);
+        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
+        assert!(!session.closed);
+        let (len, _) = client.recv_from(&mut buf).expect("resync delta");
+        let records = decode_records(&buf[HEADER_LEN..len]);
+        assert!(records.contains(&(key_a, f32_value(1.0))));
+        assert!(records.contains(&(key_b, f32_value(0.0))));
+        assert!(!records.iter().any(|(record_key, _)| *record_key == stale));
+        assert!(!records.iter().any(|(record_key, _)| *record_key == SEQUENCE_KEY));
+        assert!(!records
+            .iter()
+            .any(|(record_key, _)| *record_key == SESSION_ID_KEY));
+        // The session continues from the end of the log.
+        assert_eq!(
+            remote.lock().expect("remote sessions").take_changes(key),
+            Ok(Vec::new())
+        );
     }
 
     #[test]
@@ -1766,6 +1985,7 @@ mod tests {
             .expect("timeout");
         let target = client.local_addr().expect("client address");
         let remote = test_remote();
+        let backend = test_backend();
         let magic = [0x5a, 1, 2];
         let key = register(&remote, magic);
         let mut session = blank_session(magic, 0);
@@ -1777,7 +1997,7 @@ mod tests {
             .lock()
             .expect("remote sessions")
             .record(&[(key_a, f32_value(1.0))], None);
-        flush_outbox(&server, &mut session, key, &remote, target, target);
+        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
         let (len, _) = client.recv_from(&mut buf).expect("first delta");
         assert_eq!(session.pending.len(), 1);
         assert!(len >= HEADER_LEN);
@@ -1788,12 +2008,12 @@ mod tests {
             .lock()
             .expect("remote sessions")
             .record(&[(key_b, f32_value(0.0))], None);
-        flush_outbox(&server, &mut session, key, &remote, target, target);
+        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
         assert!(client.recv_from(&mut buf).is_err(), "one delta in flight");
 
         let sequence = session.pending.front().expect("pending").sequence;
         session.acknowledge(sequence);
-        flush_outbox(&server, &mut session, key, &remote, target, target);
+        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
         let (len, _) = client.recv_from(&mut buf).expect("second delta");
         let records = decode_records(&buf[HEADER_LEN..len]);
         assert_eq!(records, vec![(key_b, f32_value(0.0))]);
