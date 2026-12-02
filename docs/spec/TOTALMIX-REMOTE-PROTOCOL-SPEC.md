@@ -64,7 +64,10 @@ replies.
 | `GET totalmix/<device>?t=all<id>` | The state blob, with the device id appended |
 
 `<device>` is the device name with spaces replaced by hyphens and parentheses
-kept, for example `Fireface-UCX-(1)`. The client builds the URLs
+kept, for example `Fireface-UCX-(1)`. The TotalControl server serves one
+device. A state request for any other name returns `HTTP/1.1 404 Not Found`
+with `Content-length: 0` and no body. The device list and the state of the
+served name remain available. The client builds the URLs
 `http://<host>/?t=deviceList` and `http://<host>/totalmix/<device>?t=all`; the
 request line it writes has no leading slash (`GET ?t=deviceList HTTP/1.1`).
 The server accepts either form.
@@ -1474,8 +1477,9 @@ client's per-bank meter array holds 258 slots.
 
 The slots inside a bank follow the device's TotalMix row order, not its DSP
 order. The UCX DSP pair order is Phones-first; its row is AN 1/2, AN 3/4,
-AN 5/6, PH 7/8, SPDIF, AS 1/2, ADAT 3/4..7/8. The server maps the device
-model to the row with the model's display order.
+AN 5/6, PH 7/8, SPDIF, AS 1/2, ADAT 3/4..7/8. The device meter read returns
+the row order. The server writes each output reading to the slot of the same
+row and applies no pair remap.
 
 The block 0/1/2 name records are empty unless the user renamed a channel; the
 client then draws its own factory table for the model. The server writes the
