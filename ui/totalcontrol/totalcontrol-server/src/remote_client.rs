@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::record::{
     decode_records, encode_records, f32_value, value_f32, Key, Record, Value, SEQUENCE_KEY,
+    SESSION_ID_KEY,
 };
 use crate::udp;
 
@@ -163,14 +164,14 @@ pub fn device_path(name: &str) -> String {
     format!("/totalmix/{name}?t=all")
 }
 
-/// The UDP session nonce: the low 16 bits of the state sequence.
+/// The UDP session nonce: the low 16 bits of the state-session id.
 pub fn nonce(state: &[Record]) -> io::Result<[u8; 3]> {
-    let sequence = state
+    let session = state
         .iter()
-        .find(|(key, _)| *key == SEQUENCE_KEY)
+        .find(|(key, _)| *key == SESSION_ID_KEY)
         .map(|(_, value)| value_f32(value))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no sequence record"))?;
-    let low = sequence as u32 as u16;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no session-id record"))?;
+    let low = session as u32 as u16;
     let [lo, hi] = low.to_le_bytes();
     Ok([0x5a, lo, hi])
 }
@@ -186,7 +187,7 @@ fn fetch_state(http: &HttpChannel, name: &str) -> io::Result<Vec<Record>> {
         let body = http.request(&path)?;
         if !body.is_empty() {
             let state = decode_records(&body);
-            if state.iter().any(|(key, _)| *key == SEQUENCE_KEY) {
+            if state.iter().any(|(key, _)| *key == SESSION_ID_KEY) {
                 return Ok(state);
             }
         }
@@ -194,7 +195,7 @@ fn fetch_state(http: &HttpChannel, name: &str) -> io::Result<Vec<Record>> {
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "state has no sequence record",
+        "state has no session-id record",
     ))
 }
 
@@ -883,15 +884,15 @@ mod tests {
     }
 
     #[test]
-    fn the_nonce_is_the_state_sequence() {
-        let state = vec![(SEQUENCE_KEY, f32_value(10124.0))];
+    fn the_nonce_is_the_state_session_id() {
+        let state = vec![(SESSION_ID_KEY, f32_value(10124.0))];
         assert_eq!(nonce(&state).unwrap(), [0x5a, 0x8c, 0x27]);
-        let state = vec![(SEQUENCE_KEY, f32_value(10126.0))];
+        let state = vec![(SESSION_ID_KEY, f32_value(10126.0))];
         assert_eq!(nonce(&state).unwrap(), [0x5a, 0x8e, 0x27]);
     }
 
     #[test]
-    fn a_missing_sequence_is_an_error() {
+    fn a_missing_session_id_is_an_error() {
         assert!(nonce(&[]).is_err());
     }
 
@@ -1290,6 +1291,7 @@ mod tests {
             })
             .collect();
         state.push((SEQUENCE_KEY, f32_value(4096.0)));
+        state.push((SESSION_ID_KEY, f32_value(3.0)));
         let host = FakeHost::start(state, true, false);
         let client = host.connect();
         // This host sends no registration delta; the acknowledgement alone
@@ -1297,11 +1299,11 @@ mod tests {
         assert!(client.is_ready());
         assert_eq!(client.device, "Test Device");
         assert_eq!(client.id, 7);
-        assert_eq!(client.state().len(), 401);
+        assert_eq!(client.state().len(), 402);
         assert_eq!(client.get(SEQUENCE_KEY).unwrap(), Some(4096.0));
         // The state is fetched again on the same connection.
-        assert_eq!(client.fetch_state().expect("state refetched").len(), 401);
-        assert_eq!(client.fetch_state().expect("state refetched").len(), 401);
+        assert_eq!(client.fetch_state().expect("state refetched").len(), 402);
+        assert_eq!(client.fetch_state().expect("state refetched").len(), 402);
         assert_eq!(host.connections(), 1, "one connection serves the session");
     }
 
@@ -1309,7 +1311,11 @@ mod tests {
     fn a_set_whose_delta_was_lost_is_confirmed_from_the_full_state() {
         let key = [0x00, 0x0a, 0x00, 0xc1];
         let host = FakeHost::start(
-            vec![(SEQUENCE_KEY, f32_value(1.0)), (key, f32_value(-12.0))],
+            vec![
+                (SEQUENCE_KEY, f32_value(1.0)),
+                (SESSION_ID_KEY, f32_value(3.0)),
+                (key, f32_value(-12.0)),
+            ],
             true,
             false,
         );
@@ -1324,7 +1330,11 @@ mod tests {
     fn an_acknowledged_set_that_keeps_the_value_is_not_retried() {
         let key = [0x00, 0x0a, 0x00, 0xc1];
         let host = FakeHost::start(
-            vec![(SEQUENCE_KEY, f32_value(1.0)), (key, f32_value(-12.0))],
+            vec![
+                (SEQUENCE_KEY, f32_value(1.0)),
+                (SESSION_ID_KEY, f32_value(3.0)),
+                (key, f32_value(-12.0)),
+            ],
             false,
             false,
         );
@@ -1377,7 +1387,10 @@ mod tests {
         let seen = Arc::clone(&requests);
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
-            let state = encode_records(&[(SEQUENCE_KEY, f32_value(7.0))]);
+            let state = encode_records(&[
+                (SEQUENCE_KEY, f32_value(7.0)),
+                (SESSION_ID_KEY, f32_value(3.0)),
+            ]);
             let mut served = 0;
             loop {
                 let mut head = Vec::new();
@@ -1407,7 +1420,7 @@ mod tests {
         });
         let http = HttpChannel::new("127.0.0.1", port);
         let records = fetch_state(&http, "Test Device").expect("state after the pool frees");
-        assert_eq!(records.len(), 1);
+        assert_eq!(records.len(), 2);
         assert_eq!(requests.load(Ordering::Relaxed), 3);
         drop(http);
         server.join().expect("server");

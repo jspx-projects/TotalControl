@@ -8808,6 +8808,43 @@ mod tests {
         );
     }
 
+    /// The solo-clear path that a Reset Mix runs: many setters, each opening
+    /// and closing one write batch. The producer must return at protocol
+    /// speed while the device worker drains the coalesced state.
+    #[test]
+    fn a_solo_clear_returns_before_the_device_drain() {
+        let (mut dev, writes) = open_delayed(Model::Ucx, 25, true);
+        let pairs = dev.output_pair_count();
+
+        let started = std::time::Instant::now();
+        for index in 0..4 {
+            dev.set_solo(ChannelId::Input(index), false).unwrap();
+            for pair in 0..2.min(pairs) {
+                dev.set_solo_at(ChannelId::Input(index), pair, false)
+                    .unwrap();
+            }
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "the solo clear waited for the device: {:?}",
+            started.elapsed()
+        );
+
+        // The served model stays readable while the worker is busy.
+        let read = std::time::Instant::now();
+        assert!(!dev.inputs().is_empty());
+        assert!(
+            read.elapsed() < Duration::from_millis(50),
+            "the model read waited for the device"
+        );
+
+        dev.flush_writer().expect("drain the device writer");
+        assert!(
+            !written_words(&writes).is_empty(),
+            "the coalesced writes reached the device"
+        );
+    }
+
     #[test]
     fn ucx_output_meters_are_mapped_to_internal_order() {
         let mut raw = vec![0.0f32; 18];

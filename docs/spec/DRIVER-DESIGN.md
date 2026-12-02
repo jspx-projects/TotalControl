@@ -1021,8 +1021,9 @@ pair phase model.
 The host:
 
 - drains the event FIFO promptly; a stalled reader drops events;
-- keeps the F3 drain independent of F2 pacing: control writes queue on
-  the control-I/O worker, and the drain thread performs model work only;
+- keeps the F3 drain independent of F2 pacing: state writes merge into the
+  control-I/O worker's journal and never wait for pacing, ordered actions
+  stay barriers, and the drain thread performs model work only;
 - keeps one meter reader;
 - chooses a ring capacity that covers the URB queue plus margin and absorbs
   host write stalls; the capacity is mostly empty in steady state, so a large
@@ -1335,6 +1336,7 @@ Terms used here are defined in the sections referenced.
 The **service loop** (H3) applies commands as model updates plus queued
 I/O and drains events; the control-I/O worker (H4) owns all pacing
 ([`../TOTALCONTROL-ARCHITECTURE.md`](../TOTALCONTROL-ARCHITECTURE.md) §5).
+State writes merge into the worker's journal and do not wait for pacing.
 One wait remains on the drain thread: a **control read** (vendor read)
 executes through the worker behind queued writes, so a read issued
 during a large scene apply waits for the remaining pacing. Reads are
@@ -1549,12 +1551,16 @@ The reasons behind the design, kept separate from the model itself.
    second. F2 is bursty and each ioctl waits on a USB round-trip. Giving
    F3 a thread that never waits on F2 pacing keeps the pump fed and the
    FIFO below its drop threshold under any control load.
-4. **Bounded coalescing queues (C1 and the worker queue).** A fader drag
-   means "the latest value", not a history of values; coalescing matches
-   that intent and keeps queue depth independent of drag speed. The
-   bounds turn pathological overload into backpressure instead of
-   unbounded memory and minutes of stale work. Stop preempts because
-   shutdown must not wait for a backlog.
+4. **Coalescing state journals (C1 and the worker queue).** A fader drag
+   means "the latest value", not a history of values; state coalesces by
+   device key and queue depth stays independent of write speed. The journal
+   holds one open word run and one open vendor run, so a producer never waits
+   for device pacing and memory is bounded by the device key set. An ordered
+   action — a vendor request with a payload or reply, a control read, a flush
+   — is a barrier: state before it is sent first and state after it starts a
+   new run. Barriers are rare, and their backlog is bounded, so action
+   overload becomes backpressure without blocking state. Stop preempts
+   because shutdown must not wait for a backlog.
 5. **Ordered scene batches (§5).** A scene is one ordered command of
    words and vendor writes. Keeping vendor ops inside the batch preserves
    their place without fragmenting the scene into many paced bursts, so

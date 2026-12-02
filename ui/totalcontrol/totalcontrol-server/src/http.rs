@@ -6,6 +6,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -219,6 +220,7 @@ fn handle(
     mut stream: TcpStream,
     backend: Arc<Mutex<Box<dyn Backend>>>,
     device: Arc<RwLock<Device>>,
+    state_session: Arc<AtomicU32>,
 ) {
     let peer = stream
         .peer_addr()
@@ -280,7 +282,14 @@ fn handle(
                 return;
             }
             match backend.lock() {
-                Ok(backend) => backend.blob(),
+                Ok(backend) => {
+                    // A state fetch allocates the fetch's session id.  Its
+                    // low 16 bits are the client's UDP nonce, so a new fetch
+                    // starts a new client session.
+                    let id = state_session.fetch_add(1, Ordering::Relaxed) & 0xffff;
+                    let id = if id == 0 { 1 } else { id };
+                    backend.blob_with_session_id(id)
+                }
                 Err(_) => return,
             }
         } else {
@@ -310,12 +319,14 @@ pub fn serve(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     device: Arc<RwLock<Device>>,
 ) {
+    let state_session = Arc::new(AtomicU32::new(1));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 let backend = Arc::clone(&backend);
                 let device = Arc::clone(&device);
-                thread::spawn(move || handle(stream, backend, device));
+                let state_session = Arc::clone(&state_session);
+                thread::spawn(move || handle(stream, backend, device, state_session));
             }
             Err(error) => warn!("accept failed: {error}"),
         }

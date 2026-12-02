@@ -13,7 +13,9 @@ use crate::mixer_profile::{self, DeviceProfile};
 use crate::mixer_projection;
 use crate::reset_defaults;
 use crate::meter;
-use crate::record::{decode_records, encode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY};
+use crate::record::{
+    decode_records, encode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY, SESSION_ID_KEY,
+};
 use crate::serialize;
 
 /// The Main Out level the monitor pass writes, `DAT_1401cb100`.
@@ -50,6 +52,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     extra: Vec<Record>,
     /// The sequence record the client uses to detect a state change.
     sequence: u32,
+    /// The record order of the loaded state.  The Remote client builds its
+    /// channel list from the order of the records, so the served blob keeps
+    /// the seed order instead of sorting by key.
+    seed_order: Vec<Key>,
     /// Control Room External Input runtime state: on, source, gain dB.
     /// A single set key carries only one of them, so the server keeps the
     /// rest for the device call.
@@ -219,6 +225,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             device,
             extra: Vec::new(),
             sequence: 1,
+            seed_order: Vec::new(),
             ext_in: (false, None, 0.0),
             pfl_mode: false,
             pfl_exclusive: false,
@@ -1124,6 +1131,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             f32_value(settings.external_input_gain_db),
         ));
         records.push((SEQUENCE_KEY, f32_value(self.sequence as f32)));
+        // The state-session id belongs to the HTTP fetch, not the model.  The
+        // HTTP handler replaces this placeholder with the fetch's id.
+        records.push((SESSION_ID_KEY, f32_value(0.0)));
         let mut present: std::collections::HashSet<[u8; 4]> =
             records.iter().map(|(key, _)| *key).collect();
         // The seed and the client's own records win over the factory
@@ -1155,7 +1165,24 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 records.push((key, value));
             }
         }
-        records.sort_by(|a, b| a.0.cmp(&b.0));
+        // The registration key is a session command, not a device parameter.
+        // TMFX omits it from `?t=all`; a saved state must never carry it.
+        records.retain(|(key, _)| !crate::udp::is_session_record(key));
+        if self.seed_order.is_empty() {
+            records.sort_by(|a, b| a.0.cmp(&b.0));
+        } else {
+            // Preserve the seed order.  The client builds its channel list
+            // from the record order; a key-sorted blob leaves it with a
+            // broken layout.  Records added by the live model follow the
+            // seed records in their generation order.
+            let rank: std::collections::HashMap<Key, usize> = self
+                .seed_order
+                .iter()
+                .enumerate()
+                .map(|(index, key)| (*key, index))
+                .collect();
+            records.sort_by_key(|(key, _)| rank.get(key).copied().unwrap_or(usize::MAX));
+        }
         encode_records(&records)
     }
 
@@ -1202,6 +1229,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let mut current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         current.remove(&SEQUENCE_KEY);
+        current.remove(&SESSION_ID_KEY);
         let mut changed: Vec<Record> = current
             .iter()
             .filter(|(key, value)| before.get(*key) != Some(*value))
@@ -1250,6 +1278,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn load_state(&mut self, records: &[Record]) -> Vec<Record> {
+        // The Remote client builds its channel list from the record order.
+        // Keep the loaded order for the served blob; new records append.
+        self.seed_order = records.iter().map(|(key, _)| *key).collect();
         // Host-only state travels in private records next to the served
         // records.  It is persisted with the live state but never served to
         // a client, so it is split off before the client load.
@@ -1306,6 +1337,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.loading = true;
         for (key, value) in ordered {
             if *key == SEQUENCE_KEY {
+                // The served state keeps the sequence it was loaded with.
+                // A client uses it to decide whether the state is fresh; a
+                // reset counter makes the first paint inconsistent.
+                self.sequence = value_f32(value) as u32;
+                continue;
+            }
+            if *key == SESSION_ID_KEY || crate::udp::is_session_record(key) {
                 continue;
             }
             let property = key[0] as u16 | (key[1] as u16) << 8;
@@ -1355,6 +1393,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .collect();
         for (key, value) in records {
             if *key == SEQUENCE_KEY {
+                // The served state keeps the sequence it was loaded with.
+                // A client uses it to decide whether the state is fresh; a
+                // reset counter makes the first paint inconsistent.
+                self.sequence = value_f32(value) as u32;
+                continue;
+            }
+            if *key == SESSION_ID_KEY || crate::udp::is_session_record(key) {
                 continue;
             }
             if !serialized.contains(key) {
@@ -1392,7 +1437,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let changed = match &self.last_state {
             Some(previous) => current
                 .iter()
-                .filter(|(key, value)| **key != SEQUENCE_KEY && previous.get(*key) != Some(*value))
+                .filter(|(key, value)| {
+                    **key != SEQUENCE_KEY
+                        && **key != SESSION_ID_KEY
+                        && previous.get(*key) != Some(*value)
+                })
                 .filter(|(key, _)| !is_static_status_record(key))
                 .map(|(key, value)| (*key, *value))
                 .collect(),
@@ -3074,6 +3123,57 @@ mod tests {
         let records = decode_records(&blob);
         assert!(records.len() > 100, "{} records", records.len());
         assert_eq!(blob.len(), records.len() * 8);
+    }
+
+    #[test]
+    fn the_session_registration_is_not_in_the_served_state() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.load_state(&[
+            (crate::udp::SESSION_KEY, f32_value(0.0)),
+            ([0x11, 0, 0, 0xb0], f32_value(3.0)),
+        ]);
+        let records = decode_records(&backend.blob());
+        assert!(
+            !records
+                .iter()
+                .any(|(key, _)| *key == crate::udp::SESSION_KEY),
+            "the registration command must not become state"
+        );
+    }
+
+    #[test]
+    fn the_loaded_state_sequence_is_preserved() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.load_state(&[
+            (SEQUENCE_KEY, f32_value(41.0)),
+            ([0x11, 0, 0, 0xb0], f32_value(3.0)),
+        ]);
+        let records = decode_records(&backend.blob());
+        let sequence = records
+            .iter()
+            .find(|(key, _)| *key == SEQUENCE_KEY)
+            .map(|(_, value)| value_f32(value));
+        assert_eq!(sequence, Some(41.0));
+    }
+
+    #[test]
+    fn a_state_fetch_id_is_separate_from_the_state_sequence() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let value = |records: &[Record], key: Key| {
+            records
+                .iter()
+                .find(|(candidate, _)| *candidate == key)
+                .map(|(_, value)| value_f32(value))
+        };
+        let first = decode_records(&backend.blob_with_session_id(7));
+        let second = decode_records(&backend.blob_with_session_id(8));
+        assert_eq!(value(&first, SESSION_ID_KEY), Some(7.0));
+        assert_eq!(value(&second, SESSION_ID_KEY), Some(8.0));
+        assert_eq!(
+            value(&first, SEQUENCE_KEY),
+            value(&second, SEQUENCE_KEY),
+            "the state sequence does not change with a fetch"
+        );
     }
 
     #[test]

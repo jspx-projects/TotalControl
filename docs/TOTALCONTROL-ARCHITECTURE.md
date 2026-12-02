@@ -218,7 +218,9 @@ H3 moves device information into userspace promptly and continuously,
 without blocking the kernel side, and keeps all device I/O off the UI
 thread. H3 applies commands as model updates plus queued I/O; the
 control-I/O worker (H4) executes every F2 operation in submission order
-and owns the pacing, so the drain never waits on control writes. One
+and owns the pacing, so the drain never waits on control writes. State
+writes coalesce by device key in H4's journal and never wait for pacing;
+ordered actions stay barriers. One
 worker serves the Fireface and Babyface-classic backends; each supplies
 its I/O surface, the orchestration is shared. The design rationale is
 in [`spec/DRIVER-DESIGN.md`](spec/DRIVER-DESIGN.md) §15.

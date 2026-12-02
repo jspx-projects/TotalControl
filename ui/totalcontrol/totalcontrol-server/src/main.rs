@@ -12,7 +12,7 @@
 use std::env;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -417,6 +417,7 @@ fn switch_unit(
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     served: &Arc<RwLock<Device>>,
     state_path: &Arc<Mutex<Option<PathBuf>>>,
+    session_epoch: &AtomicU64,
     kind: &str,
     extra: Option<&Path>,
     model: &str,
@@ -438,6 +439,11 @@ fn switch_unit(
     // The open takes seconds; keep the backend lock free so the listener
     // keeps answering while the unit is prepared.
     let opened = open_core_unit(kind, Some(model), serial, None, extra, None)?;
+    // Announce the switch before the swap.  The UDP loop sees the new epoch,
+    // closes every live session with 0x11, and drops the datagram racing with
+    // the switch.  A set queued for the old unit is dropped by the apply
+    // worker, including one that reaches the backend lock after the swap.
+    session_epoch.fetch_add(1, Ordering::SeqCst);
     {
         let mut guard = backend
             .lock()
@@ -463,6 +469,7 @@ fn switch_callback(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     served: Arc<RwLock<Device>>,
     state_path: Arc<Mutex<Option<PathBuf>>>,
+    session_epoch: Arc<AtomicU64>,
 ) -> totalcontrol_server::settings::SwitchFn {
     Arc::new(move |model: &str, serial: Option<&str>| {
         let Some(kind) = kind.as_deref() else {
@@ -472,6 +479,7 @@ fn switch_callback(
             &backend,
             &served,
             &state_path,
+            &session_epoch,
             kind,
             extra.as_deref(),
             model,
@@ -600,6 +608,7 @@ fn main() {
     }));
     let state_path = Arc::new(Mutex::new(opened.state_path));
     let save_now = Arc::new(AtomicBool::new(false));
+    let session_epoch = Arc::new(AtomicU64::new(0));
     install_signal_handlers();
     if state_path
         .lock()
@@ -620,6 +629,7 @@ fn main() {
             Arc::clone(&backend),
             Arc::clone(&served),
             Arc::clone(&state_path),
+            Arc::clone(&session_epoch),
         ),
     );
 
@@ -665,7 +675,14 @@ fn main() {
     info!("udp replies to client port {}", reply_port.unwrap_or(0));
     let udp_backend = Arc::clone(&backend);
     let udp_thread = thread::spawn(move || {
-        if let Err(error) = udp::serve(socket, udp_backend, meter_path, reply_port, save_now) {
+        if let Err(error) = udp::serve(
+            socket,
+            udp_backend,
+            meter_path,
+            reply_port,
+            save_now,
+            session_epoch,
+        ) {
             eprintln!("udp: {error}");
         }
     });

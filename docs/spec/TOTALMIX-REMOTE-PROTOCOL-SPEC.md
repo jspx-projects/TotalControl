@@ -211,12 +211,17 @@ A reader must not assume a float for a record it has not mapped.
 
 | Key | Value |
 |---|---|
-| `00 00 00 d0` | State sequence number, binary32 counter |
+| `09 00 00 d0` | State sequence number, binary32 counter |
+| `00 00 00 d0` | State-session id, 32 bits, low 16 bits are the UDP nonce |
 
-The value increases by one on every change of the parameter set. It is the
-only record that changes without a parameter change. Its low 16 bits, in
-little-endian order, are the UDP session nonce. The low 16 bits are taken
-modulo 65536, so the nonce wraps when the sequence passes 65535.
+The sequence number increases by one on every change of the parameter set. It
+is otherwise stable. A `?t=all` fetch allocates a state-session id and writes
+it into the block-5 subcommand 0 record; a new fetch carries a new id. The low
+16 bits of the id, in little-endian order, are the UDP session nonce. The
+nonce wraps with the id.
+
+The client reads the nonce from subcommand 0, not from the state sequence at
+subcommand 9. The two records are distinct.
 
 ### 4.5 Channel strip properties
 
@@ -1165,9 +1170,11 @@ The set sequence is a 12-bit counter. `05` increments it. The 2.0 client
 keeps the pending body and requests a retransmit with the internal `07`
 type; the sender writes that frame on the wire as `05` with the unchanged
 sequence. A `05` frame whose sequence equals the previous accepted set
-sequence is a retransmit: the host does not apply its records again and
-still acknowledges it. The `0e` frame carries the sequence of the `0b`
-delta it acknowledges.
+sequence is a retransmit: the host does not apply its parameter records
+again and still acknowledges it. A retransmit that carries the registration
+record is still echoed in a `0b` delta; only the parameter records are
+suppressed. The `0e` frame carries the sequence of the `0b` delta it
+acknowledges.
 
 The nonce is chosen by the client for the session; the server echoes it. A
 TCP control frame is recognised by the command byte, not by a fixed magic.
@@ -1197,10 +1204,11 @@ control key is the level record of the cell. Its kind byte differs between
 adjacent sources because the parity bit changes with the source index. The
 pan is the property-1 record in the other group.
 
-A `09` acknowledgement confirms that the server received the frame. The
-evidence that the server applied it is the `0b` delta that carries the changed
-record. A client confirms a write from the deltas and keeps no local
-optimistic value.
+A `09` acknowledgement confirms that the server accepted the frame. The
+server does not echo the origin session's own parameter records; a client that
+needs the applied value reads the full state. Other sessions receive the
+changed records in their `0b` deltas. The server may apply the frame after it
+acknowledges it; §5.5 defines the apply order.
 
 An acknowledged set whose written values the server keeps is a result, not a
 lost frame. The server sends no delta for a value it already holds. The client
@@ -1208,17 +1216,18 @@ reads the full state before it decides, and it sends the set again only when
 the acknowledgement is missing.
 
 A set that changes a parameter writes the device. A set to the value the
-parameter already holds writes nothing. The device write and the `0b` delta
-both follow the set and are produced by later server passes; the first delta
-of the session is not a precondition for a set.
+parameter already holds writes nothing. The model apply does not wait for a
+device write. The device write and the `0b` delta both follow the set and are
+produced by later server passes; the first delta of the session is not a
+precondition for a set.
 
 A UDP `0x05` frame carries one or more key/value records. The server
-acknowledges it immediately with `09` and queues the resulting `0b` delta.
-The queued delta is sent when the next heartbeat `01` arrives. A client that
-sends sets but no heartbeat receives the acknowledgement and no delta. A live
-client with meter frames sends one heartbeat per 30 ms tick (§5.3), so the
-delta follows within about one tick. The Control Room set keys equal the
-state keys in §4.8.
+acknowledges it with `09` when it accepts the frame and queues it for the
+serialized apply (§5.5). The resulting `0b` delta is sent when the next
+heartbeat `01` arrives. A client that sends sets but no heartbeat receives
+the acknowledgement and no delta. A live client with meter frames sends one
+heartbeat per 30 ms tick (§5.3), so the delta follows within about one tick.
+The Control Room set keys equal the state keys in §4.8.
 
 ## 5.0 Timing
 
@@ -1293,6 +1302,38 @@ UDP data has ever arrived it also shows the no-UDP-data message. The set
 opportunity is one per timer tick when the acknowledgement is immediate; the
 acknowledgement, not a fixed delay, sets the rate.
 
+### 5.5 Server apply order
+
+The server separates accepting a set from applying it.
+
+- The receive path decodes the set and sends `09` with the set sequence when
+  it accepts the set.
+- One apply worker applies accepted sets in receive order. The worker is the
+  only writer to the backend model.
+- The apply updates the model and returns. The device write is a separate
+  downstream consumer: it coalesces pending state by device key, keeps ordered
+  actions as barriers, and drains at the device rate. A state fetch reads the
+  model and never waits for a device write.
+- After a set applies, its parameter records are queued to every other live
+  session. The origin session receives no echo of its own parameter records.
+  The registration record is echoed to the origin session only.
+- A device-originated record is queued to every live session.
+- A session's queued records are sent as one `0b` delta on its next heartbeat,
+  in apply order.
+- A repeated sequence is acknowledged and not queued for apply.
+- A repeated frame that carries the registration record still queues the
+  registration echo; only its parameter records are suppressed.
+- A set that carries only the registration record takes the direct path and
+  is echoed without the apply worker.
+- A heartbeat is answered while an apply runs. The meter frame is built from
+  the last meter body, and a device-change poll that cannot take the backend
+  is skipped until the next heartbeat.
+- A slow apply does not close the session. The session closes on the 2 s
+  inactivity timeout, a delta body at or above `0xff00` bytes, and the delta
+  retransmit rules.
+- If the apply worker is unavailable, the receive path applies the set
+  itself instead of dropping an accepted set.
+
 ## 6. UDP channel
 
 Every UDP frame starts with the same 8-byte header as a control frame.
@@ -1318,8 +1359,10 @@ Every UDP frame starts with the same 8-byte header as a control frame.
 | Server → client | `03` | 264 or 268 | Meter frame | 0 |
 | Server → client | `11` | 8 | Session close | 0 |
 
-The nonce is the low 16 bits of the state sequence. The client sends it and
-the server echoes it in every reply.
+The nonce is the low 16 bits of the state-session id. The state response
+carries the id in the block-5 record with subcommand 0; the client stores that
+value and sends it in every UDP frame. The server echoes it in every reply.
+A new `?t=all` fetch allocates a new state session and therefore a new nonce.
 
 A state delta is one datagram. A Total Reset produced one delta of 363
 records, 2912 bytes. The client reads a datagram of up to 65535 bytes.
@@ -1340,20 +1383,21 @@ the meter stream. The server echoes the magic in every reply.
 The client sends the HTTP requests on TCP, then a UDP `01` heartbeat and a UDP
 `05` frame whose body is the registration key `1e 00 00 b0` and the value 0.
 The key is block 3, property `0x1e`, record group 1. The heartbeat and the
-registration carry the nonce of the state sequence from the state blob. The
-client binds the Remote port number for replies. The TotalMix FX server
-accepts the session from that port, replies there with `09`, and starts the
-meter stream and the state deltas.
+registration carry the nonce of the state session from the state response
+(§6.1.1). The client binds the Remote port number for replies. The TotalMix FX
+server accepts the session from that port, replies there with `09`, and starts
+the meter stream and the state deltas.
 
-The server answers every registration until the session is live. The `09`
-acknowledgement of the registration is the signal that the session is live;
-the host sends no `0b` delta for the registration. A server that echoes the
-registration record in a delta makes the session live with that delta as
-well. The client keeps sending the registration and the heartbeat until the
-acknowledgement or the first `0b` state delta arrives. A session that receives
-no meter frame or state update for 250 session ticks re-registers; at the
-30 ms tick this is 7.5 s. A set is accepted before the first delta, and a set
-that changes a parameter writes the device (§5.1).
+The server answers every registration with `09`. The `09` completes the
+pending set and frees its retransmit body; it does not clear the session
+watchdog. A `0b` state delta clears the watchdog. The client keeps the
+pending registration and retransmits it as `05` with the same sequence until
+a `0b` delta that carries the registration record arrives. The host echoes
+the registration record in a `0b` delta on every registration set, including
+a retransmit with the same sequence. A session that receives no state delta
+for 250 session ticks re-registers; at the 30 ms tick this is 7.5 s. A set is
+accepted before the first delta, and a set that changes a parameter writes the
+device (§5.1).
 
 The server sends every reply to `<client address>:<server port>`:
 
@@ -1378,6 +1422,72 @@ different loopback addresses. The server binds `127.0.0.2`; the client binds
 socket the client reads. The client starts on the selected port without a
 service warning. A server bound to the wildcard address would collide with
 the client's `127.0.0.1` bind.
+
+### 6.1.1 Session creation
+
+A `?t=all` response creates the Remote connection.
+
+- The server allocates one of ten state sessions for the device. The
+  response carries its 16-bit id in the block-5 subcommand 0 record
+  (`00 00 00 d0`). The state sequence is the separate subcommand 9 record
+  (`09 00 00 d0`).
+- The server allocates one of thirty UDP session entries for the client IPv4
+  address and that id. The entry owns a connected UDP socket to
+  `<client IPv4>:<server port>`.
+- The client stores the id from the state response and uses its low 16 bits
+  as the UDP nonce.
+- A UDP frame is accepted when its nonce and client IPv4 address match a
+  live UDP session entry. The UDP source port is not part of the key.
+- The client sends a heartbeat and then the registration set. The server
+  starts the meter stream on the first heartbeat and acknowledges the
+  registration.
+
+### 6.1.2 Simultaneous clients
+
+The model is shared; the connection state is per session.
+
+| Per-session state | Content |
+|---|---|
+| state session | session id, full-state body, delta buffer, change-log cursors |
+| UDP session entry | device, nonce, client IPv4, last set sequence, delta sequence, reply socket |
+| delta sequence | The next `0b` sequence for this session |
+| outbox | Records waiting for this session's next heartbeat |
+
+A record applied by a set carries the origin session index. A delta sent to
+another session carries that record. A delta sent to the origin session does
+not carry it. A device-originated record has no origin and reaches every
+session. A new state session starts its change-log cursor at the current end,
+so it receives only changes made after its state fetch.
+
+### 6.1.3 Limits and eviction
+
+| Object | Limit | Removed when |
+|---|---|---|
+| state session | 10 per device | 750 server ticks (15 s at the 20 ms tick) |
+| UDP session entry | 30 per process | 20 housekeeping ticks (2 s at the 100 ms tick) without a sent frame |
+| TCP connection | 100 per process | 50 housekeeping ticks (5 s at the 100 ms tick) |
+| delta body | `0xff00` bytes | the server sends `11` and frees the session |
+| unacknowledged delta | 5 heartbeats and 15 retransmits | the server frees the session |
+
+The server clears the UDP entry's 2 s countdown on every frame it sends. A
+live client's heartbeat produces a meter frame, so the entry stays while
+heartbeat traffic continues.
+
+The ten state sessions are per device. When all ten are occupied, `?t=all`
+returns `200 OK` with a zero-length body. A state session lives 15 s from its
+allocation; a client can therefore hold more than one while it refetches.
+
+### 6.1.4 Device change
+
+A server that changes the unit it serves closes every live session with `11`
+carrying the session nonce. The client returns to the state-fetch state,
+fetches the device list and state, and registers against the new unit. The
+server drops sets accepted for the previous unit; they are not applied to the
+new unit.
+
+A session that stays open across a device change keeps receiving meter frames
+and state deltas. Those frames keep the client live, so it does not refetch
+the state and does not register again.
 
 ### 6.2 State delta
 
@@ -1539,12 +1649,69 @@ cells outside the model) are kept opaquely. The state is complete relative to
 the client seed, not a decoded TotalMix FX workspace. The client view
 survives a restart; the mapping work for those records remains open.
 
+### 6.7 Connection states
+
+The client has two state machines: the transport session state and the visible
+title state. The host's window title is a third, independent state.
+
+#### Transport state
+
+| State | Value | Meaning |
+|---|---|---|
+| live | 0 | Heartbeat and set traffic |
+| fetch in flight | 1 | One `?t=all` request is issued |
+| fetch needed | 2 | Build `?t=all` and issue it |
+
+- State 2 moves to 1 when the request is issued.
+- State 1 moves to 0 when the state response is applied. The client stores the
+  nonce and starts the registration.
+- A fetch that closes without a usable state response leaves the session in
+  state 1; the 250-tick watchdog returns it to state 2.
+- State 0 moves to 2 at 250 watchdog ticks without a meter frame, a state
+  delta or a full state. A `11` close and an exhausted set retransmit also
+  move it to 2.
+- State 2 retries on the 30 ms tick while the request cannot be issued. There
+  is no fixed HTTP retry count; the 128 fetch slots bound concurrent attempts.
+
+#### Visible title state
+
+| Condition | Title suffix |
+|---|---|
+| host flag 1 and watchdog below 51 ticks | ` - <rate>k` |
+| host flag 0 and watchdog below 51 ticks | ` - (disconnected)` |
+| watchdog at or above 51 ticks | ` - (offline)` |
+| auth error `Error:UnknownUser` | ` - (no access)` |
+
+The host flag is the block-5 subcommand 5 record in the state. The watchdog is
+reset by a meter frame, a state delta, a full state and a `11` close. At the
+30 ms tick, 51 ticks is 1.53 s and 250 ticks is 7.5 s.
+
+`(offline)` is the Remote UDP data state. The host title
+`RME TotalMix FX: <name> - disconnected` reports the host's audio-device link
+and is independent of the Remote session.
+
+#### Teardown
+
+The server's UDP session entry expires after 2 s without a sent frame. The
+host closes its connected socket; the client shows `(offline)` and refetches
+the state at the 250-tick watchdog. This server sends `11` when it drops the
+entry, so the client refetches immediately. The state session expires after
+its 750-tick countdown. A device change closes the sessions; this server sends
+`11`.
+
+### 6.8 Open items
+
+| Item | What decides it |
+|---|---|
+| The state-session 750-tick countdown and the live UDP delta path share the ten-session table. The reset or refresh rule for a session that stays live for more than 15 s is not decoded. | One session held for 30 s with periodic deltas, recording whether the state session is reallocated. |
+| The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | A state capture with the host device connected and disconnected. |
+
 ## 7. Decode status
 
 The frame format, the command set, the set and delta sequences, the
 retransmission rules, the session lifecycle, the timing and the HTTP request
-surface are decoded. No protocol-relevant part is open. A TCP control session
-is used only with a non-RME server; it is outside this contract.
+surface are decoded. Open items are listed in §6.8. A TCP control session is
+used only with a non-RME server; it is outside this contract.
 
 ### 7.1 Mapping reference
 

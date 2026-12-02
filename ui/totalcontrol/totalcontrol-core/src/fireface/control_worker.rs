@@ -5,7 +5,7 @@
 //! service thread's event drain never waits on control I/O. Backends
 //! supply a [`ControlSink`]; the orchestration is shared.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -71,9 +71,59 @@ pub(crate) enum BatchOp {
     Vendor { request: u8, value: u16, index: u16 },
 }
 
+/// A run of register words. A later value for the same address replaces the
+/// earlier one; distinct addresses keep their first position.
+#[derive(Default)]
+struct WordSegment {
+    words: Vec<(u16, u16)>,
+    slots: HashMap<u16, usize>,
+}
+
+impl WordSegment {
+    fn push(&mut self, addr: u16, value: u16) {
+        match self.slots.get(&addr) {
+            Some(&slot) => self.words[slot] = (addr, value),
+            None => {
+                self.slots.insert(addr, self.words.len());
+                self.words.push((addr, value));
+            }
+        }
+    }
+}
+
+/// A run of vendor state writes. A later value for the same
+/// `(request, index)` replaces the earlier one.
+#[derive(Default)]
+struct VendorSegment {
+    writes: Vec<(u8, u16, u16)>,
+    slots: HashMap<(u8, u16), usize>,
+}
+
+impl VendorSegment {
+    fn push(&mut self, request: u8, value: u16, index: u16) {
+        let key = (request, index);
+        match self.slots.get(&key) {
+            Some(&slot) => self.writes[slot] = (request, value, index),
+            None => {
+                self.slots.insert(key, self.writes.len());
+                self.writes.push((request, value, index));
+            }
+        }
+    }
+}
+
+/// One ordered queue entry.
+enum Segment {
+    Words(WordSegment),
+    Vendors(VendorSegment),
+    Barrier(WriterCommand),
+}
+
+/// A barrier: an action whose position in the device stream matters.
+///
+/// State before a barrier is sent first and state after it starts a new
+/// segment. A control read and an explicit flush are barriers.
 pub(crate) enum WriterCommand {
-    Words(Vec<(u16, u16)>),
-    Batch(Vec<BatchOp>),
     Vendor {
         request: u8,
         direction: Direction,
@@ -88,16 +138,25 @@ pub(crate) enum WriterCommand {
     Flush(Sender<Result<(), String>>),
 }
 
-/// The worker queue is bounded and coalescing: consecutive word batches
-/// merge with the latest value per register, while vendor requests and
-/// flushes act as ordering barriers. A scene interleaves vendor ops, so
-/// one scene occupies many commands; the cap holds several scenes. A
-/// sender that outruns the device pace blocks (backpressure) instead of
-/// building an unbounded backlog.
+/// The worker queue holds an ordered journal: one open state run and a
+/// bounded sequence of sealed runs and barriers.
+///
+/// A state write merges into an open run of its own kind and never waits,
+/// so a producer keeps protocol speed while the device drains. Word and
+/// vendor runs stay separate, so a vendor request never overtakes queued
+/// words. A run is bounded by the number of distinct device keys. Barriers
+/// are actions, so their backlog stays bounded and may apply backpressure;
+/// the state before a barrier is sent before it.
 const WORKER_QUEUE_CAP: usize = 512;
 
+struct QueueState {
+    segments: VecDeque<Segment>,
+    /// The open run at the tail: words or vendor writes.
+    current: Option<Segment>,
+}
+
 struct WorkerQueue {
-    q: Mutex<VecDeque<WriterCommand>>,
+    state: Mutex<QueueState>,
     cv: Condvar,
     closed: AtomicBool,
 }
@@ -105,68 +164,151 @@ struct WorkerQueue {
 impl WorkerQueue {
     fn new() -> Self {
         Self {
-            q: Mutex::new(VecDeque::new()),
+            state: Mutex::new(QueueState {
+                segments: VecDeque::new(),
+                current: None,
+            }),
             cv: Condvar::new(),
             closed: AtomicBool::new(false),
         }
     }
 
-    fn push_words(&self, words: Vec<(u16, u16)>) -> Result<(), Error> {
+    fn seal_current(state: &mut QueueState) {
+        if let Some(current) = state.current.take() {
+            state.segments.push_back(current);
+        }
+    }
+
+    /// Merge one word into the open word run, or into the word run at the
+    /// back of the queue when the writer has already taken the open run but
+    /// not yet popped it. A later value for one address replaces the earlier
+    /// value, so the state backlog stays bounded by the device key set.
+    fn push_word(state: &mut QueueState, addr: u16, value: u16) {
+        if let Some(Segment::Words(run)) = state.current.as_mut() {
+            run.push(addr, value);
+            return;
+        }
+        if state.current.is_none() {
+            if let Some(Segment::Words(run)) = state.segments.back_mut() {
+                run.push(addr, value);
+                return;
+            }
+        }
+        Self::seal_current(state);
+        let mut run = WordSegment::default();
+        run.push(addr, value);
+        state.current = Some(Segment::Words(run));
+    }
+
+    /// Merge one vendor state write into the open vendor run, or into the
+    /// vendor run at the back of the queue when it is still pending.
+    fn push_vendor(state: &mut QueueState, request: u8, value: u16, index: u16) {
+        if let Some(Segment::Vendors(run)) = state.current.as_mut() {
+            run.push(request, value, index);
+            return;
+        }
+        if state.current.is_none() {
+            if let Some(Segment::Vendors(run)) = state.segments.back_mut() {
+                run.push(request, value, index);
+                return;
+            }
+        }
+        Self::seal_current(state);
+        let mut run = VendorSegment::default();
+        run.push(request, value, index);
+        state.current = Some(Segment::Vendors(run));
+    }
+
+    /// Merge word state into the pending word run. This never waits.
+    fn push_words(&self, words: impl IntoIterator<Item = (u16, u16)>) -> Result<(), Error> {
         if self.closed.load(Ordering::Relaxed) {
             return Err(writer_stopped());
         }
         {
-            let mut q = self.q.lock().unwrap();
-            if let Some(WriterCommand::Words(prev)) = q.back_mut() {
-                for (addr, value) in words {
-                    if let Some(slot) = prev.iter_mut().find(|(a, _)| *a == addr) {
-                        slot.1 = value;
-                    } else {
-                        prev.push((addr, value));
-                    }
-                }
-                self.cv.notify_one();
-                return Ok(());
+            let mut state = self.state.lock().unwrap();
+            for (addr, value) in words {
+                Self::push_word(&mut state, addr, value);
             }
+            self.cv.notify_one();
         }
-        self.push(WriterCommand::Words(words))
+        Ok(())
     }
 
-    fn push(&self, cmd: WriterCommand) -> Result<(), Error> {
-        let mut q = self.q.lock().unwrap();
-        while q.len() >= WORKER_QUEUE_CAP {
+    /// Merge vendor state into the pending vendor run. This never waits.
+    fn push_vendor_state(&self, writes: impl IntoIterator<Item = (u8, u16, u16)>) -> Result<(), Error> {
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(writer_stopped());
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            for (request, value, index) in writes {
+                Self::push_vendor(&mut state, request, value, index);
+            }
+            self.cv.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Merge an ordered batch into the pending runs. The batch is classified
+    /// under one lock, so the writer cannot split it while it is enqueued.
+    fn push_batch(&self, ops: impl IntoIterator<Item = BatchOp>) -> Result<(), Error> {
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(writer_stopped());
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            for op in ops {
+                match op {
+                    BatchOp::Word(addr, value) => Self::push_word(&mut state, addr, value),
+                    BatchOp::Vendor {
+                        request,
+                        value,
+                        index,
+                    } => Self::push_vendor(&mut state, request, value, index),
+                }
+            }
+            self.cv.notify_one();
+        }
+        Ok(())
+    }
+
+    /// Seal the open state and queue one barrier after it.
+    fn push_barrier(&self, cmd: WriterCommand) -> Result<(), Error> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            let need = 1 + usize::from(state.current.is_some());
+            if state.segments.len() + need <= WORKER_QUEUE_CAP {
+                break;
+            }
             if self.closed.load(Ordering::Relaxed) {
                 return Err(writer_stopped());
             }
-            q = self.cv.wait(q).unwrap();
+            state = self.cv.wait(state).unwrap();
         }
         if self.closed.load(Ordering::Relaxed) {
             return Err(writer_stopped());
         }
-        q.push_back(cmd);
+        Self::seal_current(&mut state);
+        state.segments.push_back(Segment::Barrier(cmd));
         self.cv.notify_one();
         Ok(())
     }
 
-    fn recv(&self) -> Option<WriterCommand> {
-        let mut q = self.q.lock().unwrap();
-        while q.is_empty() {
+    fn recv(&self) -> Option<Segment> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if let Some(segment) = state.segments.pop_front() {
+                self.cv.notify_all();
+                return Some(segment);
+            }
+            if state.current.is_some() {
+                return state.current.take();
+            }
             if self.closed.load(Ordering::Relaxed) {
                 return None;
             }
-            q = self.cv.wait(q).unwrap();
+            state = self.cv.wait(state).unwrap();
         }
-        let cmd = q.pop_front();
-        self.cv.notify_all();
-        cmd
-    }
-
-    fn try_recv(&self) -> Option<WriterCommand> {
-        let cmd = self.q.lock().unwrap().pop_front();
-        if cmd.is_some() {
-            self.cv.notify_all();
-        }
-        cmd
     }
 
     fn close(&self) {
@@ -210,7 +352,12 @@ impl AsyncWriter {
         if ops.is_empty() {
             return Ok(());
         }
-        self.queue.push(WriterCommand::Batch(ops))
+        // A batch is an ordered sequence of words and vendor state. Words
+        // and vendor state merge into their own open run, so a vendor write
+        // never overtakes queued words while repeated state to one device
+        // key collapses to its latest value. A payload or a reply is an
+        // action and stays a barrier.
+        self.queue.push_batch(ops)
     }
 
     pub(crate) fn send_vendor(
@@ -221,7 +368,15 @@ impl AsyncWriter {
         index: u16,
         data: &[u8],
     ) -> Result<(), Error> {
-        self.queue.push(WriterCommand::Vendor {
+        // An output request with no payload is a state write and coalesces
+        // by `(request, index)`. A request that carries a payload is an
+        // action and stays an ordered barrier.
+        if direction == Direction::Out && data.is_empty() {
+            return self
+                .queue
+                .push_vendor_state(std::iter::once((request, value, index)));
+        }
+        self.queue.push_barrier(WriterCommand::Vendor {
             request,
             direction,
             value,
@@ -240,7 +395,7 @@ impl AsyncWriter {
         data: &[u8],
     ) -> Result<Vec<u8>, Error> {
         let (tx, rx) = mpsc::channel();
-        self.queue.push(WriterCommand::Vendor {
+        self.queue.push_barrier(WriterCommand::Vendor {
             request,
             direction,
             value,
@@ -259,7 +414,7 @@ impl AsyncWriter {
     #[allow(dead_code)]
     pub(crate) fn flush(&self) -> Result<(), Error> {
         let (tx, rx) = mpsc::channel();
-        self.queue.push(WriterCommand::Flush(tx))?;
+        self.queue.push_barrier(WriterCommand::Flush(tx))?;
         match rx.recv() {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(Error::Io(std::io::Error::other(e))),
@@ -282,71 +437,38 @@ fn writer_stopped() -> Error {
 }
 
 fn writer_loop(queue: Arc<WorkerQueue>, sink: Arc<Mutex<Box<dyn ControlSink>>>) {
-    let mut pending: Vec<(u16, u16)> = Vec::new();
-    while let Some(cmd) = queue.recv() {
-        match cmd {
-            WriterCommand::Words(words) => {
-                pending.extend(words);
-                // Coalesce everything already queued before spending the
-                // burst gap, then send it as one paced batch. A non-word
-                // command ends the coalescing and executes in order.
-                let mut next = None;
-                while pending.len() < IF1_WRITE_CHUNK {
-                    match queue.try_recv() {
-                        Some(WriterCommand::Words(more)) => pending.extend(more),
-                        Some(other) => {
-                            next = Some(other);
-                            break;
-                        }
-                        None => break,
-                    }
-                }
-                let _ = flush_pending(&sink, &mut pending);
-                if let Some(other) = next {
-                    writer_exec(&sink, &mut pending, other);
-                }
-            }
-            other => writer_exec(&sink, &mut pending, other),
+    while let Some(segment) = queue.recv() {
+        match segment {
+            Segment::Words(run) => execute_words(&sink, &run.words),
+            Segment::Vendors(run) => execute_vendors(&sink, &run.writes),
+            Segment::Barrier(command) => execute_barrier(&sink, command),
         }
     }
-    let _ = flush_pending(&sink, &mut pending);
 }
 
-/// Execute one non-word command in submission order. Words queued ahead
-/// of a vendor request or flush are sent first.
-fn writer_exec(
-    sink: &Arc<Mutex<Box<dyn ControlSink>>>,
-    pending: &mut Vec<(u16, u16)>,
-    cmd: WriterCommand,
-) {
+/// Send one coalesced word run with the device pacing.
+fn execute_words(sink: &Arc<Mutex<Box<dyn ControlSink>>>, words: &[(u16, u16)]) {
+    let mut pending = words.to_vec();
+    let _ = flush_pending(sink, &mut pending);
+}
+
+/// Send one coalesced vendor state run in order.
+fn execute_vendors(sink: &Arc<Mutex<Box<dyn ControlSink>>>, writes: &[(u8, u16, u16)]) {
+    for &(request, value, index) in writes {
+        if let Err(e) = sink
+            .lock()
+            .unwrap()
+            .vendor(request, Direction::Out, value, index, &[])
+        {
+            log::warn!("Vendor write 0x{request:02x} failed: {e:?}");
+        }
+    }
+}
+
+/// Execute one barrier in submission order. The state sealed before it has
+/// already been sent, so a read or flush observes every earlier write.
+fn execute_barrier(sink: &Arc<Mutex<Box<dyn ControlSink>>>, cmd: WriterCommand) {
     match cmd {
-        WriterCommand::Words(words) => {
-            pending.extend(words);
-            let _ = flush_pending(sink, pending);
-        }
-        WriterCommand::Batch(ops) => {
-            let _ = flush_pending(sink, pending);
-            for op in ops {
-                match op {
-                    BatchOp::Word(addr, value) => pending.push((addr, value)),
-                    BatchOp::Vendor {
-                        request,
-                        value,
-                        index,
-                    } => {
-                        let _ = flush_pending(sink, pending);
-                        if let Err(e) =
-                            sink.lock()
-                                .unwrap()
-                                .vendor(request, Direction::Out, value, index, &[])
-                        {
-                            log::warn!("Batch vendor 0x{request:02x} failed: {e:?}");
-                        }
-                    }
-                }
-            }
-            let _ = flush_pending(sink, pending);
-        }
         WriterCommand::Vendor {
             request,
             direction,
@@ -355,7 +477,6 @@ fn writer_exec(
             data,
             reply,
         } => {
-            let _ = flush_pending(sink, pending);
             let result = sink
                 .lock()
                 .unwrap()
@@ -373,8 +494,7 @@ fn writer_exec(
             }
         }
         WriterCommand::Flush(reply) => {
-            let result = flush_pending(sink, pending);
-            let _ = reply.send(result);
+            let _ = reply.send(Ok(()));
         }
     }
 }
@@ -449,4 +569,301 @@ pub(crate) fn paced_words<T: ControlSink + ?Sized>(
         std::thread::sleep(gap);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Observed {
+        Words(Vec<(u16, u16)>),
+        Vendor(u8, u16, u16),
+    }
+
+    struct RecordingSink {
+        log: Arc<Mutex<Vec<Observed>>>,
+        /// Signals the first `write_words` call and blocks until released.
+        gate: Option<Arc<Gate>>,
+    }
+
+    struct Gate {
+        started: Mutex<Option<mpsc::Sender<()>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl ControlSink for RecordingSink {
+        fn vendor(
+            &self,
+            request: u8,
+            _direction: Direction,
+            value: u16,
+            index: u16,
+            _data: &[u8],
+        ) -> Result<Vec<u8>, Error> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(Observed::Vendor(request, value, index));
+            Ok(Vec::new())
+        }
+
+        fn write_words(&self, words: &[(u16, u16)]) -> Result<(), Error> {
+            if let Some(gate) = &self.gate {
+                if let Ok(mut started) = gate.started.lock() {
+                    if let Some(started) = started.take() {
+                        let _ = started.send(());
+                    }
+                }
+                let release = gate.release.lock().unwrap();
+                let _ = release.recv_timeout(Duration::from_secs(5));
+            }
+            self.log
+                .lock()
+                .unwrap()
+                .push(Observed::Words(words.to_vec()));
+            Ok(())
+        }
+    }
+
+    fn writer_with(
+        log: &Arc<Mutex<Vec<Observed>>>,
+        gate: Option<Arc<Gate>>,
+    ) -> AsyncWriter {
+        AsyncWriter::new(Arc::new(Mutex::new(Box::new(RecordingSink {
+            log: Arc::clone(log),
+            gate,
+        }))))
+        .expect("worker starts")
+    }
+
+    fn observed_words(log: &Arc<Mutex<Vec<Observed>>>) -> Vec<(u16, u16)> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                Observed::Words(words) => Some(words.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn observed_vendors(log: &Arc<Mutex<Vec<Observed>>>) -> Vec<(u8, u16, u16)> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                Observed::Vendor(request, value, index) => Some((*request, *value, *index)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_word_run_keeps_the_latest_value_per_address() {
+        let mut run = WordSegment::default();
+        run.push(0x1000, 1);
+        run.push(0x1004, 2);
+        run.push(0x1000, 3);
+
+        assert_eq!(run.words, vec![(0x1000, 3), (0x1004, 2)]);
+    }
+
+    #[test]
+    fn a_word_merges_into_the_pending_run_at_the_back() {
+        // The writer can take the open run before popping it from the queue.
+        // A later word still merges into that pending run instead of forming
+        // a second backlog entry.
+        let mut run = WordSegment::default();
+        run.push(0x1000, 1);
+        let mut state = QueueState {
+            segments: VecDeque::from([Segment::Words(run)]),
+            current: None,
+        };
+        WorkerQueue::push_word(&mut state, 0x1000, 2);
+
+        assert!(state.current.is_none());
+        assert_eq!(state.segments.len(), 1);
+        match &state.segments[0] {
+            Segment::Words(run) => assert_eq!(run.words, vec![(0x1000, 2)]),
+            _ => panic!("the word run stays at the back"),
+        }
+    }
+
+    #[test]
+    fn a_barrier_prevents_merging_a_word_before_it() {
+        let mut run = WordSegment::default();
+        run.push(0x1000, 1);
+        let (tx, _rx) = mpsc::channel();
+        let mut state = QueueState {
+            segments: VecDeque::from([
+                Segment::Words(run),
+                Segment::Barrier(WriterCommand::Flush(tx)),
+            ]),
+            current: None,
+        };
+        WorkerQueue::push_word(&mut state, 0x1000, 2);
+
+        // The later word starts a new run after the barrier.
+        assert_eq!(state.segments.len(), 2);
+        match state.current.as_ref().expect("a new open run") {
+            Segment::Words(run) => assert_eq!(run.words, vec![(0x1000, 2)]),
+            _ => panic!("the later word starts a new run"),
+        }
+    }
+
+    #[test]
+    fn a_vendor_run_keeps_the_latest_value_per_request_and_index() {
+        let mut run = VendorSegment::default();
+        run.push(0x12, 4, 7);
+        run.push(0x12, 5, 7);
+        run.push(0x13, 6, 8);
+
+        assert_eq!(run.writes, vec![(0x12, 5, 7), (0x13, 6, 8)]);
+    }
+
+    #[test]
+    fn a_slow_sink_does_not_block_state_writes_and_the_latest_value_wins() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let gate = Arc::new(Gate {
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(release_rx),
+        });
+        let writer = writer_with(&log, Some(Arc::clone(&gate)));
+
+        // The first write takes the sink and blocks inside it.
+        writer
+            .send_words(vec![(0x2000, 0)])
+            .expect("first state write");
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the sink started");
+
+        // While the sink is blocked, a fast producer keeps submitting. Every
+        // write targets the same key, so the segment stays bounded by one
+        // entry and the producer never waits for the device.
+        let started = Instant::now();
+        for value in 0..10_000u16 {
+            writer
+                .send_words(vec![(0x1000, value)])
+                .expect("state write");
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "state writes waited for the sink: {:?}",
+            started.elapsed()
+        );
+
+        release_tx.send(()).expect("release the sink");
+        writer.flush().expect("flush");
+        let words = observed_words(&log);
+        assert!(words.contains(&(0x2000, 0)));
+        assert_eq!(
+            words.iter().filter(|(addr, _)| *addr == 0x1000).count(),
+            1,
+            "the backlogged writes must coalesce to one value"
+        );
+        assert_eq!(words.iter().rev().find(|(addr, _)| *addr == 0x1000), Some(&(0x1000, 9999)));
+    }
+
+    #[test]
+    fn a_flush_barrier_splits_state_at_its_position() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_with(&log, None);
+
+        writer.send_words(vec![(0x1000, 1)]).expect("first");
+        writer.flush().expect("first barrier");
+        writer.send_words(vec![(0x1000, 2)]).expect("second");
+        writer.flush().expect("second barrier");
+
+        assert_eq!(observed_words(&log), vec![(0x1000, 1), (0x1000, 2)]);
+    }
+
+    #[test]
+    fn a_control_read_is_a_barrier_after_pending_state() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_with(&log, None);
+
+        writer.send_words(vec![(0x1000, 1)]).expect("state write");
+        let reply = writer
+            .request_vendor(0x11, Direction::In, 0, 0, &[0u8; 4])
+            .expect("control read");
+        assert!(reply.is_empty());
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                Observed::Words(vec![(0x1000, 1)]),
+                Observed::Vendor(0x11, 0, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn vendor_state_coalesces_by_request_and_index() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_with(&log, None);
+
+        writer
+            .send_vendor(0x12, Direction::Out, 1, 5, &[])
+            .expect("first vendor state");
+        writer
+            .send_vendor(0x12, Direction::Out, 2, 5, &[])
+            .expect("second vendor state");
+        writer.flush().expect("flush");
+
+        assert_eq!(observed_vendors(&log), vec![(0x12, 2, 5)]);
+    }
+
+    #[test]
+    fn a_batch_preserves_the_order_of_word_and_vendor_runs() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_with(&log, None);
+
+        writer
+            .send_batch(vec![
+                BatchOp::Word(0x1000, 1),
+                BatchOp::Vendor {
+                    request: 0x12,
+                    value: 3,
+                    index: 7,
+                },
+                BatchOp::Word(0x1000, 2),
+            ])
+            .expect("batch");
+        writer.flush().expect("flush");
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                Observed::Words(vec![(0x1000, 1)]),
+                Observed::Vendor(0x12, 3, 7),
+                Observed::Words(vec![(0x1000, 2)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_batch_coalesces_with_the_open_run() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_with(&log, None);
+
+        writer
+            .send_batch(vec![BatchOp::Word(0x1000, 1), BatchOp::Word(0x1004, 4)])
+            .expect("first batch");
+        writer
+            .send_batch(vec![BatchOp::Word(0x1000, 2)])
+            .expect("second batch");
+        writer.flush().expect("flush");
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![Observed::Words(vec![(0x1000, 2), (0x1004, 4)])]
+        );
+    }
 }
