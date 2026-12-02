@@ -1,0 +1,335 @@
+//! Device-protocol mapping tables for the UCX and UC.
+//!
+//! These tables map semantic fields to the device write path. They are data
+//! only: the server does not read them yet. Rows that cannot be filled from
+//! the decoded protocol are explicit `Open` or `Unsupported` rows, never a
+//! guessed address.
+
+#![allow(dead_code)]
+
+use std::sync::OnceLock;
+
+use totalcontrol_core::fireface::protocol::req;
+
+use crate::mixer_model::{Family, FieldId};
+
+/// One device write path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceWrite {
+    /// A UCX channel-register offset inside the channel block.
+    UcxChannel { offset: u8 },
+    /// A UCX vendor request outside the channel block.
+    UcxVendor { request: u8 },
+    /// A UCX matrix-cell write.
+    UcxCell,
+    /// A UC vendor request.
+    UcVendor { request: u8 },
+    /// A UC matrix-cell write.
+    UcMatrix,
+    /// The UC `0x1a` output-channel level; the `0x12` master is kept in step.
+    UcOutputLevel,
+    /// The served output fader is the fader column, not a register.
+    FaderColumn,
+    /// The value is host-only.
+    HostOnly,
+    /// The model has no such field.
+    Unsupported,
+    /// The protocol path is not settled.
+    Open,
+}
+
+/// Whether the device can read the value back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readback {
+    Device,
+    None,
+    Unknown,
+}
+
+/// One channel field's write rule. The rule expands to one row per family.
+struct ChannelWrite {
+    field: FieldId,
+    families: &'static [Family],
+    ucx: DeviceWrite,
+    uc: DeviceWrite,
+    readback: Readback,
+    note: &'static str,
+}
+
+const ALL_FAMILIES: &[Family] = &[Family::Input, Family::Playback, Family::Output];
+const INPUT_FAMILY: &[Family] = &[Family::Input];
+const OUTPUT_FAMILY: &[Family] = &[Family::Output];
+const INPUT_OUTPUT: &[Family] = &[Family::Input, Family::Output];
+const INPUT_PLAYBACK: &[Family] = &[Family::Input, Family::Playback];
+const PLAYBACK_OUTPUT: &[Family] = &[Family::Playback, Family::Output];
+const PLAYBACK_FAMILY: &[Family] = &[Family::Playback];
+
+const HOST: DeviceWrite = DeviceWrite::HostOnly;
+const OPEN: DeviceWrite = DeviceWrite::Open;
+const NO: DeviceWrite = DeviceWrite::Unsupported;
+
+const fn ucx(offset: u8) -> DeviceWrite {
+    DeviceWrite::UcxChannel { offset }
+}
+
+const UC_LEVELS: DeviceWrite = DeviceWrite::UcVendor { request: req::LEVELS };
+const UC_PGA: DeviceWrite = DeviceWrite::UcVendor { request: req::PGA };
+const UC_PHASE: DeviceWrite = DeviceWrite::UcVendor { request: req::PHASE };
+const UC_LOOPBACK: DeviceWrite = DeviceWrite::UcVendor { request: req::LOOPBACK };
+const UC_SETTINGS: DeviceWrite = DeviceWrite::UcVendor { request: req::SETTINGS };
+const UC_DDS: DeviceWrite = DeviceWrite::UcVendor { request: req::DDS };
+const UCX_LOOPBACK: DeviceWrite = DeviceWrite::UcxVendor { request: req::LOOPBACK };
+
+/// The channel-field rules. Different families have different register maps.
+static CHANNEL_WRITES: &[ChannelWrite] = &[
+    ChannelWrite { field: FieldId::Label, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "block-5 name buffer" },
+    ChannelWrite { field: FieldId::Link, families: &[Family::Input], ucx: ucx(0x02), uc: HOST, readback: Readback::Device, note: "UC pair link is host state" },
+    ChannelWrite { field: FieldId::Link, families: &[Family::Output], ucx: ucx(0x04), uc: HOST, readback: Readback::Device, note: "UC pair link is host state" },
+    ChannelWrite { field: FieldId::Link, families: PLAYBACK_FAMILY, ucx: HOST, uc: HOST, readback: Readback::None, note: "playback pair is host state" },
+    ChannelWrite { field: FieldId::Mute, families: &[Family::Input], ucx: ucx(0x00), uc: HOST, readback: Readback::Device, note: "UC mutes by zeroing sends" },
+    ChannelWrite { field: FieldId::Mute, families: &[Family::Output], ucx: ucx(0x02), uc: DeviceWrite::UcOutputLevel, readback: Readback::Device, note: "UC mute writes zero level" },
+    ChannelWrite { field: FieldId::Mute, families: PLAYBACK_FAMILY, ucx: HOST, uc: HOST, readback: Readback::None, note: "mute zeroes the sends" },
+    ChannelWrite { field: FieldId::FxReturn, families: OUTPUT_FAMILY, ucx: ucx(0x03), uc: NO, readback: Readback::Device, note: "UC has no FX return" },
+    ChannelWrite { field: FieldId::FxReturn, families: &[Family::Input, Family::Playback], ucx: HOST, uc: NO, readback: Readback::None, note: "UC has no FX return" },
+    ChannelWrite { field: FieldId::ReferenceLevel, families: INPUT_OUTPUT, ucx: ucx(0x08), uc: UC_LEVELS, readback: Readback::Device, note: "UC reference bits 6-11" },
+    ChannelWrite { field: FieldId::Status04, families: PLAYBACK_FAMILY, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::PreampGain, families: INPUT_FAMILY, ucx: ucx(0x07), uc: UC_PGA, readback: Readback::Device, note: "" },
+    ChannelWrite { field: FieldId::ChannelGain, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::Status06, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::Phase, families: &[Family::Input], ucx: ucx(0x06), uc: UC_PHASE, readback: Readback::Device, note: "UC phase has a channel code" },
+    ChannelWrite { field: FieldId::Phase, families: &[Family::Output], ucx: ucx(0x07), uc: DeviceWrite::UcMatrix, readback: Readback::Device, note: "UC rewrites the output block" },
+    ChannelWrite { field: FieldId::Phase, families: PLAYBACK_FAMILY, ucx: HOST, uc: HOST, readback: Readback::None, note: "playback phase is host state" },
+    ChannelWrite { field: FieldId::MsCoding, families: &[Family::Input], ucx: ucx(0x05), uc: DeviceWrite::UcMatrix, readback: Readback::Device, note: "UC writes the send matrix" },
+    ChannelWrite { field: FieldId::MsCoding, families: PLAYBACK_FAMILY, ucx: DeviceWrite::UcxCell, uc: DeviceWrite::UcMatrix, readback: Readback::Device, note: "send matrix" },
+    ChannelWrite { field: FieldId::MsCoding, families: OUTPUT_FAMILY, ucx: HOST, uc: HOST, readback: Readback::None, note: "no output M/S" },
+    ChannelWrite { field: FieldId::Width, families: &[Family::Input, Family::Playback], ucx: DeviceWrite::UcxCell, uc: DeviceWrite::UcMatrix, readback: Readback::Device, note: "send matrix" },
+    ChannelWrite { field: FieldId::Width, families: OUTPUT_FAMILY, ucx: NO, uc: NO, readback: Readback::None, note: "width applies to inputs and playbacks" },
+    ChannelWrite { field: FieldId::Pfl, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "monitoring state rewrites sends" },
+    ChannelWrite { field: FieldId::FxSend, families: INPUT_FAMILY, ucx: ucx(0x01), uc: NO, readback: Readback::Device, note: "UC has no FX send" },
+    ChannelWrite { field: FieldId::FxSend, families: PLAYBACK_FAMILY, ucx: DeviceWrite::UcxCell, uc: DeviceWrite::UcMatrix, readback: Readback::Device, note: "FX send is a matrix cell" },
+    ChannelWrite { field: FieldId::Status0b, families: OUTPUT_FAMILY, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::Loopback, families: OUTPUT_FAMILY, ucx: UCX_LOOPBACK, uc: UC_LOOPBACK, readback: Readback::None, note: "UC writes the 30-entry bank" },
+    ChannelWrite { field: FieldId::Loopback, families: &[Family::Input, Family::Playback], ucx: HOST, uc: HOST, readback: Readback::None, note: "loopback is an output flag" },
+    ChannelWrite { field: FieldId::Phantom, families: INPUT_FAMILY, ucx: ucx(0x08), uc: UC_LEVELS, readback: Readback::Device, note: "UC switch bit" },
+    ChannelWrite { field: FieldId::Status0d, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::Instrument, families: INPUT_FAMILY, ucx: ucx(0x09), uc: UC_LEVELS, readback: Readback::Device, note: "UC switch bit" },
+    ChannelWrite { field: FieldId::Status0e, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::Record, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "host state" },
+    ChannelWrite { field: FieldId::AutoSet, families: INPUT_FAMILY, ucx: ucx(0x0a), uc: NO, readback: Readback::Device, note: "UC has no AutoSet" },
+    ChannelWrite { field: FieldId::Status10, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::TalkbackSelect, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "talkback route state" },
+    ChannelWrite { field: FieldId::NoTrim, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "rewrites the sends" },
+    ChannelWrite { field: FieldId::MirrorTo, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "host state" },
+    ChannelWrite { field: FieldId::Pad, families: INPUT_FAMILY, ucx: NO, uc: UC_LEVELS, readback: Readback::Device, note: "UCX has no PAD; AN3/4 use Hi-Z" },
+    ChannelWrite { field: FieldId::Status14, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::LowCutEnabled, families: INPUT_OUTPUT, ucx: ucx(0x20), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqEnabled, families: INPUT_OUTPUT, ucx: ucx(0x40), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::LowCutSlope, families: INPUT_OUTPUT, ucx: ucx(0x22), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::LowCutFreq, families: INPUT_OUTPUT, ucx: ucx(0x21), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand1Freq, families: INPUT_OUTPUT, ucx: ucx(0x42), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand1Q, families: INPUT_OUTPUT, ucx: ucx(0x43), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand1Gain, families: INPUT_OUTPUT, ucx: ucx(0x44), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand2Freq, families: INPUT_OUTPUT, ucx: ucx(0x45), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand2Q, families: INPUT_OUTPUT, ucx: ucx(0x46), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand2Gain, families: INPUT_OUTPUT, ucx: ucx(0x47), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand3Freq, families: INPUT_OUTPUT, ucx: ucx(0x49), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand3Q, families: INPUT_OUTPUT, ucx: ucx(0x4a), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand3Gain, families: INPUT_OUTPUT, ucx: ucx(0x4b), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand1Type, families: INPUT_OUTPUT, ucx: ucx(0x41), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::EqBand3Type, families: INPUT_OUTPUT, ucx: ucx(0x48), uc: NO, readback: Readback::Device, note: "UC has no EQ" },
+    ChannelWrite { field: FieldId::AutoLevelEnabled, families: INPUT_OUTPUT, ucx: ucx(0x80), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::DynamicsEnabled, families: INPUT_OUTPUT, ucx: ucx(0x60), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::AutoMaxGain, families: INPUT_OUTPUT, ucx: ucx(0x81), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::AutoHeadroom, families: INPUT_OUTPUT, ucx: ucx(0x82), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::AutoRise, families: INPUT_OUTPUT, ucx: ucx(0x83), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::CompGain, families: INPUT_OUTPUT, ucx: ucx(0x61), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::CompAttack, families: INPUT_OUTPUT, ucx: ucx(0x62), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::CompRelease, families: INPUT_OUTPUT, ucx: ucx(0x63), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::CompThreshold, families: INPUT_OUTPUT, ucx: ucx(0x64), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::CompRatio, families: INPUT_OUTPUT, ucx: ucx(0x65), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::ExpThreshold, families: INPUT_OUTPUT, ucx: ucx(0x66), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::ExpRatio, families: INPUT_OUTPUT, ucx: ucx(0x67), uc: NO, readback: Readback::Device, note: "UC has no dynamics" },
+    ChannelWrite { field: FieldId::HideState, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::LayoutOpenClose, families: INPUT_FAMILY, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::Reserved1, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
+    ChannelWrite { field: FieldId::OutputStripLevel, families: OUTPUT_FAMILY, ucx: ucx(0x00), uc: DeviceWrite::UcOutputLevel, readback: Readback::Device, note: "UC 0x1a level with the 0x12 master" },
+    ChannelWrite { field: FieldId::OutputStripBalance, families: OUTPUT_FAMILY, ucx: ucx(0x01), uc: DeviceWrite::UcOutputLevel, readback: Readback::Device, note: "UC balance is two channel levels" },
+    ChannelWrite { field: FieldId::ChannelTrim, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "host trim" },
+];
+
+/// One expanded driver row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriverRow {
+    pub family: Family,
+    pub field: FieldId,
+    pub write: DeviceWrite,
+    pub readback: Readback,
+    pub note: &'static str,
+}
+
+fn expand(ucx: bool) -> Vec<DriverRow> {
+    let mut rows = Vec::new();
+    for rule in CHANNEL_WRITES {
+        for &family in rule.families {
+            rows.push(DriverRow {
+                family,
+                field: rule.field,
+                write: if ucx { rule.ucx } else { rule.uc },
+                readback: rule.readback,
+                note: rule.note,
+            });
+        }
+    }
+    rows
+}
+
+/// The device maps.
+pub struct DriverMap {
+    pub model: &'static str,
+    pub rows: fn() -> &'static [DriverRow],
+}
+
+pub static UCX: DriverMap = DriverMap {
+    model: "Fireface UCX",
+    rows: ucx_rows,
+};
+
+pub static UC: DriverMap = DriverMap {
+    model: "Fireface UC",
+    rows: uc_rows,
+};
+
+pub fn ucx_rows() -> &'static [DriverRow] {
+    static ROWS: OnceLock<Vec<DriverRow>> = OnceLock::new();
+    ROWS.get_or_init(|| expand(true))
+}
+
+pub fn uc_rows() -> &'static [DriverRow] {
+    static ROWS: OnceLock<Vec<DriverRow>> = OnceLock::new();
+    ROWS.get_or_init(|| expand(false))
+}
+
+/// Cell writes: the target is one matrix crosspoint.
+pub static CELL_ROWS: &[(FieldId, DeviceWrite, DeviceWrite, Readback, &str)] = &[
+    (FieldId::CellLevel, DeviceWrite::UcxCell, DeviceWrite::UcMatrix, Readback::Device, "matrix level"),
+    (FieldId::CellPan, DeviceWrite::UcxCell, DeviceWrite::UcMatrix, Readback::Device, "UC pans by split gains"),
+    (FieldId::CellFlags, DeviceWrite::UcxCell, HOST, Readback::Device, "UC flags are host state"),
+];
+
+/// Other rows: faders, monitor and settings.
+pub static OTHER_ROWS: &[(FieldId, DeviceWrite, DeviceWrite, Readback, &str)] = &[
+    (FieldId::OutputFaderLevel, DeviceWrite::FaderColumn, DeviceWrite::FaderColumn, Readback::None, "served fader column"),
+    (FieldId::OutputFaderBalance, DeviceWrite::FaderColumn, DeviceWrite::FaderColumn, Readback::None, "served fader column"),
+    (FieldId::OutputFaderProperty, DeviceWrite::FaderColumn, DeviceWrite::FaderColumn, Readback::None, "served fader column"),
+    (FieldId::MonitorLevel, OPEN, OPEN, Readback::Unknown, "monitor map open"),
+    (FieldId::MonitorMute, OPEN, OPEN, Readback::Unknown, "monitor map open"),
+    (FieldId::SampleRate, UC_SETTINGS, HOST, Readback::Unknown, "UC rate follows the host stream"),
+    (FieldId::ClockSource, UC_SETTINGS, UC_SETTINGS, Readback::Device, "options word clock field"),
+    (FieldId::Pitch, UC_DDS, UC_DDS, Readback::None, "DDS clock word"),
+];
+
+impl DriverMap {
+    pub fn row(&self, family: Family, field: FieldId) -> Option<&'static DriverRow> {
+        (self.rows)().iter().find(|row| row.family == family && row.field == field)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer_model::{Scope, REGISTRY};
+    use std::collections::BTreeSet;
+
+    fn assert_coverage(map: &DriverMap) {
+        for spec in REGISTRY {
+            if !spec.scopes.contains(&Scope::Channel) {
+                continue;
+            }
+            for &family in spec.families {
+                if matches!(
+                    spec.id,
+                    FieldId::OutputFaderLevel
+                        | FieldId::OutputFaderBalance
+                        | FieldId::OutputFaderProperty
+                ) {
+                    assert!(OTHER_ROWS.iter().any(|(field, _, _, _, _)| *field == spec.id));
+                    continue;
+                }
+                assert!(
+                    map.row(family, spec.id).is_some(),
+                    "{} does not cover {:?} / {:?}",
+                    map.model,
+                    spec.id,
+                    family
+                );
+            }
+        }
+        let keys: BTreeSet<_> = (map.rows)().iter().map(|row| (row.family, row.field)).collect();
+        assert_eq!(keys.len(), (map.rows)().len(), "{}", map.model);
+    }
+
+    #[test]
+    fn the_ucx_map_covers_every_served_channel_field() {
+        assert_coverage(&UCX);
+    }
+
+    #[test]
+    fn the_uc_map_covers_every_served_channel_field() {
+        assert_coverage(&UC);
+    }
+
+    #[test]
+    fn the_known_ucx_and_uc_paths_are_distinct() {
+        assert_eq!(
+            UCX.row(Family::Input, FieldId::PreampGain).unwrap().write,
+            DeviceWrite::UcxChannel { offset: 0x07 }
+        );
+        assert_eq!(
+            UC.row(Family::Input, FieldId::PreampGain).unwrap().write,
+            DeviceWrite::UcVendor { request: req::PGA }
+        );
+        assert_eq!(
+            UCX.row(Family::Output, FieldId::OutputStripLevel).unwrap().write,
+            DeviceWrite::UcxChannel { offset: 0x00 }
+        );
+        assert_eq!(
+            UC.row(Family::Output, FieldId::OutputStripLevel).unwrap().write,
+            DeviceWrite::UcOutputLevel
+        );
+        assert_eq!(
+            UCX.row(Family::Output, FieldId::Loopback).unwrap().write,
+            DeviceWrite::UcxVendor { request: req::LOOPBACK }
+        );
+        assert_eq!(
+            UC.row(Family::Input, FieldId::Phantom).unwrap().write,
+            DeviceWrite::UcVendor { request: req::LEVELS }
+        );
+    }
+
+    #[test]
+    fn the_uc_has_no_dsp_fields() {
+        for field in [
+            FieldId::EqEnabled,
+            FieldId::LowCutEnabled,
+            FieldId::DynamicsEnabled,
+            FieldId::FxSend,
+            FieldId::FxReturn,
+        ] {
+            for family in [Family::Input, Family::Output] {
+                if let Some(row) = UC.row(family, field) {
+                    assert_eq!(row.write, DeviceWrite::Unsupported, "{field:?}/{family:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_and_other_rows_cover_the_non_channel_fields() {
+        assert!(CELL_ROWS.iter().any(|(field, _, _, _, _)| *field == FieldId::CellLevel));
+        assert!(CELL_ROWS.iter().any(|(field, _, _, _, _)| *field == FieldId::CellPan));
+        assert!(CELL_ROWS.iter().any(|(field, _, _, _, _)| *field == FieldId::CellFlags));
+        assert!(OTHER_ROWS.iter().any(|(field, _, _, _, _)| *field == FieldId::OutputFaderLevel));
+        assert!(OTHER_ROWS.iter().any(|(field, _, _, _, _)| *field == FieldId::MonitorLevel));
+        assert!(OTHER_ROWS.iter().any(|(field, _, _, _, _)| *field == FieldId::SampleRate));
+    }
+}
