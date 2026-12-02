@@ -465,11 +465,26 @@ impl RmeDevice for MockDevice {
     }
 
     fn output_display_order(&self) -> Vec<usize> {
-        if self.is_uc() {
-            self.profile.output_order().to_vec()
-        } else {
-            (0..self.output_pair_count()).collect()
+        // Match the transport backend: the profile owns the display row and
+        // the model keeps its output array in device order.
+        self.profile.output_order().to_vec()
+    }
+
+    fn matrix_blocks_for_pair(&self, pair: usize) -> [usize; 2] {
+        // The UCX matrix uses the DSP output order (AN1/2 first, Phones
+        // fourth), not the model output array order.  Every other profile
+        // stores the matrix in the same order as its output array.
+        if self.is_ucx() {
+            if let Some(dsp) = self
+                .profile
+                .output_order()
+                .iter()
+                .position(|&internal| internal == pair)
+            {
+                return [dsp * 2, dsp * 2 + 1];
+            }
         }
+        [pair * 2, pair * 2 + 1]
     }
 
     fn factory_main_out_channel(&self) -> f32 {
@@ -525,8 +540,10 @@ impl RmeDevice for MockDevice {
         let vol = volume.clamp(0.0, 2.0);
         // A pair-level write replaces the custom mono cells for this source
         // and output pair, exactly as the UCX model does.
-        self.matrix_overrides
-            .retain(|&(cell_channel, block), _| !(cell_channel == channel && block / 2 == output));
+        let blocks = self.matrix_blocks_for_pair(output);
+        self.matrix_overrides.retain(|&(cell_channel, block), _| {
+            !(cell_channel == channel && blocks.contains(&block))
+        });
         match channel {
             ChannelId::Input(idx) => {
                 let ch = self
@@ -602,7 +619,13 @@ impl RmeDevice for MockDevice {
             // A zero-gain override is a removed routing, not a cell at 0 dB.
             return (*gain > 0.0).then_some(*gain);
         }
-        let pair = block / 2;
+        let pair = if self.is_ucx() {
+            // The matrix block is in DSP order; the output array is in
+            // device order.
+            self.output_display_order().get(block / 2).copied()?
+        } else {
+            block / 2
+        };
         let side = block % 2;
         // An unlinked source is mono and its pan into a stereo destination
         // uses the equal-power law; a linked source pair feeds the split
@@ -1490,6 +1513,29 @@ mod tests {
     fn test_output_pair_count() {
         let dev = MockDevice::open_ucx().unwrap();
         assert_eq!(dev.output_pair_count(), 9);
+    }
+
+    #[test]
+    fn the_ucx_mock_uses_the_profile_display_row_and_dsp_blocks() {
+        let ucx = MockDevice::open_ucx().unwrap();
+        assert_eq!(ucx.output_display_order(), vec![1, 2, 3, 0, 4, 5, 6, 7, 8]);
+        assert_eq!(ucx.matrix_blocks_for_pair(0), [6, 7]);
+        assert_eq!(ucx.matrix_blocks_for_pair(1), [0, 1]);
+        assert_eq!(ucx.matrix_blocks_for_pair(3), [4, 5]);
+
+        let uc = MockDevice::open_uc().unwrap();
+        assert_eq!(uc.output_display_order(), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(uc.matrix_blocks_for_pair(3), [6, 7]);
+    }
+
+    #[test]
+    fn the_ucx_mock_reads_a_dsp_block_through_its_internal_pair() {
+        let mut dev = MockDevice::open_ucx().unwrap();
+        // Internal pair 1 is AN 1/2 and its DSP blocks are 0 and 1.
+        dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+        assert_eq!(dev.matrix_cell(ChannelId::Input(0), 0), Some(0.5));
+        // DSP pair 3 is the internal Phones pair, which is unrouted.
+        assert_eq!(dev.matrix_cell(ChannelId::Input(0), 6), None);
     }
 
     #[test]

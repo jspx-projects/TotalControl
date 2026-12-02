@@ -29329,8 +29329,9 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(pan, -50, "the service kept the stored input balance");
+        let block = state.device.matrix_blocks_for_pair(0)[0];
         assert_eq!(
-            state.device.pair_block_balance(cid, 0),
+            state.device.pair_block_balance(cid, block),
             Some(-50),
             "the balance lives in the service model, not only the mirror"
         );

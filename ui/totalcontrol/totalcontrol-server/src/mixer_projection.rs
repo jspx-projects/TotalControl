@@ -941,9 +941,10 @@ mod tests {
     #[test]
     fn the_projection_keeps_family_specific_field_meanings() {
         let mut device = MockDevice::open_ucx().expect("mock opens");
+        let output_pair = device.output_display_order()[0];
         device.inputs_mut()[0].gain = Some(21);
         device.playbacks_mut()[0].fx_send_db = -4.0;
-        device.outputs_mut()[0].volume = 0.5;
+        device.outputs_mut()[output_pair * 2].volume = 0.5;
         let state = project(&device, &UCX);
         let input = first_channel(&UCX, Family::Input);
         let playback = first_channel(&UCX, Family::Playback);
@@ -1020,10 +1021,11 @@ mod tests {
     #[test]
     fn the_projection_expands_a_linked_destination_cell() {
         let mut device = MockDevice::open_ucx().expect("mock opens");
-        device.inputs_mut()[0].volumes[0] = 0.5;
-        device.inputs_mut()[0].pans[0] = 25;
+        let output_pair = device.output_display_order()[0];
+        device.inputs_mut()[0].volumes[output_pair] = 0.5;
+        device.inputs_mut()[0].pans[output_pair] = 25;
         device
-            .set_solo_at(DeviceChannelId::Input(0), 0, true)
+            .set_solo_at(DeviceChannelId::Input(0), output_pair, true)
             .expect("solo input");
         let state = project(&device, &UCX);
         let source = first_channel(&UCX, Family::Input);
@@ -1050,10 +1052,11 @@ mod tests {
         device
             .set_input_pair_linked(0, false)
             .expect("split input pair");
-        device.inputs_mut()[0].volumes[0] = 0.5;
-        device.inputs_mut()[0].pans[0] = 0;
+        let output_pair = device.output_display_order()[0];
+        device.inputs_mut()[0].volumes[output_pair] = 0.5;
+        device.inputs_mut()[0].pans[output_pair] = 0;
         device
-            .set_output_linked(0, false)
+            .set_output_linked(output_pair, false)
             .expect("split output pair");
         let state = project(&device, &UCX);
         let source = first_channel(&UCX, Family::Input);
@@ -1080,10 +1083,11 @@ mod tests {
         device
             .set_input_pair_linked(0, false)
             .expect("split input pair");
-        device.inputs_mut()[0].volumes[0] = 0.5;
-        device.inputs_mut()[0].pans[0] = 25;
+        let output_pair = device.output_display_order()[0];
+        device.inputs_mut()[0].volumes[output_pair] = 0.5;
+        device.inputs_mut()[0].pans[output_pair] = 25;
         device
-            .set_output_linked(0, false)
+            .set_output_linked(output_pair, false)
             .expect("split output pair");
         let state = project(&device, &UCX);
         let records: std::collections::BTreeMap<_, _> =
@@ -1210,9 +1214,10 @@ mod tests {
     #[test]
     fn the_projection_mirrors_a_linked_source_pair() {
         let mut device = MockDevice::open_ucx().expect("mock opens");
-        device.inputs_mut()[0].volumes[0] = 0.5;
+        let output_pair = device.output_display_order()[0];
+        device.inputs_mut()[0].volumes[output_pair] = 0.5;
         device
-            .set_output_linked(0, false)
+            .set_output_linked(output_pair, false)
             .expect("split output pair");
         let state = project(&device, &UCX);
         let even = first_channel(&UCX, Family::Input);
@@ -1324,9 +1329,10 @@ mod tests {
         device
             .set_input_pair_linked(0, false)
             .expect("split input pair");
-        device.inputs_mut()[0].volumes[0] = 0.5;
-        device.inputs_mut()[0].pans[0] = 0;
-        device.outputs_mut()[0].no_trim = true;
+        let output_pair = device.output_display_order()[0];
+        device.inputs_mut()[0].volumes[output_pair] = 0.5;
+        device.inputs_mut()[0].pans[output_pair] = 0;
+        device.outputs_mut()[output_pair * 2].no_trim = true;
         let state = project(&device, &UCX);
         let source = first_channel(&UCX, Family::Input);
         let output = first_channel(&UCX, Family::Output);
