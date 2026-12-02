@@ -3,14 +3,16 @@
 This specification defines the scene: a saved projection of the live state,
 used for recall. It carries the mixer state and the recallable device
 settings. The live state is defined in
-[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md); device settings
-are defined there and in the device protocol specifications.
+[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md); the mixer state
+model is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md);
+device settings are defined there and in the device protocol specifications.
 
 ## 1. Terms
 
 | Term | Shape | Definition |
 |---|---|---|
-| Live state | JSON object | The complete current host state managed by TD: mixer, Control Room, snapshots, layouts, groups and masters, opaque Remote records and the device mirror. |
+| Live state | JSON object | The complete current host state managed by TD: mixer, Control Room, snapshots, layouts, groups and masters, opaque Remote records and the optional device observation. |
 | Live state file | `state-<unit-key>.tcstate` | TD's persistence of the live state. |
 | Scene | JSON object | A saved projection of the live state that is meaningful to recall: channels, matrix overrides, mixer settings and the recallable device settings. |
 | Scene file | `scene-<name>.tcscene` | A saved scene, exported or stored as a user artifact. |
@@ -116,9 +118,10 @@ is live state and can be part of a scene through that channel.
 
 ## 5. Persistence
 
-The live state file is `<data>/state/state-<unit-key>.tcstate`, a JSON object
-with a schema version and the live state. Writes are atomic through a sibling
-temporary file and a rename.
+The live state file is `<data>/state/state-<unit-key>.tcstate`. The typed
+document and its versioning are defined in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §9.
+Writes are atomic through a sibling temporary file and a rename.
 
 The live state is marked dirty on every accepted change: a client write, a
 front-panel event that changes the model, or a restored scene. A 60-second

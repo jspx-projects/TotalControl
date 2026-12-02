@@ -4,6 +4,11 @@ This specification defines how TotalControl selects one declarative device
 profile per `(model, transport)`, and what that profile owns relative to the
 driver, the protocol specifications and host state.
 
+The semantic profile data the mixer model consumes — field applicability,
+ranges, defaults, write capability, reset-table reference, evidence and hazard
+— is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md).
+
 Visible behaviour is in
 [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md). Workspace, autosave and
 host settings are in [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md).

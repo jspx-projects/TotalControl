@@ -1,0 +1,945 @@
+# Mixer state model
+
+This specification defines the device-independent mixer state model and the
+layers that read and write it. It is the owning specification for the field
+registry, the device profile, the mixer state, the action and write-plan
+layers, and the failure matrix.
+
+It defines a model, not a protocol encoding and not a file format. The live
+state file, workspace and GUI state remain owned by
+[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md); the scene remains
+owned by [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md); the
+visible controls remain owned by
+[`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md).
+
+The field registry data, the UCX and UC profiles, the protocol maps and the
+read projection are implemented. The stable registry key, the authoritative
+live model and the write plan are not yet implemented. The remaining evidence
+items are named in §14.
+
+## 1. Terms
+
+| Term | Definition |
+|---|---|
+| Family | One channel address space: input, playback or output. |
+| Channel | One addressable channel inside a family. |
+| Channel field | One property of one channel. |
+| Field | A semantic property with one global identity. |
+| Cell | One matrix crosspoint, addressed by source and destination. |
+| Device cell array | The device storage for cell leaves, addressed by destination row and source column. It holds the matrix cells, the Main display row and the fader column. |
+| Cell field | One of level, pan or flags on a cell. |
+| Source | A channel used as a matrix input. The fader column is not a source. |
+| Destination | A hardware output row or the Main destination. |
+| Main bus | The Main destination row 0. It is a destination, not a source. |
+| Fader column | The per-destination matrix column that stores the served output fader. It is not a source. |
+| Main display | The source-fader display value in the Main destination row. |
+| Output fader | The served per-output level and balance. |
+| Output strip level | The internal output-strip DSP leaf, separate from the served output fader. |
+| Monitor | The control-room and monitoring paths. |
+| Processor | A semantic label for a group of effect fields. It is not a live-state scope. |
+| Preset pool | Saved effect parameter values in the library or device store. |
+| Scope | An address-space kind: channel, cell, monitor or setting. |
+| Address | A scope instance plus a field identifier. |
+| Field registry | The global semantic field definitions. |
+| Device profile | Model-specific topology, ranges, defaults, names, capabilities and semantic annotations. The profile table and selection are defined in the device-profile specification. |
+| Device instance | One physical unit: profile, serial, firmware, configuration and sync state. |
+| Device settings | Unit-owned values: preamp gain, 48 V, PAD, Inst, references, clock source, rate and the switch register. |
+| Device read-back | A transient snapshot of the unit's current settings, read at connect and on a device change. |
+| Device mirror | The last applied device values kept in the live state for comparison and mismatch detection. |
+| Mixer state | The live mixer model: channels, cells, monitor, settings and host-owned values. |
+| Live state | TD's complete current host state. It contains the mixer state, host stores, opaque records and the optional device observation. The live state is owned by the state specification. |
+| Action | A transition that changes mixer state. |
+| Write plan | The ordered physical writes an action needs. |
+| Scene | A saved projection of the live state, optionally sparse. |
+| Snapshot | A scene stored in a library slot. |
+| Workspace | A saved presentation document. |
+| Presentation state | The GUI-owned layout, selection, colours and ordering. It is GUI state. |
+| Library | Host-side saved scenes, snapshots, presets and workspaces. |
+| Device store | Device-resident saved state. |
+| Session | Per-connection server and client state. |
+| Protocol map | One protocol's projection of state to its own codes. |
+| Remote code | The property number used by the TotalMix Remote protocol. |
+| View context | Client-local view input, for example the selected submix. |
+| Opaque record | A live-state record whose field the model does not interpret. It is stored and served unchanged. |
+| Hazard | A field whose wrong value can cause hearing, physical or safety harm. |
+
+One term names one concept. Family is the only name for the three channel
+address spaces. Block appears only in a protocol map. Property appears only in
+a protocol map. Served appears only in a protocol map. Field value is the value
+of a field.
+
+## 2. Model boundary
+
+The model separates five layers:
+
+| Layer | Owner | Role |
+|---|---|---|
+| Device profile | Model data | Declares topology, presence, ranges, defaults, names, capabilities and reset-table reference. |
+| Mixer state | TD | Holds the live mixer values with per-field authority. |
+| Action | TD | Validates and performs a transition over mixer state. |
+| Write plan | TD | Orders the physical writes an action needs. |
+| Protocol map | Each protocol | Projects mixer state to codes and redirects writes to actions. |
+
+The mixer state contains the mixer only. The following are separate and are
+persisted in the live state file or their own stores:
+
+- snapshots, layouts, the preset pool and explicit workspaces;
+- group membership, mute/solo masters and temporary group state;
+- presentation state;
+- session state;
+- device settings and the device read-back;
+- opaque records.
+
+A protocol code is not a field identity. A remote code, an OSC address, a MIDI
+control and a device register are external. The field registry is
+protocol-independent.
+
+The live state uses one value per field. A field never has two owners. The
+authority axis records whether the device or the host is the source of truth.
+
+## 3. Identity and address
+
+### 3.1 Field identity
+
+`FieldId` is globally unique and is the semantic identity of one field. It is
+never renumbered and never reused. A deprecated field stays defined and is
+marked deprecated.
+
+A field keeps the same kind, unit, domain, coupling and hazard in every
+address. Differences in range, default, presence, code and write capability
+live in the device profile and the protocol maps. A different meaning requires
+a new `FieldId`.
+
+The registry key is the persistence key. It is a stable ASCII identifier,
+unique and never reused. The human-readable name is not the persistence key.
+The Rust variant name and the numeric order are not persistence keys.
+
+### 3.2 Address
+
+```
+Scope = Channel | Cell | Monitor | Setting
+
+Address =
+    Channel(family, channel, FieldId)
+  | Cell(source, destination, FieldId)
+  | Monitor(path kind, path, FieldId)
+  | Setting(FieldId)
+
+Source = Channel(family, channel)
+```
+
+The Main bus is a destination. The fader column is a separate
+per-destination field set. A channel identity is `(family, port, lane)`. Port
+and lane survive a configuration change; transport mode, rate band and wire
+index are configuration properties.
+
+An address is valid only when the registry declares the field for its scope
+and family. An address that fails validation is a model error.
+
+## 4. Field registry
+
+A registry row defines one field:
+
+| Column | Meaning |
+|---|---|
+| `FieldId` | Global semantic identity |
+| `key` | Stable ASCII persistence key, unique and never reused |
+| `name` | Human-readable name |
+| `kind` | Bool, dB, pan, enum, integer, number, status or label |
+| `unit` | dB, linear, hertz, seconds, milliseconds, ratio, code or none |
+| `domain` | Level, pan, frequency, time, ratio, code or label |
+| `scopes` | The address scopes the field applies to |
+| `families` | The channel families the field applies to |
+| `coupling` | State-level law between fields, or identity |
+| `semantic_role` | Config, Telemetry or Identity |
+| `hazard` | None, Hearing, Physical or Safety |
+
+The registry does not contain device ranges, defaults, presence, addresses,
+encodings, remote codes, reset behaviour, persistence policy or display order.
+
+`semantic_role` describes what a value is, not who owns it:
+
+- **Config**: a value that describes the current mixer configuration.
+- **Telemetry**: a measured or observed value.
+- **Identity**: model, serial, firmware or another object identity.
+
+A derived value keeps the role of its source. Derivation is conveyed by
+authority and storage in the mixer state.
+
+Every served field, every writable field and every status field has one
+registry row. The profile declares which addresses are present.
+
+## 5. Device profile
+
+A device profile is model-specific and versioned. It is authored as defaults
+plus overrides and expanded with a device configuration. It is declarative
+data; guards are predicates, not code.
+
+The concrete profile is one object with two specification layers. The profile
+table, selection, transport, host operations, preamps, meters, layout and
+scene compatibility are owned by
+[`TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](TOTALCONTROL-DEVICE-PROFILE-SPEC.md).
+This section defines the semantic layer the mixer model consumes: field
+applicability, ranges and defaults, write capability, topology identity,
+reset-table reference, evidence and hazard policy.
+
+### 5.1 Identity and configuration
+
+The profile carries model name, product id, model class, capability version
+and firmware constraints.
+
+`expand(profile, configuration)` produces the flat channel and field table.
+The configuration carries sample rate and rate band, clock source, optical
+input and output mode, ADAT mode, MADI frame mode and other transport modes
+that change channel count or presence.
+
+A channel that is absent at a rate keeps its identity and its value as hidden
+state. It is inactive, not renumbered or cleared.
+
+### 5.2 Channel topology
+
+The channel row schema is in the device-profile specification. The mixer model
+consumes the row identity, kind, pair structure and presence.
+
+The profile declares:
+
+- channel count per family;
+- channel kind per channel: microphone preamp, instrument, line, digital
+  transport, phones or software;
+- digital transport per digital channel: S/PDIF, ADAT, AES or MADI;
+- channel grouping and pair structure;
+- presence, readability and write capability per field.
+
+### 5.3 Access, persistence and write capability
+
+These axes are independent per address:
+
+| Axis | Values |
+|---|---|
+| `present` | True or false |
+| `exposed` | True or false: the profile offers a control for the address |
+| `readable` | True or false |
+| `writable` | Always, Never or When(guard) |
+| `write_path` | DirectRegister, DspParameter, VendorCommand, ActionOnly(action), HostDerived or Unsupported |
+| `readback` | True or false |
+| `persistence` | Snapshot, Reset, Device or Never |
+
+`device_writable` is derived: true for every write path except HostDerived and
+Unsupported. It is not authored twice.
+
+Guards have signatures and reference state fields:
+
+- `WhenClockMaster`
+- `WhenVarispeedEnabled`
+- `WhenInputKind(kinds)`
+- `WhenEffectEnabled(field)`
+- `WhenPairLinked(pair)`
+- `WhenConfigurationBand(band)`
+
+A guard is evaluable from state alone and references only fields present in the
+same configuration.
+
+Legal combinations:
+
+| Rule | Requirement |
+|---|---|
+| `present` false | `exposed` false, `readable` false, `writable` Never |
+| `writable` not Never | `present` true |
+| `write_path` HostDerived or Unsupported | `device_writable` false |
+| `semantic_role` Telemetry | `writable` Never, `persistence` Never, not in reset |
+| `persistence` Device | DeviceStore capability required |
+| `hazard` not None | No write from a profile default; safe bound on cross-model apply |
+
+### 5.4 Matrix topology
+
+The matrix shape schema is in the device-profile specification. The mixer model
+consumes the source and destination identity, the Main row, the fader column
+and the Main display scan set.
+
+The profile declares source kinds and counts, destination count and base, the
+Main destination row, the fader column, the Main display row, routable
+destinations, the Main display scan set, the hidden destination rule and cell
+field presence per source and destination.
+
+The fader column is a per-destination field set. It is not a source. The Main
+display row is a derived mirrored cache. The Main bus is a destination.
+
+### 5.5 Monitor topology
+
+The monitor path rows are profile data. The mixer model consumes the path
+identity and field set.
+
+The profile declares path count, path kinds (Main, Main B, Phones and
+model-specific paths), per-path fields, control-room assignments, the Phones
+mirror rule, Dim, Mono, Talkback, Listenback, Solo scope and global monitor
+fields.
+
+Monitor is defined by its function, not by the Remote block 3 encoding.
+
+### 5.6 Effects and presets
+
+Effect parameters live in their real address spaces:
+
+- per-channel EQ, dynamics and low cut are channel fields;
+- Reverb, Echo and other global effects are monitor fields;
+- Room EQ is a per-output channel field range on models that have it.
+
+The model has no separate processor scope. Factory presets are profile data;
+user presets are library data; device presets are device-store data. A preset
+recall writes the effect fields in their address spaces.
+
+### 5.7 Defaults and provenance
+
+| Provenance | Meaning |
+|---|---|
+| Factory | The value the model ships with |
+| Reset | The value a reset selector produces |
+| InitialModel | The value the host uses before first sync |
+| Unknown | No value observed |
+
+One `default` does not mean all four. The reset action table references its
+own defaults.
+
+### 5.8 Names and display order
+
+Factory channel names per family and channel, factory effect and preset names,
+display order per family and default colours are profile data. A user channel
+label is a live channel field. The mixer row order is the concatenation of the
+per-family display orders.
+
+### 5.9 Device write capability
+
+The profile declares whether a write path exists and what kind it is. The
+driver map declares the address, encoding, sequence and handshake. The action
+layer constructs the write plan. The profile must validate without invoking
+driver or protocol code.
+
+### 5.10 Reset table
+
+The profile references a versioned reset action table for its model class and
+configuration expansion. Reset tables are not shared because two models look
+similar.
+
+### 5.11 Meters
+
+The profile declares bank counts, channel order and calibration. Meters are
+telemetry. They are not persisted and not part of the mixer state.
+
+### 5.12 Device store and persistence
+
+`persistence` and `device_store` are separate:
+
+| Capability | Meaning |
+|---|---|
+| `persistence` | The unit retains live values across power cycle |
+| `device_store` | The unit has saved state the host can enumerate, read, write or restore |
+
+Device store capabilities are separate booleans: exists, host_enumerate,
+host_read, host_write and host_restore.
+
+### 5.13 Evidence and confidence
+
+Every profile row carries a confidence: Verified, Provisional, Conflict or
+Unknown. The evidence column points to a committed specification section or a
+decode note. Desk-local artifacts are provenance, not a runtime dependency.
+
+### 5.14 Hazard policy
+
+| Class | Examples |
+|---|---|
+| Hearing | Phones level, main output level, monitor path level |
+| Physical | Phantom power, preamp gain |
+| Safety | Any field the profile marks harmful at an extreme |
+
+Rules:
+
+- no action writes a hazard field from a profile default;
+- no action writes a hazard field while its value is Unknown or during
+  reconnect;
+- a cross-model scene apply clamps a hazard field to the profile safe bound;
+- a hazard write requires an explicit user action, not an inferred default;
+- the failure matrix includes the no-write-on-Unknown and safe-bound checks.
+
+## 6. Mixer state
+
+### 6.1 Value axes
+
+Four axes are independent:
+
+| Axis | Values | Question |
+|---|---|---|
+| Authority | Device, Host, Derived, None | Who wins on conflict? |
+| Sync | Unknown, Reported, InSync, Pending, Divergent, Unverifiable | What is the relationship to the device? |
+| Storage | Primary, MirroredCache, Transient | Is the value stored or cached? |
+| Persistence | Snapshot, Reset, Device, Never | What captures or resets it? |
+
+A write outcome is an event, not a value status:
+
+```
+WriteOutcome = Pending | Acked | Confirmed | Rejected | TimedOut
+```
+
+`Confirmed` requires device evidence: a readback or an observed device effect.
+A decoded law produces `Expected`, not `Confirmed`. `Unverifiable` covers a
+field with no readback and no observable effect. It is not a pass.
+
+Legal authority and sync combinations:
+
+| Authority | Allowed sync | Meaning |
+|---|---|---|
+| Device | Unknown, Reported, Pending, InSync, Divergent, Unverifiable | The device is the source of truth. A host write is a request. |
+| Host | Unknown, Reported, Pending, InSync, Divergent, Unverifiable | The host owns the value. A device report is advisory. |
+| Derived | Unknown, InSync, Divergent, Unverifiable | Computed from declared sources. No direct write. |
+| None | Unknown | No value is known. |
+
+Transitions:
+
+- a device report moves Unknown to Reported, and Reported to InSync when the
+  host model is reconciled;
+- a host write moves a writable value to Pending;
+- a readback or an observed device effect moves Pending to InSync;
+- a timeout moves Pending to Unverifiable or Divergent;
+- a derivation moves a cached value to InSync or Divergent;
+- a derived value cannot be Pending;
+- a value with authority None is Unknown.
+
+### 6.2 Shape
+
+```text
+MixerState
+  channels[ChannelId].fields[FieldId] = FieldValue
+  cells[(Source, Destination)].{level, pan, flags} = FieldValue
+  monitor.paths[PathId].fields[FieldId] = FieldValue
+  monitor.global.fields[FieldId] = FieldValue
+  settings.fields[FieldId] = FieldValue
+```
+
+`FieldValue` carries a value and its `ValueMeta` (authority, sync, storage,
+persistence). Values are bool, number, text or the raw cell flag word.
+
+Host-owned values share the channel address space and carry authority Host.
+They are part of the mixer state; they are not device state.
+
+### 6.3 Channels
+
+A channel is selected by `(family, channel)`. It carries the fields declared
+by its kind and configuration, the user label as a channel field, host-owned
+fields such as channel trim, and hidden-side values where the device keeps
+state that is not displayed.
+
+Hidden-ness is derived from link state and configuration. It is not a static
+profile flag and not a separate store.
+
+### 6.4 Matrix
+
+A cell is selected by source and destination and carries level, pan and flags.
+The model stores the mono cell leaves as the device stores them, including the
+pair-sum offset and the hard split pans.
+
+A linked source pair stores both mono source columns; the odd side mirrors the
+even side. A linked output pair stores both mono destination rows. The model
+collapses a linked pair only in the protocol read projection.
+
+The Main destination row is always part of the matrix. The fader column is a
+separate per-destination field set. It stores the served output fader.
+
+Only the solo bit of the cell flag word is decoded. The model preserves the
+raw flag word.
+
+### 6.5 Main display
+
+The Main display is a derived mirrored cache in the Main destination row:
+
+- semantic role: Config;
+- authority: Derived, never above its sources;
+- storage: MirroredCache;
+- persistence: Never; reconstruct from the matrix.
+
+The display level is the maximum over the scanned hardware destinations,
+floored at -65 dB. A destination contributes when it is present, its level is
+above -200 dB, and its output strip No Trim field is off. A linked output pair
+is represented by its even side; a split pair contributes both sides. The
+display pan is the mean over the destinations that contribute a pan: a linked
+destination pair or a linked source pair. A split source into a split
+destination contributes to the level but not to the pan. Device cell-array row
+1 has no wire record and is not modelled.
+
+The display is a derivation. It is never a write target. A divergence between
+the device-reported value and the host recomputation is reported; neither
+value silently wins.
+
+A Main display write is a protocol operation that redirects to the matrix. It
+is not a write to the cached display field.
+
+### 6.6 Output fader and output strip
+
+The output fader is stored output-channel state. The fader column stores the
+served value. The output strip fields 4, 5 and 6 are an internal DSP leaf. The
+coupling between the served fader and the strip leaf is open. Do not model one
+as the other and do not write one from the other until the coupling law is
+settled.
+
+### 6.7 Monitor and effects
+
+Monitor is a distinct live address space with paths and global fields. It is
+not a flat bag of Control Room fields and not the Remote monitor encoding.
+
+Effect parameters are fields in the address space they belong to. There is no
+separate live processor store.
+
+### 6.8 Settings and host-owned values
+
+Clock, rate, pitch, word clock, S/PDIF and optical format are device settings.
+Settings reconfigure mixer topology. Mixer reset does not touch settings.
+
+Host-owned values live in the same address space with authority Host. The
+dependency direction is settings → topology → mixer. A mixer action does not
+write settings.
+
+### 6.9 Selection and session
+
+The selected submix and the selected channel are view context for the captured
+client. They are not mixer state. Selection is a `ViewContext` input to
+protocol views and the GUI. No state derivation references `ViewContext`.
+
+If a protocol synchronises selection, it is per-connection session state beside
+presentation state, not a mixer-state scope.
+
+## 7. Actions
+
+An action changes mixer state. An action defines a precondition, an ordered
+transition, a write plan and a postcondition. Every client and restore path
+uses the same actions.
+
+### 7.1 Set
+
+Set a channel field, a cell field or a monitor field. Effect fields use the set
+action of their address space.
+
+### 7.2 Link and split
+
+Link and split write the link field and rebuild derived cells, pans, flags and
+the Main display. The action defines the precondition, ordered steps, state
+changes, device writes, postcondition, which hidden-side value survives and
+what does not round-trip.
+
+### 7.3 Main
+
+Main assignment, Main display update and output fader are separate actions.
+They are not one field.
+
+### 7.4 Group
+
+Group actions set mute, solo and fader group flags. They define their scope and
+their interaction with per-channel flags. Group membership and masters are host
+control state outside `MixerState`; the resulting channel flags are mixer
+state. The exact store and persistence of group membership and masters are
+under review; see §14.
+
+### 7.5 Reset
+
+Reset is an action table per semantic scope, profile and configuration
+expansion:
+
+```
+ResetAction {
+    scope: ResetScope,
+    steps: [ResetStep],
+}
+
+ResetScope =
+    ResetMix | ResetEffects | ResetAll | ResetNames | ResetRouting | ...
+
+ResetStep =
+    ApplyDefaults(field set, scope, channel range)
+  | ClearCells(destination range, value)
+  | SetLinks(...)
+  | MonitorPass(...)
+  | Names(...)
+  | Effects(...)
+  | Main(...)
+```
+
+The action defines the complete postcondition of the affected scope, including
+hidden values and derived state. A default value is one input, not the whole
+reset.
+
+Remote selector codes live in the Remote map. The action table uses semantic
+scopes.
+
+### 7.6 Scene apply
+
+A scene is a declarative set of state values, optionally sparse. Apply has a
+defined evaluation order:
+
+1. validate the scene against the profile and configuration;
+2. write primary Config values in canonical address order with derivation
+   suppressed;
+3. run derivations in topological order over the declared dependency graph;
+4. coalesce the resulting changes into a write plan and emit it.
+
+Derivations terminate by construction. The dependency graph is acyclic. There
+is no fixpoint iteration. A cycle or an open law fails the apply as
+`Unresolved`.
+
+A set on field X changes only X's declared dependency cone. That is the frame
+law.
+
+A guard-false write is declared reject or ignore. Coupled writes either
+commute or declare their order. Device writes are not transactional; partial
+completion produces a divergence report.
+
+### 7.7 Reconfigure
+
+Configuration is live settings state. `Reconfigure` is an action with
+preconditions, ordered steps and postconditions:
+
+- validate the new configuration;
+- retain absent channels and destinations as hidden state;
+- resolve dangling references: Main assignment, monitor paths, routable
+  destinations and client selection;
+- rebuild the expanded topology;
+- confirm the new configuration from the device.
+
+`Reconfigure` is staged and best-effort. The stages are validate, retain,
+resolve references, rebuild and confirm. A failed stage produces a divergence
+report. Device writes are not rolled back; the host reports the reached stage
+and the unresolved references.
+
+A Main assignment, monitor path, routable destination or selection that is
+inactive is retained and reported; it becomes usable again when the target
+returns. A target removed by a profile change is cleared and reported. A
+selection that points at an absent destination resets to the first valid
+destination.
+
+Before first sync the configuration is Unknown. No device write is emitted
+until the configuration is Confirmed. This is `InitialConfiguration`.
+
+## 8. Derivations, read projections and write redirection
+
+Three relationships are separate concepts with separate laws. They may share
+implementation machinery and are validated separately.
+
+### 8.1 Derivation
+
+A derivation maps state to state:
+
+```
+Derivation {
+    id,
+    guard,
+    target,
+    source expression,
+    precedence,
+    evidence,
+}
+```
+
+Laws:
+
+- a derivation is never a primary write target;
+- `derive(derive(s)) == derive(s)`;
+- derivations terminate by construction;
+- the dependency graph is acyclic;
+- an open law fails the check as `Unresolved`;
+- when two derivations target the same address, precedence is total and
+  declared.
+
+Examples: link pair mirror, Main display reconstruction, Main display mirror
+into the assigned pair, phones mirror, pair balance where derived.
+
+### 8.2 Read projection
+
+A read projection maps state and view context to a protocol code or control:
+
+```
+ReadProjection {
+    id,
+    guard,
+    target code or control,
+    source expression,
+    read mapping,
+    representable domain,
+    quantization,
+    evidence,
+}
+```
+
+Laws:
+
+- a read projection is read-only;
+- it returns Unknown when a required source is Unknown;
+- quantization and representability are declared;
+- no state derivation references `ViewContext`.
+
+### 8.3 Write redirection
+
+A write redirection maps a protocol write to a canonical set action:
+
+```
+WriteRedirection {
+    id,
+    guard,
+    accepted protocol write,
+    target set action,
+    partial: bool,
+    canonicalization,
+    evidence,
+}
+```
+
+Laws:
+
+- a write redirection never writes a derived cache;
+- it produces a set action, not a direct field write;
+- a partial redirection reports the values it could not map;
+- a write to a projected destination is redirected, not treated as directly
+  writable;
+- the target set action follows the action laws.
+
+### 8.4 Fader view
+
+The fader is not one field and not one projection:
+
+| Family | Fader view | Evidence |
+|---|---|---|
+| Input | Cell from the input to the selected submix | Provisional; direct capture still needed |
+| Playback | Cell from the playback to the selected submix | Verified |
+| Output | Fader column for the destination | Verified |
+
+Each view defines source address, view context, read mapping, write mapping,
+quantization, representable domain and behaviour when the source is Unknown.
+The selected submix is view context. It is not in the state key.
+
+Each fader control is a read projection plus a write redirection. The output
+fader is stored in the fader column, and a fader set writes that column. The
+input and playback controls redirect to a cell.
+
+## 9. Stores and ownership
+
+| Store | Content | Owner | Definition |
+|---|---|---|---|
+| Mixer state | Live mixer model | TD, with per-field authority | This specification |
+| Live state | Mixer state, host stores, opaque records and optional device observation | TD | State specification |
+| Device settings | Unit-owned clock, rate, pitch, preamp and reference values | Device | State and device specifications |
+| Device mirror | Last applied device values for comparison and mismatch detection | TD | State specification |
+| Library | Host scenes, snapshots, presets and explicit workspaces | Host | State and scene specifications |
+| Presentation | GUI layout, selection, colours and ordering | TotalControl | GUI and state specifications |
+| Device store | Device-resident saved state | Device | This specification and the device specifications |
+| Session | Per-connection server and client state | Server and client | Protocol specifications |
+
+The live state file persists the mixer state, the host stores, the opaque
+records and the transient device observation. The typed document is defined
+here; the host-store contents are defined by the state and scene
+specifications.
+
+### 9.1 Typed live-state document
+
+The live state is a JSON object with a schema version. The mixer section is
+the typed `MixerState`; the host stores are carried beside it.
+
+| Field | Contents |
+|---|---|
+| `schema_version` | Integer schema version. The current version is 1. |
+| `profile` | Model name, profile id and capability version. |
+| `configuration` | Rate band, clock source and transport configuration. |
+| `mixer` | The typed `MixerState` document. |
+| `host` | Snapshots, layouts, presets, groups and masters. Their contents are defined by the state and scene specifications. |
+| `opaque` | Records the model does not interpret, keyed by protocol key. |
+| `device_observation` | Optional last-known device values for diagnostics. It is not authoritative and is never used to authorize a write. |
+| `extra` | Unknown top-level fields, preserved on read and write. |
+
+The mixer document has four maps:
+
+| Map | Key | Value |
+|---|---|---|
+| `channels` | `family:port:lane` | A channel state: field key to field value. |
+| `cells` | `source → destination` | Level, pan and flags. |
+| `monitor` | path id or `global` | A channel state. |
+| `settings` | field key | A field value. |
+
+A field value is one of:
+
+| Value kind | JSON form |
+|---|---|
+| Bool | Boolean |
+| Number | Number |
+| Text | String |
+| Flags | Integer raw flag word |
+
+A field value carries `authority`, `storage` and `persistence`. `sync` is not
+persisted: the device read-back establishes it at startup. A persisted
+authority is the ownership the value had when it was saved; a host-owned value
+keeps authority Host, a device-backed value keeps authority Device, and a
+derived value keeps authority Derived.
+
+An opaque record carries the 4-byte key, the 4-byte value and its provenance
+(a Remote record or a seed record). It never overrides a typed field. A typed
+write removes the matching opaque record.
+
+### 9.2 Versioning and migration
+
+- `schema_version` is a positive integer. A reader accepts the current version
+  and every older version it has a migration for.
+- A reader rejects a newer version without writing the device or the file. It
+  reports the version mismatch.
+- A new field is additive and has a default so an older file loads. A field
+  that is removed keeps its old name reserved and is never reused.
+- Unknown top-level fields are preserved in `extra`. Unknown mixer fields are
+  stored as opaque records, not dropped.
+- The record blob is a read-only migration input and a Remote export. A reader
+  that finds the legacy blob loads it, builds the typed model, and writes the
+  typed document on the next save.
+- A write is atomic through a sibling temporary file and a rename. A failed
+  write leaves the previous complete document.
+- The `device_observation` timestamp, firmware and configuration are
+  diagnostic. They do not replace the transient device read-back and never
+  authorize a write.
+
+Snapshots store scenes. Workspaces store presentation state. A snapshot,
+layout or preset is not a mixer-state field.
+
+A record the model does not interpret is an opaque record. It is persisted and
+served unchanged. It never overrides a typed field and never enters a snapshot
+as a typed value.
+
+## 10. Protocol maps
+
+Each protocol owns its map:
+
+- Remote: block enum, remote code per address, fader view, name view, Main
+  display and Main bus view, monitor view, session and framing rules,
+  selected-submix handling in write keys.
+- OSC and MIDI: their own codes and views.
+- Driver map: device addresses, encodings, sequences and handshakes.
+
+The remote code is external and persisted. A host descriptor index is not a
+remote code. A protocol map reads the mixer state through a read projection
+and writes through a write redirection. It does not own state.
+
+The served state is a read projection of the mixer state plus the seed/status
+records the model does not interpret. The served state is not the live state.
+
+## 11. Write plan
+
+The write boundary is explicit:
+
+```
+semantic change
+    -> state transition
+    -> WritePlan
+    -> DriverMap encoding and transport
+```
+
+A write plan records:
+
+- affected semantic values;
+- physical writes;
+- order and dependencies;
+- guards and preconditions;
+- atomic, best-effort or partially applicable;
+- readback and reconciliation;
+- divergence report on partial completion.
+
+The profile declares the available write mechanism. The action layer builds the
+plan. The driver encodes it.
+
+A transport writer may coalesce state writes by device address. It preserves
+the plan's order and barriers: an ordered action is a barrier and no write
+crosses it.
+
+## 12. Laws
+
+1. Set idempotence: setting the current value leaves state unchanged. The
+   device-write policy for a no-op is explicit.
+2. Frame law: a set on field X changes only X's declared dependency cone.
+3. Disjoint commutation: two sets with disjoint addresses and disjoint cones
+   commute. Coupled writes either commute or declare their order.
+4. Clamp idempotence: `clamp(clamp(x)) == clamp(x)`.
+5. Protocol view round-trip: for an exact view, `read(write(x)) == x` on the
+   representable domain; for a lossy view,
+   `read(write(x)) == canonicalize(x)`.
+6. Write redirection composition: redirection is transitive, terminates and
+   composed redirection equals direct redirection.
+7. Derivation idempotence: `derive(derive(s)) == derive(s)`.
+8. Reset idempotence: the semantic result repeats. The physical write may
+   resend.
+9. Capture and apply: on the promised subset,
+   `project(scope, apply(capture(s))) == canonicalize(project(scope, s))`.
+10. Link and split round-trip is declared. It is not assumed to be identity.
+11. Value equality is defined per kind. Float comparison uses a declared
+    tolerance; no-op detection uses the same equality.
+12. Derivation and read-projection precedence is total. The graph check fails
+    closed on an open law.
+13. Guard-false outcome is declared reject or ignore.
+14. No state derivation references `ViewContext`.
+15. No device write is derived from a profile default.
+
+## 13. Failure matrix
+
+Every row carries `(expected, observed, verdict, reason)`.
+
+| Check | Result |
+|---|---|
+| Present | pass, fail |
+| Exposed | pass, fail, not-applicable |
+| Readable | pass, fail, not-applicable |
+| Directly writable | pass, fail, not-applicable |
+| Write redirection | pass, fail, not-applicable |
+| Device write | pass, unverifiable, unsupported |
+| Readback | pass, unverifiable, not-applicable |
+| Default | pass, fail |
+| Minimum and maximum | pass, fail |
+| Out-of-range | pass, fail; reason states clamp or reject |
+| Set to state | pass, fail |
+| Set to device | pass, unverifiable |
+| Reset postcondition | pass, fail |
+| Derived effect | pass, fail |
+| Visibility | pass, fail; reason states published or silent |
+| Guard false | pass, fail; reason states reject or ignore |
+| Unknown status | pass, fail; reason states whether a write occurred |
+| Hazard bound | pass, fail; reason states the bound |
+| Reconfigure retention | pass, fail; reason states retained or discarded |
+
+Every not-applicable row states its reason, predicate or guard. A coverage
+assertion checks the generated row count.
+
+Rows include settings, device store, action-only fields, projection redirects,
+guard-false cases, Unknown values, hazard bounds and reconfigure retention.
+
+Negative tests:
+
+- an absent field write is ignored;
+- a no-op write does not rebuild derived state;
+- a hidden side is preserved and becomes visible on split;
+- out-of-range follows the clamp or reject law;
+- an action-only field rejects a plain set;
+- a hazard field is not written from a default;
+- a configuration-absent channel retains its value.
+
+The generator names equivalence classes explicitly. It does not rely on an
+implicit Cartesian product. Each class is defined by kind, field, predicate
+signature, guard signature, destination kind, link state and configuration
+band. The generator records a justification for every omitted combination.
+
+The classes include every override and the boundary members: first and last of
+each transport group, odd and even of each pair, the Main destination, the
+assigned pair, and the first and last channel.
+
+Semantic law tests and bench integration tests are separate suites. Even-parity
+key handling is a Remote map test, not a state test.
+
+## 14. Open items
+
+These items need evidence. None changes the model shape.
+
+| Item | Condition | Missing |
+|---|---|---|
+| Fader column and output strip leaf | Output channel | The coupling law is not captured. The model keeps the served fader and the strip leaf separate. A decisive line-output test or a DSP-writer decode is needed. |
+| Input fader | Input channel | The cell view is provisional. A direct input fader capture is needed. |
+| Input and playback host-to-remote map | Remote map | The output map is verified. The input and playback map needs a behavioural differential. |
+| Monitor mapping | Monitor scope | The model shape is defined. The device API and Remote block 3 mapping need a capture. |
+| Device store and power-cycle persistence | Device profile | The capabilities and hazard bounds are not captured for every model. |
+| UCX ADAT and UFX III MADI presence | Configuration expansion | The channel presence at 2x/4x and 64/56 MADI is not captured. |
+| Model profiles | Device profile | UC and UCX are implemented. UFX III, UCX II, UFX/UFX II and Babyface Pro are profile data to be captured. |
+| Main display pan on transitions | Derivation | The stable resets settle the level and pan. Ten pan rows on link transitions `4/5/6`, field passes `1/7` and fader-only `4000` are not settled. |
