@@ -628,6 +628,8 @@ From a clean machine:
 | 2026-11-29 | Cabinet proxy | `CreateDecompressor(4, NULL, &handle)`; `Decompress` 8,651,908 → 29,622,560 bytes and 27,631 → 35,326 bytes; installed client byte-identical; original `cabinet.dll` restored |
 | 2026-11-29 | DirectX 12 | Wine built-in `d3d12` fails the feature-level query; vkd3d-proton satisfies it |
 | 2026-11-29 | Tests | core 389, server 58, GUI 539 |
+| 2026-12-02 | Session pool and nonce model, mock UCX | state fetch allocated session id 1, client registered, meters streamed and a delta was acknowledged; no server warning or error |
+| 2026-12-02 | Two-client differential, mock UCX | two sessions, 100 random actions, 0 state differences; no pool exhaustion |
 
 The USB identity, serial numbers, host names, user names and home paths are
 deliberately absent from this note.
