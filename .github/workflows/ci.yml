@@ -21,6 +21,7 @@ jobs:
       layout: ${{ steps.changes.outputs.layout }}
       gui: ${{ steps.changes.outputs.gui }}
       tui: ${{ steps.changes.outputs.tui }}
+      server: ${{ steps.changes.outputs.server }}
     steps:
       - uses: actions/checkout@v5
         with:
