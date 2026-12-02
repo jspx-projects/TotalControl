@@ -407,9 +407,11 @@ the first TD start imports the TC workspace into the live state and the GUI
 state once.
 
 The live and GUI state models are defined in
-[`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md). The live
-state and the GUI state are each stored by their owner and autosaved while
-dirty. An explicit `.tcws` workspace is a portable bundle of both. Host
+[`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md). The mixer
+state model is defined in
+[`spec/TOTALCONTROL-MIXER-STATE-SPEC.md`](spec/TOTALCONTROL-MIXER-STATE-SPEC.md).
+The live state and the GUI state are each stored by their owner and autosaved
+while dirty. An explicit `.tcws` workspace is a portable bundle of both. Host
 settings hold installation and per-unit operational values, while the GUI
 layout document holds the presentation definitions.
 

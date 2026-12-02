@@ -59,6 +59,8 @@ that own the affected behaviour. The minimum set is:
 - `docs/TOTALCONTROL-ARCHITECTURE.md` for runtime layers and data flow;
 - `docs/spec/TOTALCONTROL-STATE-SPEC.md` for persistence, workspaces and host
   settings;
+- `docs/spec/TOTALCONTROL-MIXER-STATE-SPEC.md` for the mixer state model, the
+  field registry and the write plan;
 - `docs/spec/TOTALCONTROL-GUI-SPEC.md` for visible behaviour;
 - the device protocol specification, template specification, OSC
   specification or development note that owns the area being changed.
@@ -175,6 +177,9 @@ Authoritative files:
   visible state.
 - `docs/spec/TOTALCONTROL-STATE-SPEC.md` — state ownership, current
   workspace, autosave, restore, host settings and layout files.
+- `docs/spec/TOTALCONTROL-MIXER-STATE-SPEC.md` — the device-independent mixer
+  state model, field registry, device profile, actions, write plans and
+  failure matrix.
 - `docs/spec/TOTALCONTROL-SCENE-SPEC.md` — the mixer scene, its default,
   ownership and persistence.
 - `docs/spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` — profile table, selection,

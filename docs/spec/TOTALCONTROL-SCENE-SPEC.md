@@ -3,8 +3,10 @@
 This specification defines the scene: a saved projection of the live state,
 used for recall. It carries the mixer state and the recallable device
 settings. The live state is defined in
-[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md); device settings
-are defined there and in the device protocol specifications.
+[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md); the mixer state
+model is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md);
+device settings are defined there and in the device protocol specifications.
 
 ## 1. Terms
 
