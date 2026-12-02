@@ -12,6 +12,10 @@ use crate::mixer_model::{
     Authority, Destination, Family, FieldId, FieldValue, MixerState, Persistence, Storage, Sync,
     Value, ValueMeta, WriteOutcome,
 };
+use crate::live_state::{
+    Block5Document, CellStoreDocument, HostDocument, HostFieldDocument, LinkLeafDocument,
+    PresetDocument, RecordDocument, RuntimeDocument,
+};
 use crate::mixer_profile::{self, DeviceProfile};
 use crate::mixer_projection;
 use crate::reset_defaults;
@@ -44,6 +48,34 @@ impl Default for CellValue {
             flags: 0.0,
             materialised: false,
         }
+    }
+}
+
+fn typed_link(mixer: &MixerState, id: crate::mixer_model::ChannelId) -> bool {
+    mixer
+        .channels
+        .get(&id)
+        .and_then(|channel| channel.fields.get(&FieldId::Link))
+        .map(|field| matches!(field.value, Value::Bool(true)))
+        .unwrap_or(false)
+}
+
+fn push_link_records(
+    records: &mut Vec<Record>,
+    block: u8,
+    pair: usize,
+    linked: bool,
+    channels: usize,
+) {
+    let left = pair * 2;
+    for channel in [left, left + 1] {
+        if channel >= channels || (linked && channel % 2 == 1) {
+            continue;
+        }
+        records.push((
+            crate::state_map::channel_key(block, channel as u8, 0, 0),
+            f32_value(if linked { 1.0 } else { 0.0 }),
+        ));
     }
 }
 
@@ -277,6 +309,131 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn refresh_state(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
         self.state = mixer_projection::project(&self.device, profile);
+    }
+
+    /// Snapshot the typed host stores for the live-state document.
+    fn host_document(&self) -> HostDocument {
+        let cells = self
+            .cells
+            .iter()
+            .map(|(&(block, source, destination), cell)| CellStoreDocument {
+                block,
+                source,
+                destination,
+                level: cell.level,
+                pan: cell.pan,
+                flags: cell.flags,
+                materialised: cell.materialised,
+            })
+            .collect();
+        let host_fields = self
+            .host_fields
+            .iter()
+            .map(|(key, value)| {
+                let property = key[0] as u16 | (key[1] as u16) << 8;
+                let element = key[2] as u16 | (key[3] as u16) << 8;
+                HostFieldDocument {
+                    block: ((element >> 12) & 0x7) as u8,
+                    channel: ((element >> 4) & 0xff) as u8,
+                    property,
+                    value: *value,
+                }
+            })
+            .collect();
+        let link_leaves = self
+            .link_leaves
+            .iter()
+            .map(|(&(block, channel), &joined)| LinkLeafDocument {
+                block,
+                channel,
+                joined,
+            })
+            .collect();
+        let block5 = self
+            .block5
+            .iter()
+            .map(|(&(base, slot), bytes)| Block5Document {
+                base,
+                slot,
+                bytes: *bytes,
+            })
+            .collect();
+        let presets = self
+            .presets
+            .iter()
+            .flat_map(|(&(family, slot), values)| {
+                values.iter().map(move |(&property, &value)| PresetDocument {
+                    family,
+                    slot,
+                    property,
+                    value,
+                })
+            })
+            .collect();
+        let opaque = self
+            .extra
+            .iter()
+            .map(|(key, value)| RecordDocument {
+                key: *key,
+                value: *value,
+            })
+            .collect();
+        HostDocument {
+            cells,
+            host_fields,
+            link_leaves,
+            block5,
+            presets,
+            opaque,
+            runtime: RuntimeDocument {
+                ext_in_on: self.ext_in.0,
+                ext_in_source: self.ext_in.1.map(|source| source as u32),
+                ext_in_gain: self.ext_in.2,
+                pfl_mode: self.pfl_mode,
+                pfl_exclusive: self.pfl_exclusive,
+            },
+            sequence: self.sequence,
+        }
+    }
+
+    /// The link records of the typed mixer, used before serialization so the
+    /// device link state matches the saved state.
+    fn mixer_link_records(
+        &self,
+        mixer: &MixerState,
+        profile: &DeviceProfile,
+    ) -> Vec<Record> {
+        let mut records = Vec::new();
+        let inputs = self.device.inputs().len();
+        for pair in 0..(inputs + 1) / 2 {
+            let Some(id) = mixer_projection::family_id(profile, Family::Input, pair * 2) else {
+                continue;
+            };
+            push_link_records(&mut records, 0, pair, typed_link(mixer, id), inputs);
+        }
+        let playbacks = self.device.playbacks().len();
+        for pair in 0..(playbacks + 1) / 2 {
+            let Some(id) = mixer_projection::family_id(profile, Family::Playback, pair * 2) else {
+                continue;
+            };
+            push_link_records(&mut records, 1, pair, typed_link(mixer, id), playbacks);
+        }
+        let outputs = self.device.outputs().len();
+        let order = self.device.output_display_order();
+        for pair in 0..(outputs + 1) / 2 {
+            let display_pair = internal_to_display(&order, pair);
+            let Some(id) = mixer_projection::output_id(&self.device, profile, pair * 2) else {
+                continue;
+            };
+            push_link_records(
+                &mut records,
+                2,
+                display_pair,
+                typed_link(mixer, id),
+                outputs,
+            );
+        }
+        records
     }
 
     /// Set one input mute through the authoritative state and a write plan.
@@ -1391,6 +1548,178 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             }
         }
         encode_records(&records)
+    }
+
+    fn persist_live_state(&self) -> Vec<u8> {
+        let profile = mixer_profile::for_device(&self.device);
+        let mixer = mixer_projection::project(&self.device, profile);
+        let order: Vec<Key> = if self.seed_order.is_empty() {
+            decode_records(&self.blob())
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect()
+        } else {
+            self.seed_order.clone()
+        };
+        crate::live_state::encode(
+            &self.device,
+            profile,
+            &mixer,
+            self.host_document(),
+            &order,
+        )
+    }
+
+    fn load_live_state(&mut self, data: &[u8]) -> Result<Vec<Record>, String> {
+        let parsed = crate::live_state::parse(data)?;
+        if !parsed.typed() {
+            log::info!("state: loading the legacy record blob");
+            let mut records = parsed.legacy_records;
+            if !parsed.record_order.is_empty() {
+                let rank: std::collections::HashMap<Key, usize> = parsed
+                    .record_order
+                    .iter()
+                    .enumerate()
+                    .map(|(index, key)| (*key, index))
+                    .collect();
+                records.sort_by_key(|(key, _)| rank.get(key).copied().unwrap_or(usize::MAX));
+            }
+            return Ok(self.load_state(&records));
+        }
+
+        let mixer = parsed
+            .mixer
+            .ok_or_else(|| "typed document has no mixer".to_string())?;
+        let host = parsed
+            .host
+            .ok_or_else(|| "typed document has no host stores".to_string())?;
+        let profile = mixer_profile::for_device(&self.device);
+
+        // Stores that load_state does not own.  Block 5 is set before the
+        // load so the block-5 chunk pass keeps the typed slots.
+        self.ext_in = (
+            host.runtime.ext_in_on,
+            host.runtime.ext_in_source.map(|source| source as usize),
+            host.runtime.ext_in_gain,
+        );
+        self.pfl_mode = host.runtime.pfl_mode;
+        self.pfl_exclusive = host.runtime.pfl_exclusive;
+        self.block5 = host
+            .block5
+            .iter()
+            .map(|entry| ((entry.base, entry.slot), entry.bytes))
+            .collect();
+        self.block5_pending.clear();
+
+        // Apply the saved link state first.  The serializer below reads the
+        // device link state to decide which channels are displayed.
+        let link_records = self.mixer_link_records(&mixer, profile);
+        if !link_records.is_empty() {
+            let _ = self.load_state(&link_records);
+        }
+
+        // The typed mixer is the source for every mixer field.  The host
+        // stores follow it so the authoritative cell and host values win.
+        let mut records =
+            decode_records(&crate::serialize::serialize_state(&self.device, profile, &mixer));
+        for cell in &host.cells {
+            if !cell.materialised
+                || !self.cell_displayed(
+                    cell.block,
+                    cell.source as usize,
+                    cell.destination as usize,
+                )
+            {
+                continue;
+            }
+            records.push((
+                crate::state_map::cell_key(cell.source, cell.destination, 0, cell.block),
+                f32_value(cell.level),
+            ));
+            records.push((
+                crate::state_map::cell_key(cell.source, cell.destination, 1, cell.block),
+                f32_value(cell.pan),
+            ));
+            records.push((
+                crate::state_map::cell_key(cell.source, cell.destination, 2, cell.block),
+                f32_value(cell.flags),
+            ));
+        }
+        for field in &host.host_fields {
+            let key = crate::state_map::channel_key(
+                field.block,
+                field.channel,
+                field.property,
+                0,
+            );
+            if self.extra_is_hidden_channel_field(&key)
+                || self.extra_is_hidden_output_fader(&key)
+            {
+                continue;
+            }
+            records.push((key, f32_value(field.value)));
+        }
+        records.extend(
+            host.opaque
+                .iter()
+                .map(|record| (record.key, record.value)),
+        );
+        records.push((SEQUENCE_KEY, f32_value(host.sequence as f32)));
+
+        let changed = self.load_state(&records);
+
+        // Restore the exact structured stores, including hidden leaves and
+        // the materialised flag that the record path recomputes.
+        self.cells = host
+            .cells
+            .iter()
+            .map(|cell| {
+                (
+                    (cell.block, cell.source, cell.destination),
+                    CellValue {
+                        level: cell.level,
+                        pan: cell.pan,
+                        flags: cell.flags,
+                        materialised: cell.materialised,
+                    },
+                )
+            })
+            .collect();
+        self.host_fields = host
+            .host_fields
+            .iter()
+            .map(|field| {
+                (
+                    crate::state_map::channel_key(field.block, field.channel, field.property, 0),
+                    field.value,
+                )
+            })
+            .collect();
+        self.link_leaves = host
+            .link_leaves
+            .iter()
+            .map(|leaf| ((leaf.block, leaf.channel), leaf.joined))
+            .collect();
+        self.block5 = host
+            .block5
+            .iter()
+            .map(|entry| ((entry.base, entry.slot), entry.bytes))
+            .collect();
+        self.block5_pending.clear();
+        self.presets.clear();
+        for entry in &host.presets {
+            self.presets
+                .entry((entry.family, entry.slot))
+                .or_default()
+                .insert(entry.property, entry.value);
+        }
+        self.sequence = host.sequence;
+        if !parsed.record_order.is_empty() {
+            self.seed_order = parsed.record_order;
+        }
+        self.refresh_state();
+        self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
+        Ok(changed)
     }
 
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
@@ -5022,6 +5351,73 @@ mod tests {
             .expect("model mute");
         assert_eq!(field.value, Value::Bool(true));
         assert_eq!(field.meta.sync, Sync::Divergent);
+    }
+
+    fn served_records(blob: &[u8]) -> std::collections::BTreeMap<[u8; 4], [u8; 4]> {
+        decode_records(blob)
+            .into_iter()
+            .filter(|(key, _)| *key != SEQUENCE_KEY && *key != SESSION_ID_KEY)
+            .collect()
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_served_state() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0002, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+
+        let typed = backend.persist_live_state();
+        assert_eq!(typed.first(), Some(&b'{'));
+        let document: serde_json::Value =
+            serde_json::from_slice(&typed).expect("typed live state");
+        assert_eq!(document["schema_version"], 2);
+        assert!(document["mixer"]["channels"].is_object());
+        assert!(document["host"].is_object());
+        assert!(!document["host"]["cells"]
+            .as_array()
+            .expect("host cells")
+            .is_empty());
+        assert!(document.get("host_records").is_none());
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(restored.device().inputs()[0].mute);
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn a_legacy_record_blob_loads_and_is_rewritten_as_typed() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let legacy = backend.persist();
+        assert_ne!(legacy.first(), Some(&b'{'));
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&legacy).expect("legacy load");
+        let typed = restored.persist_live_state();
+        assert_eq!(typed.first(), Some(&b'{'));
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn a_newer_typed_schema_version_is_rejected_without_changing_the_state() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let typed = backend.persist_live_state();
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&typed).expect("typed live state");
+        document["schema_version"] = serde_json::json!(3);
+        let newer = serde_json::to_vec(&document).expect("newer document");
+
+        let before = backend.blob();
+        assert!(backend.load_live_state(&newer).is_err());
+        assert_eq!(backend.blob(), before);
     }
 
     #[test]

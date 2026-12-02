@@ -62,6 +62,22 @@ pub trait Backend: Send {
         self.blob()
     }
 
+    /// The durable live-state document.
+    ///
+    /// The default keeps the record blob.  A backend with a typed model
+    /// overrides this and accepts both the typed document and the legacy blob
+    /// through [`Self::load_live_state`].
+    fn persist_live_state(&self) -> Vec<u8> {
+        self.persist()
+    }
+
+    /// Load a durable live-state document.
+    ///
+    /// The default reads the legacy record blob.
+    fn load_live_state(&mut self, data: &[u8]) -> Result<Vec<Record>, String> {
+        Ok(self.load_state(&decode_records(data)))
+    }
+
     /// Apply records and return the ones that actually changed.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 

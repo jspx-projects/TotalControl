@@ -10,6 +10,7 @@ pub mod backend;
 pub mod core_backend;
 pub mod driver_map;
 pub mod http;
+pub mod live_state;
 pub mod meter;
 pub mod mixer_model;
 pub mod mixer_profile;
