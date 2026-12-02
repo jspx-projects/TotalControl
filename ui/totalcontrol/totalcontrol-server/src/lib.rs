@@ -8,12 +8,14 @@
 
 pub mod backend;
 pub mod core_backend;
+pub mod driver_map;
 pub mod http;
 pub mod meter;
 pub mod mixer_model;
 pub mod mixer_profile;
 pub mod record;
 pub mod remote_client;
+pub mod remote_map;
 pub mod reset_defaults;
 pub mod reset_ops;
 pub mod serialize;
