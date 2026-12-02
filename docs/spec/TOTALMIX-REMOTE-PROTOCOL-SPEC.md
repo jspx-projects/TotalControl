@@ -1459,6 +1459,11 @@ not carry it. A device-originated record has no origin and reaches every
 session. A new state session starts its change-log cursor at the current end,
 so it receives only changes made after its state fetch.
 
+An origin session is caught up when its cursor equals the change-log write
+position. The server advances that cursor past each record the session writes
+itself, so a fast writer does not fill its own delta backlog. A session with
+an unread record keeps its cursor and does not skip that record.
+
 ### 6.1.3 Limits and eviction
 
 | Object | Limit | Removed when |

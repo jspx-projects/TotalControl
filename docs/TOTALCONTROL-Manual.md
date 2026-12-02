@@ -251,6 +251,12 @@ with a warning and cannot be selected.  **Start TotalDaemon** and **Stop
 TotalDaemon** control the daemon directly, and the status line names the
 served unit.
 
+Several TotalMix Remote clients can connect at once.  They share the live
+mixer state: a change from one client reaches the others, while each client
+keeps its own meter stream.  The daemon holds a fixed number of simultaneous
+state sessions; a client that asks for a new full state while all sessions
+are busy waits for one to be released.
+
 TotalMix Remote shows its own connection state in the client title: the
 sample rate while live, `(disconnected)` when the host reports no device, and
 `(offline)` when no Remote data has arrived for about 1.5 seconds.  The

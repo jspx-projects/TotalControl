@@ -5,8 +5,8 @@
 //! header and no other header.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use log::{debug, warn};
 
 use crate::backend::Backend;
 use crate::record::{decode_records, encode_records};
+use crate::remote_session::RemoteSessions;
 use crate::udp;
 
 /// Bytes of request head the server will read before giving up.
@@ -240,13 +241,16 @@ fn handle(
     mut stream: TcpStream,
     backend: Arc<Mutex<Box<dyn Backend>>>,
     device: Arc<RwLock<Device>>,
-    state_session: Arc<AtomicU32>,
+    remote: Arc<Mutex<RemoteSessions>>,
     state_fetch_waiting: Arc<AtomicUsize>,
 ) {
-    let peer = stream
-        .peer_addr()
+    let peer_addr = stream.peer_addr().ok();
+    let peer = peer_addr
         .map(|addr| addr.to_string())
-        .unwrap_or_else(|_| "?".to_string());
+        .unwrap_or_else(|| "?".to_string());
+    let peer_ip: IpAddr = peer_addr
+        .map(|addr| addr.ip())
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let opened = Instant::now();
     debug!("conn {peer} open");
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
@@ -302,17 +306,33 @@ fn handle(
                     stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
                 return;
             }
-            let _fetch_gate = FetchGate::enter(&state_fetch_waiting);
-            match backend.lock() {
-                Ok(backend) => {
-                    // A state fetch allocates the fetch's session id.  Its
-                    // low 16 bits are the client's UDP nonce, so a new fetch
-                    // starts a new client session.
-                    let id = state_session.fetch_add(1, Ordering::Relaxed) & 0xffff;
-                    let id = if id == 0 { 1 } else { id };
-                    backend.blob_with_session_id(id)
-                }
+            // A state fetch allocates one of the ten state sessions and,
+            // when the table has room, the client's UDP session entry.  The
+            // session id's low 16 bits are the UDP nonce.  A full state pool
+            // returns an empty body, not an error.
+            let allocation = match remote.lock() {
+                Ok(mut remote) => remote.allocate_state(peer_ip),
                 Err(_) => return,
+            };
+            match allocation {
+                None => {
+                    debug!("state session pool full for {peer}");
+                    Vec::new()
+                }
+                Some(allocation) => {
+                    if !allocation.udp {
+                        debug!("udp session entry pool full for {peer}");
+                    }
+                    debug!(
+                        "state session {} for {peer} (udp entry {})",
+                        allocation.id, allocation.udp
+                    );
+                    let _fetch_gate = FetchGate::enter(&state_fetch_waiting);
+                    match backend.lock() {
+                        Ok(backend) => backend.blob_with_session_id(allocation.id as u32),
+                        Err(_) => return,
+                    }
+                }
             }
         } else {
             Vec::new()
@@ -340,22 +360,22 @@ pub fn serve(
     listener: TcpListener,
     backend: Arc<Mutex<Box<dyn Backend>>>,
     device: Arc<RwLock<Device>>,
+    remote: Arc<Mutex<RemoteSessions>>,
     state_fetch_waiting: Arc<AtomicUsize>,
 ) {
-    let state_session = Arc::new(AtomicU32::new(1));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 let backend = Arc::clone(&backend);
                 let device = Arc::clone(&device);
-                let state_session = Arc::clone(&state_session);
+                let remote = Arc::clone(&remote);
                 let state_fetch_waiting = Arc::clone(&state_fetch_waiting);
                 thread::spawn(move || {
                     handle(
                         stream,
                         backend,
                         device,
-                        state_session,
+                        remote,
                         state_fetch_waiting,
                     )
                 });
