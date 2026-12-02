@@ -8,7 +8,10 @@ use std::io;
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice};
 
 use crate::backend::Backend;
-use crate::mixer_model::{Destination, Family};
+use crate::mixer_model::{
+    Authority, Destination, Family, FieldId, FieldValue, MixerState, Persistence, Storage, Sync,
+    Value, ValueMeta, WriteOutcome,
+};
 use crate::mixer_profile::{self, DeviceProfile};
 use crate::mixer_projection;
 use crate::reset_defaults;
@@ -17,6 +20,7 @@ use crate::record::{
     decode_records, encode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY, SESSION_ID_KEY,
 };
 use crate::serialize;
+use crate::write_plan::WritePlan;
 
 /// The Main Out level the monitor pass writes, `DAT_1401cb100`.
 const RESET_MAIN_OUT_DB: f32 = -10.0;
@@ -46,6 +50,11 @@ impl Default for CellValue {
 /// A backend over a device that implements [`RmeDevice`].
 pub struct CoreBackend<D: RmeDevice + Send> {
     device: D,
+    /// The authoritative in-memory mixer state.  The first action slice
+    /// (input mute) reads and writes this state; the remaining fields are
+    /// still projected from the device.  Device-backed values are reconciled
+    /// from the device read-back before they are served.
+    state: MixerState,
     /// Records the serializer does not produce yet, taken from a profile of
     /// the same unit (block 5 and the Control Room).  They are static per
     /// device.
@@ -223,6 +232,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let block5 = serialize::default_block5_slots(&device).into_iter().collect();
         let mut backend = Self {
             device,
+            state: MixerState::default(),
             extra: Vec::new(),
             sequence: 1,
             seed_order: Vec::new(),
@@ -241,6 +251,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         backend.seed_cells();
         backend.seed_host_fields();
+        backend.refresh_state();
         backend
     }
 
@@ -256,6 +267,180 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 Some(0.0)
             }
             _ => None,
+        }
+    }
+
+    /// Rebuild the authoritative state from the device.
+    ///
+    /// This is the reconciliation step after a load, a full mixer write or a
+    /// device reset.  A later action path refreshes only the affected fields.
+    fn refresh_state(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        self.state = mixer_projection::project(&self.device, profile);
+    }
+
+    /// Set one input mute through the authoritative state and a write plan.
+    ///
+    /// The state moves to `Pending` before the device write.  A successful
+    /// write and a matching read-back confirm it; any other outcome leaves the
+    /// field `Divergent`, with the device value when one is readable.
+    fn set_input_mute(&mut self, index: usize, on: bool) -> WriteOutcome {
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+            return WriteOutcome::Rejected;
+        };
+        let Some(row) = crate::driver_map::for_profile(profile)
+            .row(Family::Input, FieldId::Mute)
+            .copied()
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if matches!(
+            row.write,
+            crate::driver_map::DeviceWrite::Unsupported | crate::driver_map::DeviceWrite::Open
+        ) {
+            return WriteOutcome::Rejected;
+        }
+        let Some(device_channel) = self.channel(0, index) else {
+            return WriteOutcome::Rejected;
+        };
+        // A write to the value the device already holds writes nothing.  The
+        // read-back still confirms the model.
+        if self.device.inputs().get(index).map(|channel| channel.mute) == Some(on) {
+            self.reconcile_input_mute(id, on, WriteOutcome::Acked, Some(on));
+            return WriteOutcome::Acked;
+        }
+        self.state
+            .channels
+            .entry(id)
+            .or_default()
+            .fields
+            .insert(
+                FieldId::Mute,
+                FieldValue {
+                    value: Value::Bool(on),
+                    meta: ValueMeta::new(
+                        Authority::Device,
+                        Sync::Pending,
+                        Storage::Primary,
+                        Persistence::Snapshot,
+                    ),
+                },
+            );
+        let plan = WritePlan::set_channel(
+            Family::Input,
+            FieldId::Mute,
+            device_channel,
+            Value::Bool(on),
+            row,
+        );
+        let outcome = plan.execute(&mut self.device);
+        let actual = self.device.inputs().get(index).map(|channel| channel.mute);
+        self.reconcile_input_mute(id, on, outcome, actual);
+        outcome
+    }
+
+    /// Reconcile one input-mute field from the write outcome and read-back.
+    ///
+    /// Only an acknowledged write with a matching read-back is `InSync`.  A
+    /// rejected or timed-out write stays `Divergent` even when the read-back
+    /// happens to match, so a failed request is not reported as success.
+    fn reconcile_input_mute(
+        &mut self,
+        id: crate::mixer_model::ChannelId,
+        requested: bool,
+        outcome: WriteOutcome,
+        actual: Option<bool>,
+    ) {
+        let Some(field) = self
+            .state
+            .channels
+            .get_mut(&id)
+            .and_then(|channel| channel.fields.get_mut(&FieldId::Mute))
+        else {
+            return;
+        };
+        match outcome {
+            WriteOutcome::Acked if actual == Some(requested) => {
+                field.value = Value::Bool(requested);
+                field.meta.sync = Sync::InSync;
+            }
+            _ => {
+                log::warn!(
+                    "input mute did not confirm: {outcome:?}, read-back {actual:?}"
+                );
+                if let Some(actual) = actual {
+                    field.value = Value::Bool(actual);
+                    field.meta.sync = Sync::Divergent;
+                } else {
+                    field.meta.sync = Sync::Unverifiable;
+                }
+            }
+        }
+    }
+
+    /// Confirm the model's input mutes from the device read-back.
+    ///
+    /// A pending write is left to its action.  Any other value follows the
+    /// device: the device is the authority for a device-backed field.
+    fn reconcile_input_mutes(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        for index in 0..self.device.inputs().len() {
+            let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+                continue;
+            };
+            let actual = self.device.inputs()[index].mute;
+            let Some(field) = self
+                .state
+                .channels
+                .get_mut(&id)
+                .and_then(|channel| channel.fields.get_mut(&FieldId::Mute))
+            else {
+                continue;
+            };
+            if field.meta.sync == Sync::Pending {
+                continue;
+            }
+            field.value = Value::Bool(actual);
+            field.meta.sync = Sync::InSync;
+        }
+    }
+
+    /// Serve the authoritative input mute when the model and device agree.
+    ///
+    /// The rest of the served state is still projected from the device.  A
+    /// disagreement leaves the projected value in place until the next
+    /// reconciliation, so a stale model never overrides the device.
+    fn overlay_input_mute(&self, records: &mut Vec<Record>) {
+        let profile = mixer_profile::for_device(&self.device);
+        for index in 0..self.device.inputs().len() {
+            let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+                continue;
+            };
+            let Some(field) = self
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&FieldId::Mute))
+            else {
+                continue;
+            };
+            if field.meta.sync != Sync::InSync {
+                continue;
+            }
+            let Value::Bool(on) = field.value else {
+                continue;
+            };
+            if on != self.device.inputs()[index].mute {
+                continue;
+            }
+            let key = crate::state_map::channel_key(0, index as u8, 0x0002, 0);
+            let value = f32_value(if on { 1.0 } else { 0.0 });
+            if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                record.1 = value;
+            } else {
+                records.push((key, value));
+            }
         }
     }
 
@@ -1134,6 +1319,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // The state-session id belongs to the HTTP fetch, not the model.  The
         // HTTP handler replaces this placeholder with the fetch's id.
         records.push((SESSION_ID_KEY, f32_value(0.0)));
+        // The authoritative in-memory model serves the input mutes it has
+        // confirmed.  The rest of the state is still projected from the
+        // device until the action path owns those fields too.
+        self.overlay_input_mute(&mut records);
         let mut present: std::collections::HashSet<[u8; 4]> =
             records.iter().map(|(key, _)| *key).collect();
         // The seed and the client's own records win over the factory
@@ -1219,6 +1408,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             if !key_has_odd_parity(key) {
                 continue;
             }
+            // The input mute is the first field owned by the authoritative
+            // model.  It runs as a semantic action: model transition, write
+            // plan, device write and read-back reconciliation.
+            let property = key[0] as u16 | (key[1] as u16) << 8;
+            let element = key[2] as u16 | (key[3] as u16) << 8;
+            let block = ((element >> 12) & 0x7) as u8;
+            if block == 0 && property == 0x0002 && (key[3] & 0x0f) == 0 {
+                let index = ((element >> 4) & 0xff) as usize;
+                let outcome = self.set_input_mute(index, value_f32(value) >= 0.5);
+                if outcome != WriteOutcome::Acked {
+                    log::warn!("input mute {index} write not acknowledged: {outcome:?}");
+                }
+                continue;
+            }
             if !self.write(*key, *value) {
                 // The model has no field for this record.  Keep it opaquely,
                 // so a client change to block 3/5 survives a restart and is
@@ -1275,6 +1478,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if let Err(error) = self.device.write_full_mixer() {
             log::warn!("full mixer write failed: {error}");
         }
+        self.refresh_state();
     }
 
     fn load_state(&mut self, records: &[Record]) -> Vec<Record> {
@@ -1426,12 +1630,14 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // The Main bus cells may have been applied before the assignment in
         // the saved order; send the final Main mix to the assigned pair now.
         self.apply_main_to_device();
+        self.refresh_state();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         changed
     }
 
     fn poll_changes(&mut self) -> Vec<Record> {
         let _ = self.device.poll_events();
+        self.reconcile_input_mutes();
         let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let changed = match &self.last_state {
@@ -2531,6 +2737,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.clear_solos();
         }
         self.apply_main_to_device();
+        self.reconcile_input_mutes();
         true
     }
 
@@ -4719,6 +4926,102 @@ mod tests {
         let changed = backend.apply(&[(key, f32_value(1.0))]);
         assert_eq!(changed, vec![(key, f32_value(1.0))]);
         assert!(backend.device().inputs()[0].mute);
+    }
+
+    #[test]
+    fn the_input_mute_state_and_served_record_agree() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0002, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert_eq!(changed, vec![(key, f32_value(1.0))]);
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Mute))
+            .expect("model mute");
+        assert_eq!(field.value, Value::Bool(true));
+        assert_eq!(field.meta.sync, Sync::InSync);
+
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(served.get(&key).copied(), Some(f32_value(1.0)));
+    }
+
+    #[test]
+    fn a_no_op_input_mute_does_not_change_the_sequence() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0002, 0);
+        let first = backend.apply(&[(key, f32_value(1.0))]);
+        assert_eq!(first.len(), 1);
+        let sequence = backend.sequence;
+        let second = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(second.is_empty(), "a no-op mute emitted a delta");
+        assert_eq!(backend.sequence, sequence, "a no-op mute rebuilt the state");
+    }
+
+    #[test]
+    fn a_device_originated_input_mute_updates_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        backend.device_mut().inputs_mut()[0].mute = true;
+        let key = channel_key(0, 0, 0x0002, 0);
+        let changed = backend.poll_changes();
+        assert!(changed.contains(&(key, f32_value(1.0))));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Mute))
+            .expect("model mute");
+        assert_eq!(field.value, Value::Bool(true));
+        assert_eq!(field.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn a_timed_out_input_mute_is_not_in_sync() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        backend.reconcile_input_mute(id, true, WriteOutcome::TimedOut, Some(false));
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Mute))
+            .expect("model mute");
+        assert_eq!(field.value, Value::Bool(false));
+        assert_eq!(field.meta.sync, Sync::Divergent);
+    }
+
+    #[test]
+    fn a_rejected_input_mute_does_not_become_in_sync() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        backend.reconcile_input_mute(id, true, WriteOutcome::Rejected, Some(true));
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Mute))
+            .expect("model mute");
+        assert_eq!(field.value, Value::Bool(true));
+        assert_eq!(field.meta.sync, Sync::Divergent);
     }
 
     #[test]

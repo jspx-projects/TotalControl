@@ -10,8 +10,10 @@
 use std::sync::OnceLock;
 
 use totalcontrol_core::fireface::protocol::req;
+use totalcontrol_core::{ChannelId, RmeDevice};
 
-use crate::mixer_model::{Family, FieldId};
+use crate::mixer_model::{Family, FieldId, Value, WriteOutcome};
+use crate::mixer_profile::DeviceProfile;
 
 /// One device write path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +169,39 @@ pub struct DriverRow {
     pub note: &'static str,
 }
 
+impl DriverRow {
+    /// Execute one channel-field write through the device API.
+    ///
+    /// The first implemented row is input mute.  The row's write path selects
+    /// the model-specific device operation; the device API performs it.  A row
+    /// that is open or unsupported is rejected before any device call.
+    pub fn execute<D: RmeDevice>(
+        &self,
+        device: &mut D,
+        channel: ChannelId,
+        value: Value,
+    ) -> WriteOutcome {
+        if matches!(self.write, DeviceWrite::Unsupported | DeviceWrite::Open) {
+            return WriteOutcome::Rejected;
+        }
+        match (self.family, self.field) {
+            (Family::Input, FieldId::Mute) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_mute(channel, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input mute write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            _ => WriteOutcome::Rejected,
+        }
+    }
+}
+
 fn expand(ucx: bool) -> Vec<DriverRow> {
     let mut rows = Vec::new();
     for rule in CHANNEL_WRITES {
@@ -207,6 +242,15 @@ pub fn ucx_rows() -> &'static [DriverRow] {
 pub fn uc_rows() -> &'static [DriverRow] {
     static ROWS: OnceLock<Vec<DriverRow>> = OnceLock::new();
     ROWS.get_or_init(|| expand(false))
+}
+
+/// The driver map for one semantic device profile.
+pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
+    if profile.model == UC.model {
+        &UC
+    } else {
+        &UCX
+    }
 }
 
 /// Cell writes: the target is one matrix crosspoint.
