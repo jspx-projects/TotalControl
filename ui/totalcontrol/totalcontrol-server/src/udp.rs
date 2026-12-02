@@ -1566,6 +1566,7 @@ mod tests {
                 save_now,
                 Some(server_stop),
                 None,
+                Arc::new(AtomicUsize::new(0)),
             )
             .expect("server");
         });
