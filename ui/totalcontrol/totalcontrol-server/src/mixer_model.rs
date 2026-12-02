@@ -1,8 +1,8 @@
 //! The mixer-state vocabulary.
 //!
-//! This module adds the data-model types only. It does not change the served
-//! state, the protocol mapping or the device writes. The existing state path
-//! is migrated in later slices.
+//! This module defines the data-model types. The projection fills them from
+//! the device and the serializer serves their channel, cell and Main-display
+//! values through the Remote map. Device writes remain on the action path.
 //!
 //! The definitions use a global field identity, a scoped address, a value
 //! envelope, the output-fader and output-strip distinction, and the raw cell

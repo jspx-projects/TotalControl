@@ -1,8 +1,9 @@
 //! Read projection from a live device into the mixer-state model.
 //!
 //! The projection is read-only. It builds [`MixerState`] from an
-//! [`RmeDevice`] and a [`DeviceProfile`]; it does not write the device and it
-//! does not replace the served-state path.
+//! [`RmeDevice`] and a [`DeviceProfile`]. The serializer serves the projected
+//! channel, cell and Main-display values through the Remote map. It does not
+//! write the device.
 //!
 //! Channels, hardware matrix cells, the Main display row and settings are
 //! projected. Monitor paths are not: the device API has no distinct monitor
@@ -732,7 +733,11 @@ fn project_settings<D: RmeDevice>(
     );
 }
 
-fn family_id(profile: &DeviceProfile, family: Family, index: usize) -> Option<ChannelId> {
+pub(crate) fn family_id(
+    profile: &DeviceProfile,
+    family: Family,
+    index: usize,
+) -> Option<ChannelId> {
     profile
         .channels
         .iter()
@@ -741,7 +746,7 @@ fn family_id(profile: &DeviceProfile, family: Family, index: usize) -> Option<Ch
         .map(|channel| channel.id)
 }
 
-fn output_id<D: RmeDevice>(
+pub(crate) fn output_id<D: RmeDevice>(
     device: &D,
     profile: &DeviceProfile,
     index: usize,
@@ -1625,6 +1630,102 @@ mod tests {
             }
             assert!(compared > 0, "{} produced no hardware cells", device.model_name());
         }
+    }
+
+    #[test]
+    fn serving_seeds_the_projected_main_display() {
+        use crate::record::decode_records;
+        use crate::serialize::{BLOCK_SOURCE_INPUT, BLOCK_SOURCE_PLAYBACK};
+        use crate::state_map::cell_key;
+
+        for (device, profile) in [
+            (MockDevice::open_ucx().expect("mock opens"), &UCX),
+            (MockDevice::open_uc().expect("mock opens"), &UC),
+        ] {
+            let state = project(&device, profile);
+            let backend = CoreBackend::new(device);
+            let records: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            let mut compared = 0;
+            for (family, count) in [
+                (Family::Input, backend.device().inputs().len()),
+                (Family::Playback, backend.device().playbacks().len()),
+            ] {
+                for index in 0..count {
+                    let linked = match family {
+                        Family::Input => backend.device().input_pair_linked(index / 2),
+                        Family::Playback => backend.device().playback_linked(index / 2),
+                        Family::Output => false,
+                    };
+                    if linked && index % 2 == 1 {
+                        continue;
+                    }
+                    let source = family_id(profile, family, index).expect("source id");
+                    if let Some(cell) = state
+                        .cells
+                        .get(&(Source::Channel(source), Destination::Main))
+                    {
+                        let block = match family {
+                            Family::Input => BLOCK_SOURCE_INPUT,
+                            Family::Playback => BLOCK_SOURCE_PLAYBACK,
+                            Family::Output => continue,
+                        };
+                        let level = match &cell.level.value {
+                            Value::Number(value) => *value,
+                            other => panic!("level is {other:?}"),
+                        };
+                        let pan = match &cell.pan.value {
+                            Value::Number(value) => *value,
+                            other => panic!("pan is {other:?}"),
+                        };
+                        let key = cell_key(index as u8, 0, 0, block);
+                        assert!(
+                            close(value_f32(&records[&key]), level),
+                            "{} {family:?} {index} level",
+                            backend.device().model_name()
+                        );
+                        let key = cell_key(index as u8, 0, 1, block);
+                        assert!(
+                            close(value_f32(&records[&key]), pan),
+                            "{} {family:?} {index} pan",
+                            backend.device().model_name()
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+            assert!(
+                compared > 0,
+                "{} has no projected Main rows",
+                backend.device().model_name()
+            );
+        }
+    }
+
+    #[test]
+    fn serving_keeps_the_factory_main_for_the_listen_input() {
+        use crate::record::{decode_records, value_f32};
+        use crate::state_map::cell_key;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split input pair");
+        device.inputs_mut()[0].volumes[0] = 0.5;
+        device.settings_mut().listen_channel = Some(0);
+        let state = project(&device, &UCX);
+        let source = first_channel(&UCX, Family::Input);
+        assert!(!state
+            .cells
+            .contains_key(&(Source::Channel(source), Destination::Main)));
+
+        let backend = CoreBackend::new(device);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let key = cell_key(0, 0, 0, 0);
+        assert!(close(value_f32(&records[&key]), -65.0));
+        let key = cell_key(0, 0, 1, 0);
+        assert!(close(value_f32(&records[&key]), 0.0));
     }
 
     #[test]

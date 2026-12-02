@@ -585,14 +585,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             entry.materialised = true;
         }
-        // Destination 0 is the Main display and the serializer keeps it out
-        // of the device blob.  Seed the factory display: hardware inputs at
-        // -65 dB, playbacks at 0 dB.
+        // The serializer serves the projected Main display row.  A source
+        // whose projection leaves row 0 unknown (the Listen input) keeps the
+        // factory display: hardware inputs at -65 dB, playbacks at 0 dB.
         for (block, source) in self.all_sources() {
+            let key = (block, source as u8, 0);
+            if self.cells.contains_key(&key) {
+                continue;
+            }
             let level = Self::main_default(block, 0);
             let materialised = self.cell_displayed(block, source, 0);
             self.cells.insert(
-                (block, source as u8, 0),
+                key,
                 CellValue {
                     level,
                     pan: 0.0,
@@ -996,9 +1000,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn blob(&self) -> Vec<u8> {
         let mut records = decode_records(&serialize::serialize(&self.device));
-        // The cell store is authoritative.  The serializer still derives the
-        // factory matrix from the device, but every served cell leaf comes
-        // from here so a reset or a load keeps the stored value.
+        // The cell store is authoritative.  The serializer seeds it from the
+        // device projection, but every served cell leaf comes from here so a
+        // reset or a load keeps the stored value.
         records.retain(|(key, _)| crate::state_map::cell_source_block(key).is_none());
         for (&(block, source, dest), cell) in &self.cells {
             if !cell.materialised {

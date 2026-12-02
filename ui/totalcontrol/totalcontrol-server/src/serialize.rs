@@ -1,8 +1,9 @@
-//! The state blob, serialized from a device model.
+//! The state blob, serialized from the mixer-state projection.
 //!
-//! Every record is built from a model field through the key rule in
-//! [`crate::state_map`], so the server and the client agree on the key
-//! without a table.
+//! Every record is built from a projected [`MixerState`] field through the
+//! key rule in [`crate::state_map`], so the server and the client agree on
+//! the key without a table.  Status and static leaves that the projection
+//! does not own keep their seed/status reader.
 //!
 //! The mapping covers the channel fields, the channel names, the EQ and
 //! dynamics values, the output faders and the mixer cells.  Parameters that
@@ -10,11 +11,17 @@
 //! listed in [`NOT_SERIALIZED`] and are absent from the blob; the client
 //! shows their default.
 
-use totalcontrol_core::{ChannelId, Dynamics, RmeDevice};
+use totalcontrol_core::{ChannelId, RmeDevice};
+#[cfg(test)]
+use totalcontrol_core::Dynamics;
 
-use crate::mixer_model::Family;
+use crate::mixer_model::{
+    ChannelId as StateChannelId, Destination, Family, FieldId, MixerState, Source, Value,
+};
+use crate::mixer_profile::{self, DeviceProfile};
+use crate::mixer_projection::{self, family_id, output_id};
 use crate::record::{encode_records, f32_value, Record};
-use crate::remote_map::{hidden_properties, served_properties};
+use crate::remote_map::{self, hidden_properties, served_properties};
 use crate::reset_defaults;
 use crate::state_map::{
     cell_key, channel_key, fader_key, BLOCK_INPUT, BLOCK_OUTPUT, BLOCK_PLAYBACK,
@@ -44,6 +51,7 @@ const NAME_PROPERTIES: [u16; 4] = [0x0001, 0x0101, 0x0201, 0x0301];
 
 /// Solo flag in mixer-cell property 2.  The client writes 64 to solo a
 /// source and 0 to clear it.
+#[cfg(test)]
 const SOLO_BIT: f32 = 64.0;
 
 /// Off level of a matrix cell.  The binary constant is `-300.0` at
@@ -92,9 +100,6 @@ fn push_name(records: &mut Vec<Record>, block: u8, channel: u8, name: &str) {
     }
 }
 
-/// The group-mask record: the mute and solo group membership bitmask.
-const CHANNEL_GROUP_MASK: u16 = 0x0033;
-
 /// Whether the state carries the channel strip of one channel.
 ///
 /// A linked pair is one strip on its even base channel; a split pair has one
@@ -122,8 +127,323 @@ fn push_link(records: &mut Vec<Record>, block: u8, pair: usize, linked: bool, ch
     }
 }
 
-/// Serialize the model of `device` into one state blob.
+/// Serialize the mixer-state projection of `device` into one state blob.
 pub fn serialize<D: RmeDevice>(device: &D) -> Vec<u8> {
+    let profile = mixer_profile::for_device(device);
+    let state = mixer_projection::project(device, profile);
+    serialize_state(device, profile, &state)
+}
+
+fn value_number(value: &Value) -> Option<f32> {
+    match value {
+        Value::Bool(on) => Some(if *on { 1.0 } else { 0.0 }),
+        Value::Number(number) => Some(*number),
+        Value::Text(_) | Value::Flags(_) => None,
+    }
+}
+
+fn state_number(state: &MixerState, channel: StateChannelId, field: FieldId) -> Option<f32> {
+    state
+        .channels
+        .get(&channel)?
+        .fields
+        .get(&field)
+        .and_then(|value| value_number(&value.value))
+}
+
+fn state_text(state: &MixerState, channel: StateChannelId, field: FieldId) -> Option<String> {
+    match &state.channels.get(&channel)?.fields.get(&field)?.value {
+        Value::Text(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// One served channel property from the projection.  `None` for a status or
+/// static leaf the projection leaves to the seed/status path.
+fn state_property(
+    state: &MixerState,
+    channel: StateChannelId,
+    family: Family,
+    property: u16,
+) -> Option<f32> {
+    let field = remote_map::channel_field(family, property)?;
+    // No Trim is model-owned Host state for the Main-display scan.  Its
+    // wire record stays on the seed/status path like the status fields.
+    if field == FieldId::NoTrim || crate::mixer_model::STATUS_FIELDS.contains(&field) {
+        return None;
+    }
+    state_number(state, channel, field)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_state_cell(
+    records: &mut Vec<Record>,
+    state: &MixerState,
+    source: StateChannelId,
+    source_index: usize,
+    source_block: u8,
+    dest: usize,
+    destination: Destination,
+) {
+    if dest > u8::MAX as usize || source_index > u8::MAX as usize {
+        return;
+    }
+    let Some(cell) = state
+        .cells
+        .get(&(Source::Channel(source), destination))
+    else {
+        return;
+    };
+    let level = value_number(&cell.level.value).unwrap_or(-300.0);
+    let pan = value_number(&cell.pan.value).unwrap_or(0.0);
+    let flags = match &cell.flags.value {
+        Value::Flags(flags) => flags.bits() as f32,
+        other => value_number(other).unwrap_or(0.0),
+    };
+    let source_index = source_index as u8;
+    records.push((
+        cell_key(source_index, dest as u8, 0, source_block),
+        f32_value(level),
+    ));
+    records.push((
+        cell_key(source_index, dest as u8, 1, source_block),
+        f32_value(pan),
+    ));
+    records.push((
+        cell_key(source_index, dest as u8, 2, source_block),
+        f32_value(flags),
+    ));
+}
+
+/// Emit the mixer cells of the projected state.
+///
+/// The model stores the mono cells.  The wire collapses a linked source pair
+/// to its even base channel and a linked output pair to its even destination
+/// channel.  The Main destination is the projected display row.
+fn push_state_cells<D: RmeDevice>(
+    records: &mut Vec<Record>,
+    device: &D,
+    profile: &DeviceProfile,
+    state: &MixerState,
+) {
+    let order = device.output_display_order();
+    let pairs = device.output_pair_count();
+    for (family, count) in [
+        (Family::Input, device.inputs().len()),
+        (Family::Playback, device.playbacks().len()),
+    ] {
+        for index in 0..count {
+            let linked = match family {
+                Family::Input => device.input_pair_linked(index / 2),
+                Family::Playback => device.playback_linked(index / 2),
+                Family::Output => false,
+            };
+            if linked && index % 2 == 1 {
+                continue;
+            }
+            let Some(source) = family_id(profile, family, index) else {
+                continue;
+            };
+            let source_block = match family {
+                Family::Input => BLOCK_SOURCE_INPUT,
+                Family::Playback => BLOCK_SOURCE_PLAYBACK,
+                Family::Output => continue,
+            };
+            push_state_cell(
+                records,
+                state,
+                source,
+                index,
+                source_block,
+                MAIN_DESTINATION,
+                Destination::Main,
+            );
+            for display_pair in 0..pairs {
+                let internal_pair = display_to_internal_pair(&order, display_pair);
+                let output_linked = device.output_linked(internal_pair);
+                let sides: &[usize] = if output_linked { &[0] } else { &[0, 1] };
+                for &side in sides {
+                    let Some(destination) = profile
+                        .output_display_order
+                        .get(display_pair * 2 + side)
+                        .copied()
+                    else {
+                        continue;
+                    };
+                    push_state_cell(
+                        records,
+                        state,
+                        source,
+                        index,
+                        source_block,
+                        HARDWARE_DESTINATION_BASE + display_pair * 2 + side,
+                        Destination::Output(destination),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn serialize_state<D: RmeDevice>(
+    device: &D,
+    profile: &DeviceProfile,
+    state: &MixerState,
+) -> Vec<u8> {
+    let mut records: Vec<Record> = Vec::new();
+    let inputs = device.inputs();
+    let playbacks = device.playbacks();
+    let outputs = device.outputs();
+    let order = device.output_display_order();
+
+    for pair in 0..(inputs.len() + 1) / 2 {
+        push_link(
+            &mut records,
+            BLOCK_INPUT,
+            pair,
+            device.input_pair_linked(pair),
+            inputs.len(),
+        );
+    }
+    for (index, channel) in inputs.iter().enumerate() {
+        let Some(id) = family_id(profile, Family::Input, index) else {
+            continue;
+        };
+        let n = index as u8;
+        let linked = device.input_pair_linked(index / 2);
+        if !channel_displayed(linked, index) {
+            for property in hidden_properties() {
+                let value = state_property(state, id, Family::Input, *property)
+                    .or_else(|| reset_defaults::read_input(channel, *property));
+                if let Some(value) = value {
+                    records.push((
+                        channel_key(BLOCK_INPUT, n, *property, 0),
+                        f32_value(value),
+                    ));
+                }
+            }
+            continue;
+        }
+        let label = state_text(state, id, FieldId::Label).unwrap_or_default();
+        push_name(&mut records, BLOCK_INPUT, n, &label);
+        for property in served_properties(Family::Input) {
+            let value = state_property(state, id, Family::Input, *property)
+                .or_else(|| reset_defaults::read_input(channel, *property));
+            if let Some(value) = value {
+                records.push((
+                    channel_key(BLOCK_INPUT, n, *property, 0),
+                    f32_value(value),
+                ));
+            }
+        }
+    }
+
+    for pair in 0..(playbacks.len() + 1) / 2 {
+        push_link(
+            &mut records,
+            BLOCK_PLAYBACK,
+            pair,
+            device.playback_linked(pair),
+            playbacks.len(),
+        );
+    }
+    for (index, channel) in playbacks.iter().enumerate() {
+        let Some(id) = family_id(profile, Family::Playback, index) else {
+            continue;
+        };
+        let n = index as u8;
+        let linked = device.playback_linked(index / 2);
+        if !channel_displayed(linked, index) {
+            for property in hidden_properties() {
+                let value = state_property(state, id, Family::Playback, *property)
+                    .or_else(|| reset_defaults::read_playback(channel, *property));
+                if let Some(value) = value {
+                    records.push((
+                        channel_key(BLOCK_PLAYBACK, n, *property, 0),
+                        f32_value(value),
+                    ));
+                }
+            }
+            continue;
+        }
+        let label = state_text(state, id, FieldId::Label).unwrap_or_default();
+        push_name(&mut records, BLOCK_PLAYBACK, n, &label);
+        for property in served_properties(Family::Playback) {
+            let value = state_property(state, id, Family::Playback, *property)
+                .or_else(|| reset_defaults::read_playback(channel, *property));
+            if let Some(value) = value {
+                records.push((
+                    channel_key(BLOCK_PLAYBACK, n, *property, 0),
+                    f32_value(value),
+                ));
+            }
+        }
+    }
+
+    for pair in 0..(outputs.len() + 1) / 2 {
+        push_link(
+            &mut records,
+            BLOCK_OUTPUT,
+            internal_to_display(&order, pair),
+            device.output_linked(pair),
+            outputs.len(),
+        );
+    }
+    for (index, channel) in outputs.iter().enumerate() {
+        let Some(id) = output_id(device, profile, index) else {
+            continue;
+        };
+        let n = (internal_to_display(&order, index / 2) * 2 + index % 2) as u8;
+        let linked = device.output_linked(index / 2);
+        let side = index % 2;
+        if !channel_displayed(linked, index) {
+            for property in hidden_properties() {
+                let value = state_property(state, id, Family::Output, *property)
+                    .or_else(|| reset_defaults::read_output(channel, *property, side));
+                if let Some(value) = value {
+                    records.push((
+                        channel_key(BLOCK_OUTPUT, n, *property, 0),
+                        f32_value(value),
+                    ));
+                }
+            }
+            continue;
+        }
+        let label = state_text(state, id, FieldId::Label).unwrap_or_default();
+        push_name(&mut records, BLOCK_OUTPUT, n, &label);
+        for property in served_properties(Family::Output) {
+            let value = state_property(state, id, Family::Output, *property)
+                .or_else(|| reset_defaults::read_output(channel, *property, side));
+            if let Some(value) = value {
+                records.push((
+                    channel_key(BLOCK_OUTPUT, n, *property, 0),
+                    f32_value(value),
+                ));
+            }
+        }
+        if index % 2 == 0 || !linked {
+            let level = state_number(state, id, FieldId::OutputFaderLevel)
+                .unwrap_or_else(|| linear_to_db(channel.volume));
+            let pan = state_number(state, id, FieldId::OutputFaderBalance)
+                .unwrap_or_else(|| pan_to_unit(channel.balance));
+            let property = state_number(state, id, FieldId::OutputFaderProperty).unwrap_or(0.0);
+            records.push((fader_key(n, 0), f32_value(level)));
+            records.push((fader_key(n, 1), f32_value(pan)));
+            records.push((fader_key(n, 2), f32_value(property)));
+        }
+    }
+
+    push_state_cells(&mut records, device, profile, state);
+
+    records.sort_by(|a, b| a.0.cmp(&b.0));
+    records.dedup_by(|a, b| a.0 == b.0);
+    encode_records(&records)
+}
+
+/// Serialize the pre-projection model.  This is the differential reference
+/// for the serving change; production code uses [`serialize`].
+#[cfg(test)]
+fn serialize_legacy<D: RmeDevice>(device: &D) -> Vec<u8> {
     let mut records: Vec<Record> = Vec::new();
     let inputs = device.inputs();
     let playbacks = device.playbacks();
@@ -480,6 +800,7 @@ fn display_to_internal_pair(order: &[usize], display: usize) -> usize {
 /// both channels; an unlinked pair is addressed per channel.  A linked output
 /// pair is addressed by its even base channel; a split pair has one record
 /// set for each channel (protocol section 4.6).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn push_cells<D: RmeDevice>(
     records: &mut Vec<Record>,
@@ -535,6 +856,7 @@ fn push_cells<D: RmeDevice>(
 }
 
 /// Emit one cell set (level, pan, flag) for one destination channel.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn push_cell_set<D: RmeDevice>(
     records: &mut Vec<Record>,
@@ -655,7 +977,7 @@ pub fn default_channel_status<D: RmeDevice>(device: &D) -> Vec<Record> {
 
 #[cfg(test)]
 mod tests {
-    use totalcontrol_core::channel::{EqBandType, InputEq};
+    use totalcontrol_core::channel::{EqBand, EqBandType, InputEq};
 
     const INPUT_MUTE: u16 = 0x0002;
     const INPUT_GAIN: u16 = 0x0005;
@@ -1122,6 +1444,118 @@ mod tests {
         device.inputs_mut()[0].mute = true;
         let after = records_of(&serialize(&device));
         assert_eq!(after[&key], f32_value(1.0));
+    }
+
+    fn is_main_cell(key: &[u8; 4]) -> bool {
+        crate::state_map::cell_source_block(key).is_some() && key[1] == 0
+    }
+
+    #[test]
+    fn the_projection_serializer_matches_the_legacy_blob_apart_from_main() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut devices = Vec::new();
+
+        devices.push(MockDevice::open_ucx().expect("mock opens"));
+        devices.push(MockDevice::open_uc().expect("mock opens"));
+
+        let mut split = MockDevice::open_ucx().expect("mock opens");
+        split.set_input_pair_linked(0, false).expect("split input");
+        split.set_output_linked(0, false).expect("split output");
+        split.inputs_mut()[0].volumes[0] = 0.5;
+        split.inputs_mut()[0].pans[0] = 25;
+        split.inputs_mut()[2].volumes[4] = 0.25;
+        split.inputs_mut()[2].pans[4] = -40;
+        devices.push(split);
+
+        let mut linked = MockDevice::open_ucx().expect("mock opens");
+        linked.inputs_mut()[0].volumes[0] = 0.5;
+        linked.inputs_mut()[0].pans[0] = 25;
+        linked.outputs_mut()[0].no_trim = true;
+        linked.settings_mut().main_out = Some(1);
+        linked
+            .set_solo_at(ChannelId::Input(0), 1, true)
+            .expect("solo input");
+        devices.push(linked);
+
+        let mut uc_split = MockDevice::open_uc().expect("mock opens");
+        uc_split
+            .set_input_pair_linked(0, false)
+            .expect("split UC input");
+        uc_split
+            .set_output_linked(1, false)
+            .expect("split UC output");
+        uc_split.inputs_mut()[0].volumes[0] = 0.5;
+        uc_split.inputs_mut()[0].pans[0] = 25;
+        uc_split.playbacks_mut()[0].volumes[2] = 0.25;
+        uc_split.playbacks_mut()[0].pans[2] = -25;
+        devices.push(uc_split);
+
+        let mut effects = MockDevice::open_ucx().expect("mock opens");
+        effects.inputs_mut()[0].eq = Some(InputEq {
+            enabled: true,
+            bands: [
+                EqBand {
+                    band_type: EqBandType::Bell,
+                    freq_hz: 100,
+                    q: 0.5,
+                    gain_db: -3.0,
+                },
+                EqBand {
+                    band_type: EqBandType::Bell,
+                    freq_hz: 1000,
+                    q: 1.0,
+                    gain_db: -6.0,
+                },
+                EqBand {
+                    band_type: EqBandType::LowPass,
+                    freq_hz: 10_000,
+                    q: 2.0,
+                    gain_db: -9.0,
+                },
+            ],
+            low_cut_freq_hz: 500,
+            low_cut_slope_db_oct: 24,
+            low_cut_enabled: true,
+        });
+        effects.inputs_mut()[0].dynamics = Some(Dynamics {
+            on: true,
+            gain_db: 5.0,
+            attack_ms: 50,
+            release_ms: 500,
+            comp_threshold_db: -40.0,
+            comp_ratio: 4.0,
+            exp_threshold_db: -70.0,
+            exp_ratio: 3.0,
+            auto_level: true,
+            auto_max_gain_db: 12.0,
+            auto_headroom_db: 9.0,
+            auto_rise_s: 7.5,
+        });
+        devices.push(effects);
+
+        for device in devices {
+            let legacy = records_of(&serialize_legacy(&device));
+            let projected = records_of(&serialize(&device));
+            let mut main_rows = 0;
+            for key in legacy.keys().chain(projected.keys()) {
+                if is_main_cell(key) {
+                    main_rows += 1;
+                    continue;
+                }
+                assert_eq!(
+                    legacy.get(key),
+                    projected.get(key),
+                    "{} differs outside the Main display at {key:02x?}",
+                    device.model_name()
+                );
+            }
+            assert!(
+                main_rows > 0,
+                "{} has no Main display records",
+                device.model_name()
+            );
+        }
     }
 
     #[test]
