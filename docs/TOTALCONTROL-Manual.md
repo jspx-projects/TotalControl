@@ -249,7 +249,9 @@ is served at a time.  TotalMix Remote reloads the state and reconnects to the
 new unit.  A unit whose driver does not match the installed build is listed
 with a warning and cannot be selected.  **Start TotalDaemon** and **Stop
 TotalDaemon** control the daemon directly, and the status line names the
-served unit.
+served unit.  Only one TotalDaemon runs per user session; starting it again
+leaves the running instance in place.  Its settings dialogs always describe
+the unit that instance serves.
 
 Several TotalMix Remote clients can connect at once.  They share the live
 mixer state: a change from one client reaches the others, while each client
