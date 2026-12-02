@@ -536,15 +536,87 @@ fn mirror_cells(state: &mut MixerState, from: ChannelId, to: ChannelId) {
     }
 }
 
+/// Derive the Main display of one source from a cell lookup.
+///
+/// This is the `cell_helper_a` scan law shared by the read projection and the
+/// live action path. The lookup supplies the level and pan of one destination.
+/// `None` when the device does not recompute this source: the input source
+/// selected as the Listen channel keeps its stored row.
+pub(crate) fn main_display<D, F>(
+    device: &D,
+    profile: &DeviceProfile,
+    family: Family,
+    index: usize,
+    mut cell: F,
+) -> Option<(f32, f32)>
+where
+    D: RmeDevice,
+    F: FnMut(Destination) -> Option<(f32, f32)>,
+{
+    if family == Family::Input && device.settings().listen_channel == Some(index) {
+        return None;
+    }
+    let pairs = profile
+        .main_display_pairs
+        .unwrap_or_else(|| device.main_display_pairs());
+    let order = device.output_display_order();
+    let source_linked = match family {
+        Family::Input => device.input_pair_linked(index / 2),
+        Family::Playback => device.playback_linked(index / 2),
+        Family::Output => false,
+    };
+    let mut max_level = -65.0;
+    let mut pan_sum = 0.0;
+    let mut pan_hits = 0usize;
+    for output_pair in 0..pairs.min(device.output_pair_count()) {
+        let output_linked = device.output_linked(output_pair);
+        let sides: &[usize] = if output_linked { &[0] } else { &[0, 1] };
+        let display_pair = order
+            .iter()
+            .position(|&candidate| candidate == output_pair)
+            .unwrap_or(output_pair);
+        for &side in sides {
+            let Some(output) = device.outputs().get(output_pair * 2 + side) else {
+                continue;
+            };
+            if output.no_trim {
+                continue;
+            }
+            let Some(destination) = profile
+                .output_display_order
+                .get(display_pair * 2 + side)
+                .copied()
+            else {
+                continue;
+            };
+            let Some((level, pan)) = cell(Destination::Output(destination)) else {
+                continue;
+            };
+            if level <= -200.0 {
+                continue;
+            }
+            if max_level <= level {
+                max_level = level;
+            }
+            if output_linked || source_linked {
+                pan_sum += pan;
+                pan_hits += 1;
+            }
+        }
+    }
+    let pan = if pan_hits > 0 {
+        pan_sum / pan_hits as f32
+    } else {
+        0.0
+    };
+    Some((max_level, pan))
+}
+
 fn project_main_cells<D: RmeDevice>(
     device: &D,
     profile: &DeviceProfile,
     state: &mut MixerState,
 ) {
-    let pairs = profile
-        .main_display_pairs
-        .unwrap_or_else(|| device.main_display_pairs());
-    let order = device.output_display_order();
     for (family, count) in [
         (Family::Input, device.inputs().len()),
         (Family::Playback, device.playbacks().len()),
@@ -553,77 +625,28 @@ fn project_main_cells<D: RmeDevice>(
             let Some(source) = family_id(profile, family, index) else {
                 continue;
             };
-            // cell_helper_a skips the Main-display scan when the input source
-            // is the block-3 0x29 Listen channel. The device keeps the old
-            // row-0 value; the projection leaves it unknown rather than
-            // deriving a value the device did not recompute.
-            if family == Family::Input && device.settings().listen_channel == Some(index) {
+            let Some((level, pan)) = main_display(device, profile, family, index, |destination| {
+                let cell = state
+                    .cells
+                    .get(&(Source::Channel(source), destination))?;
+                let level = match &cell.level.value {
+                    Value::Number(level) => *level,
+                    _ => return None,
+                };
+                let pan = match &cell.pan.value {
+                    Value::Number(pan) => *pan,
+                    _ => return None,
+                };
+                Some((level, pan))
+            }) else {
                 continue;
-            }
-            let source_linked = match family {
-                Family::Input => device.input_pair_linked(index / 2),
-                Family::Playback => device.playback_linked(index / 2),
-                Family::Output => false,
-            };
-            let mut max_level = -65.0;
-            let mut pan_sum = 0.0;
-            let mut pan_hits = 0usize;
-            for output_pair in 0..pairs.min(device.output_pair_count()) {
-                let output_linked = device.output_linked(output_pair);
-                let sides: &[usize] = if output_linked { &[0] } else { &[0, 1] };
-                let display_pair = order
-                    .iter()
-                    .position(|&candidate| candidate == output_pair)
-                    .unwrap_or(output_pair);
-                for &side in sides {
-                    let Some(output) = device.outputs().get(output_pair * 2 + side) else {
-                        continue;
-                    };
-                    if output.no_trim {
-                        continue;
-                    }
-                    let Some(destination) = profile
-                        .output_display_order
-                        .get(display_pair * 2 + side)
-                        .copied()
-                    else {
-                        continue;
-                    };
-                    let Some(cell) = state.cells.get(&(
-                        Source::Channel(source),
-                        Destination::Output(destination),
-                    )) else {
-                        continue;
-                    };
-                    let level = match &cell.level.value {
-                        Value::Number(level) => *level,
-                        _ => continue,
-                    };
-                    if level <= -200.0 {
-                        continue;
-                    }
-                    if max_level <= level {
-                        max_level = level;
-                    }
-                    if output_linked || source_linked {
-                        if let Value::Number(pan) = &cell.pan.value {
-                            pan_sum += *pan;
-                            pan_hits += 1;
-                        }
-                    }
-                }
-            }
-            let pan = if pan_hits > 0 {
-                pan_sum / pan_hits as f32
-            } else {
-                0.0
             };
             insert_cell(
                 state,
                 profile,
                 source,
                 Destination::Main,
-                max_level,
+                level,
                 pan,
                 false,
                 true,
