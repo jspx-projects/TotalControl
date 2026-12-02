@@ -1248,7 +1248,7 @@ the device 34 ms after the set that turned it on and 38 ms after the set that
 turned it off. The server serialises the two writes; a rapid on/off pair
 still produces both writes.
 
-### 5.2 Commands 0x07, 0x0d, 0x0e and 0x11
+### 5.2 Commands 0x07, 0x0e and 0x11
 
 The client sends `0e` on the UDP channel to acknowledge each `0b` state
 delta. The sequence is the delta's sequence (§6.3).
@@ -1258,10 +1258,10 @@ type. The sender writes the frame as `05` with the pending sequence, so
 command `07` does not appear on the wire in the 2.0 client. A `09`
 acknowledgement with that sequence completes the set.
 
-The server retransmits an unacknowledged `0b` delta as `0d` with the same
-sequence. It waits five heartbeats, retransmits up to fifteen times, then
-closes the session. The server can also close a session directly with `11`;
-the client then stops the session and keeps no live state.
+The server retransmits an unacknowledged `0b` delta as another `0b` with the
+same sequence. It waits five heartbeats, retransmits up to fifteen times,
+then closes the session. The server can also close a session directly with
+`11`; the client then stops the session and keeps no live state.
 
 ### 5.3 Heartbeat
 
@@ -1355,7 +1355,7 @@ Every UDP frame starts with the same 8-byte header as a control frame.
 | Client → server | `0e` | 8 | Delta acknowledgement | Delta sequence |
 | Server → client | `09` | 8 | Set acknowledgement | Set sequence |
 | Server → client | `0b` | 8 + 8 n | State delta, n records | 1, 2, 3 … |
-| Server → client | `0d` | 8 + 8 n | State delta retransmit | The pending delta sequence |
+| Server → client | `0b` (retransmit) | 8 + 8 n | The pending state delta, repeated | The pending delta sequence |
 | Server → client | `03` | 264 or 268 | Meter frame | 0 |
 | Server → client | `11` | 8 | Session close | 0 |
 
@@ -1471,7 +1471,10 @@ so it receives only changes made after its state fetch.
 
 The server clears the UDP entry's 2 s countdown on every frame it sends. A
 live client's heartbeat produces a meter frame, so the entry stays while
-heartbeat traffic continues.
+heartbeat traffic continues. The same heartbeat sets the state session's
+countdown to 250 server ticks (5 s). A live client therefore keeps its state
+session while it heartbeats. An HTTP fetch that sends no heartbeat releases
+its state session after the 750-tick allocation countdown (15 s).
 
 The ten state sessions are per device. When all ten are occupied, `?t=all`
 returns `200 OK` with a zero-length body. A state session lives 15 s from its
@@ -1532,9 +1535,12 @@ write is not echoed back; a device change on another key is still sent.
 ### 6.3 Delta acknowledgement
 
 The client answers each `0x0b` delta with an `0x0e` frame that carries the
-delta sequence. In the matrix capture the client sent 202 acknowledgements
-for 203 deltas with matching sequences; the delta with sequence 202 was not
-acknowledged.
+delta sequence. The delta sequence is twelve bits: the server writes
+`(sequence + 1) & 0x0fff`, so it wraps from 4095 to 0. The client and the
+server compare the low twelve bits of the acknowledgement.
+
+In the matrix capture the client sent 202 acknowledgements for 203 deltas
+with matching sequences; the delta with sequence 202 was not acknowledged.
 
 ### 6.4 Meter frame
 
@@ -1747,7 +1753,7 @@ block-3 rows above.
 | Handshake, registration, nonce | Yes | Yes |
 | Frame header, lengths, sequences | Yes | Yes |
 | Client commands `01`, `05`, `0e`; `07` is an internal retransmit type sent as `05` | Yes | Yes |
-| Server commands `03`, `09`, `0b`, `0d`, `11` | Yes | Yes |
+| Server commands `03`, `09`, `0b`, `11`; a retransmitted delta is `0b` with the pending sequence | Yes | Yes |
 | Set/ack and delta/ack rules | Yes | Yes |
 | Retransmit and session-close rules | Yes | Yes |
 | Timing, tick, heartbeat and watchdog | Yes | Yes |

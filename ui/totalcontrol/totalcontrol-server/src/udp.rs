@@ -33,7 +33,10 @@ pub const CMD_ACK: u8 = 0x09;
 /// Server to client: the records that changed.
 pub const CMD_DELTA: u8 = 0x0B;
 /// Server to client: retransmit of the pending delta.
-pub const CMD_DELTA_RETRY: u8 = 0x0D;
+///
+/// A retransmitted delta is a `0x0b` frame with the pending sequence.  The
+/// host's `0x0d` value is an internal status, not a wire command.
+pub const CMD_DELTA_RETRY: u8 = CMD_DELTA;
 /// Client to server: the delta was received.
 pub const CMD_DELTA_ACK: u8 = 0x0E;
 /// Server to client: the session is closed.
@@ -179,8 +182,10 @@ struct Session {
 }
 
 impl Session {
+    /// The next delta sequence.  The host keeps twelve bits and writes the
+    /// masked value in the frame header.
     fn next_sequence(&mut self) -> u16 {
-        self.sequence = self.sequence.wrapping_add(1);
+        self.sequence = self.sequence.wrapping_add(1) & 0x0fff;
         self.sequence
     }
 
@@ -197,6 +202,8 @@ impl Session {
     }
 
     fn acknowledge(&mut self, sequence: u16) {
+        // The client writes the delta sequence into a twelve-bit field.
+        let sequence = sequence & 0x0fff;
         self.pending.retain(|pending| pending.sequence != sequence);
     }
 }
@@ -249,7 +256,7 @@ fn send_reply_both(
 
 /// Retransmit the oldest unacknowledged delta of every session.
 ///
-/// A delta that is not acknowledged after five ticks is repeated as `0x0d`
+/// A delta that is not acknowledged after five ticks is repeated as `0x0b`
 /// with the same sequence.  After fifteen retries the session is closed with
 /// `0x11` and dropped.
 fn retransmit_all(
@@ -1577,6 +1584,39 @@ mod tests {
         let out = frame(CMD_METERS, [0x5a, 0x13, 0x28], 0, &meter::encode(&words));
         assert_eq!(out.len(), meter::FRAME_LEN);
         assert_eq!(header(&out).unwrap().length as usize, meter::FRAME_LEN);
+    }
+
+    #[test]
+    fn the_delta_sequence_is_twelve_bits() {
+        let mut session = Session {
+            id: 0,
+            magic: [0x5a, 1, 2],
+            sequence: 0x0fff,
+            last_seen: Instant::now(),
+            pending: VecDeque::new(),
+            outbox: BTreeMap::new(),
+            last_set_sequence: None,
+            closed: false,
+        };
+        assert_eq!(session.next_sequence(), 0);
+        assert_eq!(session.next_sequence(), 1);
+    }
+
+    #[test]
+    fn a_delta_acknowledgement_matches_the_twelve_bit_sequence() {
+        let mut session = Session {
+            id: 0,
+            magic: [0x5a, 1, 2],
+            sequence: 0,
+            last_seen: Instant::now(),
+            pending: VecDeque::new(),
+            outbox: BTreeMap::new(),
+            last_set_sequence: None,
+            closed: false,
+        };
+        session.queue_delta(0x0abc, vec![0]);
+        session.acknowledge(0xfabc);
+        assert!(session.pending.is_empty());
     }
 
     #[test]
