@@ -236,6 +236,44 @@ Activities overview. The tray icon is separate from the menu entry: KDE
 shows it through StatusNotifierItem, while GNOME needs a StatusNotifierItem
 or AppIndicator extension.
 
+### TotalDaemon tray and settings
+
+TotalDaemon is the user-space daemon that owns the device state and serves it
+to TotalMix Remote.  Its tray icon sits next to the TotalControl icon in the
+panel; the two are separate entries.
+
+The menu lists every connected Fireface under **Devices**, with the served
+unit checked.  Selecting a unit starts the daemon on it; selecting another
+unit switches the running daemon to it without stopping the daemon or
+dropping the TotalMix Remote connection.  One unit is served at a time.  A unit whose driver does
+not match the installed build is listed with a warning and cannot be
+selected.  **Start TotalDaemon** and **Stop TotalDaemon** control the daemon
+directly, and the status line names the served unit.
+
+The menu opens one settings dialog per page:
+
+- **Audio** reads the unit through the running daemon: model, serial and
+  firmware, clock source, nominal and current sample rate, single-speed word
+  clock, optical and S/PDIF format, word clock termination, pitch, the
+  digital-input lock state, and the device switches the unit has.  Changes
+  are written to the unit immediately.
+- **MIDI** selects the controller port, its input and output, the protocol
+  definition and the assignments.
+- **OSC (Classic)** and **OSC (Global)** configure the OSC 1.96 and Global OSC
+  surfaces: enable, ports and the remote controller address.
+
+Each dialog is a window of its own.  It stays open while you work and closes
+only when you close it.  Opening a settings dialog never starts TotalControl.
+The MIDI and OSC changes are stored with the rest of the host settings and
+apply when the surface next starts.  TotalControl keeps its own tray icon,
+menu and Settings dialog.
+
+These four pages are an interim settings surface.  They expose the settings
+the daemon can already read and write; the shared TotalDaemon settings model
+will replace them.  The Audio page writes the unit immediately.  The MIDI and
+OSC pages edit the shared host settings document and apply at the next
+surface start.
+
 ### Check the device
 
 1. Open the device card in the sidebar.

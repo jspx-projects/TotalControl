@@ -13,7 +13,7 @@ use std::env;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ totalcontrol-server — serve one device model to TotalMix Remote
 
     --core <device>   serve a totalcontrol-core device (mock, fireface)
     --model <name>    Fireface model for --core fireface: ucx, uc, auto
+    --serial <id>     select one physical unit by serial with --model
     --state <path>    seed the live state from a captured blob; with --core,
                       the live state is saved per unit under <data>/remote
     --device <name>   device name in the list (default: the opened unit)
@@ -60,6 +61,7 @@ Client mode (drive a running TotalMix FX):
 struct Config {
     core: Option<String>,
     model: Option<String>,
+    serial: Option<String>,
     state: Option<PathBuf>,
     device: Option<String>,
     id: u32,
@@ -87,6 +89,7 @@ impl Config {
         let mut config = Self {
             core: None,
             model: None,
+            serial: None,
             state: None,
             device: None,
             id: 1,
@@ -114,6 +117,7 @@ impl Config {
             match flag.as_str() {
                 "--core" => config.core = Some(value()?),
                 "--model" => config.model = Some(value()?),
+                "--serial" => config.serial = Some(value()?),
                 "--state" => config.state = Some(PathBuf::from(value()?)),
                 "--device" => config.device = Some(value()?),
                 "--id" => config.id = value()?.parse().map_err(|_| "bad --id")?,
@@ -325,9 +329,160 @@ fn install_signal_handlers() {
 
 /// Save the live state at most once a minute, immediately on a client
 /// disconnect, and one last time on shutdown.
+/// One open unit: its backend, the name the Remote client sees, and the
+/// state file it is persisted to.
+struct Opened {
+    backend: Box<dyn Backend>,
+    served_name: String,
+    state_path: Option<PathBuf>,
+}
+
+/// Open a core unit and load its state.  The same path serves startup and a
+/// switch, so both reach the same verified state.
+fn open_core_unit(
+    kind: &str,
+    model: Option<&str>,
+    serial: Option<&str>,
+    device_override: Option<&str>,
+    extra_path: Option<&Path>,
+    seed: Option<&Path>,
+) -> Result<Opened, String> {
+    let device = CoreDevice::open_identity(kind, model, serial)
+        .map_err(|error| format!("cannot open {kind}: {error}"))?;
+    info!("device: {kind}");
+    let opened_name = device.default_name();
+    let extra = extra_path
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|blob| {
+            // The profile supplies the block 3 and block 5 records that the
+            // serializer does not model: static settings, names and preset
+            // payload.  Values already emitted from the model or the live
+            // state win.
+            totalcontrol_server::record::decode_records(&blob)
+                .into_iter()
+                .filter(|(key, _)| {
+                    let element = key[2] as u16 | (key[3] as u16) << 8;
+                    matches!((element >> 12) & 0x7, 3 | 5)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    info!("profile: {} extra record(s)", extra.len());
+    let mut backend = device.backend_with(extra);
+    let served_name = device_override
+        .map(str::to_string)
+        .unwrap_or(opened_name);
+    let default_path = default_state_path(&served_name);
+    let load_path = seed.map(Path::to_path_buf).unwrap_or_else(|| default_path.clone());
+    let blob = std::fs::read(&load_path).map_err(|error| {
+        format!(
+            "cannot read state {}: {error}\nPass --state <blob> to seed the daemon state.",
+            load_path.display()
+        )
+    })?;
+    let records = totalcontrol_server::record::decode_records(&blob);
+    let total = records.len();
+    let changed = backend.load_state(&records);
+    info!(
+        "state: {}/{} records from {}",
+        changed.len(),
+        total,
+        load_path.display()
+    );
+    backend.write_full_mixer();
+    if load_path != default_path {
+        match write_state_atomic(&default_path, &backend.persist()) {
+            Ok(()) => info!("state: seeded {}", default_path.display()),
+            Err(error) => log::warn!("state seed failed: {error}"),
+        }
+    }
+    Ok(Opened {
+        backend,
+        served_name,
+        state_path: Some(default_path),
+    })
+}
+
+/// A new device id, so a client reloads the state when the unit changes.
+fn new_device_id() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+        .max(1)
+}
+
+/// Replace the served unit under the live listeners.
+fn switch_unit(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    served: &Arc<RwLock<Device>>,
+    state_path: &Arc<Mutex<Option<PathBuf>>>,
+    kind: &str,
+    extra: Option<&Path>,
+    model: &str,
+    serial: Option<&str>,
+) -> Result<(), String> {
+    // Save the outgoing unit to its own file before its device is released.
+    let outgoing = state_path
+        .lock()
+        .map_err(|_| "the state path lock is poisoned".to_string())?
+        .clone();
+    if let Some(path) = outgoing {
+        let blob = backend
+            .lock()
+            .map_err(|_| "the device lock is poisoned".to_string())?
+            .persist();
+        write_state_atomic(&path, &blob)
+            .map_err(|error| format!("cannot save the state: {error}"))?;
+    }
+    // The open takes seconds; keep the backend lock free so the listener
+    // keeps answering while the unit is prepared.
+    let opened = open_core_unit(kind, Some(model), serial, None, extra, None)?;
+    {
+        let mut guard = backend
+            .lock()
+            .map_err(|_| "the device lock is poisoned".to_string())?;
+        *guard = opened.backend;
+    }
+    {
+        let mut device = served.write().map_err(|_| "the device lock is poisoned".to_string())?;
+        device.name = opened.served_name;
+        device.id = new_device_id();
+        info!("switched to {} as id {}", device.name, device.id);
+    }
+    if let Ok(mut path) = state_path.lock() {
+        *path = opened.state_path;
+    }
+    Ok(())
+}
+
+/// The switch callback the settings socket calls.
+fn switch_callback(
+    kind: Option<String>,
+    extra: Option<PathBuf>,
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    served: Arc<RwLock<Device>>,
+    state_path: Arc<Mutex<Option<PathBuf>>>,
+) -> totalcontrol_server::settings::SwitchFn {
+    Arc::new(move |model: &str, serial: Option<&str>| {
+        let Some(kind) = kind.as_deref() else {
+            return Err("this daemon serves a captured state, not a device".into());
+        };
+        switch_unit(
+            &backend,
+            &served,
+            &state_path,
+            kind,
+            extra.as_deref(),
+            model,
+            serial,
+        )
+    })
+}
+
 fn spawn_state_saver(
     backend: Arc<Mutex<Box<dyn Backend>>>,
-    path: PathBuf,
+    path: Arc<Mutex<Option<PathBuf>>>,
     save_now: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
@@ -339,6 +494,13 @@ fn spawn_state_saver(
         let mut last: Vec<u8> = Vec::new();
         let mut last_save = Instant::now();
         loop {
+            // The served unit can change under the saver; the current path
+            // follows the current unit.
+            let current = path.lock().ok().and_then(|path| path.clone());
+            let Some(current) = current else {
+                thread::sleep(Duration::from_millis(500));
+                continue;
+            };
             let blob = match backend.lock() {
                 Ok(mut backend) => backend.persist(),
                 Err(_) => return,
@@ -346,7 +508,7 @@ fn spawn_state_saver(
             let dirty = blob != last;
             let forced = save_now.swap(false, Ordering::Relaxed);
             if dirty && (forced || last_save.elapsed() >= interval) {
-                match write_state_atomic(&path, &blob) {
+                match write_state_atomic(&current, &blob) {
                     Ok(()) => {
                         last = blob;
                         last_save = Instant::now();
@@ -358,7 +520,7 @@ fn spawn_state_saver(
                 if let Ok(mut backend) = backend.lock() {
                     let blob = backend.persist();
                     if blob != last {
-                        let _ = write_state_atomic(&path, &blob);
+                        let _ = write_state_atomic(&current, &blob);
                     }
                 }
                 std::process::exit(0);
@@ -387,73 +549,18 @@ fn main() {
         return;
     }
 
-    let mut opened_name: Option<String> = None;
-    let mut state_path: Option<PathBuf> = None;
-    let backend: Box<dyn Backend> = if let Some(kind) = &config.core {
-        match CoreDevice::open_model(kind, config.model.as_deref()) {
-            Ok(device) => {
-                info!("device: {kind}");
-                opened_name = Some(device.default_name());
-                let extra = config
-                    .extra
-                    .as_ref()
-                    .and_then(|path| std::fs::read(path).ok())
-                    .map(|blob| {
-                        // The profile supplies the block 3 and block 5
-                        // records that the serializer does not model: static
-                        // settings, names and preset payload.  Values already
-                        // emitted from the model or the live state win.
-                        totalcontrol_server::record::decode_records(&blob)
-                            .into_iter()
-                            .filter(|(key, _)| {
-                                let element = key[2] as u16 | (key[3] as u16) << 8;
-                                matches!((element >> 12) & 0x7, 3 | 5)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                info!("profile: {} extra record(s)", extra.len());
-                let mut backend = device.backend_with(extra);
-                let served_name = config
-                    .device
-                    .clone()
-                    .or(opened_name.clone())
-                    .unwrap_or_else(|| "Fireface".to_string());
-                let default_path = default_state_path(&served_name);
-                let seed = config.state.clone();
-                let load_path = seed.clone().unwrap_or_else(|| default_path.clone());
-                match std::fs::read(&load_path) {
-                    Ok(blob) => {
-                        let records = totalcontrol_server::record::decode_records(&blob);
-                        let total = records.len();
-                        let changed = backend.load_state(&records);
-                        info!(
-                            "state: {}/{} records from {}",
-                            changed.len(),
-                            total,
-                            load_path.display()
-                        );
-                        backend.write_full_mixer();
-                        if load_path != default_path {
-                            match write_state_atomic(&default_path, &backend.persist()) {
-                                Ok(()) => info!("state: seeded {}", default_path.display()),
-                                Err(error) => log::warn!("state seed failed: {error}"),
-                            }
-                        }
-                        state_path = Some(default_path);
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "cannot read state {}: {error}\nPass --state <blob> to seed the daemon state.",
-                            load_path.display()
-                        );
-                        std::process::exit(1);
-                    }
-                }
-                backend
-            }
+    let opened = if let Some(kind) = &config.core {
+        match open_core_unit(
+            kind,
+            config.model.as_deref(),
+            config.serial.as_deref(),
+            config.device.as_deref(),
+            config.extra.as_deref(),
+            config.state.as_deref(),
+        ) {
+            Ok(opened) => opened,
             Err(error) => {
-                eprintln!("cannot open {kind}: {error}");
+                eprintln!("{error}");
                 std::process::exit(1);
             }
         }
@@ -462,7 +569,14 @@ fn main() {
             Some(path) => match BlobBackend::load(path) {
                 Ok(backend) => {
                     info!("state: {} records from {}", backend.len(), path.display());
-                    Box::new(backend)
+                    Opened {
+                        backend: Box::new(backend),
+                        served_name: config
+                            .device
+                            .clone()
+                            .unwrap_or_else(|| "Fireface".into()),
+                        state_path: Some(path.clone()),
+                    }
                 }
                 Err(error) => {
                     eprintln!("cannot read {}: {error}", path.display());
@@ -471,16 +585,43 @@ fn main() {
             },
             None => {
                 info!("state: empty model");
-                Box::new(BlobBackend::empty())
+                Opened {
+                    backend: Box::new(BlobBackend::empty()),
+                    served_name: config.device.clone().unwrap_or_else(|| "Fireface".into()),
+                    state_path: None,
+                }
             }
         }
     };
-    let backend = Arc::new(Mutex::new(backend));
+    let backend = Arc::new(Mutex::new(opened.backend));
+    let served = Arc::new(RwLock::new(Device {
+        name: opened.served_name,
+        id: config.id,
+    }));
+    let state_path = Arc::new(Mutex::new(opened.state_path));
     let save_now = Arc::new(AtomicBool::new(false));
     install_signal_handlers();
-    if let Some(path) = state_path {
-        spawn_state_saver(Arc::clone(&backend), path, Arc::clone(&save_now));
+    if state_path
+        .lock()
+        .map(|path| path.is_some())
+        .unwrap_or(false)
+    {
+        spawn_state_saver(
+            Arc::clone(&backend),
+            Arc::clone(&state_path),
+            Arc::clone(&save_now),
+        );
     }
+    totalcontrol_server::settings::serve(
+        Arc::clone(&backend),
+        switch_callback(
+            config.core.clone(),
+            config.extra.clone(),
+            Arc::clone(&backend),
+            Arc::clone(&served),
+            Arc::clone(&state_path),
+        ),
+    );
 
     let listener = match TcpListener::bind(&config.http) {
         Ok(listener) => listener,
@@ -497,18 +638,12 @@ fn main() {
         }
     };
 
-    let device = Device {
-        name: config
-            .device
-            .clone()
-            .or(opened_name)
-            .unwrap_or_else(|| "Fireface UCX (1)".to_string()),
-        id: config.id,
-    };
-    info!(
-        "serving {} as id {} on http {} and udp {}",
-        device.name, device.id, config.http, config.udp
-    );
+    if let Ok(device) = served.read() {
+        info!(
+            "serving {} as id {} on http {} and udp {}",
+            device.name, device.id, config.http, config.udp
+        );
+    }
 
     // The meter file is read on each heartbeat so a different frame can be
     // tested without restarting the server or the client.
@@ -535,6 +670,6 @@ fn main() {
         }
     });
 
-    http::serve(listener, backend, device);
+    http::serve(listener, backend, served);
     let _ = udp_thread.join();
 }

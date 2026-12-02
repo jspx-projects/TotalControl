@@ -1,0 +1,470 @@
+//! Device discovery and daemon control for the TotalDaemon tray.
+//!
+//! The policy is one Fireface at a time.  Selecting a unit stops the running
+//! daemon, starts it again on the chosen unit and waits until the unit
+//! answers through the settings socket.  The selection is stored per user, so
+//! the next start offers the same unit.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use totalcontrol_core::fireface::device::{DeviceInfo, Model};
+
+/// Where TotalMix Remote reaches the daemon.
+const DEFAULT_HOST: &str = "127.0.0.2";
+const DEFAULT_PORT: &str = "7010";
+
+/// One discovered unit, as the menu needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unit {
+    pub model: Model,
+    pub card: i32,
+    pub serial: String,
+    /// The driver ABI serves this build.
+    pub compatible: bool,
+}
+
+impl Unit {
+    pub fn name(&self) -> &'static str {
+        self.model.name()
+    }
+
+    /// `Fireface UCX (card 0)`, with the driver warning when unusable.
+    pub fn label(&self) -> String {
+        let base = format!("{} (card {})", self.name(), self.card);
+        if self.compatible {
+            base
+        } else {
+            format!("{base} — driver ABI mismatch")
+        }
+    }
+
+    pub fn matches(&self, model: &str, serial: Option<&str>) -> bool {
+        self.name() == model && serial.is_none_or(|serial| serial == self.serial)
+    }
+}
+
+/// Every hwdep-visible Fireface, compatible or not.
+pub fn scan() -> Vec<Unit> {
+    totalcontrol_core::fireface::device::Fireface::enumerate_all()
+        .into_iter()
+        .map(|info: DeviceInfo| {
+            let compatible = info.abi_compatible();
+            Unit {
+                model: info.model,
+                card: info.card,
+                serial: info.serial,
+                compatible,
+            }
+        })
+        .collect()
+}
+
+/// The daemon's argument for a model.
+pub fn model_arg(model: Model) -> &'static str {
+    match model {
+        Model::Uc => "uc",
+        Model::Ucx => "ucx",
+    }
+}
+
+/// What the running daemon reports about itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Running {
+    pub model: String,
+    pub serial: Option<String>,
+    pub pid: u32,
+}
+
+#[derive(Deserialize)]
+struct Response {
+    ok: bool,
+    #[serde(default)]
+    pid: Option<u32>,
+    #[serde(default)]
+    device: Option<DeviceResponse>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeviceResponse {
+    model: String,
+    #[serde(default)]
+    serial: Option<String>,
+}
+
+fn socket_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+    Some(base.join("totalcontrol").join("settings.sock"))
+}
+
+/// Ask the daemon what it serves.  `None` means it is not running.
+pub fn probe() -> Option<Running> {
+    let path = socket_path()?;
+    let mut stream = UnixStream::connect(path).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .ok()?;
+    stream.write_all(b"{\"op\":\"get\"}\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line).ok()?;
+    let response: Response = serde_json::from_str(&line).ok()?;
+    if !response.ok {
+        return None;
+    }
+    let device = response.device?;
+    Some(Running {
+        model: device.model,
+        serial: device.serial,
+        pid: response.pid.unwrap_or(0),
+    })
+}
+
+/// Switch the served unit inside the running daemon.  The listener sockets
+/// and the Remote client's session stay; only the device behind them
+/// changes.
+pub fn switch(model: &str, serial: Option<&str>) -> Result<Running, String> {
+    let path = socket_path().ok_or_else(|| "no runtime directory".to_string())?;
+    let mut stream = UnixStream::connect(path)
+        .map_err(|_| "TotalDaemon is not running".to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .map_err(|error| error.to_string())?;
+    let line = serde_json::json!({
+        "op": "switch",
+        "model": model,
+        "serial": serial,
+    })
+    .to_string();
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|_| stream.write_all(b"\n"))
+        .map_err(|error| error.to_string())?;
+    let mut response = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut response)
+        .map_err(|error| error.to_string())?;
+    let response: Response =
+        serde_json::from_str(&response).map_err(|error| error.to_string())?;
+    if !response.ok {
+        return Err(response
+            .error
+            .unwrap_or_else(|| "the daemon refused the switch".into()));
+    }
+    let device = response
+        .device
+        .ok_or_else(|| "the daemon returned no device".to_string())?;
+    Ok(Running {
+        model: device.model,
+        serial: device.serial,
+        pid: response.pid.unwrap_or(0),
+    })
+}
+
+/// The daemon binary: this build directory first, then `PATH`.
+pub fn binary() -> PathBuf {
+    if let Some(path) = std::env::var_os("TOTALCONTROL_SERVER") {
+        return PathBuf::from(path);
+    }
+    if let Some(sibling) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("totalcontrol-server")))
+    {
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from("totalcontrol-server")
+}
+
+fn endpoint() -> (String, String) {
+    (
+        std::env::var("TOTALCONTROL_HOST_IP").unwrap_or_else(|_| DEFAULT_HOST.into()),
+        std::env::var("TOTALCONTROL_PORT").unwrap_or_else(|_| DEFAULT_PORT.into()),
+    )
+}
+
+fn address() -> String {
+    let (host, port) = endpoint();
+    format!("{host}:{port}")
+}
+
+/// The server invocation for one unit.
+pub fn start_args(unit: &Unit, id: u32) -> Vec<String> {
+    let mut args = vec![
+        "--core".into(),
+        "fireface".into(),
+        "--model".into(),
+        model_arg(unit.model).into(),
+        "--id".into(),
+        id.to_string(),
+        "--http".into(),
+        address(),
+        "--udp".into(),
+        address(),
+    ];
+    if !unit.serial.is_empty() {
+        args.push("--serial".into());
+        args.push(unit.serial.clone());
+    }
+    args
+}
+
+fn log_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
+    let dir = base.join("totalcontrol");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join("daemon.log"))
+}
+
+fn id_now() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
+/// Start the daemon on `unit` and wait until it answers for that unit.
+///
+/// The daemon is a service, not a child of the tray: it gets its own
+/// transient user unit, so quitting or restarting the tray leaves it
+/// serving.  Where no user manager answers, it is spawned directly and the
+/// postcondition check still decides success.
+pub fn start(unit: &Unit) -> Result<Running, String> {
+    let args = start_args(unit, id_now());
+    let mut spawned_by_systemd = false;
+    if let Some(log) = log_path() {
+        let _ = Command::new("systemctl")
+            .args(["--user", "reset-failed", "totaldaemon.service"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let log_property = format!("StandardOutput=append:{}", log.display());
+        let err_property = format!("StandardError=append:{}", log.display());
+        let started = Command::new("systemd-run")
+            .args([
+                "--user",
+                "--unit=totaldaemon",
+                "--collect",
+                "--quiet",
+                "-p",
+                &log_property,
+                "-p",
+                &err_property,
+            ])
+            .arg(binary())
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        spawned_by_systemd = started.map(|status| status.success()).unwrap_or(false);
+    }
+
+    let mut child = if spawned_by_systemd {
+        None
+    } else {
+        let mut command = Command::new(binary());
+        command
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+        match log_path() {
+            Some(path) => match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    command.stderr(Stdio::from(file));
+                }
+                Err(_) => {
+                    command.stderr(Stdio::null());
+                }
+            },
+            None => {
+                command.stderr(Stdio::null());
+            }
+        }
+        Some(
+            command
+                .spawn()
+                .map_err(|error| format!("cannot start the daemon: {error}"))?,
+        )
+    };
+
+    // Postcondition: the daemon answers for the chosen unit.  A child that
+    // exits first means the start failed; its reason is in the daemon log.
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if spawned_by_systemd
+            && started.elapsed() > Duration::from_secs(2)
+            && systemd_unit_failed()
+        {
+            return Err("the daemon failed to start; see the daemon log".into());
+        }
+        if let Some(child) = child.as_mut() {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|error| format!("cannot watch the daemon: {error}"))?
+            {
+                return Err(format!("the daemon exited ({status}); see the daemon log"));
+            }
+        }
+        if let Some(running) = probe() {
+            let same_serial = unit.serial.is_empty()
+                || running.serial.as_deref() == Some(unit.serial.as_str());
+            if running.model == unit.name() && same_serial {
+                return Ok(running);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err("the daemon did not answer in time".into())
+}
+
+/// Whether the transient daemon unit has already failed or gone away.
+fn systemd_unit_failed() -> bool {
+    let Ok(output) = Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "totaldaemon.service",
+            "-p",
+            "ActiveState",
+            "--value",
+        ])
+        .output()
+    else {
+        return false;
+    };
+    matches!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "failed" | "inactive"
+    )
+}
+
+/// Stop the daemon and wait until its settings socket no longer answers.
+pub fn stop(running: &Running) -> Result<(), String> {
+    if running.pid == 0 {
+        return Err("the running daemon did not report its process id".into());
+    }
+    let status = Command::new("kill")
+        .args(["-TERM", &running.pid.to_string()])
+        .status()
+        .map_err(|error| format!("cannot signal the daemon: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "cannot signal process {}: {}",
+            running.pid, status
+        ));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if probe().is_none() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    Err("the daemon did not stop in time".into())
+}
+
+/// The unit the user chose last, kept in `totaldaemon.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Selection {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub serial: Option<String>,
+}
+
+fn selection_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("totalcontrol").join("totaldaemon.json"))
+}
+
+pub fn load_selection() -> Selection {
+    selection_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_selection(model: &str, serial: &str) -> Result<(), String> {
+    let path = selection_path().ok_or_else(|| "no configuration directory".to_string())?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let selection = Selection {
+        model: Some(model.into()),
+        serial: Some(serial.into()),
+    };
+    let text = serde_json::to_string_pretty(&selection).map_err(|error| error.to_string())?;
+    std::fs::write(&path, text).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{model_arg, start_args, Selection, Unit};
+    use totalcontrol_core::fireface::device::Model;
+
+    fn unit(model: Model) -> Unit {
+        Unit {
+            model,
+            card: 0,
+            serial: "test".into(),
+            compatible: true,
+        }
+    }
+
+    #[test]
+    fn the_server_gets_the_unit_model_and_the_remote_address() {
+        let args = start_args(&unit(Model::Ucx), 42);
+        assert_eq!(
+            args,
+            vec![
+                "--core", "fireface", "--model", "ucx", "--id", "42", "--http",
+                "127.0.0.2:7010", "--udp", "127.0.0.2:7010", "--serial", "test",
+            ]
+        );
+        assert_eq!(model_arg(Model::Uc), "uc");
+    }
+
+    #[test]
+    fn a_unit_label_names_the_card_and_an_incompatible_driver() {
+        let mut info = unit(Model::Uc);
+        assert_eq!(info.label(), "Fireface UC (card 0)");
+        info.compatible = false;
+        assert_eq!(info.label(), "Fireface UC (card 0) — driver ABI mismatch");
+    }
+
+    #[test]
+    fn a_unit_matches_by_model_and_serial() {
+        let info = unit(Model::Ucx);
+        assert!(info.matches("Fireface UCX", Some("test")));
+        assert!(!info.matches("Fireface UCX", Some("other")));
+        assert!(!info.matches("Fireface UC", None));
+    }
+
+    #[test]
+    fn the_selection_file_is_plain_model_and_serial() {
+        let selection: Selection =
+            serde_json::from_str(r#"{"model":"Fireface UCX","serial":"x"}"#).expect("parse");
+        assert_eq!(selection.model.as_deref(), Some("Fireface UCX"));
+        assert_eq!(selection.serial.as_deref(), Some("x"));
+        let empty: Selection = serde_json::from_str("{}").expect("parse empty");
+        assert_eq!(empty.model, None);
+    }
+}

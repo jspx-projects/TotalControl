@@ -558,6 +558,14 @@ impl RmeDevice for BabyfaceClassic {
         MODEL
     }
 
+    fn serial_number(&self) -> Option<&str> {
+        self.serial()
+    }
+
+    fn firmware_version(&self) -> Option<u32> {
+        self.firmware()
+    }
+
     fn canonical_model(&self) -> &str {
         MODEL
     }

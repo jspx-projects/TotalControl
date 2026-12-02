@@ -56,7 +56,7 @@ jobs:
           echo "layout=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-layout/')" >> "$GITHUB_OUTPUT"
           echo "gui=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-gui/')" >> "$GITHUB_OUTPUT"
           echo "tui=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-tui/')" >> "$GITHUB_OUTPUT"
-          echo "server=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-server/')" >> "$GITHUB_OUTPUT"
+          echo "server=$(flag "$rust_all" '^ui/totalcontrol/(totalcontrol-server|totaldaemon|totalcontrol-settings)/')" >> "$GITHUB_OUTPUT"
 
   docs:
     runs-on: ubuntu-24.04
@@ -179,9 +179,19 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev pkg-config
-      - name: Test server
-        run: cargo test -p totalcontrol-server
+          sudo apt-get install -y \
+            libasound2-dev \
+            libgl1-mesa-dev \
+            libudev-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxkbcommon-dev \
+            pkg-config
+      - name: Test server, daemon and settings
+        run: |
+          cargo test -p totalcontrol-server
+          cargo test -p totaldaemon
+          cargo test -p totalcontrol-settings
 
   totalcontrol:
     needs:

@@ -96,6 +96,21 @@ pub trait Backend: Send {
     fn poll_changes(&mut self) -> Vec<Record> {
         Vec::new()
     }
+
+    /// The device facts and audio settings the daemon's settings dialogs
+    /// show.  `None` when the backend has no device behind it.
+    fn audio_snapshot(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Apply one audio settings change and return the refreshed snapshot.
+    /// A refused write leaves the device and the snapshot unchanged.
+    fn apply_audio(
+        &mut self,
+        _change: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        Err("this backend has no device settings".into())
+    }
 }
 
 /// A backend that keeps the state in memory and serves what it is given.

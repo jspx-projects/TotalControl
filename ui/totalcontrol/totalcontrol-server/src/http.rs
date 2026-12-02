@@ -6,7 +6,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -215,7 +215,11 @@ fn handle_control(
 }
 
 /// Answer one request and close the connection.
-fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: Device) {
+fn handle(
+    mut stream: TcpStream,
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    device: Arc<RwLock<Device>>,
+) {
     let peer = stream
         .peer_addr()
         .map(|addr| addr.to_string())
@@ -255,7 +259,10 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
     debug!("GET {path}");
 
     let body = if path.starts_with("?t=deviceList") {
-        device.list_body().into_bytes()
+        match device.read() {
+            Ok(device) => device.list_body().into_bytes(),
+            Err(_) => return,
+        }
     } else if path.starts_with("totalmix/") {
         // The Remote client reads the state with ?t=all or ?t=all<id>.
         // The other query forms return an empty reply, as TM does.
@@ -263,7 +270,11 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
             // The client keeps every device name it has seen.  Serve the
             // state only for the unit this server actually holds, so a stale
             // name cannot display the live unit's state under another title.
-            if !state_request_matches(path, &device.name) {
+            let is_served = match device.read() {
+                Ok(device) => state_request_matches(path, &device.name),
+                Err(_) => return,
+            };
+            if !is_served {
                 let _ =
                     stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
                 return;
@@ -290,12 +301,20 @@ fn handle(mut stream: TcpStream, backend: Arc<Mutex<Box<dyn Backend>>>, device: 
 }
 
 /// Serve HTTP requests until the process ends.
-pub fn serve(listener: TcpListener, backend: Arc<Mutex<Box<dyn Backend>>>, device: Device) {
+///
+/// The served device is behind a lock because a unit switch replaces the
+/// name and id under the live listener; the client's connection and session
+/// stay.
+pub fn serve(
+    listener: TcpListener,
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    device: Arc<RwLock<Device>>,
+) {
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 let backend = Arc::clone(&backend);
-                let device = device.clone();
+                let device = Arc::clone(&device);
                 thread::spawn(move || handle(stream, backend, device));
             }
             Err(error) => warn!("accept failed: {error}"),

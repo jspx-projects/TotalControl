@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TotalControl Daemon
+GenericName=TotalControl Remote Server
+Comment=Serve the RME mixer model to TotalMix Remote
+Exec=totalcontrol-daemon
+Icon=totalcontrol
+Terminal=false
+StartupNotify=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=RME;TotalMix;Fireface;UCX;UC;daemon;server;remote;

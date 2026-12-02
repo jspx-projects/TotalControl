@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TotalDaemon
+GenericName=TotalDaemon Entry
+Comment=Fireface device and settings entry for TotalDaemon
+Exec=totaldaemon
+Icon=totaldaemon
+Terminal=false
+StartupNotify=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=RME;TotalMix;Fireface;UCX;daemon;tray;settings;

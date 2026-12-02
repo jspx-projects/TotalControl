@@ -5408,6 +5408,38 @@ impl RmeDevice for Fireface {
         self.model.name()
     }
 
+    fn serial_number(&self) -> Option<&str> {
+        Some(self.serial())
+    }
+
+    fn firmware_version(&self) -> Option<u32> {
+        Some(self.firmware())
+    }
+
+    fn card_id(&self) -> Option<String> {
+        Some(self.card_id())
+    }
+
+    fn device_rate(&self) -> Option<u32> {
+        Fireface::device_rate(self)
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_word_clock_termination(self, on)
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_word_clock_single_speed(self, on)
+    }
+
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        Fireface::set_spdif_professional(self, on)
+    }
+
+    fn input_sync_status(&self) -> [Option<crate::device::InputSyncState>; 3] {
+        Fireface::input_sync_status(self)
+    }
+
     fn canonical_model(&self) -> &str {
         self.model.name()
     }
