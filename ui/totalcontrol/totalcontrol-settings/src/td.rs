@@ -7,6 +7,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -85,6 +86,13 @@ fn request(line: &str) -> Result<AudioSnapshot, String> {
     let path = socket_path().ok_or_else(|| "no runtime directory".to_string())?;
     let mut stream = UnixStream::connect(&path)
         .map_err(|_| "TotalDaemon is not running".to_string())?;
+    let timeout = Some(Duration::from_secs(2));
+    stream
+        .set_read_timeout(timeout)
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(timeout)
+        .map_err(|error| error.to_string())?;
     stream
         .write_all(line.as_bytes())
         .and_then(|_| stream.write_all(b"\n"))

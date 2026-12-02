@@ -265,7 +265,8 @@ sample rate while live, `(disconnected)` when the host reports no device, and
 `disconnected` in the TotalMix FX window title is the host audio device, not
 the Remote link.
 
-The menu opens one settings dialog per page:
+The menu opens one settings dialog per page.  A page keeps one window at a
+time; opening the same page again leaves the existing window in place.
 
 - **Audio** reads the unit through the running daemon: model, serial and
   firmware, clock source, nominal and current sample rate, single-speed word

@@ -38,6 +38,16 @@ impl Page {
         }
     }
 
+    /// The stable page name used by the single-window claim.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Audio => "audio",
+            Self::Midi => "midi",
+            Self::OscClassic => "osc-classic",
+            Self::OscGlobal => "osc-global",
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Audio => "Audio Config",
