@@ -8,6 +8,7 @@
 
 use totalcontrol_core::capabilities::DeviceCapabilities;
 use totalcontrol_core::presets::Block5Table;
+use totalcontrol_core::RmeDevice;
 use totalcontrol_core::profile::{
     GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet,
     PreampSpec, ReadPolicy, Requirements, RoutingMode,
@@ -558,6 +559,19 @@ pub static UCX: DeviceProfile = DeviceProfile {
     channel_width: true,
     dsp: true,
 };
+
+/// The profile of an open device.
+///
+/// The server opens the UCX and the UC. A mock reports the same model name
+/// with a backend suffix, so the comparison is a prefix match.
+pub fn for_device<D: RmeDevice>(device: &D) -> &'static DeviceProfile {
+    let model = device.canonical_model();
+    if model.starts_with(UCX.model) {
+        &UCX
+    } else {
+        &UC
+    }
+}
 
 /// The Fireface UC. It shares the UCX row topology but not the DSP
 /// capabilities, preamps, meters or globals.

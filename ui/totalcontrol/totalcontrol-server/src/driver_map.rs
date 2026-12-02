@@ -1,9 +1,9 @@
 //! Device-protocol mapping tables for the UCX and UC.
 //!
-//! These tables map semantic fields to the device write path. They are data
-//! only: the server does not read them yet. Rows that cannot be filled from
-//! the decoded protocol are explicit `Open` or `Unsupported` rows, never a
-//! guessed address.
+//! These tables map semantic fields to the device write path. The projection
+//! reads them for field authority. The action path does not dispatch a write
+//! through them yet. Rows that cannot be filled from the decoded protocol are
+//! explicit `Open` or `Unsupported` rows, never a guessed address.
 
 #![allow(dead_code)]
 

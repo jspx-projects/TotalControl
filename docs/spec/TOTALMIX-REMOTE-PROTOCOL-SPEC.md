@@ -985,6 +985,14 @@ for the unrouted state, not a reachable fader position: the fader stops at
 `-64.8` dB. The matrix cell off value is `-300` dB, and a cell is removed
 when its level reaches the bottom of the fader range.
 
+The scan covers the destination pairs the model presence row declares. On
+the UCX at layout 5 that is display pairs 0..6, wire destinations 2..15. An
+odd destination of a linked output pair does not contribute. A destination
+whose level is at or below `-200` dB does not contribute. A destination whose
+output strip No Trim field (`0x0012`) is set does not contribute. The input
+source selected as the Listen Channel keeps its stored Main display value;
+the scan does not recompute that source.
+
 The monitor pass clears the Main-bus source cells and then writes MainChannel
 `-10` dB and MainBChannel/Phones `-20` dB. The served output fader is the
 Main-bus send level to that output. Selector 3 takes the clear branch without
