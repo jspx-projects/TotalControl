@@ -1,20 +1,30 @@
 # TotalControl and the Fireface driver for Linux
 
-Native Linux support for the RME Fireface UC and UCX, with experimental
-Babyface-classic support, in normal RME vendor mode. TotalControl: give linux users total control over
-their RME devices.
+TotalControl: give linux users total control over their RME devices.
+Full native device support for RME USB devices, using reverse engineered vendor protocols.
+A native linux driver provides device communication and device generated RME/peak VUs.
+  
+In addition we are working towards native support for RMEs TotalMix remote.
+For now this is in development. 
 
-![The TotalControl mixer and Control Room driving a Fireface UCX, with the EQ and dynamics panels, sends, and the reverb and echo panels open](ui/totalcontrol/docs/screenshots/mixer-ucx-2026-11.png)
+We are are own customer with a Fireface UC and UCX, and the development here will slow
+after the support for these devices is at the desired level.
+Unless you are willing to do some work to have your own device supported natively as well.
+
+![TotalControl mixer and Control Room driving a Fireface UCX, with the EQ and dynamics panels, sends, and the reverb and echo panels open](ui/totalcontrol/docs/screenshots/mixer-ucx-2026-11.png)
 
 ## Functionality
 
 - **Fireface UC and Fireface UCX support, with experimental Babyface-classic support.**
 - **Complete mixer with Control room** Mixer with channel strips that slide their panels in and out, EQ and dynamics (for the UCX).
-- **MIDI in and out over USB.** 
-- **Full OSC support.**  We support two RME OSC dialects: Classic and Global OSC, they can be used to control the complete mixer
-- Unique feature: Automatic rate switching based on the media playser's requested bitrate. Allowing you to listen to high res audio at different bitrates without manual rate switching
+- **MIDI in and out over USB.**
+- supports also Mackie USB
+- Add your own control surface without compiling, including menu items that you want to be shown
+- Experimental support for ARC USB - needs verification
+- **Full OSC support.**  We support two RME OSC dialects: 1.96 and Global OSC, they can be used to control the complete mixer
 - Unique feature: Easy configuration for surround audio - we create a virtual device that you select in your media player and TotalControl is configured automatically
 - Completely documented: end user manual, installation and build, architecture, protocols
+  in other words, easy for you AI to work on support for your own device
 
 ## Quick start
 
@@ -168,13 +178,16 @@ Control Room extensions were developed in this tree.  All Fireface protocol
 knowledge comes from our own USB captures; no RME documentation or code is
 included.  Full notices are in [`THIRD-PARTY.md`](THIRD-PARTY.md).
 
+Most recently we used ideas from this tree from the Realbogart to optimize our driver a bit.
+- [https://github.com/realbogart/fireface-ucx-linux?utm_source=chatgpt.com]
+
 ## How to contribute
 
-Contributions are welcome through pull requests. Maintainers integrate accepted
+Contributions are welcome through pull requests. We integrate accepted
 work, keep `main` safe and own the project documentation. Device contributors
-own the hardware evidence and testing: the model, firmware, transport, sample
-rate and quantum, and confirmation that the user scene and
-`~/.config/totalcontrol/gui.json` are preserved.
+should do the protocol decode, device integration and testing.
+Also contributors should be willing to do some maintenance for the 
+devices they contribute so we keep everything at a good quality level.
 
 We may merge a minimal, device-specific implementation without waiting for full
 support. Full support requires the contributor to test the integrated tree and
