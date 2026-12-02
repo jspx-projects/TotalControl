@@ -3869,6 +3869,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "totalcontrol-settings"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "log",
+ "serde",
+ "serde_json",
+ "totalcontrol-core",
+ "totalcontrol-layout",
+]
+
+[[package]]
 name = "totalcontrol-tui"
 version = "0.1.0"
 dependencies = [
@@ -3876,6 +3888,17 @@ dependencies = [
  "env_logger",
  "log",
  "ratatui",
+ "totalcontrol-core",
+]
+
+[[package]]
+name = "totaldaemon"
+version = "0.1.0"
+dependencies = [
+ "ksni",
+ "png",
+ "serde",
+ "serde_json",
  "totalcontrol-core",
 ]
 

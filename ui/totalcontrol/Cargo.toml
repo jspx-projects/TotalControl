@@ -4,6 +4,8 @@ members = [
     "totalcontrol-core",
     "totalcontrol-tui",
     "totalcontrol-gui",
+    "totaldaemon",
+    "totalcontrol-settings",
     "totalcontrol-layout",
     "totalcontrol-server",
 ]

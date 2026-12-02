@@ -15,5 +15,6 @@ pub mod remote_client;
 pub mod reset_defaults;
 pub mod reset_ops;
 pub mod serialize;
+pub mod settings;
 pub mod state_map;
 pub mod udp;

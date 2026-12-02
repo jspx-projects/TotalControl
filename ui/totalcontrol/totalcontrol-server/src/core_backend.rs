@@ -141,6 +141,49 @@ impl Device {
         }
     }
 
+    /// Open one unit by model and serial.  The serial selects the physical
+    /// unit when two units share a model; an empty serial falls back to the
+    /// first matching model.
+    pub fn open_identity(
+        kind: &str,
+        model: Option<&str>,
+        serial: Option<&str>,
+    ) -> io::Result<Self> {
+        let Some(serial) = serial.filter(|serial| !serial.is_empty()) else {
+            return Self::open_model(kind, model);
+        };
+        match kind {
+            "mock" | "ucx" => MockDevice::open_ucx()
+                .map(Device::Mock)
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
+            #[cfg(feature = "alsa")]
+            "fireface" => {
+                let model = match model.unwrap_or("auto") {
+                    "uc" => totalcontrol_core::fireface::Model::Uc,
+                    "ucx" => totalcontrol_core::fireface::Model::Ucx,
+                    other => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("a serial needs a concrete Fireface model, not {other}"),
+                        ))
+                    }
+                };
+                totalcontrol_core::fireface::Fireface::open_identity(
+                    &totalcontrol_core::fireface::DeviceIdentity {
+                        model,
+                        serial: serial.to_string(),
+                    },
+                )
+                .map(Device::Fireface)
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
+            }
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown device {other}"),
+            )),
+        }
+    }
+
     /// The name TotalMix uses for the opened unit.
     pub fn default_name(&self) -> String {
         match self {
@@ -873,6 +916,84 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 }
 
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
+    fn audio_snapshot(&self) -> Option<serde_json::Value> {
+        Some(audio_snapshot(&self.device))
+    }
+
+    fn apply_audio(
+        &mut self,
+        change: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if let Some(value) = change.get("clock_source").and_then(|v| v.as_str()) {
+            self.device
+                .set_clock_source(value)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("sample_rate").and_then(|v| v.as_u64()) {
+            self.device
+                .set_sample_rate(value as u32)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("pitch_percent").and_then(|v| v.as_f64()) {
+            self.device
+                .set_pitch(value as f32)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("width").and_then(|v| v.as_f64()) {
+            self.device
+                .set_width(value as f32)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("an12").and_then(|v| v.as_bool()) {
+            self.device
+                .set_an12(value)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("input_link").and_then(|v| v.as_bool()) {
+            self.device
+                .set_input_link(value)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("eq_for_record").and_then(|v| v.as_bool()) {
+            self.device
+                .set_eq_for_record(value)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change
+            .get("optical_out_spdif")
+            .and_then(|v| v.as_bool())
+        {
+            self.device
+                .set_optical_out_format(value)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change
+            .get("word_clock_termination")
+            .and_then(|v| v.as_bool())
+        {
+            self.device
+                .set_word_clock_termination(value)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change
+            .get("word_clock_single_speed")
+            .and_then(|v| v.as_bool())
+        {
+            self.device
+                .set_word_clock_single_speed(value)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change
+            .get("spdif_professional")
+            .and_then(|v| v.as_bool())
+        {
+            self.device
+                .set_spdif_professional(value)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(audio_snapshot(&self.device))
+    }
+
     fn blob(&self) -> Vec<u8> {
         let mut records = decode_records(&serialize::serialize(&self.device));
         // The cell store is authoritative.  The serializer still derives the
@@ -2712,6 +2833,66 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 /// block 7, which no client record uses, and the property packs the family,
 /// slot and property-list index.  These records are written to the live state
 /// file and never served to a client.
+/// The digital-input lock state, one entry per reporting input.
+fn input_sync_json<D: RmeDevice>(device: &D) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = device
+        .input_sync_status()
+        .iter()
+        .flatten()
+        .map(|sync| {
+            let input = match sync.input {
+                totalcontrol_core::device::SyncInput::SpdifCoax => "spdif_coax",
+                totalcontrol_core::device::SyncInput::Optical => "optical",
+                totalcontrol_core::device::SyncInput::WordClock => "word_clock",
+            };
+            serde_json::json!({
+                "input": input,
+                "lock": sync.lock,
+                "sync": sync.sync,
+                "rate": sync.rate,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(rows)
+}
+
+/// The device facts and audio settings one settings dialog shows.
+fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
+    let settings = device.settings();
+    let caps = device.capabilities();
+    serde_json::json!({
+        "model": device.model_name(),
+        "serial": device.serial_number(),
+        "firmware": device.firmware_version(),
+        "card_id": device.card_id(),
+        "clock_source": settings.clock_source,
+        "clock_sources": settings.clock_sources,
+        "sample_rate": settings.sample_rate,
+        "current_rate": device.device_rate(),
+        "sample_rates": device.sample_rates(),
+        "word_clock_termination": settings.word_clock_termination,
+        "word_clock_single_speed": settings.word_clock_single_speed,
+        "spdif_professional": settings.spdif_professional,
+        "input_sync": input_sync_json(device),
+        "pitch_percent": settings.pitch_percent,
+        "width": settings.width,
+        "an12": settings.an12,
+        "input_link": settings.input_link,
+        "eq_for_record": settings.eq_for_record,
+        "optical_out_spdif": settings.optical_out_spdif,
+        "caps": {
+            "protocol_features": caps.protocol_features,
+            "pitch": caps.pitch,
+            "width": caps.width,
+            "an12": caps.an12,
+            "input_link": caps.input_link,
+            "eq_for_record": caps.eq_for_record,
+            "optical_out": caps.optical_out,
+            "word_clock_termination": caps.word_clock_termination,
+        },
+    })
+}
+
 fn preset_record_key(family: u8, slot: u8, index: u8) -> Key {
     let property = 0x2000u16
         + (family as u16) * 0x400

@@ -420,6 +420,54 @@ pub trait RmeDevice {
     /// is judged on, see [`Self::canonical_model`].
     fn model_name(&self) -> &str;
 
+    /// The unit's serial number, when the transport reports one.
+    fn serial_number(&self) -> Option<&str> {
+        None
+    }
+
+    /// The unit's firmware revision, when the transport reports one.
+    fn firmware_version(&self) -> Option<u32> {
+        None
+    }
+
+    /// ALSA card id of the unit, when the transport is a card.
+    fn card_id(&self) -> Option<String> {
+        None
+    }
+
+    /// The rate the unit reports it is running at, when it can be read.
+    fn device_rate(&self) -> Option<u32> {
+        None
+    }
+
+    /// Set the word clock input termination.
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "single-speed word clock is not supported on this backend".into(),
+        ))
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "word clock termination is not supported on this backend".into(),
+        ))
+    }
+
+    /// Set the S/PDIF output channel status format.
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        let _ = on;
+        Err(Error::InvalidChannel(
+            "S/PDIF format is not supported on this backend".into(),
+        ))
+    }
+
+    /// Lock, sync and detected rate of the digital inputs.
+    fn input_sync_status(&self) -> [Option<InputSyncState>; 3] {
+        [None, None, None]
+    }
+
     /// Model identity used for [`Scene::check_compatible`], deliberately
     /// separate from [`Self::model_name`]. Two backends that talk to the
     /// same physical device should be able to restore each other's saved
