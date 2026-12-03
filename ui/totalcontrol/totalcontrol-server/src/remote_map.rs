@@ -253,6 +253,14 @@ pub fn channel_field(family: Family, property: u16) -> Option<FieldId> {
         .map(|row| row.field)
 }
 
+/// The Remote channel property that serves one semantic field.
+pub fn channel_property(family: Family, field: FieldId) -> Option<u16> {
+    match channel(family, field)?.kind {
+        RemoteKind::Channel { property } => Some(property),
+        _ => None,
+    }
+}
+
 // Reserved for documentation and later protocol-map consumers.
 #[allow(dead_code)]
 fn _kind_name(kind: RemoteKind) -> &'static str {

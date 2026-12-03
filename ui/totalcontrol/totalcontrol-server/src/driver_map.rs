@@ -1,9 +1,9 @@
 //! Device-protocol mapping tables for the UCX and UC.
 //!
 //! These tables map semantic fields to the device write path. The projection
-//! reads them for field authority. The action path does not dispatch a write
-//! through them yet. Rows that cannot be filled from the decoded protocol are
-//! explicit `Open` or `Unsupported` rows, never a guessed address.
+//! reads them for field authority. The action path dispatches model-owned
+//! writes through them. Rows that cannot be filled from the decoded protocol
+//! are explicit `Open` or `Unsupported` rows, never a guessed address.
 
 #![allow(dead_code)]
 
@@ -172,9 +172,10 @@ pub struct DriverRow {
 impl DriverRow {
     /// Execute one channel-field write through the device API.
     ///
-    /// The first implemented row is input mute.  The row's write path selects
-    /// the model-specific device operation; the device API performs it.  A row
-    /// that is open or unsupported is rejected before any device call.
+    /// The input boolean rows are the implemented channel scalars.  The row's
+    /// write path selects the model-specific device operation; the device API
+    /// performs it.  A row that is open or unsupported is rejected before any
+    /// device call.
     pub fn execute<D: RmeDevice>(
         &self,
         device: &mut D,
@@ -193,6 +194,21 @@ impl DriverRow {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
                         log::warn!("input mute write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::Phase) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_phase(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input phase write failed: {error}");
                         WriteOutcome::TimedOut
                     }
                 }
