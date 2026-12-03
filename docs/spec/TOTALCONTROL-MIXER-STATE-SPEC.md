@@ -735,6 +735,11 @@ registry. A document that names a channel or destination outside the profile,
 uses a field in the wrong scope or family, or carries a non-finite number is
 rejected whole; no device write starts.
 
+The typed load writes the primary cells with the Main derivation suppressed,
+then runs one Main derivation pass from the restored cells. The Main cache is
+not persisted in the typed host store; a saved Main row is a legacy-blob
+input only.
+
 A set on field X changes only X's declared dependency cone. That is the frame
 law.
 

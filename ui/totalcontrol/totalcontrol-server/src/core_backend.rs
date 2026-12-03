@@ -540,6 +540,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let cells = self
             .cells
             .iter()
+            .filter(|(&(_, _, destination), _)| destination != 0)
             .map(|(&(block, source, destination), cell)| CellStoreDocument {
                 block,
                 source,
@@ -4034,7 +4035,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         );
         records.push((SEQUENCE_KEY, f32_value(host.sequence as f32)));
 
-        let changed = self.load_state(&records);
+        let changed = self.load_state_with(&records, true);
         // The typed mixer carries the user labels and the host trim values
         // that have no wire record.  Restore both after the record pass so
         // the empty name records cannot clear a saved label.
@@ -4046,6 +4047,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.cells = host
             .cells
             .iter()
+            .filter(|cell| cell.destination != 0)
             .map(|cell| {
                 (
                     (cell.block, cell.source, cell.destination),
@@ -4091,8 +4093,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.seed_order = parsed.record_order;
         }
         self.refresh_state();
-        // The typed host cells are authoritative; make the derived Main row
-        // follow them before the served state is built.
+        // The typed document does not carry the Main cache as an owner.
+        // Derive it from the restored primary cells, then let the model follow.
+        self.recompute_main_display();
         self.sync_main_cells();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         Ok(changed)
@@ -4460,158 +4463,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn load_state(&mut self, records: &[Record]) -> Vec<Record> {
-        // The Remote client builds its channel list from the record order.
-        // Keep the loaded order for the served blob; new records append.
-        self.seed_order = records.iter().map(|(key, _)| *key).collect();
-        // Host-only state travels in private records next to the served
-        // records.  It is persisted with the live state but never served to
-        // a client, so it is split off before the client load.
-        let mut client_records = Vec::with_capacity(records.len());
-        self.presets.clear();
-        for (key, value) in records {
-            if let Some((family, slot, index)) = parse_preset_record_key(key) {
-                if let Some(entry) = Self::preset_family(family) {
-                    if let Some(&property) = entry.properties.get(index as usize) {
-                        self.presets
-                            .entry((family, slot))
-                            .or_default()
-                            .insert(property, value_f32(value));
-                    }
-                }
-                continue;
-            }
-            client_records.push((*key, *value));
-        }
-        let records: &[Record] = &client_records;
-        // A saved state already contains the level each action produced.
-        // Replaying Recall would move the monitor fader to the recall
-        // target, so the action records are skipped and their level
-        // records carry the value.  Dim is kept as a flag without dimming
-        // the saved levels a second time.
-        let mut changed = Vec::new();
-        // A saved block 5 state carries complete 32-byte slots. Apply every
-        // chunk before the ordered pass; the order of the saved file is not
-        // the client's chunk-0..7 sequence.
-        {
-            let mut block5 = self.block5.clone();
-            for (key, value) in records {
-                let Some((base, slot, chunk)) =
-                    serialize::block5_chunk(&self.device, key)
-                else {
-                    continue;
-                };
-                let key = (base, slot);
-                let mut buffer = block5.get(&key).copied().unwrap_or([0u8; 32]);
-                let start = chunk as usize * 4;
-                buffer[start..start + 4].copy_from_slice(value);
-                block5.insert(key, buffer);
-            }
-            self.block5 = block5;
-            self.block5_pending.clear();
-        }
-        // Apply the pair links first.  A split rewrites the mono pans hard
-        // left/right; the saved pan and cell records must then win, whatever
-        // order the file uses.  A pan edit also drops the per-cell routing
-        // for that pair, so the pan records come before the level records to
-        // keep the saved cell gains.
-        let mut ordered: Vec<&Record> = records.iter().collect();
-        ordered.sort_by_key(|(key, _)| load_rank(key));
-        self.loading = true;
-        for (key, value) in ordered {
-            if *key == SEQUENCE_KEY {
-                // The served state keeps the sequence it was loaded with.
-                // A client uses it to decide whether the state is fresh; a
-                // reset counter makes the first paint inconsistent.
-                self.sequence = value_f32(value) as u32;
-                continue;
-            }
-            if *key == SESSION_ID_KEY || crate::udp::is_session_record(key) {
-                continue;
-            }
-            let property = key[0] as u16 | (key[1] as u16) << 8;
-            if serialize::block5_chunk(&self.device, key).is_some() {
-                continue;
-            }
-            if is_reset_command(key) {
-                continue;
-            }
-            if is_level_action(key) {
-                self.remember_extra(*key, *value);
-                continue;
-            }
-            if self.write(*key, *value) {
-                changed.push((*key, *value));
-            } else {
-                // The model does not interpret this record.  Keep it
-                // opaquely so the saved state is complete relative to the
-                // client seed: the serializer does not emit it, but the
-                // client still expects it.
-                self.remember_extra(*key, *value);
-            }
-        }
-        if !changed.is_empty() {
-            self.sequence = self.sequence.wrapping_add(1);
-        }
-        self.loading = false;
-        for (key, value) in records {
-            let element = key[2] as u16 | (key[3] as u16) << 8;
-            let property = key[0] as u16 | (key[1] as u16) << 8;
-            if (element >> 12) & 0x7 == 3 && property == 0x001a {
-                self.device.settings_mut().dim = value_f32(value) >= 0.5;
-            }
-            if (element >> 12) & 0x7 == 3 && property == 0x001f {
-                self.device.settings_mut().recall_db = value_f32(value);
-            }
-        }
-        // Keep every seed key the serializer does not produce.  Some are
-        // recognized by the model but have no serialized record yet
-        // (Control Room fields, out-of-range cells); others are still
-        // uninterpreted.  The saved state must be a superset of the client
-        // seed, so the client's view survives a restart even before every
-        // field is decoded.
-        let serialized: std::collections::HashSet<[u8; 4]> = decode_records(&self.blob())
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect();
-        for (key, value) in records {
-            if *key == SEQUENCE_KEY {
-                // The served state keeps the sequence it was loaded with.
-                // A client uses it to decide whether the state is fresh; a
-                // reset counter makes the first paint inconsistent.
-                self.sequence = value_f32(value) as u32;
-                continue;
-            }
-            if *key == SESSION_ID_KEY || crate::udp::is_session_record(key) {
-                continue;
-            }
-            if !serialized.contains(key) {
-                self.remember_extra(*key, *value);
-            }
-        }
-        // The state builder reads the three cell leaves directly.  A saved
-        // state is a set of leaves, not a device topology, so the stored
-        // value must win over any split-offset or paired-destination
-        // projection at serialization time.  `write` already stored every
-        // cell record above.
-        // A hardware cell level write moves the Main display to the same
-        // absolute value.  The saved Main cells are the final display and
-        // must win over that side effect, whatever order the file uses.
-        for (key, value) in records {
-            let Some(source_block) = crate::state_map::cell_source_block(key) else {
-                continue;
-            };
-            if key[1] != 0 || key[0] > 2 {
-                continue;
-            }
-            self.set_main_cell(source_block, key[2], key[0], value_f32(value));
-        }
-        // The Main bus cells may have been applied before the assignment in
-        // the saved order; send the final Main mix to the assigned pair now.
-        self.apply_main_to_device();
-        self.refresh_state();
-        self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
-        self.generation = self.generation.wrapping_add(1);
-        changed
+        self.load_state_with(records, false)
     }
 
     fn poll_changes(&mut self) -> Vec<Record> {
@@ -4692,6 +4544,181 @@ fn fill_output_meters(words: &mut [u32; meter::SLOTS], outputs: &[MeterReading])
 }
 
 impl<D: RmeDevice + Send> CoreBackend<D> {
+    /// Load one state record set.
+    ///
+    /// `derive_main` selects the typed-document rule: the saved Main cache is
+    /// not replayed, and the Main row is derived from the primary cells after
+    /// the write pass.  The legacy blob keeps the measured replay, where the
+    /// saved Main leaves are the final display.
+    fn load_state_with(&mut self, records: &[Record], derive_main: bool) -> Vec<Record> {
+        // The Remote client builds its channel list from the record order.
+        // Keep the loaded order for the served blob; new records append.
+        self.seed_order = records.iter().map(|(key, _)| *key).collect();
+        // Host-only state travels in private records next to the served
+        // records.  It is persisted with the live state but never served to
+        // a client, so it is split off before the client load.
+        let mut client_records = Vec::with_capacity(records.len());
+        self.presets.clear();
+        for (key, value) in records {
+            if let Some((family, slot, index)) = parse_preset_record_key(key) {
+                if let Some(entry) = Self::preset_family(family) {
+                    if let Some(&property) = entry.properties.get(index as usize) {
+                        self.presets
+                            .entry((family, slot))
+                            .or_default()
+                            .insert(property, value_f32(value));
+                    }
+                }
+                continue;
+            }
+            client_records.push((*key, *value));
+        }
+        let records: &[Record] = &client_records;
+        // A saved state already contains the level each action produced.
+        // Replaying Recall would move the monitor fader to the recall
+        // target, so the action records are skipped and their level
+        // records carry the value.  Dim is kept as a flag without dimming
+        // the saved levels a second time.
+        let mut changed = Vec::new();
+        // A saved block 5 state carries complete 32-byte slots. Apply every
+        // chunk before the ordered pass; the order of the saved file is not
+        // the client's chunk-0..7 sequence.
+        {
+            let mut block5 = self.block5.clone();
+            for (key, value) in records {
+                let Some((base, slot, chunk)) =
+                    serialize::block5_chunk(&self.device, key)
+                else {
+                    continue;
+                };
+                let key = (base, slot);
+                let mut buffer = block5.get(&key).copied().unwrap_or([0u8; 32]);
+                let start = chunk as usize * 4;
+                buffer[start..start + 4].copy_from_slice(value);
+                block5.insert(key, buffer);
+            }
+            self.block5 = block5;
+            self.block5_pending.clear();
+        }
+        // Apply the pair links first.  A split rewrites the mono pans hard
+        // left/right; the saved pan and cell records must then win, whatever
+        // order the file uses.  A pan edit also drops the per-cell routing
+        // for that pair, so the pan records come before the level records to
+        // keep the saved cell gains.
+        let mut ordered: Vec<&Record> = records.iter().collect();
+        ordered.sort_by_key(|(key, _)| load_rank(key));
+        self.loading = true;
+        for (key, value) in ordered {
+            if *key == SEQUENCE_KEY {
+                // The served state keeps the sequence it was loaded with.
+                // A client uses it to decide whether the state is fresh; a
+                // reset counter makes the first paint inconsistent.
+                self.sequence = value_f32(value) as u32;
+                continue;
+            }
+            if *key == SESSION_ID_KEY || crate::udp::is_session_record(key) {
+                continue;
+            }
+            let property = key[0] as u16 | (key[1] as u16) << 8;
+            if serialize::block5_chunk(&self.device, key).is_some() {
+                continue;
+            }
+            if is_reset_command(key) {
+                continue;
+            }
+            if is_level_action(key) {
+                self.remember_extra(*key, *value);
+                continue;
+            }
+            if derive_main
+                && crate::state_map::cell_source_block(key).is_some()
+                && key[1] == 0
+            {
+                // The Main row is a derived cache.  A typed document derives
+                // it from the primary cells after the write pass.
+                continue;
+            }
+            if self.write(*key, *value) {
+                changed.push((*key, *value));
+            } else {
+                // The model does not interpret this record.  Keep it
+                // opaquely so the saved state is complete relative to the
+                // client seed: the serializer does not emit it, but the
+                // client still expects it.
+                self.remember_extra(*key, *value);
+            }
+        }
+        if !changed.is_empty() {
+            self.sequence = self.sequence.wrapping_add(1);
+        }
+        self.loading = false;
+        for (key, value) in records {
+            let element = key[2] as u16 | (key[3] as u16) << 8;
+            let property = key[0] as u16 | (key[1] as u16) << 8;
+            if (element >> 12) & 0x7 == 3 && property == 0x001a {
+                self.device.settings_mut().dim = value_f32(value) >= 0.5;
+            }
+            if (element >> 12) & 0x7 == 3 && property == 0x001f {
+                self.device.settings_mut().recall_db = value_f32(value);
+            }
+        }
+        // Keep every seed key the serializer does not produce.  Some are
+        // recognized by the model but have no serialized record yet
+        // (Control Room fields, out-of-range cells); others are still
+        // uninterpreted.  The saved state must be a superset of the client
+        // seed, so the client's view survives a restart even before every
+        // field is decoded.
+        let serialized: std::collections::HashSet<[u8; 4]> = decode_records(&self.blob())
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect();
+        for (key, value) in records {
+            if *key == SEQUENCE_KEY {
+                // The served state keeps the sequence it was loaded with.
+                // A client uses it to decide whether the state is fresh; a
+                // reset counter makes the first paint inconsistent.
+                self.sequence = value_f32(value) as u32;
+                continue;
+            }
+            if *key == SESSION_ID_KEY || crate::udp::is_session_record(key) {
+                continue;
+            }
+            if !serialized.contains(key) {
+                self.remember_extra(*key, *value);
+            }
+        }
+        // The state builder reads the three cell leaves directly.  A saved
+        // state is a set of leaves, not a device topology, so the stored
+        // value must win over any split-offset or paired-destination
+        // projection at serialization time.  `write` already stored every
+        // cell record above.
+        // A hardware cell level write moves the Main display to the same
+        // absolute value.  The saved Main cells are the final display and
+        // must win over that side effect, whatever order the file uses.
+        if derive_main {
+            // The typed document does not replay the Main cache.  Derive the
+            // display from the primary cells after the write pass.
+            self.recompute_main_display();
+        } else {
+            for (key, value) in records {
+                let Some(source_block) = crate::state_map::cell_source_block(key) else {
+                    continue;
+                };
+                if key[1] != 0 || key[0] > 2 {
+                    continue;
+                }
+                self.set_main_cell(source_block, key[2], key[0], value_f32(value));
+            }
+        }
+        // The Main bus cells may have been applied before the assignment in
+        // the saved order; send the final Main mix to the assigned pair now.
+        self.apply_main_to_device();
+        self.refresh_state();
+        self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
+        self.generation = self.generation.wrapping_add(1);
+        changed
+    }
+
     /// Apply one record to the device.  Returns whether the parameter was
     /// understood.
     ///
@@ -4985,46 +5012,50 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         cell.materialised = materialised;
                     }
                     // A level write to any cell other than the Main display
-                    // rebuilds the Main row through cell_helper_a: the
-                    // maximum routed level over the presence scan and the
-                    // mean of the contributing pans.  The first routing of an
-                    // unrouted source, and a send to the reference submix,
-                    // set the display directly to the written level even when
-                    // the destination is outside that scan.
-                    let main_source = if linked { source & !1 } else { source };
-                    self.recompute_main_source(source_block, main_source);
-                    if gain > 0.0 && (was_unrouted || reference) {
-                        self.set_main_cell_silent(source_block, main_source as u8, 0, number);
-                        if split && linked {
-                            let pan = self
-                                .device
-                                .pair_block_balance(channel, block)
-                                .unwrap_or(if side == 0 { -100 } else { 100 });
+                    // rebuilds the Main row through cell_helper_a.  A load
+                    // suppresses the derivation and runs one display pass
+                    // after the primary writes.
+                    if !self.loading {
+                        let main_source = if linked { source & !1 } else { source };
+                        self.recompute_main_source(source_block, main_source);
+                        if gain > 0.0 && (was_unrouted || reference) {
                             self.set_main_cell_silent(
                                 source_block,
                                 main_source as u8,
+                                0,
+                                number,
+                            );
+                            if split && linked {
+                                let pan = self
+                                    .device
+                                    .pair_block_balance(channel, block)
+                                    .unwrap_or(if side == 0 { -100 } else { 100 });
+                                self.set_main_cell_silent(
+                                    source_block,
+                                    main_source as u8,
+                                    1,
+                                    pan as f32 / 100.0,
+                                );
+                            }
+                        }
+                        if linked {
+                            let level = self.main_cell(source_block, main_source as u8, 0);
+                            let pan = self.main_cell(source_block, main_source as u8, 1);
+                            self.set_main_cell_silent(
+                                source_block,
+                                (main_source + 1) as u8,
+                                0,
+                                level,
+                            );
+                            self.set_main_cell_silent(
+                                source_block,
+                                (main_source + 1) as u8,
                                 1,
-                                pan as f32 / 100.0,
+                                pan,
                             );
                         }
+                        self.apply_main_source(source_block, main_source);
                     }
-                    if linked {
-                        let level = self.main_cell(source_block, main_source as u8, 0);
-                        let pan = self.main_cell(source_block, main_source as u8, 1);
-                        self.set_main_cell_silent(
-                            source_block,
-                            (main_source + 1) as u8,
-                            0,
-                            level,
-                        );
-                        self.set_main_cell_silent(
-                            source_block,
-                            (main_source + 1) as u8,
-                            1,
-                            pan,
-                        );
-                    }
-                    self.apply_main_source(source_block, main_source);
                     true
                 }
                 1 => {
@@ -5047,24 +5078,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         cell.materialised = materialised;
                     }
                     // A pan write also feeds cell_helper_a: the Main pan is
-                    // the mean of the contributing destination pans.
-                    let main_source = if linked { source & !1 } else { source };
-                    self.recompute_main_source(source_block, main_source);
-                    if linked {
-                        let level = self.main_cell(source_block, main_source as u8, 0);
-                        let pan = self.main_cell(source_block, main_source as u8, 1);
-                        self.set_main_cell_silent(
-                            source_block,
-                            (main_source + 1) as u8,
-                            0,
-                            level,
-                        );
-                        self.set_main_cell_silent(
-                            source_block,
-                            (main_source + 1) as u8,
-                            1,
-                            pan,
-                        );
+                    // the mean of the contributing destination pans.  A load
+                    // suppresses the derivation.
+                    if !self.loading {
+                        let main_source = if linked { source & !1 } else { source };
+                        self.recompute_main_source(source_block, main_source);
+                        if linked {
+                            let level = self.main_cell(source_block, main_source as u8, 0);
+                            let pan = self.main_cell(source_block, main_source as u8, 1);
+                            self.set_main_cell_silent(
+                                source_block,
+                                (main_source + 1) as u8,
+                                0,
+                                level,
+                            );
+                            self.set_main_cell_silent(
+                                source_block,
+                                (main_source + 1) as u8,
+                                1,
+                                pan,
+                            );
+                        }
                     }
                     true
                 }
@@ -9153,6 +9187,16 @@ mod tests {
             CellState::default(),
         );
         assert!(validate_mixer(&mixer, profile).is_err());
+    }
+
+    #[test]
+    fn the_typed_document_does_not_persist_the_main_cache() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let host = backend.host_document();
+        assert!(
+            host.cells.iter().all(|cell| cell.destination != 0),
+            "the Main row is derived, not a persisted host cell"
+        );
     }
 
     #[test]
