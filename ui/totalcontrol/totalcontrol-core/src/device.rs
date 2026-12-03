@@ -1382,11 +1382,13 @@ pub trait RmeDevice {
         if linked {
             if let Some(saved) = saved {
                 self.set_mute(ChannelId::Output(right), saved.mute)?;
+                // The strip copies are best-effort: a backend without output
+                // EQ or dynamics still links the pair.
                 if let Some(eq) = saved.eq {
-                    self.set_output_eq(right, &eq)?;
+                    let _ = self.set_output_eq(right, &eq);
                 }
                 if let Some(dynamics) = saved.dynamics {
-                    self.set_dynamics(ChannelId::Output(right), &dynamics)?;
+                    let _ = self.set_dynamics(ChannelId::Output(right), &dynamics);
                 }
                 let _ = self.set_fx_return(right, saved.fx_return_db);
             }
