@@ -35,23 +35,6 @@ impl UcxDump {
         self.words.get(&((block << 8) | offset)).copied()
     }
 
-    fn matrix_at(&self, pair: usize, side: usize, source: usize) -> Option<(u16, u16)> {
-        let block = *OUTPUT_BLOCKS.get(pair)? + side as u16;
-        let offset = if source < 8 {
-            0xa0 + 2 * source as u16
-        } else if source < 10 {
-            0xc0 + 2 * (source as u16 - 8)
-        } else if source < 18 {
-            0xe0 + 2 * (source as u16 - 10)
-        } else {
-            return None;
-        };
-        Some((
-            self.words.get(&((block << 8) | offset)).copied()?,
-            self.words.get(&((block << 8) | offset + 1)).copied()?,
-        ))
-    }
-
     fn signed(word: u16) -> i16 {
         word as i16
     }
@@ -62,28 +45,6 @@ impl UcxDump {
 
     fn db_to_linear(db: f32) -> f32 {
         10f32.powf(db / 20.0)
-    }
-
-    fn matrix_level(word: u16) -> f32 {
-        // A zero record is no send (not unity).
-        if word == 0 {
-            return 0.0;
-        }
-        let db = (Self::signed(word) >> 4) as f32 / 10.0;
-        Self::db_to_linear(db)
-    }
-
-    fn matrix_pan(word: u16) -> i8 {
-        Self::signed(word).clamp(-100, 100) as i8
-    }
-
-    fn pan_split(volume: f32, pan: i8) -> (f32, f32) {
-        let v = volume.clamp(0.0, 2.0);
-        let p = pan.clamp(-100, 100) as f32 / 100.0;
-        (
-            v * if p > 0.0 { 1.0 - p } else { 1.0 },
-            v * if p < 0.0 { 1.0 + p } else { 1.0 },
-        )
     }
 
     /// Compare the dump with `scene` and return human-readable differences.
@@ -215,146 +176,10 @@ impl UcxDump {
                 apply_dynamics(&|off| self.input(idx, off), &format!("AN{}", idx + 1), dyn_, &mut out);
             }
 
-            // The dump stores the post-trim, post-pan send.  Compare it
-            // with the model's pre-trim fader and pan only for the four
-            // mono inputs; stereo pairs use the pair writer's 2x2 matrix
-            // and need the width/M-S model to reconstruct.
-            if idx < 4 {
-                for pair in 0..9 {
-                    let Some((left, left_pan)) = self.matrix_at(pair, 0, idx) else {
-                        continue;
-                    };
-                    let Some((right, _)) = self.matrix_at(pair, 1, idx) else {
-                        continue;
-                    };
-                    let volume = input.volumes.get(pair).copied().unwrap_or(0.0);
-                    let pan = input.pans.get(pair).copied().unwrap_or(0);
-                    let (expected_left, expected_right) = Self::pan_split(volume, pan);
-                    let trim = |side: usize| {
-                        let no_trim = scene
-                            .outputs
-                            .get(pair * 2 + side)
-                            .is_some_and(|output| output.no_trim);
-                        if no_trim {
-                            1.0
-                        } else {
-                            Self::db_to_linear(input.trim)
-                        }
-                    };
-                    let expected_left = expected_left * trim(0);
-                    let expected_right = expected_right * trim(1);
-                    let device_left = Self::matrix_level(left);
-                    let device_right = Self::matrix_level(right);
-                    if (device_left - expected_left).abs() > 0.005
-                        || (device_right - expected_right).abs() > 0.005
-                    {
-                        out.push(format!(
-                            "AN{} -> output {}: device {:.3}/{:.3}, TotalControl {:.3}/{:.3}",
-                            idx + 1,
-                            pair,
-                            device_left,
-                            device_right,
-                            expected_left,
-                            expected_right
-                        ));
-                    }
-                    if expected_left.max(expected_right) > 0.0005 {
-                        let device_pan = Self::matrix_pan(left_pan);
-                        if device_pan != pan {
-                            out.push(format!(
-                                "AN{} -> output {} pan: device {device_pan}, TotalControl {pan}",
-                                idx + 1,
-                                pair
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
-        // Width and M/S are the pair's 2x2 send matrix.  The scalar MS word
-        // is checked above; reconstruct the matrix for a linked pair whose
-        // width or M/S is active, and compare the four coefficients.
-        for pair in 0..9 {
-            for base in (0..18).step_by(2) {
-                let linked = scene
-                    .settings
-                    .input_pair_link
-                    .get(base / 2)
-                    .copied()
-                    .unwrap_or(true);
-                if !linked {
-                    continue;
-                }
-                let Some(left) = scene.inputs.get(base) else {
-                    continue;
-                };
-                let Some(right) = scene.inputs.get(base + 1) else {
-                    continue;
-                };
-                let width = left.width;
-                let ms_proc = left.ms_proc;
-                if width == 1.0 && !ms_proc {
-                    continue;
-                }
-                let no_trim = |side: usize| {
-                    scene
-                        .outputs
-                        .get(pair * 2 + side)
-                        .is_some_and(|output| output.no_trim)
-                };
-                let left_trim = if no_trim(0) {
-                    1.0
-                } else {
-                    Self::db_to_linear(left.trim)
-                };
-                let right_trim = if no_trim(1) {
-                    1.0
-                } else {
-                    Self::db_to_linear(right.trim)
-                };
-                let balance = left
-                    .pans
-                    .get(pair)
-                    .copied()
-                    .unwrap_or(0)
-                    .clamp(-100, 100) as f32
-                    / 100.0;
-                let gl = left.volumes.get(pair).copied().unwrap_or(0.0)
-                    * left_trim
-                    * (1.0 - balance.max(0.0));
-                let gr = right.volumes.get(pair).copied().unwrap_or(0.0)
-                    * right_trim
-                    * (1.0 + balance.min(0.0));
-                if gl <= 0.0 && gr <= 0.0 {
-                    continue;
-                }
-                let [ll, lr, rl, rr] =
-                    super::device::width_ms_coefficients(gl, gr, width, ms_proc);
-                for (side, source, want) in [
-                    (0usize, base, ll),
-                    (0, base + 1, lr),
-                    (1, base, rl),
-                    (1, base + 1, rr),
-                ] {
-                    let Some((word, _)) = self.matrix_at(pair, side, source) else {
-                        continue;
-                    };
-                    let got = Self::matrix_level(word);
-                    // The device stores the matrix in 0.1 dB steps; allow
-                    // the quantisation error.
-                    if (got - want).abs() > 0.02 {
-                        out.push(format!(
-                            "AN{} width/M-S -> output {} side {}: device {:.3}, TotalControl {:.3}",
-                            base + 1,
-                            pair,
-                            side,
-                            got,
-                            want
-                        ));
-                    }
-                }
-            }
+            // Live mixer sends are not in the requested state dump.  The
+            // `0xa0` family is the unit's stand-alone input-mix record, not
+            // the live matrix, so it cannot be compared with the channel
+            // fader and pan model.
         }
 
         for pair in 0..9 {
@@ -985,86 +810,6 @@ mod tests {
         scene
     }
 
-    fn level_word(tenths: i16) -> u16 {
-        (tenths.clamp(-650, 60) << 4) as u16
-    }
-
-    #[test]
-    fn width_matrix_is_reconstructed_for_a_linked_pair() {
-        let mut scene = scene();
-        scene.settings.input_pair_link = vec![false, false, true];
-        let width = 0.5;
-        for idx in 4..6 {
-            scene.inputs[idx].volumes[2] = 0.5;
-            scene.inputs[idx].pans[2] = 0;
-            scene.inputs[idx].width = width;
-            scene.inputs[idx].ms_proc = false;
-        }
-        let [ll, lr, rl, rr] =
-            super::super::device::width_ms_coefficients(0.5, 0.5, width, false);
-        let word = |linear: f32| -> u16 {
-            let tenths = (20.0 * linear.log10() * 10.0).round() as i16;
-            level_word(tenths)
-        };
-        let mut words = HashMap::new();
-        words.insert(0x14a8, word(ll));
-        words.insert(0x14aa, word(lr));
-        words.insert(0x15a8, word(rl));
-        words.insert(0x15aa, word(rr));
-        for addr in [0x14a9, 0x14ab, 0x15a9, 0x15ab] {
-            words.insert(addr, 0);
-        }
-        let diff = UcxDump::new(words).differences_into(&mut scene.clone());
-        assert!(!diff.iter().any(|s| s.contains("width/M-S")), "{diff:?}");
-
-        let mut words = HashMap::new();
-        words.insert(0x14a8, word(ll * 0.1));
-        words.insert(0x14aa, word(lr));
-        words.insert(0x15a8, word(rl));
-        words.insert(0x15aa, word(rr));
-        for addr in [0x14a9, 0x14ab, 0x15a9, 0x15ab] {
-            words.insert(addr, 0);
-        }
-        let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(diff.iter().any(|s| s.contains("width/M-S")), "{diff:?}");
-    }
-
-    #[test]
-    fn matrix_comparison_applies_trim_and_pan() {
-        let mut scene = scene();
-        let input = &mut scene.inputs[0];
-        input.volumes[1] = 1.0;
-        input.pans[1] = -100;
-        input.trim = -17.223_293;
-
-        let mut words = HashMap::new();
-        // AN1 -> output pair 1 (AN1/2), after trim and hard-left pan.
-        words.insert(0x12a0, level_word(-172));
-        words.insert(0x12a1, (-100i16) as u16);
-        words.insert(0x13a0, 0);
-        words.insert(0x13a1, (-100i16) as u16);
-
-        let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(diff.is_empty(), "{diff:?}");
-    }
-
-    #[test]
-    fn matrix_comparison_ignores_pan_when_send_is_silent() {
-        let mut scene = scene();
-        let input = &mut scene.inputs[0];
-        input.volumes[1] = 0.0;
-        input.pans[1] = 100;
-
-        let mut words = HashMap::new();
-        words.insert(0x12a0, 0);
-        words.insert(0x12a1, 0);
-        words.insert(0x13a0, 0);
-        words.insert(0x13a1, 0);
-
-        let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(diff.is_empty(), "{diff:?}");
-    }
-
     #[test]
     fn control_room_speaker_b_is_compared_and_applied() {
         let mut scene = scene();
@@ -1139,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_dump_decodes_known_fields_and_matrix() {
+    fn saved_dump_decodes_known_fields() {
         let text = include_str!("../../tests/fixtures/ucx-dump-scene.txt");
         let mut words = HashMap::new();
         for line in text.lines() {
@@ -1158,9 +903,6 @@ mod tests {
         assert_eq!(dump.output(0, 0, 0x03), Some((-455i16) as u16));
         assert_eq!(dump.output(1, 0, 0x03), Some(0));
         assert_eq!(dump.output(1, 0, 0x00), Some((-122i16) as u16));
-        let (level, pan) = dump.matrix_at(1, 0, 0).unwrap();
-        assert_eq!(pan, (-100i16) as u16);
-        assert!((UcxDump::matrix_level(level) - 0.000_562).abs() < 1e-6);
     }
 
     #[test]

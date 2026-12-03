@@ -1944,9 +1944,9 @@ lets you choose, with a dialog:
 
 On the UCX the window appears first. TotalControl then requests the pre-connect
 state dump and compares input and output levels, mute, EQ, dynamics, FX
-returns, matrix sends and the device-backed Control Room effects: the active
-Speaker B pair, the monitor mutes, Mono and Dim. The dialog appears when the
-comparison is ready, so the startup is not held back by the dump.
+returns and the device-backed Control Room effects: the active Speaker B pair,
+the monitor mutes, Mono and Dim. The dialog appears when the comparison is
+ready, so the startup is not held back by the dump.
 
 The dialog lists every decoded difference. When more than six are shown, the
 list gets its own scrollbar and a fixed height so the dialog does not grow
@@ -1954,10 +1954,11 @@ beyond the window.
 
 The dump does not include the options word (clock source, optical format,
 SPDIF professional, word-clock rate and termination, EQ + D for record),
-channel names, trims or loopback. TotalControl reads the options word from the
-unit with a separate request and keeps the live value; channel names, trims
-and loopback stay with the saved mix. On the UCX the `48 V`, Inst, Level and
-reference settings are in the dump and are compared.
+channel names, trims, loopback or the live mixer matrix. TotalControl reads the
+options word from the unit with a separate request and keeps the live value;
+channel names, trims, loopback and the input sends stay with the saved mix. On
+the UCX the `48 V`, Inst, Level and reference settings are in the dump and are
+compared.
 
 ## 18. The UCX front knob
 

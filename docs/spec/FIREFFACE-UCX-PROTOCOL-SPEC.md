@@ -279,9 +279,10 @@ no state word.
 While a session is running the state stream is sparse and carries only changed
 values.  The full state dump is requested on demand: after the state endpoint
 is active, write `0x3f99 = 0x0812`.  The unit then emits a one-shot dump
-covering the 18 input blocks, the 18 output blocks, the output matrix-send
-block and the global FX/monitor words.  Keeping the endpoint active is a
-precondition: the host writes `0x3f00` sequence 0..15 every 100 ms and keeps
+covering the 18 input blocks, the 18 output blocks, the output stand-alone
+input-mix blocks and the global FX/monitor words.  Keeping the endpoint
+active is a precondition: the host writes `0x3f00` sequence 0..15 every 100 ms
+and keeps
 one reader on `0x8d`.  A reader that does not heartbeat sees the sparse
 stream, not the dump; a second reader splits the stream.  The dump is a
 one-shot connect snapshot, not a live mixer readback.  The input blocks include 48 V, Inst,
@@ -399,6 +400,12 @@ The fader base is submix-dependent: the selected hardware output chooses the
 `0x12e0` / `0x22e0` family.  Both sides of a stereo output have their own
 record; a left-only write leaves the right post-fader level at its power-on
 value.
+
+The `0x4000` matrix is the live mixer gain and is write-only.  The requested
+dump does not contain it.  The `0x?a0`/`0x?c0`/`0x?e0` records in the output
+blocks are the unit's stand-alone input-mix record; see Appendix A.  A live
+matrix write does not update that record, and writing the record does not
+change the audio.
 
 ### 4.4 Global registers
 
@@ -597,12 +604,20 @@ the affected sends:
 
 - **Width** — the pair's 2x2 send matrix, rewritten only while the pair
   has a live send; with every send at -infinity the sweep writes nothing.
-  The equal-power law is `theta = (1 - w) * pi / 4`, `a = G * cos(theta)`,
-  `b = G * sin(theta)`, where `G` is the send gain of each source. One
-  routing writes `(dsp L, src L) = a`, `(dsp L, src R) = b`,
-  `(dsp R, src L) = b`, `(dsp R, src R) = a`. Each send occupies one
-  matrix cell; no second copy is written. The `0x44xx` anchors are the
-  same matrix family with the ADAT 7/8 submix (DSP outputs 16/17) selected.
+  The equal-power law is `theta = (1 - w) * pi / 4`, with source gains
+  `gl` and `gr`. One routing writes `(dsp L, src L) = gl*cos(theta)`,
+  `(dsp L, src R) = gr*sin(theta)`, `(dsp R, src L) = gl*sin(theta)` and
+  `(dsp R, src R) = gr*cos(theta)`. Each send occupies one matrix cell; no
+  second copy is written. The `0x44xx` anchors are the same matrix family
+  with the ADAT 7/8 submix (DSP outputs 16/17) selected.
+
+  The device behaviour was measured on the UCX with a tone and the AN5
+  output-to-input cable, reading the ADAT 7/8 output meter: width `1.0`
+  routes each source channel to its own side, width `0.0` sends the
+  equal-power sum to both sides (a single source falls by 3.0 dB per
+  side), and width `-1.0` swaps the two channels. The requested dump does
+  not expose the live matrix, so a live width send is verified by audio,
+  not by a dump comparison.
 - **MS Proc on software playback** — the playback's send words
   (`0x4020…`, `0x4120…`, `0x41A0…` families).  On hardware inputs MS Proc
   writes `NN05` on both channels and the same send recompute.  With source
@@ -1386,9 +1401,9 @@ parameters (gains and output volumes), not routing.
 
 The host can request the full mixer snapshot with `0x3f99 = 0x0812` while the
 state endpoint is active.  The dump contains the input gain, 48 V, Inst, Level,
-AutoSet, references, balance, channel DSP and matrix-send records that the
-sparse running stream does not report.  TotalControl requests and retains that
-dump at open.
+AutoSet, references, balance, channel DSP and stand-alone input-mix records
+that the sparse running stream does not report.  TotalControl requests and
+retains that dump at open.
 
 The options word, clock source and sample rate are not part of the dump; they
 remain host-written from the saved scene.  Channel names and trim are host-only.
@@ -1423,7 +1438,7 @@ Live states are keyed by unit serial. Each unit keeps its own live state file.
 | Reverb and Echo | yes |
 | Output reference Level | no |
 | Pitch | yes, four `0x1b` DDS words when clock master |
-| Width | host-side |
+| Width | host-computed 2x2 matrix |
 | MS processing | yes, `NN05` and matrix |
 | AN 1>2 | no |
 | Input Link | host setting |
@@ -1451,9 +1466,9 @@ Live states are keyed by unit serial. Each unit keeps its own live state file.
 
 After the state endpoint is active, write `0x3f99 = 0x0812` to request a
 one-shot state dump.  The UCX returns about 1,636 unique words on `0x8d`,
-covering the hardware inputs, hardware outputs, their matrix-send records and
-the global FX/monitor words.  The dump is not a live stream; it is a connect
-snapshot.
+covering the hardware inputs, hardware outputs, their stand-alone input-mix
+records and the global FX/monitor words.  The dump is not a live stream; it is
+a connect snapshot.
 
 The table is the observed layout.  “Unknown” means the address is present but
 its meaning has not been confirmed.
@@ -1503,8 +1518,8 @@ Input `n` (`0..17`) uses base `n << 8`.
 | `0x0082` | AutoLevel headroom | 0.1 dB |
 | `0x0083` | AutoLevel rise time | 0.1 s |
 
-Input mute also clears the input's matrix sends in the dump.  Solo has no
-single flag in the dump; it is implemented by zeroing the other sends.
+Input mute also clears the input's stand-alone record in the dump.  Solo has
+no single flag in the dump; it is implemented by zeroing the other sends.
 
 ### Output channels
 
@@ -1542,10 +1557,13 @@ Each channel uses the same offset block:
 | `0x0060`..`0x0067` | dynamics | as inputs |
 | `0x0080`..`0x0083` | AutoLevel | as inputs |
 
-### Matrix sends
+### Stand-alone input-mix record
 
-Each output block carries 18 input-send records.  A record is two words:
-level and pan.
+Each output block carries 18 input records at the following addresses.  This
+is the unit's stand-alone input-mix record, not the live mixer matrix.  A live
+matrix write does not update it, and writing the record does not change the
+audio.  The live matrix is the `0x4000` register family, which the dump does
+not contain.
 
 | Input index | Record address |
 |---|---|
@@ -1557,8 +1575,7 @@ Examples: input 0 to output 0 at `0x18a0`/`0x18a1`; input 2 to output 0 at
 `0x18a4`/`0x18a5`.  The level word is signed tenths dB shifted left by 4
 (`0xfc40` = −6.0 dB); the companion word is the signed pan value.
 
-Software-playback sends were not observed to change any dump word; their
-state is not in this snapshot.
+Software-playback sends have no record in this snapshot.
 
 ### Globals
 
