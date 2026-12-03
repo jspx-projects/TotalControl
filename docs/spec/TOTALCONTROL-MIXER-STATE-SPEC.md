@@ -449,6 +449,12 @@ A cell is selected by source and destination and carries level, pan and flags.
 The model stores the mono cell leaves as the device stores them, including the
 pair-sum offset and the hard split pans.
 
+A client write of an input hardware cell updates the model, executes the
+device write and serves the reconfirmed leaf from the model. The typed live
+state persists those cells in the mixer map. The Main display row and the
+link/split rebuild use the host leaf store; the model follows them after the
+transition.
+
 A linked source pair stores both mono source columns; the odd side mirrors the
 even side. A linked output pair stores both mono destination rows. The model
 collapses a linked pair only in the protocol read projection.
@@ -766,7 +772,7 @@ The `host` section carries the stores the mixer owns:
 
 | Section | Contents |
 |---|---|
-| `cells` | The authoritative matrix cell leaves, including hidden sides and the materialised flag. |
+| `cells` | The host leaf store for the Main display row and the link/split rebuild, including hidden sides and the materialised flag. Input hardware cells are mirrored into the mixer map. |
 | `host_fields` | Host-only channel fields by block, channel and property. |
 | `link_leaves` | The per-channel link leaf, including hidden sides. |
 | `block5` | Committed 32-byte slot buffers. This is the Remote protocol representation; the semantic label, preset and layout stores replace it. |
@@ -982,7 +988,6 @@ These items need evidence. None changes the model shape.
 | Item | Condition | Missing |
 |---|---|---|
 | Fader column and output strip leaf | Output channel | The coupling law is not captured. The model keeps the served fader and the strip leaf separate. A decisive line-output test or a DSP-writer decode is needed. |
-| Input fader | Input channel | The cell view is provisional. A direct input fader capture is needed. |
 | Input and playback host-to-remote map | Remote map | The output map is verified. The input and playback map needs a behavioural differential. |
 | Monitor mapping | Monitor scope | The model shape is defined. The device API and Remote block 3 mapping need a capture. |
 | Device store and power-cycle persistence | Device profile | The capabilities and hazard bounds are not captured for every model. |

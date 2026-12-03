@@ -9,8 +9,8 @@ use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice};
 
 use crate::backend::Backend;
 use crate::mixer_model::{
-    Authority, Destination, Family, FieldId, FieldValue, Hazard, MixerState, Persistence,
-    Storage, Sync, Value, ValueMeta, WriteOutcome,
+    Authority, CellFlags, CellState, Destination, Family, FieldId, FieldValue, Hazard,
+    MixerState, Persistence, Source, Storage, Sync, Value, ValueMeta, WriteOutcome,
 };
 use crate::live_state::{
     Block5Document, CellStoreDocument, HostDocument, HostFieldDocument, LinkLeafDocument,
@@ -1392,6 +1392,161 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         );
     }
 
+    /// The model destination for one wire destination.
+    fn model_destination(&self, dest: usize) -> Option<Destination> {
+        if dest < HARDWARE_DESTINATION_BASE {
+            return Some(Destination::Main);
+        }
+        let profile = mixer_profile::for_device(&self.device);
+        profile
+            .output_display_order
+            .get(dest - HARDWARE_DESTINATION_BASE)
+            .copied()
+            .map(Destination::Output)
+    }
+
+    /// The wire destination of one model destination.
+    fn wire_destination(&self, destination: &Destination) -> Option<usize> {
+        match destination {
+            Destination::Main => Some(0),
+            Destination::Output(channel) => {
+                let profile = mixer_profile::for_device(&self.device);
+                profile
+                    .output_display_order
+                    .iter()
+                    .position(|candidate| candidate == channel)
+                    .map(|position| HARDWARE_DESTINATION_BASE + position)
+            }
+        }
+    }
+
+    /// Copy one input cell from the leaf store into the authoritative model.
+    /// The leaf store already carries the served display value, including the
+    /// link/split offset, so no second conversion is applied here.
+    fn sync_input_cell(&mut self, index: usize, dest: usize) {
+        if index >= self.device.inputs().len() || dest < HARDWARE_DESTINATION_BASE {
+            return;
+        }
+        let Some(cell) = self
+            .cells
+            .get(&(serialize::BLOCK_SOURCE_INPUT, index as u8, dest as u8))
+            .copied()
+        else {
+            return;
+        };
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(source) = mixer_projection::family_id(profile, Family::Input, index) else {
+            return;
+        };
+        let Some(destination) = self.model_destination(dest) else {
+            return;
+        };
+        let key = (Source::Channel(source), destination);
+        if self
+            .state
+            .cells
+            .get(&key)
+            .is_some_and(|existing| existing.level.meta.sync == Sync::Pending)
+        {
+            return;
+        }
+        let meta = ValueMeta::new(
+            Authority::Device,
+            Sync::InSync,
+            Storage::Primary,
+            Persistence::Snapshot,
+        );
+        let host_meta = ValueMeta::new(
+            Authority::Host,
+            Sync::InSync,
+            Storage::Primary,
+            Persistence::Snapshot,
+        );
+        self.state.cells.insert(
+            key,
+            CellState {
+                level: FieldValue {
+                    value: Value::Number(cell.level),
+                    meta,
+                },
+                pan: FieldValue {
+                    value: Value::Number(cell.pan),
+                    meta,
+                },
+                flags: FieldValue {
+                    value: Value::Flags(CellFlags::from_bits(cell.flags.max(0.0) as u32)),
+                    meta: host_meta,
+                },
+            },
+        );
+    }
+
+    /// Copy every input cell from the leaf store into the model.  Called after
+    /// a device poll so a reset, a load or a client write is reflected.
+    fn reconcile_input_cells(&mut self) {
+        let inputs = self.device.inputs().len();
+        let outputs = self.device.outputs().len();
+        for index in 0..inputs {
+            for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+                self.sync_input_cell(index, dest);
+            }
+        }
+    }
+
+    /// Serve the model-owned input cells over the legacy leaf store.
+    fn overlay_input_cells(&self, records: &mut Vec<Record>) {
+        let profile = mixer_profile::for_device(&self.device);
+        let inputs = self.device.inputs().len();
+        for ((source, destination), cell) in &self.state.cells {
+            let Source::Channel(channel) = source else {
+                continue;
+            };
+            if channel.family != Family::Input || cell.level.meta.sync != Sync::InSync {
+                continue;
+            }
+            let Some(index) = (0..inputs).find(|&index| {
+                mixer_projection::family_id(profile, Family::Input, index) == Some(*channel)
+            }) else {
+                continue;
+            };
+            let Some(dest) = self.wire_destination(destination) else {
+                continue;
+            };
+            if dest < HARDWARE_DESTINATION_BASE {
+                continue;
+            }
+            if !self.cell_displayed(serialize::BLOCK_SOURCE_INPUT, index, dest) {
+                continue;
+            }
+            let Value::Number(level) = cell.level.value else {
+                continue;
+            };
+            let Value::Number(pan) = cell.pan.value else {
+                continue;
+            };
+            let Value::Flags(flags) = cell.flags.value else {
+                continue;
+            };
+            for (field, value) in [
+                (0u8, level),
+                (1u8, pan),
+                (2u8, flags.bits() as f32),
+            ] {
+                let key = crate::state_map::cell_key(
+                    index as u8,
+                    dest as u8,
+                    field,
+                    serialize::BLOCK_SOURCE_INPUT,
+                );
+                if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                    record.1 = f32_value(value);
+                } else {
+                    records.push((key, f32_value(value)));
+                }
+            }
+        }
+    }
+
     /// Seed the cell store from the device model.  The initial state is the
     /// serializer's projection of the device matrix; after this point the
     /// store is authoritative and the matrix is only a hardware mirror.
@@ -1857,6 +2012,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 f32_value(cell.flags),
             ));
         }
+        self.overlay_input_cells(&mut records);
         // Host-only strip leaves.  They have no device control, but the host
         // serves them; a loaded or reset value must be part of the state.
         for (key, value) in &self.host_fields {
@@ -2058,7 +2214,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn live_state_snapshot(&self) -> crate::live_state::Snapshot {
         let profile = mixer_profile::for_device(&self.device);
-        let mixer = mixer_projection::project(&self.device, profile);
+        let mut mixer = mixer_projection::project(&self.device, profile);
+        for ((source, destination), cell) in &self.state.cells {
+            let Source::Channel(channel) = source else {
+                continue;
+            };
+            if channel.family == Family::Input && cell.level.meta.sync == Sync::InSync {
+                mixer
+                    .cells
+                    .insert((*source, *destination), cell.clone());
+            }
+        }
         let order: Vec<Key> = if self.seed_order.is_empty() {
             decode_records(&self.blob())
                 .into_iter()
@@ -2574,6 +2740,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let _ = self.device.poll_events();
         self.reconcile_input_bools();
         self.reconcile_input_numbers();
+        self.reconcile_input_cells();
         let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let changed = match &self.last_state {
@@ -2731,6 +2898,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             0,
                             Self::main_default(source_block, 0),
                         );
+                        self.reconcile_input_cells();
                         return true;
                     }
                     let old = self.main_cell(source_block, source as u8, 0);
@@ -2744,6 +2912,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if field == 0 {
                     self.apply_main_source(source_block, source);
                 }
+                self.reconcile_input_cells();
                 return true;
             }
             // The hardware output pairs start at destination 2, so pair `p`
@@ -2778,7 +2947,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 .collect();
             // A hardware send writes only its own cell.  The Main display
             // moves only on a Main cell write or on a reset.
-            match field {
+            let handled = match field {
                 0 => {
                     // A split destination shows a linked source pair with
                     // the +6.02 dB display offset; the device gain is the
@@ -2890,7 +3059,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     true
                 }
                 _ => false,
+            };
+            if handled && source_block == serialize::BLOCK_SOURCE_INPUT {
+                for &index in &source_indexes {
+                    self.sync_input_cell(index, dest);
+                }
             }
+            handled
         } else {
             let block = ((element >> 12) & 0x7) as u8;
             if block == 3 {
@@ -3584,6 +3759,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // The input/playback link path recomputes the written pair only.
             self.recompute_main_pair(block, source & !1);
         }
+        self.reconcile_input_cells();
     }
 
 
@@ -3710,6 +3886,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.apply_main_to_device();
         self.reconcile_input_bools();
         self.reconcile_input_numbers();
+        self.reconcile_input_cells();
         true
     }
 
@@ -6306,6 +6483,59 @@ mod tests {
         assert_eq!(
             served_records(&backend.blob()),
             served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn an_input_cell_write_owns_the_model_leaf() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 2, 0, 0);
+        let changed = backend.apply(&[(key, f32_value(-6.0))]);
+        assert!(!changed.is_empty());
+
+        let profile = mixer_profile::for_device(backend.device());
+        let source = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let destination = Destination::Output(profile.output_display_order[0]);
+        let cell = backend
+            .state
+            .cells
+            .get(&(Source::Channel(source), destination))
+            .expect("model input cell");
+        assert_eq!(cell.level.value, Value::Number(-6.0));
+        assert_eq!(cell.level.meta.sync, Sync::InSync);
+        assert_eq!(served_records(&backend.blob()).get(&key), Some(&f32_value(-6.0)));
+    }
+
+    #[test]
+    fn an_input_cell_no_op_does_not_change_the_sequence() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 2, 0, 0);
+        let first = backend.apply(&[(key, f32_value(-6.0))]);
+        assert!(!first.is_empty());
+        let sequence = backend.sequence;
+        let second = backend.apply(&[(key, f32_value(-6.0))]);
+        assert!(second.is_empty(), "a no-op cell emitted a delta");
+        assert_eq!(backend.sequence, sequence, "a no-op cell rebuilt the state");
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_an_input_cell() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 2, 0, 0);
+        backend.apply(&[(key, f32_value(-12.0))]);
+        let typed = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(
+            served_records(&restored.blob()).get(&key),
+            Some(&f32_value(-12.0))
         );
     }
 
