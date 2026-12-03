@@ -1,9 +1,10 @@
 //! Ordered device writes for one semantic action.
 //!
 //! The action layer builds a plan from semantic values.  Each step names the
-//! device channel and the driver-map row that encodes the write.  The first
-//! implemented action is input mute: it proves the path from the model
-//! transition through the device write and the read-back reconciliation.
+//! device channel and the driver-map row that encodes the write.  The
+//! implemented actions are the model-owned input booleans (mute and phase):
+//! they prove the path from the model transition through the device write and
+//! the read-back reconciliation.
 //!
 //! The existing coalescing control-I/O journal stays downstream of this
 //! layer.  A plan expresses semantic order, guards and barriers; the journal
@@ -102,6 +103,27 @@ mod tests {
         );
         assert_eq!(plan.execute(&mut device), WriteOutcome::Acked);
         assert!(device.inputs()[0].mute);
+    }
+
+    #[test]
+    fn an_input_phase_step_reaches_the_device() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        assert!(!device.inputs()[0].phase);
+        let plan = WritePlan::set_channel(
+            Family::Input,
+            FieldId::Phase,
+            ChannelId::Input(0),
+            Value::Bool(true),
+            DriverRow {
+                family: Family::Input,
+                field: FieldId::Phase,
+                write: DeviceWrite::UcxChannel { offset: 0x06 },
+                readback: Readback::Device,
+                note: "test",
+            },
+        );
+        assert_eq!(plan.execute(&mut device), WriteOutcome::Acked);
+        assert!(device.inputs()[0].phase);
     }
 
     #[test]

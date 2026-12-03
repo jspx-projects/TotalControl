@@ -12,10 +12,12 @@ owned by [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md); the
 visible controls remain owned by
 [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md).
 
-The field registry data, the UCX and UC profiles, the protocol maps and the
-read projection are implemented. The stable registry key, the authoritative
-live model and the write plan are not yet implemented. The remaining evidence
-items are named in §14.
+The field registry data, the UCX and UC profiles, the protocol maps, the read
+projection and the typed live-state document are implemented. The
+authoritative model owns the input mute and input phase fields end to end:
+model transition, write plan, device write, read-back reconciliation, served
+state and typed persistence. The remaining fields and actions are named in
+§14.
 
 ## 1. Terms
 
