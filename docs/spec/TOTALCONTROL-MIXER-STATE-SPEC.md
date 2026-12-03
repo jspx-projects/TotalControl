@@ -459,6 +459,16 @@ A linked source pair stores both mono source columns; the odd side mirrors the
 even side. A linked output pair stores both mono destination rows. The model
 collapses a linked pair only in the protocol read projection.
 
+A split destination has one mono cell per side. A cell write addresses that
+side's source: a linked source pair uses its even channel on the left and its
+odd channel on the right. The other source cell at that destination does not
+change. The displayed level of a linked source pair is the device gain plus
+6.02 dB.
+
+The cell pan of a split destination is stored but not written to the device;
+the side is the pan. A split cell level write updates the Main display level
+and pan.
+
 The Main destination row is always part of the matrix. The fader column is a
 separate per-destination field set. It stores the served output fader.
 

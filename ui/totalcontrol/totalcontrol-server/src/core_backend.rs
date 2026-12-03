@@ -3422,6 +3422,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let pair = output / 2;
             let side = output % 2;
             let block = self.device.matrix_blocks_for_pair(pair)[side];
+            let split = !self.device.output_linked(pair);
             // A linked source pair writes both of its channels; an unlinked
             // source writes the addressed channel only.
             let mut sources = vec![channel];
@@ -3437,9 +3438,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 };
             }
             // A live cell write replaces the stored leaf for the addressed
-            // source channel.  The host state builder serves the stored value,
-            // so no reset-derived sentinel survives the write.
-            let source_indexes: Vec<usize> = sources
+            // source channel.  On a split destination the side selects the
+            // source, so only that side's source leaf changes.
+            let store_sources: Vec<ChannelId> = if split {
+                vec![if linked {
+                    Self::source_for_destination_side(channel, side)
+                } else {
+                    channel
+                }]
+            } else {
+                sources.clone()
+            };
+            let source_indexes: Vec<usize> = store_sources
                 .iter()
                 .filter_map(|target| match target {
                     ChannelId::Input(index) | ChannelId::Playback(index) => Some(*index),
@@ -3454,7 +3464,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // the +6.02 dB display offset; the device gain is the
                     // value without it.  A mono source shows the actual
                     // per-block matrix level.
-                    let split = !self.device.output_linked(pair);
                     // The fader minimum is -64.9 dB. A write at -65 dB or
                     // below removes the routing; the off record is -300.
                     let gain = if number <= -65.0 {
@@ -3475,10 +3484,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             let _ = self.device.set_volume(*target, pair, gain);
                         }
                     } else {
-                        // A split output pair has one cell per channel.
-                        for target in &sources {
-                            let _ = self.device.set_matrix_cell(*target, block, gain);
-                        }
+                        // A split output pair has one cell per side.  A linked
+                        // source pair puts the even source on the left side and
+                        // the odd source on the right side; the addressed cell
+                        // writes only its own side.
+                        let target = if linked {
+                            Self::source_for_destination_side(channel, side)
+                        } else {
+                            channel
+                        };
+                        let _ = self.device.set_matrix_cell(target, block, gain);
                     }
                     for &index in &source_indexes {
                         let materialised = self.cell_displayed(source_block, index, dest);
@@ -3520,24 +3535,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 1 => {
                     let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
-                    for target in sources {
-                        if self.device.output_linked(pair) {
-                            let _ = self.device.set_pan(target, pair, balance);
-                        } else {
-                            let _ = self.device.set_pair_block_balance(target, block, balance);
+                    if self.device.output_linked(pair) {
+                        for target in &sources {
+                            let _ = self.device.set_pan(*target, pair, balance);
                         }
                     }
-                    if !self.device.output_linked(pair) && linked {
-                        // A split destination's unlinked-source pan moves the
-                        // Main display pan without a Main delta.
-                        let main_source = source & !1;
-                        self.set_main_cell_silent(
-                            source_block,
-                            main_source as u8,
-                            1,
-                            number.clamp(-1.0, 1.0),
-                        );
-                    }
+                    // A split destination's cell pan is a stored value only.
+                    // The side is the pan; TMFX writes no device cell for it.
                     for &index in &source_indexes {
                         let materialised = self.cell_displayed(source_block, index, dest);
                         let cell = self.cell_mut(source_block, index, dest);
@@ -4541,6 +4545,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// The source channel for one side of a split destination.  A linked
+    /// source pair uses its even channel on the left and its odd channel on
+    /// the right; a split source pair already addresses one channel.
+    fn source_for_destination_side(channel: ChannelId, side: usize) -> ChannelId {
+        match channel {
+            ChannelId::Input(index) => ChannelId::Input((index & !1) | side),
+            ChannelId::Playback(index) => ChannelId::Playback((index & !1) | side),
+            ChannelId::Output(_) => channel,
+        }
+    }
+
     /// The channel id of a source index in the mixer.  `source_block` is 0
     /// for hardware inputs and 1 for software playback.
     fn source(&self, source_block: u8, index: usize) -> Option<ChannelId> {
@@ -5215,6 +5230,115 @@ mod tests {
     }
 
     #[test]
+    fn a_joined_source_into_a_split_destination_writes_one_source_per_side() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("link input pair 0");
+        let split_pair = wire_pair(backend.device(), 4);
+        backend
+            .device_mut()
+            .set_output_linked(split_pair, false)
+            .expect("split the destination pair");
+        let left_block = wire_block(backend.device(), 4);
+        let right_block = wire_block(backend.device(), 5);
+        backend.apply(&[(cell_key(0, 4, 0, 0), f32_value(-18.0))]);
+        assert!(
+            backend
+                .device()
+                .matrix_cell(ChannelId::Input(0), left_block)
+                .unwrap_or(0.0)
+                > 0.0,
+            "left source reaches the left block"
+        );
+        assert_eq!(
+            backend
+                .device()
+                .matrix_cell(ChannelId::Input(1), left_block)
+                .unwrap_or(0.0),
+            0.0,
+            "the right source does not reach the left block"
+        );
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4).level,
+            -18.0,
+            "the left source cell is updated"
+        );
+        assert_ne!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 4).level,
+            -18.0,
+            "the right source cell at the left destination is not updated"
+        );
+
+        backend.apply(&[(cell_key(0, 5, 0, 0), f32_value(-18.0))]);
+        assert!(
+            backend
+                .device()
+                .matrix_cell(ChannelId::Input(1), right_block)
+                .unwrap_or(0.0)
+                > 0.0,
+            "right source reaches the right block"
+        );
+        assert_eq!(
+            backend
+                .device()
+                .matrix_cell(ChannelId::Input(0), right_block)
+                .unwrap_or(0.0),
+            0.0,
+            "the left source does not reach the right block"
+        );
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 5).level,
+            -18.0,
+            "the right source cell is updated"
+        );
+        assert_ne!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 5).level,
+            -18.0,
+            "the left source cell at the right destination is not updated"
+        );
+    }
+
+    #[test]
+    fn a_split_destination_pan_is_stored_without_a_device_write() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        let split_pair = wire_pair(backend.device(), 4);
+        backend
+            .device_mut()
+            .set_output_linked(split_pair, false)
+            .expect("split the destination pair");
+        let block = wire_block(backend.device(), 4);
+        backend
+            .device_mut()
+            .set_pair_block_balance(ChannelId::Input(0), block, 42)
+            .expect("stored balance");
+        backend.apply(&[(cell_key(0, 4, 1, 0), f32_value(0.5))]);
+        assert_eq!(
+            backend
+                .device()
+                .pair_block_balance(ChannelId::Input(0), block),
+            Some(42),
+            "the split cell pan is not written to the device"
+        );
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4).pan,
+            0.5,
+            "the split cell pan is stored"
+        );
+    }
+
+    #[test]
     fn a_mono_input_cell_writes_one_channel() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -5605,12 +5729,17 @@ mod tests {
         // A linked source pair: the block pan is its own value, and the
         // Main display pan follows it.
         backend.apply(&[(cell_key(4, 2, 0, 0), f32_value(-6.0))]);
+        let before: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let main_pan_before = crate::record::value_f32(&before[&cell_key(4, 0, 1, 0)]);
         backend.apply(&[(cell_key(4, 2, 1, 0), f32_value(0.5))]);
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert!((crate::record::value_f32(&blob[&cell_key(4, 2, 1, 0)]) - 0.5).abs() < 0.01);
         assert!((crate::record::value_f32(&blob[&cell_key(4, 2, 0, 0)]) + 6.0).abs() < 0.01);
-        assert!((crate::record::value_f32(&blob[&cell_key(4, 0, 1, 0)]) - 0.5).abs() < 0.01);
+        // A split destination's cell pan is stored, but it does not move the
+        // Main display pan.
+        assert!((crate::record::value_f32(&blob[&cell_key(4, 0, 1, 0)]) - main_pan_before).abs() < 0.01);
         // A mono source keeps its own pan on the cell and does not move
         // the Main display pan.
         backend

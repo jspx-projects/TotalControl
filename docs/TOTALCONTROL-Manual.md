@@ -885,8 +885,9 @@ Input and playback pairs can be linked. When linked:
   `R Ø`, for example.
 
 Splitting a pair sets the two channels hard left and right for panning into
-a submix and gives each channel its own fader. Re-linking restores the pair
-level and balance you had before the split.
+a submix and gives each channel its own fader. Re-linking folds the two sides
+back into one pair; the balance starts at centre. The pair level is the
+geometric mean of the two side levels.
 
 When the current submix is one channel of a split output pair, a linked
 pair's balance works on that mono output alone. The two outputs start hard
@@ -915,6 +916,53 @@ An unlinked input fader is mono and writes only that input's channel. A
 linked input pair is stereo and its fader writes both channels. The UC's
 front-panel volume events follow the device's own per-pair link state. The
 device sets and stores that state; the mixer does not control it.
+
+### Why the stereo laws work this way
+
+A linked pair is one musical signal on two channels. The fader is the level of
+that signal; the balance is the relative level of the two channels, like the
+balance control on a hi-fi. The two channels are not summed, so the stereo
+image survives.
+
+A mono source is different. It has no left/right image of its own, so the pan
+control distributes it across the two sides. TotalMix uses an equal-power pan:
+at centre each side receives about −3 dB, so the source keeps the same
+loudness as it moves. The older Hammerfall TotalMix used a 6 dB law (each side
+−6 dB at centre); the current device uses the −3 dB law.
+
+When a linked pair feeds a split mono destination, each side is a separate
+mono bus. The left source goes to the left side and the right source goes to
+the right side. The two channels are not summed into one side, because that
+would collapse the image and change the level.
+
+The split side displays the pair level, but the DSP send is 6.02 dB lower.
+This is the coherent-sum correction. If both channels carry the same signal, a
+mono bus that sums them would be +6 dB louder. Halving each send keeps the
+summed mono level at the same strength as one channel. The display adds the
+6.02 dB back so you see the familiar pair fader value.
+
+Re-linking cannot recover a stereo image from two independently processed
+mono sides. TotalMix folds by level. A linked pair returns with the geometric
+mean of the two side gains and its balance at centre. A mono source returns
+with the energy sum of the two sides and the equal-power pan implied by them.
+The balance you had before the split is not restored; it was lost at the
+split.
+
+A split destination's cell pan is not a continuous control. The side is the
+pan. A pan value may be stored for the cell, but it does not move the device
+pan. The output strip's balance is the control that moves the two split
+sides.
+
+Width is a linear crossfade of the side component: `1` keeps the sides, `0`
+sends the half-sum to both sides, `-1` swaps them. Only the side signal is
+scaled; the mid (centre) content stays at the same level. That is why width
+is linear rather than equal-power. MS proc applies the same crossfade after
+encoding mid/side.
+
+The device DSP has mono crosspoints. Linked and split are host groupings of
+those mono channels. The laws above keep the musical result consistent when a
+stereo pair is folded into a mono bus or a mono source is spread across a
+stereo bus.
 
 ## 6. The slideout panels
 
