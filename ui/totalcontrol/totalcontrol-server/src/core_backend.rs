@@ -275,6 +275,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::AutoSet,
         FieldId::Pad,
         FieldId::MsCoding,
+        FieldId::LowCutEnabled,
+        FieldId::EqEnabled,
     ];
     /// The input numeric fields the authoritative model owns.
     const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[
@@ -282,6 +284,37 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::PreampGain,
         FieldId::ReferenceLevel,
         FieldId::FxSend,
+        FieldId::LowCutSlope,
+        FieldId::LowCutFreq,
+        FieldId::EqBand1Freq,
+        FieldId::EqBand1Q,
+        FieldId::EqBand1Gain,
+        FieldId::EqBand2Freq,
+        FieldId::EqBand2Q,
+        FieldId::EqBand2Gain,
+        FieldId::EqBand3Freq,
+        FieldId::EqBand3Q,
+        FieldId::EqBand3Gain,
+        FieldId::EqBand1Type,
+        FieldId::EqBand3Type,
+    ];
+    /// The input fields that live in the channel EQ state object.
+    const INPUT_EQ_FIELDS: &'static [FieldId] = &[
+        FieldId::LowCutEnabled,
+        FieldId::EqEnabled,
+        FieldId::LowCutSlope,
+        FieldId::LowCutFreq,
+        FieldId::EqBand1Freq,
+        FieldId::EqBand1Q,
+        FieldId::EqBand1Gain,
+        FieldId::EqBand2Freq,
+        FieldId::EqBand2Q,
+        FieldId::EqBand2Gain,
+        FieldId::EqBand3Freq,
+        FieldId::EqBand3Q,
+        FieldId::EqBand3Gain,
+        FieldId::EqBand1Type,
+        FieldId::EqBand3Type,
     ];
 
     /// Wrap an open device.
@@ -498,6 +531,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             FieldId::AutoSet => Some(channel.autoset),
             FieldId::Pad => Some(channel.pad),
             FieldId::MsCoding => Some(channel.ms_proc),
+            FieldId::LowCutEnabled => channel.eq.as_ref().map(|eq| eq.low_cut_enabled),
+            FieldId::EqEnabled => channel.eq.as_ref().map(|eq| eq.enabled),
             _ => None,
         }
     }
@@ -513,6 +548,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         };
         if !self.hazard_write_allowed(id, field_id) {
+            return WriteOutcome::Rejected;
+        }
+        if Self::INPUT_EQ_FIELDS.contains(&field_id) && !self.input_has_eq(index) {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -705,6 +743,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .unwrap_or(channel.ref_level as f32),
             ),
             FieldId::FxSend => Some(channel.fx_send_db),
+            FieldId::LowCutSlope
+            | FieldId::LowCutFreq
+            | FieldId::EqBand1Freq
+            | FieldId::EqBand1Q
+            | FieldId::EqBand1Gain
+            | FieldId::EqBand2Freq
+            | FieldId::EqBand2Q
+            | FieldId::EqBand2Gain
+            | FieldId::EqBand3Freq
+            | FieldId::EqBand3Q
+            | FieldId::EqBand3Gain
+            | FieldId::EqBand1Type
+            | FieldId::EqBand3Type => {
+                let property = crate::remote_map::channel_property(Family::Input, field)?;
+                reset_defaults::read_input(channel, property)
+            }
             _ => None,
         }
     }
@@ -732,6 +786,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .any(|preamp| preamp.input == index && preamp.level)
     }
 
+    /// Whether one input has an EQ state object.
+    fn input_has_eq(&self, index: usize) -> bool {
+        self.device
+            .inputs()
+            .get(index)
+            .map_or(false, |channel| channel.eq.is_some())
+    }
+
+    /// Clamp one numeric EQ field to the device range.
+    fn clamp_eq_number(&self, field: FieldId, requested: f32) -> Option<f32> {
+        Some(match field {
+            FieldId::LowCutSlope => requested.round().clamp(0.0, 3.0),
+            FieldId::LowCutFreq => requested.round().clamp(20.0, 500.0),
+            FieldId::EqBand1Freq | FieldId::EqBand2Freq | FieldId::EqBand3Freq => {
+                requested.round().clamp(20.0, 20_000.0)
+            }
+            FieldId::EqBand1Q | FieldId::EqBand2Q | FieldId::EqBand3Q => {
+                requested.clamp(0.7, 5.0)
+            }
+            FieldId::EqBand1Gain | FieldId::EqBand2Gain | FieldId::EqBand3Gain => {
+                requested.clamp(-20.0, 20.0)
+            }
+            FieldId::EqBand1Type | FieldId::EqBand3Type => requested.round().clamp(0.0, 3.0),
+            _ => return None,
+        })
+    }
+
     /// Set one model-owned input numeric field through the state and a write
     /// plan.
     fn set_input_number(
@@ -745,6 +826,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         };
         if !self.hazard_write_allowed(id, field_id) {
+            return WriteOutcome::Rejected;
+        }
+        if Self::INPUT_EQ_FIELDS.contains(&field_id) && !self.input_has_eq(index) {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -787,7 +871,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 code
             }
             FieldId::FxSend => requested.clamp(-65.0, 0.0),
-            _ => requested,
+            _ => match self.clamp_eq_number(field_id, requested) {
+                Some(value) => value,
+                None => requested,
+            },
         };
         if self.input_number(index, field_id) == Some(requested) {
             self.reconcile_input_number(
@@ -2104,6 +2191,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     0x000e => Some(FieldId::Instrument),
                     0x0010 => Some(FieldId::AutoSet),
                     0x0014 => Some(FieldId::Pad),
+                    0x0015 => Some(FieldId::LowCutEnabled),
+                    0x0016 => Some(FieldId::EqEnabled),
                     _ => None,
                 };
                 if let Some(field_id) = bool_field {
@@ -2148,6 +2237,32 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                         self.set_input_number(index, FieldId::FxSend, value_f32(value));
                     if outcome != WriteOutcome::Acked {
                         log::warn!("input FX send {index} write not acknowledged: {outcome:?}");
+                    }
+                    continue;
+                }
+                let eq_field = match property {
+                    0x0017 => Some(FieldId::LowCutSlope),
+                    0x0018 => Some(FieldId::LowCutFreq),
+                    0x0019 => Some(FieldId::EqBand1Freq),
+                    0x001a => Some(FieldId::EqBand1Q),
+                    0x001b => Some(FieldId::EqBand1Gain),
+                    0x001c => Some(FieldId::EqBand2Freq),
+                    0x001d => Some(FieldId::EqBand2Q),
+                    0x001e => Some(FieldId::EqBand2Gain),
+                    0x001f => Some(FieldId::EqBand3Freq),
+                    0x0020 => Some(FieldId::EqBand3Q),
+                    0x0021 => Some(FieldId::EqBand3Gain),
+                    0x0022 => Some(FieldId::EqBand1Type),
+                    0x0023 => Some(FieldId::EqBand3Type),
+                    _ => None,
+                };
+                if let Some(field_id) = eq_field {
+                    let outcome =
+                        self.set_input_number(index, field_id, value_f32(value));
+                    if outcome != WriteOutcome::Acked {
+                        log::warn!(
+                            "input {field_id:?} {index} write not acknowledged: {outcome:?}"
+                        );
                     }
                     continue;
                 }
@@ -6556,6 +6671,139 @@ mod tests {
         restored.load_live_state(&data).expect("load");
         // UCX inputs 3/4 top out at 24 steps (12 dB, 0.5 dB per step).
         assert_eq!(restored.device().inputs()[2].gain, Some(24));
+    }
+
+    #[test]
+    fn the_input_eq_records_reach_the_device_and_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let cases: &[(u16, FieldId, f32)] = &[
+            (0x0016, FieldId::EqEnabled, 1.0),
+            (0x0015, FieldId::LowCutEnabled, 1.0),
+            (0x0017, FieldId::LowCutSlope, 2.0),
+            (0x0018, FieldId::LowCutFreq, 120.0),
+            (0x0019, FieldId::EqBand1Freq, 100.0),
+            (0x001a, FieldId::EqBand1Q, 2.0),
+            (0x001b, FieldId::EqBand1Gain, 6.0),
+            (0x001c, FieldId::EqBand2Freq, 800.0),
+            (0x001d, FieldId::EqBand2Q, 1.5),
+            (0x001e, FieldId::EqBand2Gain, -3.0),
+            (0x001f, FieldId::EqBand3Freq, 6000.0),
+            (0x0020, FieldId::EqBand3Q, 0.9),
+            (0x0021, FieldId::EqBand3Gain, 4.0),
+            (0x0022, FieldId::EqBand1Type, 1.0),
+            (0x0023, FieldId::EqBand3Type, 2.0),
+        ];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        for (property, field, value) in cases {
+            let key = channel_key(0, 0, *property, 0);
+            let changed = backend.apply(&[(key, f32_value(*value))]);
+            assert!(
+                changed.contains(&(key, f32_value(*value))),
+                "{field:?} did not reach the served state"
+            );
+            let profile = mixer_profile::for_device(backend.device());
+            let id = mixer_projection::family_id(profile, Family::Input, 0)
+                .expect("input 0");
+            let model = backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(field))
+                .expect("model EQ field");
+            assert_eq!(model.meta.sync, Sync::InSync, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn an_eq_record_on_a_channel_without_eq_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().inputs_mut()[4].eq = None;
+        backend.refresh_state();
+        let key = channel_key(0, 4, 0x0016, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn an_eq_record_on_the_uc_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 2, 0x0016, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn a_device_originated_eq_change_updates_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        backend.device_mut().inputs_mut()[0]
+            .eq
+            .as_mut()
+            .expect("input 0 EQ")
+            .enabled = true;
+        let key = channel_key(0, 0, 0x0016, 0);
+        let changed = backend.poll_changes();
+        assert!(changed.contains(&(key, f32_value(1.0))));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::EqEnabled))
+            .expect("model EQ enabled");
+        assert_eq!(model.value, Value::Bool(true));
+        assert_eq!(model.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn the_eq_numeric_fields_clamp_to_the_device_range() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let cases: &[(u16, f32, f32)] = &[
+            (0x0017, 9.0, 3.0),
+            (0x0018, 1000.0, 500.0),
+            (0x0019, 1.0, 20.0),
+            (0x001a, 100.0, 5.0),
+            (0x001b, 100.0, 20.0),
+        ];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        for (property, requested, expected) in cases {
+            let key = channel_key(0, 0, *property, 0);
+            let changed = backend.apply(&[(key, f32_value(*requested))]);
+            assert_eq!(changed, vec![(key, f32_value(*expected))], "{property:#06x}");
+        }
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_input_eq() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        for (property, value) in [(0x0016, 1.0), (0x0018, 120.0), (0x001b, 6.0)] {
+            let key = channel_key(0, 0, property, 0);
+            backend.apply(&[(key, f32_value(value))]);
+        }
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
     }
 
     #[test]

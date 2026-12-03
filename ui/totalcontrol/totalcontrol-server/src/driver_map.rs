@@ -14,6 +14,7 @@ use totalcontrol_core::{ChannelId, RmeDevice};
 
 use crate::mixer_model::{Family, FieldId, Value, WriteOutcome};
 use crate::mixer_profile::DeviceProfile;
+use crate::reset_defaults;
 
 /// One device write path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,7 +349,144 @@ impl DriverRow {
                     }
                 }
             }
+            (Family::Input, field) if is_input_eq_field(field) => {
+                execute_input_eq(device, channel, field, value)
+            }
             _ => WriteOutcome::Rejected,
+        }
+    }
+}
+
+/// Whether one field lives in the input EQ state object.
+fn is_input_eq_field(field: FieldId) -> bool {
+    matches!(
+        field,
+        FieldId::LowCutEnabled
+            | FieldId::EqEnabled
+            | FieldId::LowCutSlope
+            | FieldId::LowCutFreq
+            | FieldId::EqBand1Freq
+            | FieldId::EqBand1Q
+            | FieldId::EqBand1Gain
+            | FieldId::EqBand2Freq
+            | FieldId::EqBand2Q
+            | FieldId::EqBand2Gain
+            | FieldId::EqBand3Freq
+            | FieldId::EqBand3Q
+            | FieldId::EqBand3Gain
+            | FieldId::EqBand1Type
+            | FieldId::EqBand3Type
+    )
+}
+
+/// Execute one input EQ write through the decoded granular setters.
+fn execute_input_eq<D: RmeDevice>(
+    device: &mut D,
+    channel: ChannelId,
+    field: FieldId,
+    value: Value,
+) -> WriteOutcome {
+    let ChannelId::Input(index) = channel else {
+        return WriteOutcome::Rejected;
+    };
+    let result = match field {
+        FieldId::LowCutEnabled => {
+            let Value::Bool(on) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_low_cut_enabled(index, on)
+        }
+        FieldId::EqEnabled => {
+            let Value::Bool(on) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_enabled(index, on)
+        }
+        FieldId::LowCutSlope => {
+            let Value::Number(code) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_low_cut_slope(index, reset_defaults::low_cut_slope_db(code))
+        }
+        FieldId::LowCutFreq => {
+            let Value::Number(hz) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_low_cut_freq(index, hz.round().clamp(20.0, 500.0) as u16)
+        }
+        FieldId::EqBand1Freq => {
+            let Value::Number(hz) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_freq(index, 0, hz.round().clamp(20.0, 20_000.0) as u16)
+        }
+        FieldId::EqBand1Q => {
+            let Value::Number(q) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_q(index, 0, q)
+        }
+        FieldId::EqBand1Gain => {
+            let Value::Number(db) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_gain(index, 0, db)
+        }
+        FieldId::EqBand2Freq => {
+            let Value::Number(hz) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_freq(index, 1, hz.round().clamp(20.0, 20_000.0) as u16)
+        }
+        FieldId::EqBand2Q => {
+            let Value::Number(q) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_q(index, 1, q)
+        }
+        FieldId::EqBand2Gain => {
+            let Value::Number(db) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_gain(index, 1, db)
+        }
+        FieldId::EqBand3Freq => {
+            let Value::Number(hz) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_freq(index, 2, hz.round().clamp(20.0, 20_000.0) as u16)
+        }
+        FieldId::EqBand3Q => {
+            let Value::Number(q) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_q(index, 2, q)
+        }
+        FieldId::EqBand3Gain => {
+            let Value::Number(db) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_gain(index, 2, db)
+        }
+        FieldId::EqBand1Type => {
+            let Value::Number(code) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_type(index, 0, reset_defaults::band_type_from_code(0, code))
+        }
+        FieldId::EqBand3Type => {
+            let Value::Number(code) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_type(index, 2, reset_defaults::band_type_from_code(2, code))
+        }
+        _ => return WriteOutcome::Rejected,
+    };
+    match result {
+        Ok(()) => WriteOutcome::Acked,
+        Err(error) => {
+            log::warn!("input EQ {field:?} write failed: {error}");
+            WriteOutcome::TimedOut
         }
     }
 }
