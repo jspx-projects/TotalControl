@@ -273,6 +273,21 @@ impl DriverRow {
                     }
                 }
             }
+            (Family::Input, FieldId::Width) => {
+                let Value::Number(width) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_channel_width(channel, width) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} width write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
             _ => WriteOutcome::Rejected,
         }
     }

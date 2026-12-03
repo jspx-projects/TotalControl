@@ -271,6 +271,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::AutoSet,
         FieldId::Pad,
     ];
+    /// The input numeric fields the authoritative model owns.
+    const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[FieldId::Width];
 
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
@@ -633,6 +635,197 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 let key = crate::state_map::channel_key(0, index as u8, property, 0);
                 let value = f32_value(if on { 1.0 } else { 0.0 });
+                if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                    record.1 = value;
+                } else {
+                    records.push((key, value));
+                }
+            }
+        }
+    }
+
+    /// Read one model-owned input numeric field from the device read-back.
+    fn input_number(&self, index: usize, field: FieldId) -> Option<f32> {
+        let channel = self.device.inputs().get(index)?;
+        match field {
+            FieldId::Width => Some(channel.width),
+            _ => None,
+        }
+    }
+
+    /// Set one model-owned input numeric field through the state and a write
+    /// plan.
+    fn set_input_number(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+            return WriteOutcome::Rejected;
+        };
+        let Some(row) = crate::driver_map::for_profile(profile)
+            .row(Family::Input, field_id)
+            .copied()
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if matches!(
+            row.write,
+            crate::driver_map::DeviceWrite::Unsupported | crate::driver_map::DeviceWrite::Open
+        ) {
+            return WriteOutcome::Rejected;
+        }
+        // Width is a stereo-pair control.  A split pair has no width write.
+        if field_id == FieldId::Width && !self.device.input_pair_linked(index / 2) {
+            return WriteOutcome::Rejected;
+        }
+        let Some(device_channel) = self.channel(0, index) else {
+            return WriteOutcome::Rejected;
+        };
+        let requested = match field_id {
+            FieldId::Width => requested.clamp(-1.0, 1.0),
+            _ => requested,
+        };
+        if self.input_number(index, field_id) == Some(requested) {
+            self.reconcile_input_number(
+                id,
+                field_id,
+                requested,
+                WriteOutcome::Acked,
+                Some(requested),
+            );
+            return WriteOutcome::Acked;
+        }
+        self.state
+            .channels
+            .entry(id)
+            .or_default()
+            .fields
+            .insert(
+                field_id,
+                FieldValue {
+                    value: Value::Number(requested),
+                    meta: ValueMeta::new(
+                        Authority::Device,
+                        Sync::Pending,
+                        Storage::Primary,
+                        Persistence::Snapshot,
+                    ),
+                },
+            );
+        let plan = WritePlan::set_channel(
+            Family::Input,
+            field_id,
+            device_channel,
+            Value::Number(requested),
+            row,
+        );
+        let outcome = plan.execute(&mut self.device);
+        let actual = self.input_number(index, field_id);
+        self.reconcile_input_number(id, field_id, requested, outcome, actual);
+        outcome
+    }
+
+    /// Reconcile one model-owned input numeric field from the write outcome
+    /// and read-back.
+    fn reconcile_input_number(
+        &mut self,
+        id: crate::mixer_model::ChannelId,
+        field_id: FieldId,
+        requested: f32,
+        outcome: WriteOutcome,
+        actual: Option<f32>,
+    ) {
+        let Some(field) = self
+            .state
+            .channels
+            .get_mut(&id)
+            .and_then(|channel| channel.fields.get_mut(&field_id))
+        else {
+            return;
+        };
+        match outcome {
+            WriteOutcome::Acked if actual == Some(requested) => {
+                field.value = Value::Number(requested);
+                field.meta.sync = Sync::InSync;
+            }
+            _ => {
+                log::warn!(
+                    "input {field_id:?} did not confirm: {outcome:?}, read-back {actual:?}"
+                );
+                if let Some(actual) = actual {
+                    field.value = Value::Number(actual);
+                    field.meta.sync = Sync::Divergent;
+                } else {
+                    field.meta.sync = Sync::Unverifiable;
+                }
+            }
+        }
+    }
+
+    /// Confirm the model's input numeric fields from the device read-back.
+    fn reconcile_input_numbers(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        for index in 0..self.device.inputs().len() {
+            let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+                continue;
+            };
+            for &field_id in Self::INPUT_NUMBER_FIELDS {
+                let Some(actual) = self.input_number(index, field_id) else {
+                    continue;
+                };
+                let Some(field) = self
+                    .state
+                    .channels
+                    .get_mut(&id)
+                    .and_then(|channel| channel.fields.get_mut(&field_id))
+                else {
+                    continue;
+                };
+                if field.meta.sync == Sync::Pending {
+                    continue;
+                }
+                field.value = Value::Number(actual);
+                field.meta.sync = Sync::InSync;
+            }
+        }
+    }
+
+    /// Serve the authoritative input numeric fields when the model and device
+    /// agree.
+    fn overlay_input_numbers(&self, records: &mut Vec<Record>) {
+        let profile = mixer_profile::for_device(&self.device);
+        for index in 0..self.device.inputs().len() {
+            let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+                continue;
+            };
+            for &field_id in Self::INPUT_NUMBER_FIELDS {
+                let Some(property) =
+                    crate::remote_map::channel_property(Family::Input, field_id)
+                else {
+                    continue;
+                };
+                let Some(field) = self
+                    .state
+                    .channels
+                    .get(&id)
+                    .and_then(|channel| channel.fields.get(&field_id))
+                else {
+                    continue;
+                };
+                if field.meta.sync != Sync::InSync {
+                    continue;
+                }
+                let Value::Number(number) = field.value else {
+                    continue;
+                };
+                if self.input_number(index, field_id) != Some(number) {
+                    continue;
+                }
+                let key = crate::state_map::channel_key(0, index as u8, property, 0);
+                let value = f32_value(number);
                 if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
                     record.1 = value;
                 } else {
@@ -1521,6 +1714,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // confirmed.  The rest of the state is still projected from the
         // device until the action path owns those fields too.
         self.overlay_input_bools(&mut records);
+        self.overlay_input_numbers(&mut records);
         let mut present: std::collections::HashSet<[u8; 4]> =
             records.iter().map(|(key, _)| *key).collect();
         // The seed and the client's own records win over the factory
@@ -1799,8 +1993,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             let element = key[2] as u16 | (key[3] as u16) << 8;
             let block = ((element >> 12) & 0x7) as u8;
             let kind = element & 0x000f;
-            let input_bool = if block == 0 && kind == 0 {
-                match property {
+            if block == 0 && kind == 0 {
+                let index = ((element >> 4) & 0xff) as usize;
+                let bool_field = match property {
                     0x0002 => Some(FieldId::Mute),
                     0x0007 => Some(FieldId::Phase),
                     0x000d => Some(FieldId::Phantom),
@@ -1808,17 +2003,23 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     0x0010 => Some(FieldId::AutoSet),
                     0x0014 => Some(FieldId::Pad),
                     _ => None,
+                };
+                if let Some(field_id) = bool_field {
+                    let outcome = self.set_input_bool(index, field_id, value_f32(value) >= 0.5);
+                    if outcome != WriteOutcome::Acked {
+                        log::warn!(
+                            "input {field_id:?} {index} write not acknowledged: {outcome:?}"
+                        );
+                    }
+                    continue;
                 }
-            } else {
-                None
-            };
-            if let Some(field_id) = input_bool {
-                let index = ((element >> 4) & 0xff) as usize;
-                let outcome = self.set_input_bool(index, field_id, value_f32(value) >= 0.5);
-                if outcome != WriteOutcome::Acked {
-                    log::warn!("input {field_id:?} {index} write not acknowledged: {outcome:?}");
+                if property == 0x0009 {
+                    let outcome = self.set_input_number(index, FieldId::Width, value_f32(value));
+                    if outcome != WriteOutcome::Acked {
+                        log::warn!("input width {index} write not acknowledged: {outcome:?}");
+                    }
+                    continue;
                 }
-                continue;
             }
             if !self.write(*key, *value) {
                 // The model has no field for this record.  Keep it opaquely,
@@ -2039,6 +2240,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn poll_changes(&mut self) -> Vec<Record> {
         let _ = self.device.poll_events();
         self.reconcile_input_bools();
+        self.reconcile_input_numbers();
         let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let changed = match &self.last_state {
@@ -3144,6 +3346,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         self.apply_main_to_device();
         self.reconcile_input_bools();
+        self.reconcile_input_numbers();
         true
     }
 
@@ -5621,6 +5824,122 @@ mod tests {
         let typed = backend.persist_live_state();
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn a_width_record_reaches_the_device_and_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0009, 0);
+        let changed = backend.apply(&[(key, f32_value(0.5))]);
+        assert_eq!(changed, vec![(key, f32_value(0.5))]);
+        assert_eq!(backend.device().inputs()[0].width, 0.5);
+        assert_eq!(backend.device().inputs()[1].width, 0.5);
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Width))
+            .expect("model width");
+        assert_eq!(model.value, Value::Number(0.5));
+        assert_eq!(model.meta.sync, Sync::InSync);
+
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(served.get(&key).copied(), Some(f32_value(0.5)));
+    }
+
+    #[test]
+    fn a_width_record_on_a_split_pair_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split pair 0");
+        backend.refresh_state();
+        let before = backend.device().inputs()[0].width;
+        let key = channel_key(0, 0, 0x0009, 0);
+        let changed = backend.apply(&[(key, f32_value(0.5))]);
+        assert!(changed.is_empty());
+        assert_eq!(backend.device().inputs()[0].width, before);
+    }
+
+    #[test]
+    fn a_width_record_clamps_to_the_pair_range() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0009, 0);
+        let first = backend.apply(&[(key, f32_value(0.5))]);
+        assert_eq!(first.len(), 1);
+        let changed = backend.apply(&[(key, f32_value(2.0))]);
+        assert_eq!(changed, vec![(key, f32_value(1.0))]);
+        assert_eq!(backend.device().inputs()[0].width, 1.0);
+    }
+
+    #[test]
+    fn a_no_op_width_does_not_change_the_sequence() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0009, 0);
+        let first = backend.apply(&[(key, f32_value(0.5))]);
+        assert_eq!(first.len(), 1);
+        let sequence = backend.sequence;
+        let second = backend.apply(&[(key, f32_value(0.5))]);
+        assert!(second.is_empty(), "a no-op width emitted a delta");
+        assert_eq!(backend.sequence, sequence, "a no-op width rebuilt the state");
+    }
+
+    #[test]
+    fn a_device_originated_width_updates_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let before = backend.device().inputs()[0].width;
+        let target = if before >= 0.5 { 0.0 } else { 0.5 };
+        backend.device_mut().inputs_mut()[0].width = target;
+        let key = channel_key(0, 0, 0x0009, 0);
+        let changed = backend.poll_changes();
+        assert!(changed.contains(&(key, f32_value(target))));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Width))
+            .expect("model width");
+        assert_eq!(model.value, Value::Number(target));
+        assert_eq!(model.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_input_width() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0009, 0);
+        backend.apply(&[(key, f32_value(0.25))]);
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(restored.device().inputs()[0].width, 0.25);
         assert_eq!(
             served_records(&backend.blob()),
             served_records(&restored.blob())
