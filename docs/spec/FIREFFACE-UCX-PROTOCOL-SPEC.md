@@ -505,8 +505,10 @@ PFL is a host-driven alternative to Solo for input channels. The selected
 Cue/PFL output pair is rewritten to contain only the active PFL inputs at
 unity; every other input and playback crosspoint in that pair is zeroed and
 both FX returns are set to `0xFD76`. Releasing the last PFL input restores the
-pair from the channel model and restores its FX returns. PFL has no device
-flag; the monitor mask and other monitor flags are not changed.
+pair from the channel model and restores its FX returns. Under exclusive PFL a
+second input pair replaces the active pair; the target stays cued and the FX
+returns stay at `0xFD76` until the last PFL input is released. PFL has no
+device flag; the monitor mask and other monitor flags are not changed.
 
 Open items:
 

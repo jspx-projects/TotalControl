@@ -270,6 +270,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     const INPUT_BOOL_FIELDS: &'static [FieldId] = &[
         FieldId::Mute,
         FieldId::Phase,
+        FieldId::Pfl,
         FieldId::Phantom,
         FieldId::Instrument,
         FieldId::AutoSet,
@@ -557,6 +558,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             FieldId::Instrument => Some(channel.instrument),
             FieldId::AutoSet => Some(channel.autoset),
             FieldId::Pad => Some(channel.pad),
+            FieldId::Pfl => Some(channel.pfl),
             FieldId::MsCoding => Some(channel.ms_proc),
             FieldId::LowCutEnabled => channel.eq.as_ref().map(|eq| eq.low_cut_enabled),
             FieldId::EqEnabled => channel.eq.as_ref().map(|eq| eq.enabled),
@@ -574,6 +576,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// write and a matching read-back confirm it; any other outcome leaves the
     /// field `Divergent`, with the device value when one is readable.
     fn set_input_bool(&mut self, index: usize, field_id: FieldId, on: bool) -> WriteOutcome {
+        if field_id == FieldId::Pfl {
+            return self.set_input_pfl(index, on);
+        }
         let profile = mixer_profile::for_device(&self.device);
         let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
             return WriteOutcome::Rejected;
@@ -640,6 +645,100 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let actual = self.input_bool(index, field_id);
         self.reconcile_input_bool(id, field_id, on, outcome, actual);
         outcome
+    }
+
+    /// Set one input PFL through the shared monitoring action.  PFL rewrites
+    /// the cue target matrix and the source cells' solo flag; the field itself
+    /// is host-visible state.
+    fn set_input_pfl(&mut self, index: usize, on: bool) -> WriteOutcome {
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+            return WriteOutcome::Rejected;
+        };
+        if self.input_bool(index, FieldId::Pfl) == Some(on) {
+            self.refresh_solo_cell_flags();
+            self.reconcile_input_bool(id, FieldId::Pfl, on, WriteOutcome::Acked, Some(on));
+            return WriteOutcome::Acked;
+        }
+        self.state
+            .channels
+            .entry(id)
+            .or_default()
+            .fields
+            .insert(
+                FieldId::Pfl,
+                FieldValue {
+                    value: Value::Bool(on),
+                    meta: ValueMeta::new(
+                        Authority::Host,
+                        Sync::Pending,
+                        Storage::Primary,
+                        Persistence::Snapshot,
+                    ),
+                },
+            );
+        let outcome = match self.device.set_pfl(ChannelId::Input(index), on) {
+            Ok(()) => WriteOutcome::Acked,
+            Err(error) => {
+                log::warn!("input PFL {index} write failed: {error}");
+                WriteOutcome::TimedOut
+            }
+        };
+        if outcome == WriteOutcome::Acked {
+            if let Some(input) = self.device.inputs_mut().get_mut(index) {
+                input.pfl = on;
+            }
+            if on && self.pfl_exclusive {
+                // Exclusive PFL keeps one input pair.  The device clears the
+                // previous solo; the PFL button leaves follow here.
+                let profile = mixer_profile::for_device(&self.device);
+                for other in 0..self.device.inputs().len() {
+                    if other / 2 == index / 2 {
+                        continue;
+                    }
+                    if let Some(input) = self.device.inputs_mut().get_mut(other) {
+                        input.pfl = false;
+                        input.solo = false;
+                    }
+                    let Some(other_id) =
+                        mixer_projection::family_id(profile, Family::Input, other)
+                    else {
+                        continue;
+                    };
+                    if let Some(field) = self
+                        .state
+                        .channels
+                        .get_mut(&other_id)
+                        .and_then(|channel| channel.fields.get_mut(&FieldId::Pfl))
+                    {
+                        field.value = Value::Bool(false);
+                        field.meta.sync = Sync::InSync;
+                    }
+                }
+            }
+        }
+        self.refresh_solo_cell_flags();
+        let actual = self.device.inputs().get(index).map(|input| input.pfl);
+        self.reconcile_input_bool(id, FieldId::Pfl, on, outcome, actual);
+        outcome
+    }
+
+    /// Mirror the device solo scope into the input cells' flag leaves.
+    fn refresh_solo_cell_flags(&mut self) {
+        let outputs = self.device.outputs().len();
+        for source in 0..self.device.inputs().len() {
+            let scope = self.device.solo(ChannelId::Input(source)).unwrap_or(false);
+            for dest in 0..HARDWARE_DESTINATION_BASE + outputs {
+                let cell = self.cell_mut(serialize::BLOCK_SOURCE_INPUT, source, dest);
+                let bits = cell.flags as i64;
+                cell.flags = if scope {
+                    (bits | 0x40) as f32
+                } else {
+                    (bits & !0x40) as f32
+                };
+            }
+        }
+        self.reconcile_input_cells();
     }
 
     /// Reconcile one model-owned input boolean from the write outcome and
@@ -2518,6 +2617,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     0x0002 => Some(FieldId::Mute),
                     0x0007 => Some(FieldId::Phase),
                     0x0008 => Some(FieldId::MsCoding),
+                    0x000a => Some(FieldId::Pfl),
                     0x000d => Some(FieldId::Phantom),
                     0x000e => Some(FieldId::Instrument),
                     0x0010 => Some(FieldId::AutoSet),
@@ -6690,6 +6790,80 @@ mod tests {
         let second = backend.apply(&[(link, f32_value(0.0))]);
         assert!(second.is_empty(), "a no-op link emitted a delta");
         assert_eq!(backend.sequence, sequence, "a no-op link rebuilt the state");
+    }
+
+    #[test]
+    fn an_input_pfl_write_owns_the_model_field() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let key = channel_key(0, 0, 0x000a, 0);
+
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(!changed.is_empty());
+        assert!(backend.device().solo(ChannelId::Input(0)).unwrap());
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Pfl))
+            .expect("model PFL");
+        assert_eq!(field.value, Value::Bool(true));
+        assert_eq!(field.meta.authority, Authority::Host);
+        assert_eq!(field.meta.sync, Sync::InSync);
+        assert_eq!(
+            served_records(&backend.blob()).get(&key),
+            Some(&f32_value(1.0))
+        );
+
+        backend.apply(&[(key, f32_value(0.0))]);
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Pfl))
+            .expect("model PFL");
+        assert_eq!(field.value, Value::Bool(false));
+        assert_eq!(
+            served_records(&backend.blob()).get(&key),
+            Some(&f32_value(0.0))
+        );
+    }
+
+    #[test]
+    fn an_exclusive_pfl_clears_the_previous_pair() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(block3_key(0x0023), f32_value(1.0))]);
+        backend.apply(&[(block3_key(0x0041), f32_value(1.0))]);
+        backend.apply(&[(channel_key(0, 0, 0x000a, 0), f32_value(1.0))]);
+        backend.apply(&[(channel_key(0, 2, 0x000a, 0), f32_value(1.0))]);
+
+        assert!(!backend.device().inputs()[0].pfl);
+        assert!(backend.device().inputs()[2].pfl);
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).flags as i64 & 0x40,
+            0
+        );
+        assert_ne!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 2, 2).flags as i64 & 0x40,
+            0
+        );
+        let profile = mixer_profile::for_device(backend.device());
+        let first = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let second = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
+        assert_eq!(
+            backend.state.channels[&first].fields[&FieldId::Pfl].value,
+            Value::Bool(false)
+        );
+        assert_eq!(
+            backend.state.channels[&second].fields[&FieldId::Pfl].value,
+            Value::Bool(true)
+        );
     }
 
     #[test]
