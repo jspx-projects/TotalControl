@@ -5874,85 +5874,303 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Run one Reset Mix command.  The routing commands use the same matrix
-    /// write as a client cell, so the result is one shared transition.
+    /// Run one Reset Mix command through the semantic action table.
+    ///
+    /// The action runs its ordered steps.  The postcondition is read from the
+    /// device; a failed postcondition is retried once and then reported.
     fn run_reset(&mut self, command: f32) -> bool {
         let command = command.round() as i64;
-        let Some(op) = crate::reset_ops::get(command) else {
+        let Some(action) = crate::reset_action::get(command) else {
             return false;
         };
-
-        if let crate::reset_ops::FieldPass::Range(start, end) = op.field {
-            self.reset_channel_fields(start, end);
-            self.reset_channel_extras();
-        }
-        if op.settings_table {
-            self.reset_block3_settings();
-        }
-        // The output Room EQ class pass is empty on the UCX. The UCX II and
-        // UFX III add it; the open item is in REMOTE-PROTOCOL-LAWS.md §11.9.
-        let _ = op.room_eq_class;
-
-        match op.link {
-            crate::reset_ops::LinkMode::Keep => {}
-            crate::reset_ops::LinkMode::Mono => self.set_links_mono(),
-            crate::reset_ops::LinkMode::Stereo => self.set_links_stereo(),
-            crate::reset_ops::LinkMode::Admon => self.set_links_admon(),
-            crate::reset_ops::LinkMode::FromFieldPass => self.set_factory_links(),
-        }
-        let clears_routing = !matches!(op.routing, crate::reset_ops::RoutingMode::Keep);
-        match op.routing {
-            crate::reset_ops::RoutingMode::Keep => {}
-            crate::reset_ops::RoutingMode::ClearCells => {
-                self.drop_extra_cells();
-                self.device.clear_all_routings();
-                self.mark_all_cells_off();
-                self.reset_width();
+        let mut outcome = WriteOutcome::Rejected;
+        for attempt in 0..2 {
+            for step in action.steps {
+                self.apply_reset_step(*step);
             }
-            crate::reset_ops::RoutingMode::StraightPlayback => {
-                self.drop_extra_cells();
-                self.device.clear_all_routings();
-                self.mark_all_cells_off();
-                self.reset_width();
-                self.straight_playback(false);
+            outcome = self.verify_reset(action);
+            if outcome == WriteOutcome::Acked {
+                break;
             }
-            crate::reset_ops::RoutingMode::StraightPlaybackToMain => {
-                self.drop_extra_cells();
-                self.device.clear_all_routings();
-                self.mark_all_cells_off();
-                self.reset_width();
-                self.straight_playback(true);
-            }
+            log::warn!(
+                "reset {command} postcondition not met: {outcome:?} (attempt {})",
+                attempt + 1
+            );
         }
-        match op.monitor {
-            crate::reset_ops::MonitorMode::Keep => {}
-            crate::reset_ops::MonitorMode::SetOutputVolumes => {
-                self.set_output_volumes();
-                self.set_main_out_monitor_level();
-            }
-            crate::reset_ops::MonitorMode::ClearAndZero => {
-                self.set_output_volumes();
-            }
-        }
-        // A routing reset rebuilds the Main display from the new routing.
-        if clears_routing {
-            self.recompute_main_display();
-        }
-        // The matrix clear writes flags 0 for every cell, so a routing reset
-        // clears the solo scope as well as the level and pan.
-        if op.solos || clears_routing {
-            self.clear_solos();
-        }
-        self.apply_main_to_device();
-        self.reconcile_input_bools();
-        self.reconcile_input_numbers();
-        self.reconcile_playback_bools();
-        self.reconcile_playback_numbers();
-        self.reconcile_output_bools();
-        self.reconcile_output_numbers();
-        self.reconcile_cells();
-        self.reconcile_links();
+        let _ = outcome;
         true
+    }
+
+    /// Execute one semantic reset step.
+    fn apply_reset_step(&mut self, step: crate::reset_action::ResetStep) {
+        use crate::reset_action::ResetStep;
+        match step {
+            ResetStep::ApplyDefaults { start, end } => {
+                self.reset_channel_fields(start, end);
+                self.reset_channel_extras();
+            }
+            ResetStep::ResetSettings => self.reset_block3_settings(),
+            ResetStep::SetLinks(mode) => match mode {
+                crate::reset_ops::LinkMode::Keep => {}
+                crate::reset_ops::LinkMode::Mono => self.set_links_mono(),
+                crate::reset_ops::LinkMode::Stereo => self.set_links_stereo(),
+                crate::reset_ops::LinkMode::Admon => self.set_links_admon(),
+                crate::reset_ops::LinkMode::FromFieldPass => self.set_factory_links(),
+            },
+            ResetStep::Routing(mode) => {
+                if !matches!(mode, crate::reset_ops::RoutingMode::Keep) {
+                    self.drop_extra_cells();
+                    self.device.clear_all_routings();
+                    self.mark_all_cells_off();
+                    self.reset_width();
+                }
+                match mode {
+                    crate::reset_ops::RoutingMode::Keep => {}
+                    crate::reset_ops::RoutingMode::ClearCells => {}
+                    crate::reset_ops::RoutingMode::StraightPlayback => {
+                        self.straight_playback(false)
+                    }
+                    crate::reset_ops::RoutingMode::StraightPlaybackToMain => {
+                        self.straight_playback(true)
+                    }
+                }
+            }
+            ResetStep::Monitor(mode) => match mode {
+                crate::reset_ops::MonitorMode::Keep => {}
+                crate::reset_ops::MonitorMode::SetOutputVolumes => {
+                    self.set_output_volumes();
+                    self.set_main_out_monitor_level();
+                }
+                crate::reset_ops::MonitorMode::ClearAndZero => self.set_output_volumes(),
+            },
+            ResetStep::RecomputeMain => self.recompute_main_display(),
+            ResetStep::ClearSolos => self.clear_solos(),
+            ResetStep::ApplyMain => self.apply_main_to_device(),
+            ResetStep::Reconcile => {
+                self.reconcile_input_bools();
+                self.reconcile_input_numbers();
+                self.reconcile_playback_bools();
+                self.reconcile_playback_numbers();
+                self.reconcile_output_bools();
+                self.reconcile_output_numbers();
+                self.reconcile_cells();
+                self.reconcile_links();
+            }
+        }
+    }
+
+    /// Confirm one reset action's postcondition from the device.
+    fn verify_reset(&self, action: &crate::reset_action::ResetAction) -> WriteOutcome {
+        if let Some(mode) = action.expect_links {
+            if !self.links_match(mode) {
+                return WriteOutcome::Rejected;
+            }
+        }
+        if let Some(mode) = action.expect_routing {
+            if !self.routing_matches(mode) {
+                return WriteOutcome::Rejected;
+            }
+        }
+        if let Some(mode) = action.expect_monitor {
+            if !self.monitor_matches(mode) {
+                return WriteOutcome::Rejected;
+            }
+        }
+        if action.expect_solos_clear && !self.solos_clear() {
+            return WriteOutcome::Rejected;
+        }
+        WriteOutcome::Acked
+    }
+
+    /// Whether the device link state matches a reset link mode.
+    fn links_match(&self, mode: crate::reset_ops::LinkMode) -> bool {
+        use crate::reset_ops::LinkMode;
+        let inputs = (self.device.inputs().len() + 1) / 2;
+        let playbacks = (self.device.playbacks().len() + 1) / 2;
+        let outputs = (self.device.outputs().len() + 1) / 2;
+        match mode {
+            LinkMode::Keep => true,
+            LinkMode::Mono => {
+                for pair in 0..inputs {
+                    if self.device.input_pair_linked(pair) {
+                        return false;
+                    }
+                }
+                for pair in 0..playbacks {
+                    if self.is_monitor_output_pair(pair) {
+                        continue;
+                    }
+                    if self.device.playback_linked(pair) {
+                        return false;
+                    }
+                }
+                for pair in 0..outputs {
+                    if self.is_monitor_output_pair(pair) {
+                        continue;
+                    }
+                    if self.device.output_linked(pair) {
+                        return false;
+                    }
+                }
+                true
+            }
+            LinkMode::Stereo => {
+                for pair in 0..outputs {
+                    if !self.device.output_linked(pair) {
+                        return false;
+                    }
+                }
+                for pair in 0..inputs {
+                    if self.is_monitor_input_pair(pair) {
+                        continue;
+                    }
+                    if !self.device.input_pair_linked(pair) {
+                        return false;
+                    }
+                }
+                for pair in 0..playbacks {
+                    if !self.device.playback_linked(pair) {
+                        return false;
+                    }
+                }
+                true
+            }
+            LinkMode::Admon => {
+                for pair in 0..outputs {
+                    if !self.device.output_linked(pair) {
+                        return false;
+                    }
+                }
+                for pair in 0..inputs {
+                    if self.device.input_pair_linked(pair) {
+                        return false;
+                    }
+                }
+                for pair in 0..playbacks {
+                    if !self.device.playback_linked(pair) {
+                        return false;
+                    }
+                }
+                true
+            }
+            LinkMode::FromFieldPass => {
+                for pair in 0..inputs {
+                    let expected = pair >= 2;
+                    if self.device.input_pair_linked(pair) != expected {
+                        return false;
+                    }
+                }
+                for pair in 0..playbacks {
+                    if !self.device.playback_linked(pair) {
+                        return false;
+                    }
+                }
+                for pair in 0..outputs {
+                    if !self.device.output_linked(pair) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// Whether the device routing matches a reset routing mode.
+    fn routing_matches(&self, mode: crate::reset_ops::RoutingMode) -> bool {
+        use crate::reset_ops::RoutingMode;
+        match mode {
+            RoutingMode::Keep => true,
+            RoutingMode::ClearCells => {
+                for index in 0..self.device.inputs().len() {
+                    if !self
+                        .device
+                        .routed_pairs_for(ChannelId::Input(index))
+                        .is_empty()
+                    {
+                        return false;
+                    }
+                }
+                for index in 0..self.device.playbacks().len() {
+                    if !self
+                        .device
+                        .routed_pairs_for(ChannelId::Playback(index))
+                        .is_empty()
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+            RoutingMode::StraightPlayback | RoutingMode::StraightPlaybackToMain => {
+                for index in 0..self.device.playbacks().len() {
+                    if self.device.playback_linked(index / 2) && index % 2 == 1 {
+                        continue;
+                    }
+                    let pair = self
+                        .device
+                        .output_display_order()
+                        .get(index / 2)
+                        .copied()
+                        .unwrap_or(index / 2);
+                    if !self
+                        .device
+                        .matrix_cell_routed(ChannelId::Playback(index), pair)
+                    {
+                        return false;
+                    }
+                }
+                if matches!(mode, RoutingMode::StraightPlaybackToMain) {
+                    if let Some(main) = self.device.settings().main_out {
+                        for index in 0..self.device.playbacks().len() {
+                            if self.device.playback_linked(index / 2) && index % 2 == 1 {
+                                continue;
+                            }
+                            if !self
+                                .device
+                                .matrix_cell_routed(ChannelId::Playback(index), main)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// Whether the output faders match a reset monitor mode.
+    fn monitor_matches(&self, mode: crate::reset_ops::MonitorMode) -> bool {
+        use crate::reset_ops::MonitorMode;
+        match mode {
+            MonitorMode::Keep => true,
+            MonitorMode::SetOutputVolumes | MonitorMode::ClearAndZero => {
+                let main = if matches!(mode, MonitorMode::SetOutputVolumes) {
+                    self.device.settings().main_out
+                } else {
+                    None
+                };
+                for pair in 0..self.device.output_pair_count() {
+                    let expected = if Some(pair) == main {
+                        db_to_linear(RESET_MAIN_OUT_DB)
+                    } else {
+                        1.0
+                    };
+                    for side in 0..2 {
+                        let actual = self.device.outputs()[pair * 2 + side].volume;
+                        if (actual - expected).abs() > 0.01 {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /// Whether every matrix cell solo flag is clear.
+    fn solos_clear(&self) -> bool {
+        self.cells.values().all(|cell| cell.flags == 0.0)
     }
 
     /// Route every playback channel to the output of the same index, and
@@ -8767,6 +8985,21 @@ mod tests {
             assert!(
                 diffs.is_empty(),
                 "opcode {} is not idempotent: {diffs:?}",
+                op.code
+            );
+        }
+    }
+
+    #[test]
+    fn every_reset_action_reaches_its_postcondition() {
+        for op in crate::reset_ops::OPS {
+            let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+            let action = crate::reset_action::get(op.code).expect("action");
+            assert!(backend.run_reset(op.code as f32), "code {}", op.code);
+            assert_eq!(
+                backend.verify_reset(action),
+                WriteOutcome::Acked,
+                "postcondition for {}",
                 op.code
             );
         }

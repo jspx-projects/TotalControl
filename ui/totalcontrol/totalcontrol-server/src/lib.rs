@@ -19,6 +19,7 @@ pub mod record;
 pub mod remote_client;
 pub mod remote_session;
 pub mod remote_map;
+pub mod reset_action;
 pub mod reset_defaults;
 pub mod reset_ops;
 pub mod serialize;
