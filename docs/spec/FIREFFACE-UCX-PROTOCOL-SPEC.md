@@ -750,6 +750,10 @@ Solo writes no device word of its own. With active sends, solo and unsolo
 rewrite the affected send cells; with no active send, the toggle produces no
 host-to-device traffic.
 
+An input-pair link or split writes `NN02` on both channels, for example
+`0x0402` and `0x0502` for inputs 5/6. It writes no matrix cell; the cell
+rebuild is host-side.
+
 ### 6.4 Mode buttons
 
 Stereo, 48 V, Inst, AutoSet and Phase are per-channel states. Link state is

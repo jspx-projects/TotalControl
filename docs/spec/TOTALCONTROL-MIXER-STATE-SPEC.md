@@ -542,6 +542,12 @@ the Main display. The action defines the precondition, ordered steps, state
 changes, device writes, postcondition, which hidden-side value survives and
 what does not round-trip.
 
+An input-pair link or split writes the two input link registers `0x0402` and
+`0x0502`; it does not rewrite the matrix. The cell rebuild is host-side. The
+model owns both input link leaves, including the hidden odd side, and the
+rebuilt input cells. The served link record is the even base while the pair
+is linked and both channels while it is split.
+
 ### 7.3 Main
 
 Main assignment, Main display update and output fader are separate actions.

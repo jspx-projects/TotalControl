@@ -1481,6 +1481,80 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         );
     }
 
+    /// Update the model link leaf for both members of an input pair.
+    fn sync_input_link(&mut self, index: usize, joined: bool) {
+        let base = index & !1;
+        let profile = mixer_profile::for_device(&self.device);
+        let meta = ValueMeta::new(
+            Authority::Device,
+            Sync::InSync,
+            Storage::Primary,
+            Persistence::Snapshot,
+        );
+        for channel in [base, base ^ 1] {
+            if channel >= self.device.inputs().len() {
+                continue;
+            }
+            let Some(id) = mixer_projection::family_id(profile, Family::Input, channel) else {
+                continue;
+            };
+            self.state
+                .channels
+                .entry(id)
+                .or_default()
+                .fields
+                .insert(
+                    FieldId::Link,
+                    FieldValue {
+                        value: Value::Bool(joined),
+                        meta,
+                    },
+                );
+        }
+    }
+
+    /// Copy every input link leaf from the host store into the model.
+    fn reconcile_input_links(&mut self) {
+        for index in 0..self.device.inputs().len() {
+            let joined = self.source_linked(serialize::BLOCK_SOURCE_INPUT, index);
+            self.sync_input_link(index, joined);
+        }
+    }
+
+    /// Serve the model-owned input link leaves over the serializer records.
+    fn overlay_input_links(&self, records: &mut Vec<Record>) {
+        let profile = mixer_profile::for_device(&self.device);
+        for index in 0..self.device.inputs().len() {
+            let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+                continue;
+            };
+            let Some(link) = self
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&FieldId::Link))
+            else {
+                continue;
+            };
+            if link.meta.sync != Sync::InSync {
+                continue;
+            }
+            if index % 2 == 1 && self.device.input_pair_linked(index / 2) {
+                continue;
+            }
+            let Value::Bool(on) = link.value else {
+                continue;
+            };
+            let key = crate::state_map::channel_key(0, index as u8, 0x0000, 0);
+            let value = f32_value(if on { 1.0 } else { 0.0 });
+            if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                record.1 = value;
+            } else {
+                records.push((key, value));
+            }
+        }
+    }
+
     /// Copy every input cell from the leaf store into the model.  Called after
     /// a device poll so a reset, a load or a client write is reflected.
     fn reconcile_input_cells(&mut self) {
@@ -2013,6 +2087,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             ));
         }
         self.overlay_input_cells(&mut records);
+        self.overlay_input_links(&mut records);
         // Host-only strip leaves.  They have no device control, but the host
         // serves them; a loaded or reset value must be part of the state.
         for (key, value) in &self.host_fields {
@@ -2223,6 +2298,21 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 mixer
                     .cells
                     .insert((*source, *destination), cell.clone());
+            }
+        }
+        for (id, channel) in &self.state.channels {
+            if id.family != Family::Input {
+                continue;
+            }
+            if let Some(link) = channel.fields.get(&FieldId::Link) {
+                if link.meta.sync == Sync::InSync {
+                    mixer
+                        .channels
+                        .entry(*id)
+                        .or_default()
+                        .fields
+                        .insert(FieldId::Link, link.clone());
+                }
             }
         }
         let order: Vec<Key> = if self.seed_order.is_empty() {
@@ -3143,6 +3233,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if property == 0x0000 {
                 if block <= 2 {
                     self.write_link(block, channel, on);
+                    if block == serialize::BLOCK_SOURCE_INPUT {
+                        let actual = self.device.input_pair_linked(channel / 2);
+                        self.sync_input_link(channel, actual);
+                    }
                     return true;
                 }
             } else if (0x0015..=0x002f).contains(&property) {
@@ -3887,6 +3981,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.reconcile_input_bools();
         self.reconcile_input_numbers();
         self.reconcile_input_cells();
+        self.reconcile_input_links();
         true
     }
 
@@ -6536,6 +6631,82 @@ mod tests {
         assert_eq!(
             served_records(&restored.blob()).get(&key),
             Some(&f32_value(-12.0))
+        );
+    }
+
+    #[test]
+    fn an_input_link_write_owns_the_model_link_and_cells() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let even = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let odd = mixer_projection::family_id(profile, Family::Input, 1).expect("input 1");
+        let link = channel_key(0, 0, 0x0000, 0);
+
+        let changed = backend.apply(&[(link, f32_value(0.0))]);
+        assert!(!changed.is_empty());
+        for id in [even, odd] {
+            let field = backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&FieldId::Link))
+                .expect("model link");
+            assert_eq!(field.value, Value::Bool(false));
+            assert_eq!(field.meta.sync, Sync::InSync);
+        }
+        let served = served_records(&backend.blob());
+        assert_eq!(served.get(&link), Some(&f32_value(0.0)));
+        assert_eq!(
+            served.get(&channel_key(0, 1, 0x0000, 0)),
+            Some(&f32_value(0.0))
+        );
+
+        backend.apply(&[(link, f32_value(1.0))]);
+        for id in [even, odd] {
+            let field = backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&FieldId::Link))
+                .expect("model link");
+            assert_eq!(field.value, Value::Bool(true));
+        }
+        let served = served_records(&backend.blob());
+        assert_eq!(served.get(&link), Some(&f32_value(1.0)));
+        assert_eq!(served.get(&channel_key(0, 1, 0x0000, 0)), None);
+    }
+
+    #[test]
+    fn an_input_link_no_op_does_not_change_the_sequence() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let link = channel_key(0, 0, 0x0000, 0);
+        let first = backend.apply(&[(link, f32_value(0.0))]);
+        assert!(!first.is_empty());
+        let sequence = backend.sequence;
+        let second = backend.apply(&[(link, f32_value(0.0))]);
+        assert!(second.is_empty(), "a no-op link emitted a delta");
+        assert_eq!(backend.sequence, sequence, "a no-op link rebuilt the state");
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_an_input_link() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let link = channel_key(0, 0, 0x0000, 0);
+        backend.apply(&[(link, f32_value(0.0))]);
+        let typed = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(!restored.device().input_pair_linked(0));
+        assert_eq!(
+            served_records(&restored.blob()).get(&link),
+            Some(&f32_value(0.0))
         );
     }
 
