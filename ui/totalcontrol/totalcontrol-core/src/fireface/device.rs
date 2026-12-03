@@ -934,20 +934,22 @@ fn pan_split_equal_power(volume: f32, pan: i8) -> (f32, f32) {
 }
 
 /// The 2x2 coefficients for one stereo pair: `[L→L, R→L, L→R, R→R]`.
-/// Width narrows the pair toward a mono sum; MS Proc applies the mid/side
-/// encoder on top of that matrix. Shared by the UC and UCX writers.
+/// Width is a linear crossfade: width 1.0 keeps the sides, 0.0 sends the
+/// half-sum to both sides and -1.0 swaps them. MS Proc applies the mid/side
+/// encoder before the same crossfade. Shared by the UC and UCX writers.
 pub(crate) fn width_ms_coefficients(gl: f32, gr: f32, width: f32, ms_proc: bool) -> [f32; 4] {
-    let theta = (1.0 - width.clamp(-1.0, 1.0)) * std::f32::consts::FRAC_PI_4;
-    let (sin, cos) = theta.sin_cos();
+    let width = width.clamp(-1.0, 1.0);
     if ms_proc {
         [
-            gl * (cos + sin) * 0.5,
-            gr * (sin + cos) * 0.5,
-            gl * (cos - sin) * 0.5,
-            gr * (sin - cos) * 0.5,
+            gl * 0.5,
+            gr * width * 0.5,
+            gl * 0.5,
+            -gr * width * 0.5,
         ]
     } else {
-        [gl * cos, gr * sin, gl * sin, gr * cos]
+        let a = (1.0 + width) * 0.5;
+        let b = (1.0 - width) * 0.5;
+        [gl * a, gr * b, gl * b, gr * a]
     }
 }
 
@@ -9462,6 +9464,26 @@ mod tests {
     }
 
     #[test]
+    fn width_and_ms_coefficients_follow_the_tmfx_law() {
+        let width = width_ms_coefficients(1.0, 1.0, 0.5, false);
+        for (got, want) in width.iter().zip([0.75, 0.25, 0.25, 0.75]) {
+            assert!((got - want).abs() < 1e-6, "{width:?}");
+        }
+        let mono = width_ms_coefficients(1.0, 1.0, 0.0, false);
+        for (got, want) in mono.iter().zip([0.5, 0.5, 0.5, 0.5]) {
+            assert!((got - want).abs() < 1e-6, "{mono:?}");
+        }
+        let swapped = width_ms_coefficients(1.0, 1.0, -1.0, false);
+        for (got, want) in swapped.iter().zip([0.0, 1.0, 1.0, 0.0]) {
+            assert!((got - want).abs() < 1e-6, "{swapped:?}");
+        }
+        let ms = width_ms_coefficients(1.0, 1.0, 0.5, true);
+        for (got, want) in ms.iter().zip([0.5, 0.25, 0.5, -0.25]) {
+            assert!((got - want).abs() < 1e-6, "{ms:?}");
+        }
+    }
+
+    #[test]
     fn ucx_channel_width_rewrites_the_pair_matrix() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_input_pair_linked(0, true).unwrap();
@@ -9469,8 +9491,8 @@ mod tests {
         dev.set_volume(ChannelId::Input(1), 1, 1.0).unwrap();
         writes.lock().unwrap().clear();
         dev.set_channel_width(ChannelId::Input(0), 0.0).unwrap();
-        // At width 0 the pair is an equal-power sum: cos = sin = 0.7071.
-        let mixed = ucx::matrix_gain(std::f32::consts::FRAC_1_SQRT_2 as f64);
+        // At width 0 the pair is the half-sum: both sides are 0.5.
+        let mixed = ucx::matrix_gain(0.5);
         {
             let w = written_words(&writes);
             // AN1/2 is pair 1: DSP outputs 0/1, sources 0/1.
@@ -9525,7 +9547,7 @@ mod tests {
         dev.set_channel_width(ChannelId::Input(4), 0.0).unwrap();
         dev.flush_writer().unwrap();
         let w = written_words(&writes);
-        let mixed = ucx::matrix_gain(std::f32::consts::FRAC_1_SQRT_2 as f64);
+        let mixed = ucx::matrix_gain(0.5);
         assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(4)), mixed)));
     }
 
@@ -11230,10 +11252,10 @@ mod tests {
 
         dev.set_channel_width(ChannelId::Input(0), 0.0).unwrap();
 
-        let mixed = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 2 * 36);
-        let mixed_r = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 2 * 36 + 1);
-        let mixed_lr = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 3 * 36);
-        let mixed_rr = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 3 * 36 + 1);
+        let mixed = uc::matrix_word(0.5, 2 * 36);
+        let mixed_r = uc::matrix_word(0.5, 2 * 36 + 1);
+        let mixed_lr = uc::matrix_word(0.5, 3 * 36);
+        let mixed_rr = uc::matrix_word(0.5, 3 * 36 + 1);
         let w = writes.lock().unwrap();
         assert!(w.contains(&Write::Vendor(protocol::req::MIXER, mixed.0, mixed.1)));
         assert!(w.contains(&Write::Vendor(protocol::req::MIXER, mixed_r.0, mixed_r.1)));
@@ -11250,8 +11272,8 @@ mod tests {
 
         dev.set_channel_width(ChannelId::Playback(0), 0.0).unwrap();
 
-        let mixed = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 2 * 36 + 18);
-        let mixed_r = uc::matrix_word(std::f32::consts::FRAC_1_SQRT_2, 2 * 36 + 19);
+        let mixed = uc::matrix_word(0.5, 2 * 36 + 18);
+        let mixed_r = uc::matrix_word(0.5, 2 * 36 + 19);
         let w = writes.lock().unwrap();
         assert!(w.contains(&Write::Vendor(protocol::req::MIXER, mixed.0, mixed.1)));
         assert!(w.contains(&Write::Vendor(protocol::req::MIXER, mixed_r.0, mixed_r.1)));

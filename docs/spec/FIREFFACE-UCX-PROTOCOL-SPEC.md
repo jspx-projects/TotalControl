@@ -604,26 +604,28 @@ the affected sends:
 
 - **Width** — the pair's 2x2 send matrix, rewritten only while the pair
   has a live send; with every send at -infinity the sweep writes nothing.
-  The equal-power law is `theta = (1 - w) * pi / 4`, with source gains
-  `gl` and `gr`. One routing writes `(dsp L, src L) = gl*cos(theta)`,
-  `(dsp L, src R) = gr*sin(theta)`, `(dsp R, src L) = gl*sin(theta)` and
-  `(dsp R, src R) = gr*cos(theta)`. Each send occupies one matrix cell; no
-  second copy is written. The `0x44xx` anchors are the same matrix family
-  with the ADAT 7/8 submix (DSP outputs 16/17) selected.
+  Let `a = (1 + w) / 2` and `b = (1 - w) / 2`, with source gains `gl` and
+  `gr`. One routing writes `(dsp L, src L) = gl*a`,
+  `(dsp L, src R) = gr*b`, `(dsp R, src L) = gl*b` and
+  `(dsp R, src R) = gr*a`. Each send occupies one matrix cell; no second
+  copy is written. The `0x44xx` anchors are the same matrix family with
+  the ADAT 7/8 submix (DSP outputs 16/17) selected.
 
-  The device behaviour was measured on the UCX with a tone and the AN5
-  output-to-input cable, reading the ADAT 7/8 output meter: width `1.0`
-  routes each source channel to its own side, width `0.0` sends the
-  equal-power sum to both sides (a single source falls by 3.0 dB per
-  side), and width `-1.0` swaps the two channels. The requested dump does
-  not expose the live matrix, so a live width send is verified by audio,
-  not by a dump comparison.
+  The law was measured from the TMFX USB writes on the UCX with a -6 dB
+  send: width `0.5` wrote `0.750`/`0.250`, width `0.0` wrote
+  `0.500`/`0.500`, and width `-1.0` wrote `0`/`1` (swapped). This is a
+  linear crossfade, not an equal-power law. The requested dump does not
+  expose the live matrix, so a live width send is verified from the device
+  writes, not from the dump.
 - **MS Proc on software playback** — the playback's send words
   (`0x4020…`, `0x4120…`, `0x41A0…` families).  On hardware inputs MS Proc
-  writes `NN05` on both channels and the same send recompute.  With source
-  gains `gl`/`gr` and the width angle `theta`, the coefficients are
-  `gl*(cos+sin)/2`, `gr*(sin+cos)/2`, `gl*(cos-sin)/2` and
-  `gr*(sin-cos)/2` for L→L, R→L, L→R and R→R.  Mono inputs reject MS Proc.
+  writes `NN05` on both channels and the same send recompute.  The
+  mid/side encoder is applied before the width crossfade.  With source
+  gains `gl`/`gr` and width `w`, the coefficients are
+  `(L→L) = gl/2`, `(R→L) = gr*w/2`, `(L→R) = gl/2` and
+  `(R→R) = -gr*w/2`.  The equal-gain case was measured from the TMFX USB
+  writes: width `1.0` gave `0.5`/`0.5`/`0.5`/`-0.5`, and width `0.5` gave
+  `0.5`/`0.25`/`0.5`/`-0.25`.  Mono inputs reject MS Proc.
 - **Talkback receive per output** and **No Trim** — host-side flags; they
   write nothing.  With a talkback source selected, enabling talkback on an
   output injects that source as ordinary send words into the output and dims

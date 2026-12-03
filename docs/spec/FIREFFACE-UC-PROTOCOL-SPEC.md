@@ -798,7 +798,9 @@ trim mode writes the channel's `0x12` send cells directly; the send levels
 are the persistent state.
 
 Width and MS Proc are host-computed matrix operations.  The host writes the
-resulting cross-feed coefficients as `0x12` cells.
+resulting cross-feed coefficients as `0x12` cells.  The shared law is the
+linear width crossfade and the mid/side encoder in
+`FIREFFACE-UCX-PROTOCOL-SPEC.md` §6.2.
 
 Talkback is a host-side operation.  The UC control stream carries the normal
 matrix and output state produced by the host mixer.
