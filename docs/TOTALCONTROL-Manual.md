@@ -953,6 +953,19 @@ pan. A pan value may be stored for the cell, but it does not move the device
 pan. The output strip's balance is the control that moves the two split
 sides.
 
+### The source fader is a display
+
+The fader in the Main column is not another stored send. It shows the loudest
+routed send of that source, and the average pan of the sends that carry a pan.
+A send that is switched off does not raise it. The first send of an unrouted
+source, or a send to the first output pair, sets the fader directly to that
+send. Moving a send updates the display. Moving the source fader itself is
+different: it shifts every routed send by the same amount.
+
+The display is derived from the sends and the matrix, so two different send
+settings can produce the same source fader value. It is not a separate level
+you can store and restore on its own; the sends and the matrix are.
+
 Width is a linear crossfade of the side component: `1` keeps the sides, `0`
 sends the half-sum to both sides, `-1` swaps them. Only the side signal is
 scaled; the mid (centre) content stays at the same level. That is why width
@@ -1482,6 +1495,12 @@ until their monitoring writes are mapped.
 | Total reset w/o Room EQ | the same, without resetting the Room EQ filter range |
 
 Choosing one rewrites the whole mixer in one go.
+
+Total reset also restores the factory link state: inputs 1/2 and 3/4 are
+split, the other input pairs are linked, and every playback and output pair
+is linked. A pair you split before the reset is linked again. The reset then
+clears the matrix and rebuilds the factory routing, so the split/link state
+from the previous mix does not survive.
 
 `TotalControl` opens the centered TotalControl settings dialog: background
 behaviour, startup sync, the virtual surround outputs described in

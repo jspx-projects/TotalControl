@@ -556,9 +556,11 @@ where
     if family == Family::Input && device.settings().listen_channel == Some(index) {
         return None;
     }
-    let pairs = profile
-        .main_display_pairs
-        .unwrap_or_else(|| device.main_display_pairs());
+    // TMFX 2.1 on the UCX contributes every routed hardware output to the
+    // Main display, including the last ADAT pair (wire destinations 18/19).
+    // The measured send to wire destination 18 raises the Main level and
+    // enters the pan mean, so the scan covers every output pair.
+    let pairs = device.output_pair_count();
     let order = device.output_display_order();
     let source_linked = match family {
         Family::Input => device.input_pair_linked(index / 2),
@@ -592,6 +594,9 @@ where
             let Some((level, pan)) = cell(Destination::Output(destination)) else {
                 continue;
             };
+            // `cell_helper_a` reads the cell level leaf directly.  A split
+            // destination already stores the +6.02 dB pair-sum offset in
+            // that leaf; the Main display includes it.
             if level <= -200.0 {
                 continue;
             }

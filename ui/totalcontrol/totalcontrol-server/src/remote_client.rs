@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -183,20 +183,38 @@ pub fn nonce(state: &[Record]) -> io::Result<[u8; 3]> {
 /// retry window is 35 s.
 fn fetch_state(http: &HttpChannel, name: &str) -> io::Result<Vec<Record>> {
     let path = device_path(name);
-    for _ in 0..140 {
-        let body = http.request(&path)?;
-        if !body.is_empty() {
-            let state = decode_records(&body);
-            if state.iter().any(|(key, _)| *key == SESSION_ID_KEY) {
-                return Ok(state);
+    let deadline = Instant::now() + Duration::from_secs(35);
+    let mut last: Option<io::Error> = None;
+    loop {
+        match http.request(&path) {
+            Ok(body) if !body.is_empty() => {
+                let state = decode_records(&body);
+                if state.iter().any(|(key, _)| *key == SESSION_ID_KEY) {
+                    return Ok(state);
+                }
             }
+            Ok(_) => {}
+            Err(error) => match error.kind() {
+                io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::TimedOut
+                | io::ErrorKind::WouldBlock => last = Some(error),
+                _ => return Err(error),
+            },
+        }
+        if Instant::now() >= deadline {
+            return Err(last.unwrap_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "state has no session-id record",
+                )
+            }));
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err(io::Error::new(
-        io::ErrorKind::TimedOut,
-        "state has no session-id record",
-    ))
 }
 
 /// A set frame waiting for its `0x09` acknowledgement.
@@ -213,6 +231,18 @@ const SET_CONFIRM_TIMEOUT: Duration = Duration::from_millis(3000);
 /// Bounded attempts per record set.  Only a missing acknowledgement is
 /// retried: an acknowledged frame is final.
 const SET_MAX_ATTEMPTS: u32 = 16;
+/// A set's effect can arrive in more than one delta.  TMFX 2.1 sends the
+/// direct records in the first delta and a deferred derived record set (the
+/// whole displayed channel strip, the split pans) up to about 150 ms later.
+/// The effect is complete when the delta count has advanced and then stayed
+/// still for this window.  This is a quiescence barrier, not a fixed wait:
+/// it returns as soon as the stream drains.
+pub const DELTA_SETTLE_QUIET: Duration = Duration::from_millis(120);
+/// An acknowledged set that the host keeps produces no delta.  That is a
+/// result, not a lost frame (the protocol retransmits an unacknowledged
+/// delta).  This window bounds how long a no-change result waits for a first
+/// delta before it is accepted.
+pub const DELTA_ABSENCE_WAIT: Duration = Duration::from_millis(400);
 
 /// How one set frame ended.
 ///
@@ -279,9 +309,15 @@ struct Shared {
     pending: Arc<Mutex<Option<PendingSet>>>,
     running: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
+    /// The nonces the server has acknowledged or sent a delta to.
+    registered: Arc<Mutex<std::collections::BTreeSet<[u8; 3]>>>,
     closed: Arc<AtomicBool>,
     meters: Arc<Mutex<Option<Vec<u8>>>>,
     sequence: Arc<AtomicU16>,
+    /// Counts every new `0b` delta applied to the live state.  A delta that
+    /// repeats the last sequence for its nonce is a retransmit and does not
+    /// advance the count.
+    delta_serial: Arc<AtomicU64>,
     registration: Vec<u8>,
 }
 
@@ -297,9 +333,11 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
             pending,
             running,
             ready,
+            registered,
             closed,
             meters,
             sequence,
+            delta_serial,
             registration,
         } = shared;
         let mut heartbeat_counter: u8 = 0;
@@ -310,8 +348,11 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
         // UDP datagram rather than the usual set frame.
         let mut buf = vec![0u8; 65536];
         while running.load(Ordering::Relaxed) {
-            // The host sends a heartbeat when its counter is zero; a meter
-            // frame or a state delta resets the counter.  The timer is 30 ms.
+            // The Remote client timer is 10 ms and sends a heartbeat every
+            // third tick (about 30 ms).  A meter frame or a state delta
+            // resets the counter.  The heartbeat also refreshes the UDP
+            // session entry, which the server frees after 2 s without a sent
+            // frame.
             if heartbeat_counter == 0 {
                 let sessions = magics
                     .lock()
@@ -321,7 +362,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                     let _ =
                         socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target);
                 }
-                heartbeat_counter = 3;
+                heartbeat_counter = 2;
             } else {
                 heartbeat_counter -= 1;
             }
@@ -338,6 +379,9 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                 match buf[0] {
                     udp::CMD_DELTA => {
                         ready.store(true, Ordering::Relaxed);
+                        if let Ok(mut registered) = registered.lock() {
+                            registered.insert(frame_magic);
+                        }
                         last_event = Instant::now();
                         heartbeat_counter = 0;
                         let seen = last_delta.get(&frame_magic).copied();
@@ -352,6 +396,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                                     state.insert(key, value);
                                 }
                             }
+                            delta_serial.fetch_add(1, Ordering::Relaxed);
                         }
                         let _ = socket.send_to(
                             &udp::frame(udp::CMD_DELTA_ACK, frame_magic, frame_sequence, &[]),
@@ -367,6 +412,9 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                         // for it; a server that echoes the registration
                         // record also sends a delta.
                         ready.store(true, Ordering::Relaxed);
+                        if let Ok(mut registered) = registered.lock() {
+                            registered.insert(frame_magic);
+                        }
                         let is_writer = write_magic
                             .read()
                             .map(|magic| *magic == frame_magic)
@@ -408,8 +456,10 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                     _ => {}
                 }
             }
-            // A silent session re-registers after 250 session ticks (7.5 s).
-            if last_event.elapsed() >= Duration::from_millis(7500) {
+            // The decoded Remote client re-registers after 2.5 s without a
+            // delta or an acknowledgement.  The server keeps a heartbeating
+            // state session for 250 ticks (5 s), so this margin is safe.
+            if last_event.elapsed() >= Duration::from_millis(2500) {
                 let sessions = magics
                     .lock()
                     .map(|magics| magics.clone())
@@ -429,7 +479,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                 }
                 last_event = Instant::now();
             }
-            thread::sleep(Duration::from_millis(30));
+            thread::sleep(Duration::from_millis(10));
         }
     })
 }
@@ -455,12 +505,17 @@ pub struct Client {
     sequence: Arc<AtomicU16>,
     running: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
+    /// The nonces the server has acknowledged or sent a delta to.
+    registered: Arc<Mutex<std::collections::BTreeSet<[u8; 3]>>>,
     /// The set frame that has not been acknowledged yet.
     pending: Arc<Mutex<Option<PendingSet>>>,
     /// The server closed the session with `0x11`.
     closed: Arc<AtomicBool>,
     /// The last meter frame body, for protocol inspection.
     meters: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Counts applied state deltas; a set's effect is complete when this has
+    /// advanced and then stayed still for one deferral window.
+    delta_serial: Arc<AtomicU64>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -504,52 +559,52 @@ impl Client {
                 .next()
                 .expect("device list is non-empty")
         };
-        // A fetched state allocates a new session.  Two fetches keep the
-        // first session as an observer: the server omits a session's own
-        // records from its delta, so the observer is what makes a write
-        // visible in the client's live state without a second full fetch.
-        let observer_state = fetch_state(&http, &name)?;
-        let observer_magic = nonce(&observer_state)?;
-        let state = fetch_state(&http, &name)?;
-        let write_magic = nonce(&state)?;
-        let magics = if observer_magic == write_magic {
-            vec![write_magic]
-        } else {
-            vec![observer_magic, write_magic]
-        };
-
-        let socket = UdpSocket::bind(("0.0.0.0", host_port))?;
+        // A `?t=all` fetch allocates one state session and one UDP session
+        // entry keyed by (nonce, client IPv4).  The UDP entry is freed after
+        // 2 s without a sent frame, while the state session lives 750 server
+        // ticks.  Register each nonce immediately after its fetch and keep it
+        // alive from the session thread, so a slow second fetch cannot let
+        // the observer entry expire before it is registered.
+        let socket = Arc::new(UdpSocket::bind(("0.0.0.0", host_port))?);
         socket.set_nonblocking(true)?;
         let target = format!("{host}:{port}");
-        let socket = Arc::new(socket);
         let sequence = Arc::new(AtomicU16::new(1));
         let registration = {
             let mut body = Vec::from(udp::SESSION_KEY);
             body.extend_from_slice(&f32_value(0.0));
             body
         };
-        for magic in &magics {
-            socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, *magic, 0, &[]), &target)?;
+        let register = |magic: [u8; 3], registration_sequence: u16| -> io::Result<()> {
+            socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target)?;
             socket.send_to(
                 &udp::frame(
                     udp::CMD_SET,
-                    *magic,
-                    next_sequence(&sequence),
+                    magic,
+                    registration_sequence,
                     &registration,
                 ),
                 &target,
             )?;
-        }
+            Ok(())
+        };
 
-        let write_magic = Arc::new(RwLock::new(write_magic));
-        let magics = Arc::new(Mutex::new(magics));
+        let observer_state = fetch_state(&http, &name)?;
+        let observer_magic = nonce(&observer_state)?;
+        // Refresh the UDP entry for the freshly allocated observer session.
+        socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, observer_magic, 0, &[]), &target)?;
+
+        let write_magic = Arc::new(RwLock::new(observer_magic));
+        let magics = Arc::new(Mutex::new(vec![observer_magic]));
         let live: Arc<Mutex<BTreeMap<Key, Value>>> =
-            Arc::new(Mutex::new(state.iter().copied().collect()));
+            Arc::new(Mutex::new(observer_state.iter().copied().collect()));
         let running = Arc::new(AtomicBool::new(true));
         let ready = Arc::new(AtomicBool::new(false));
+        let registered: Arc<Mutex<std::collections::BTreeSet<[u8; 3]>>> =
+            Arc::new(Mutex::new(std::collections::BTreeSet::new()));
         let pending: Arc<Mutex<Option<PendingSet>>> = Arc::new(Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));
         let meters: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let delta_serial = Arc::new(AtomicU64::new(0));
         let thread = spawn_session(Shared {
             socket: Arc::clone(&socket),
             write_magic: Arc::clone(&write_magic),
@@ -559,39 +614,68 @@ impl Client {
             pending: Arc::clone(&pending),
             running: Arc::clone(&running),
             ready: Arc::clone(&ready),
+            registered: Arc::clone(&registered),
             closed: Arc::clone(&closed),
             meters: Arc::clone(&meters),
             sequence: Arc::clone(&sequence),
+            delta_serial: Arc::clone(&delta_serial),
             registration: registration.clone(),
         });
 
-        // The server starts applying set frames only after it has accepted the
-        // session.  It answers the registration with `09` and may send no
-        // delta for it, so the session is live on the acknowledgement or on
-        // the first delta.  Re-send the registration until one arrives, then
-        // let the session settle before any write.  Every repeat is a new
-        // set, so it carries a new sequence.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while wait_for_session && !ready.load(Ordering::Relaxed) && Instant::now() < deadline {
-            let sessions = magics
+        // The observer session is live as soon as its registration is
+        // acknowledged.  The thread keeps its UDP entry alive while the
+        // writer state is fetched.
+        let mut registration_sequences: BTreeMap<[u8; 3], u16> = BTreeMap::new();
+        let observer_sequence = next_sequence(&sequence);
+        registration_sequences.insert(observer_magic, observer_sequence);
+        register(observer_magic, observer_sequence)?;
+
+        let state = fetch_state(&http, &name)?;
+        let writer_magic = nonce(&state)?;
+        // Refresh the writer entry at once, then adopt it as the write nonce.
+        socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, writer_magic, 0, &[]), &target)?;
+        if writer_magic != observer_magic {
+            if let Ok(mut magics) = magics.lock() {
+                magics.push(writer_magic);
+            }
+            if let Ok(mut write_magic) = write_magic.write() {
+                *write_magic = writer_magic;
+            }
+            let writer_sequence = next_sequence(&sequence);
+            registration_sequences.insert(writer_magic, writer_sequence);
+            register(writer_magic, writer_sequence)?;
+        }
+
+        // A nonce is live on `09` or on its first delta.  Both the observer
+        // and the writer nonce must be live before a write.
+        let all_registered = || {
+            let wanted = magics.lock().map(|magics| magics.clone()).unwrap_or_default();
+            registered
                 .lock()
-                .map(|magics| magics.clone())
-                .unwrap_or_default();
-            for magic in sessions {
-                socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target)?;
-                socket.send_to(
-                    &udp::frame(
-                        udp::CMD_SET,
-                        magic,
-                        next_sequence(&sequence),
-                        &registration,
-                    ),
-                    &target,
-                )?;
+                .map(|registered| wanted.iter().all(|magic| registered.contains(magic)))
+                .unwrap_or(false)
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while wait_for_session && !all_registered() && Instant::now() < deadline {
+            let wanted = magics.lock().map(|magics| magics.clone()).unwrap_or_default();
+            for magic in wanted {
+                if registered
+                    .lock()
+                    .map(|registered| registered.contains(&magic))
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let registration_sequence = *registration_sequences
+                    .entry(magic)
+                    .or_insert_with(|| next_sequence(&sequence));
+                // A retransmit keeps its sequence; the server recognises the
+                // repeat and does not apply it twice.
+                register(magic, registration_sequence)?;
             }
             thread::sleep(Duration::from_millis(50));
         }
-        if wait_for_session && !ready.load(Ordering::Relaxed) {
+        if wait_for_session && !all_registered() {
             running.store(false, Ordering::Relaxed);
             let _ = thread.join();
             return Err(io::Error::new(
@@ -615,9 +699,11 @@ impl Client {
             sequence,
             running,
             ready,
+            registered,
             pending,
             closed,
             meters,
+            delta_serial,
             thread: Some(thread),
         })
     }
@@ -713,6 +799,88 @@ impl Client {
             .map(value_f32))
     }
 
+    /// Wait until the live state differs from a previous snapshot.
+    ///
+    /// This is the deterministic barrier for an observer session.  The
+    /// server distributes a set to every session except the writer, so the
+    /// observer receives the changed records as a delta.  No HTTP poll and
+    /// no fixed settle are needed.
+    pub fn wait_for_state_change(
+        &self,
+        before: &BTreeMap<Key, Value>,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(live) = self.live.lock() {
+                if live.len() != before.len()
+                    || live
+                        .iter()
+                        .any(|(key, value)| before.get(key) != Some(value))
+                {
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The number of applied state deltas.  A retransmit of the last
+    /// sequence for a nonce does not advance it.
+    pub fn delta_count(&self) -> u64 {
+        self.delta_serial.load(Ordering::Relaxed)
+    }
+
+    /// Wait for one action's delta stream to drain.
+    ///
+    /// Returns `(changed, elapsed)`: `changed` is whether a delta arrived
+    /// after `mark`; `elapsed` is the time the barrier took.  A delta that
+    /// arrived must be followed by [`DELTA_SETTLE_QUIET`] without another
+    /// delta.  No delta is accepted after [`DELTA_ABSENCE_WAIT`], because the
+    /// host keeps an unreachable or already-held value and then sends
+    /// nothing.  `None` means the stream never drained within `timeout`.
+    pub fn wait_for_settled(
+        &self,
+        mark: u64,
+        timeout: Duration,
+    ) -> Option<(bool, Duration)> {
+        self.wait_for_settled_with(mark, DELTA_SETTLE_QUIET, DELTA_ABSENCE_WAIT, timeout)
+    }
+
+    /// [`Self::wait_for_settled`] with explicit quiet and absence windows.
+    pub fn wait_for_settled_with(
+        &self,
+        mark: u64,
+        quiet: Duration,
+        absence: Duration,
+        timeout: Duration,
+    ) -> Option<(bool, Duration)> {
+        let start = Instant::now();
+        let mut seen = self.delta_serial.load(Ordering::Relaxed);
+        let mut last_change = Instant::now();
+        loop {
+            let current = self.delta_serial.load(Ordering::Relaxed);
+            if current != seen {
+                seen = current;
+                last_change = Instant::now();
+            }
+            if current == seen {
+                let changed = seen > mark;
+                let window = if changed { quiet } else { absence };
+                if last_change.elapsed() >= window {
+                    return Some((changed, start.elapsed()));
+                }
+            }
+            if start.elapsed() >= timeout {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// The live state as records, in key order.
     ///
     /// This is what a client sees: the state blob at connect plus every
@@ -724,6 +892,81 @@ impl Client {
             .lock()
             .map_err(|_| io::Error::other("live state lock"))?;
         Ok(live.iter().map(|(key, value)| (*key, *value)).collect())
+    }
+
+    /// Send one set frame and wait only for its `09` acknowledgement.
+    ///
+    /// The origin session is not sent its own parameter delta.  A writer that
+    /// only needs the server to accept the set must not confirm from its own
+    /// live state; the observer session carries the changed records.
+    pub fn send_set(&mut self, records: &[Record]) -> io::Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let target = format!("{}:{}", self.host, self.port);
+        let body = encode_records(records);
+        let sequence = next_sequence(&self.sequence);
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = Some(PendingSet { sequence });
+        }
+        let magic = self
+            .write_magic
+            .read()
+            .map(|magic| *magic)
+            .map_err(|_| io::Error::other("write session lock"))?;
+        let frame = udp::frame(udp::CMD_SET, magic, sequence, &body);
+        for _ in 0..SET_MAX_ATTEMPTS {
+            if let Err(error) = self.socket.send_to(&frame, &target) {
+                if let Ok(mut pending) = self.pending.lock() {
+                    *pending = None;
+                }
+                return Err(error);
+            }
+            if self.wait_for_ack(sequence) {
+                if let Ok(mut pending) = self.pending.lock() {
+                    *pending = None;
+                }
+                return Ok(());
+            }
+        }
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = None;
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "set was not acknowledged",
+        ))
+    }
+
+    /// Send one set and wait for the derived state to complete.
+    ///
+    /// The `09` acknowledgement completes the **primary** write.  TMFX then
+    /// computes derived state (Main display, pair folds) and publishes it on
+    /// the delta stream.  A caller that will read or gate on derived state
+    /// must wait for that delta stream to quiesce; this method does so using
+    /// the receiver's own completion evidence and returns whether any delta
+    /// arrived.
+    pub fn send_set_settled(&mut self, records: &[Record]) -> io::Result<(bool, Duration)> {
+        let mark = self.delta_count();
+        self.send_set(records)?;
+        self.wait_for_settled(mark, Duration::from_secs(5))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the delta stream did not settle after the set",
+                )
+            })
+    }
+
+    /// Wait for the observer delta stream to quiesce, then fetch the state.
+    ///
+    /// This is the settled-read form.  The raw [`Self::fetch_state`] is the
+    /// wire operation; use this one when the caller needs derived values that
+    /// TMFX may still be computing.
+    pub fn fetch_state_settled(&self) -> io::Result<Vec<Record>> {
+        let mark = self.delta_count();
+        let _ = self.wait_for_settled(mark, Duration::from_secs(5));
+        self.fetch_state()
     }
 
     /// Write one or more records with one set frame and report the outcome.
@@ -1116,9 +1359,12 @@ mod tests {
         let sequence = Arc::new(AtomicU16::new(1));
         let running = Arc::new(AtomicBool::new(true));
         let ready = Arc::new(AtomicBool::new(false));
+        let registered: Arc<Mutex<std::collections::BTreeSet<[u8; 3]>>> =
+            Arc::new(Mutex::new(std::collections::BTreeSet::new()));
         let pending: Arc<Mutex<Option<PendingSet>>> = Arc::new(Mutex::new(None));
         let closed = Arc::new(AtomicBool::new(false));
         let meters: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+        let delta_serial = Arc::new(AtomicU64::new(0));
         let write_magic = Arc::new(RwLock::new(magic));
         let magics = Arc::new(Mutex::new(vec![magic]));
         let thread = spawn_session(Shared {
@@ -1130,9 +1376,11 @@ mod tests {
             pending: Arc::clone(&pending),
             running: Arc::clone(&running),
             ready: Arc::clone(&ready),
+            registered: Arc::clone(&registered),
             closed: Arc::clone(&closed),
             meters: Arc::clone(&meters),
             sequence: Arc::clone(&sequence),
+            delta_serial: Arc::clone(&delta_serial),
             registration: Vec::new(),
         });
         Client {
@@ -1149,9 +1397,11 @@ mod tests {
             sequence,
             running,
             ready,
+            registered,
             pending,
             closed,
             meters,
+            delta_serial,
             thread: Some(thread),
         }
     }

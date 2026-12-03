@@ -465,6 +465,11 @@ odd channel on the right. The other source cell at that destination does not
 change. The displayed level of a linked source pair is the device gain plus
 6.02 dB.
 
+A split or re-link of an output pair writes the cells of that pair's
+**display** destinations, `2 + 2p` and `3 + 2p`. The internal device pair is
+mapped through the output display order first. The monitor output pair keeps
+its link: a split write there is acknowledged and the served link stays at 1.
+
 The cell pan of a split destination is stored but not written to the device;
 the side is the pan. A split cell level write updates the Main display level
 and pan.
@@ -485,13 +490,37 @@ The Main display is a derived mirrored cache in the Main destination row:
 - persistence: Never; reconstruct from the matrix.
 
 The display level is the maximum over the scanned hardware destinations,
-floored at -65 dB. A destination contributes when it is present, its level is
-above -200 dB, and its output strip No Trim field is off. A linked output pair
-is represented by its even side; a split pair contributes both sides. The
-display pan is the mean over the destinations that contribute a pan: a linked
-destination pair or a linked source pair. A split source into a split
-destination contributes to the level but not to the pan. Device cell-array row
-1 has no wire record and is not modelled.
+floored at -65 dB. A destination contributes when its level is above -200 dB
+and its output strip No Trim field is off. A linked output pair is represented
+by its even side; a split pair contributes both sides. The display pan is the
+mean over the destinations that contribute a pan: a linked destination pair or
+a linked source pair. A split source into a split destination contributes to
+the level but not to the pan. Device cell-array row 1 has no wire record and is
+not modelled.
+
+On the UCX the scan covers every output pair. A send to each even wire
+destination from 6 through 18 raises the display when it is louder than the
+existing routed send. The profile presence row is not a seven-pair limit.
+
+Every level or pan cell write rebuilds the display. A level write that is the
+first routing of an unrouted source, or that targets the reference submix
+(display output pair 0), also sets the display level directly to the written
+value. The display change is silent in the action delta: the served state
+changes and the delta does not carry the Main record.
+
+A level or pan write to the Main display is a master shift over the routed
+sends, not an assignment. The host adds the difference between the written
+value and the old display value to every routed cell field, clamped to the
+field range, then rebuilds the display. The served display level is the scan
+maximum and the served display pan is the scan mean. A source with no routed
+send has no cell to shift and keeps the default display.
+
+A strip field on a linked pair is pair-wide. A write to either member writes
+the same value to the partner, for every strip field below `0x36` except link
+(`0x00`) and phase (`0x07`). Gain is per channel on this model family. The
+rule applies to every write path, including the typed semantic input actions
+(mute, solo, M/S, pad and the other input booleans), not only to the generic
+strip setter.
 
 The display is a derivation. It is never a write target. A divergence between
 the device-reported value and the host recomputation is reported; neither
@@ -622,6 +651,18 @@ ResetStep =
 The action defines the complete postcondition of the affected scope, including
 hidden values and derived state. A default value is one input, not the whole
 reset.
+
+Total Reset restores the profile's factory link set before it clears the
+matrix. On the UCX inputs 1/2 and 3/4 are split, the other input pairs are
+linked, and every playback and output pair is linked. A pair that was split
+before the reset is linked again. The matrix clear and factory routing then
+write the cells; the resulting pans are the factory pans, not the pans of the
+previous mix.
+
+A reset transition confirms its postcondition from the full served state. A
+reset that did not apply as a whole is sent again; the postcondition is the
+factory link set and the action's cell/routing result, not "the set was
+acknowledged".
 
 Remote selector codes live in the Remote map. The action table uses semantic
 scopes.

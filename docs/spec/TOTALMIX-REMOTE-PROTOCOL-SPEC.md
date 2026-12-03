@@ -1184,8 +1184,10 @@ acknowledges.
 
 The nonce is chosen by the client for the session; the server echoes it. A
 TCP control frame is recognised by the command byte, not by a fixed magic.
-The server echoes the session registration record (`1e 00 00 b0`) in a delta
-on TCP and UDP; a client that does not receive that echo drops the session.
+TotalMix FX 2.1 acknowledges the session registration (`1e 00 00 b0`) with
+`09` and sends no `0b` delta for it. The client marks the session live on the
+acknowledgement. A server may also echo the registration record in a `0b`
+delta; the client treats that record as ordinary state.
 
 ### 5.1 Verified writes
 
@@ -1404,14 +1406,13 @@ the meter stream and the state deltas.
 
 The server answers every registration with `09`. The `09` completes the
 pending set and frees its retransmit body; it does not clear the session
-watchdog. A `0b` state delta clears the watchdog. The client keeps the
-pending registration and retransmits it as `05` with the same sequence until
-a `0b` delta that carries the registration record arrives. The host echoes
-the registration record in a `0b` delta on every registration set, including
-a retransmit with the same sequence. A session that receives no state delta
-for 250 session ticks re-registers; at the 30 ms tick this is 7.5 s. A set is
-accepted before the first delta, and a set that changes a parameter writes the
-device (§5.1).
+watchdog. A `0b` state delta clears the watchdog. The client retransmits the
+registration as `05` with the same sequence until the acknowledgement arrives;
+TotalMix FX 2.1 sends no registration delta. The TD server also echoes the
+registration record in a `0b` delta, and a client treats it as ordinary state.
+A session that receives no state delta for 250 session ticks re-registers; at
+the 30 ms tick this is 7.5 s. A set is accepted before the first delta, and a
+set that changes a parameter writes the device (§5.1).
 
 The server sends every reply to `<client address>:<server port>`:
 
