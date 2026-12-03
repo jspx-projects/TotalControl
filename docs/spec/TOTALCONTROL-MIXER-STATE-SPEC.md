@@ -752,7 +752,7 @@ The fader is not one field and not one projection:
 
 | Family | Fader view | Evidence |
 |---|---|---|
-| Input | Cell from the input to the selected submix | Provisional; direct capture still needed |
+| Input | Cell from the input to the selected submix | Verified; a fader move writes the cell and the separate `0x12e4`/`0x13e5` level/pan record. The cell is the served fader; the fader record is a device leaf. |
 | Playback | Cell from the playback to the selected submix | Verified |
 | Output | Fader column for the destination | Verified |
 
