@@ -575,6 +575,9 @@ does not rewrite the output strip leaf; the served fader and the strip leaf
 are independent fields in this state. The strip leaf fields 4, 5 and 6 remain
 a separate internal DSP leaf.
 
+The fader balance is host-held and pair-wide on a linked pair. A split pair
+keeps one balance per side. A balance write does not rewrite the strip leaf.
+
 ### 6.7 Monitor and effects
 
 Monitor is a distinct live address space with paths and global fields. It is
