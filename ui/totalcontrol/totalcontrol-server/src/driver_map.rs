@@ -355,6 +355,51 @@ impl DriverRow {
             (Family::Input, field) if is_input_dynamics_field(field) => {
                 execute_input_dynamics(device, channel, field, value)
             }
+            (Family::Playback, FieldId::MsCoding) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Playback(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_playback_ms_proc(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("playback {index} M/S write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Playback, FieldId::Width) => {
+                let Value::Number(width) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Playback(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_channel_width(channel, width) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("playback {index} width write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Playback, FieldId::FxSend) => {
+                let Value::Number(db) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Playback(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_channel_fx_send(channel, db) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("playback {index} FX send write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
             (Family::Output, FieldId::Phase) => {
                 let Value::Bool(on) = value else {
                     return WriteOutcome::Rejected;
@@ -366,6 +411,37 @@ impl DriverRow {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
                         log::warn!("output {index} phase write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Output, FieldId::Mute) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Output(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_mute(ChannelId::Output(index), on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("output {index} mute write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Output, FieldId::OutputFaderLevel) => {
+                let Value::Number(db) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Output(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                let gain = if db <= -65.0 { 0.0 } else { 10f32.powf(db / 20.0) };
+                match device.set_output_volume(index / 2, index % 2, gain) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("output {index} fader write failed: {error}");
                         WriteOutcome::TimedOut
                     }
                 }
@@ -662,6 +738,24 @@ impl DriverMap {
     pub fn row(&self, family: Family, field: FieldId) -> Option<&'static DriverRow> {
         (self.rows)().iter().find(|row| row.family == family && row.field == field)
     }
+}
+
+/// The non-channel row of one field, when the field is not in the channel map.
+pub fn other_row(
+    profile: &DeviceProfile,
+    family: Family,
+    field: FieldId,
+) -> Option<DriverRow> {
+    let (_, ucx, uc, readback, note) = OTHER_ROWS
+        .iter()
+        .find(|(id, _, _, _, _)| *id == field)?;
+    Some(DriverRow {
+        family,
+        field,
+        write: if profile.model == UC.model { *uc } else { *ucx },
+        readback: *readback,
+        note,
+    })
 }
 
 #[cfg(test)]
