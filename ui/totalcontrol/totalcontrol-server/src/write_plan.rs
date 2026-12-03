@@ -1,10 +1,9 @@
 //! Ordered device writes for one semantic action.
 //!
 //! The action layer builds a plan from semantic values.  Each step names the
-//! device channel and the driver-map row that encodes the write.  The
-//! implemented actions are the model-owned input booleans (mute and phase):
-//! they prove the path from the model transition through the device write and
-//! the read-back reconciliation.
+//! device operation and, for a channel field, the driver-map row that encodes
+//! the write.  The plan is the single place an action reaches the device, so
+//! the input channel fields and the matrix-cell family share one executor.
 //!
 //! The existing coalescing control-I/O journal stays downstream of this
 //! layer.  A plan expresses semantic order, guards and barriers; the journal
@@ -15,20 +14,65 @@ use totalcontrol_core::{ChannelId, RmeDevice};
 use crate::driver_map::DriverRow;
 use crate::mixer_model::{Family, FieldId, Value, WriteOutcome};
 
-/// One ordered device write.
+/// One device operation in a plan.
 #[derive(Clone, Debug)]
-pub struct WriteStep {
-    pub family: Family,
-    pub field: FieldId,
-    pub channel: ChannelId,
-    pub value: Value,
-    pub row: DriverRow,
+pub enum WriteOp {
+    /// A channel field written through its driver-map row.
+    Channel {
+        family: Family,
+        field: FieldId,
+        channel: ChannelId,
+        value: Value,
+        row: DriverRow,
+    },
+    /// One mono matrix block level.
+    MatrixCell {
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    },
+    /// The source fader record of a split destination.
+    SplitSourceFader {
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    },
+    /// A matrix coefficient that bypasses the stored cell.
+    MatrixCoefficient {
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    },
+    /// A stereo-pair send level.
+    PairVolume {
+        channel: ChannelId,
+        pair: usize,
+        gain: f32,
+    },
+    /// A stereo-pair pan.
+    PairPan {
+        channel: ChannelId,
+        pair: usize,
+        pan: i8,
+    },
+    /// A per-submix solo scope.
+    Solo {
+        channel: ChannelId,
+        pair: usize,
+        on: bool,
+    },
+    /// A channel-pair stereo link.
+    Link {
+        family: Family,
+        pair: usize,
+        linked: bool,
+    },
 }
 
 /// The device writes one action needs.
 #[derive(Clone, Debug, Default)]
 pub struct WritePlan {
-    steps: Vec<WriteStep>,
+    ops: Vec<WriteOp>,
 }
 
 impl WritePlan {
@@ -41,7 +85,7 @@ impl WritePlan {
         row: DriverRow,
     ) -> Self {
         Self {
-            steps: vec![WriteStep {
+            ops: vec![WriteOp::Channel {
                 family,
                 field,
                 channel,
@@ -51,26 +95,178 @@ impl WritePlan {
         }
     }
 
+    /// A plan from an ordered device-operation list.
+    pub fn from_ops(ops: Vec<WriteOp>) -> Self {
+        Self { ops }
+    }
+
+    /// Add one operation to the end of the plan.
+    pub fn push(&mut self, op: WriteOp) {
+        self.ops.push(op);
+    }
+
+    /// Whether the plan reaches the device at all.
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// The number of ordered device operations.
+    pub fn len(&self) -> usize {
+        self.ops.len()
+    }
+
     /// Execute the plan in order.
     ///
     /// The first step that does not succeed stops the plan; a later step is
-    /// not attempted after a failed barrier.  The caller reconciles the
+    /// not attempted after a failed barrier.  A step that the device accepts
+    /// but does not read back is `Divergent`.  The caller reconciles the
     /// result from the device read-back.
     pub fn execute<D: RmeDevice>(&self, device: &mut D) -> WriteOutcome {
         let mut outcome = WriteOutcome::Acked;
-        for step in &self.steps {
-            outcome = step.execute(device);
+        for op in &self.ops {
+            outcome = op.execute(device);
             if outcome != WriteOutcome::Acked {
-                return outcome;
+                // A step may report an error after its observable effect
+                // landed (for example a best-effort strip copy during a link
+                // transition).  The verified postcondition decides when the
+                // step has a readable device leaf.
+                if !(op.can_verify() && op.verify(device)) {
+                    return outcome;
+                }
+                outcome = WriteOutcome::Acked;
+            }
+            if op.can_verify() && !op.verify(device) {
+                return WriteOutcome::Rejected;
             }
         }
         outcome
     }
 }
 
-impl WriteStep {
+impl WriteOp {
+    /// Whether the step has a readable device leaf for confirmation.
+    fn can_verify(&self) -> bool {
+        !matches!(
+            self,
+            WriteOp::Channel { .. }
+                | WriteOp::SplitSourceFader { .. }
+                | WriteOp::MatrixCoefficient { .. }
+        )
+    }
     fn execute<D: RmeDevice>(&self, device: &mut D) -> WriteOutcome {
-        self.row.execute(device, self.channel, self.value.clone())
+        let result = match self {
+            WriteOp::Channel {
+                channel,
+                value,
+                row,
+                ..
+            } => {
+                return row.execute(device, *channel, value.clone());
+            }
+            WriteOp::MatrixCell {
+                channel,
+                block,
+                gain,
+            } => device.set_matrix_cell(*channel, *block, *gain),
+            WriteOp::SplitSourceFader {
+                channel,
+                block,
+                gain,
+            } => device.set_split_source_fader(*channel, *block, *gain),
+            WriteOp::MatrixCoefficient {
+                channel,
+                block,
+                gain,
+            } => device.set_matrix_coefficient(*channel, *block, *gain),
+            WriteOp::PairVolume {
+                channel,
+                pair,
+                gain,
+            } => device.set_volume(*channel, *pair, *gain),
+            WriteOp::PairPan {
+                channel,
+                pair,
+                pan,
+            } => device.set_pan(*channel, *pair, *pan),
+            WriteOp::Solo {
+                channel,
+                pair,
+                on,
+            } => device.set_solo_at(*channel, *pair, *on),
+            WriteOp::Link {
+                family,
+                pair,
+                linked,
+            } => match family {
+                Family::Input => device.set_input_pair_linked(*pair, *linked),
+                Family::Playback => device.set_playback_linked(*pair, *linked),
+                Family::Output => device.set_output_linked(*pair, *linked),
+            },
+        };
+        match result {
+            Ok(()) => WriteOutcome::Acked,
+            Err(error) => {
+                log::warn!("device write failed: {error}");
+                WriteOutcome::TimedOut
+            }
+        }
+    }
+
+    /// Whether the device holds the value the step wrote.
+    ///
+    /// A step with no readable leaf (the split-source fader and the matrix
+    /// coefficient) is accepted from the write result; its cell leaf is
+    /// confirmed by the action's cell read-back.
+    fn verify<D: RmeDevice>(&self, device: &D) -> bool {
+        const EPSILON: f32 = 1e-3;
+        match self {
+            WriteOp::Channel { .. } => true,
+            WriteOp::MatrixCell {
+                channel,
+                block,
+                gain,
+            } => match device.matrix_cell(*channel, *block) {
+                Some(actual) => (actual - *gain).abs() <= EPSILON,
+                None => *gain <= EPSILON,
+            },
+            WriteOp::SplitSourceFader { .. } | WriteOp::MatrixCoefficient { .. } => true,
+            WriteOp::PairVolume {
+                channel,
+                pair,
+                gain,
+            } => device
+                .volume(*channel, *pair)
+                .map(|actual| (actual - *gain).abs() <= EPSILON)
+                .unwrap_or(*gain <= EPSILON),
+            WriteOp::PairPan {
+                channel,
+                pair,
+                pan,
+            } => device
+                .pan(*channel, *pair)
+                .map(|actual| actual == *pan)
+                .unwrap_or(false),
+            WriteOp::Solo {
+                channel,
+                pair,
+                on,
+            } => device
+                .solo_at(*channel, *pair)
+                .map(|actual| actual == *on)
+                .unwrap_or(false),
+            WriteOp::Link {
+                family,
+                pair,
+                linked,
+            } => {
+                let actual = match family {
+                    Family::Input => device.input_pair_linked(*pair),
+                    Family::Playback => device.playback_linked(*pair),
+                    Family::Output => device.output_linked(*pair),
+                };
+                actual == *linked
+            }
+        }
     }
 }
 
@@ -124,6 +320,43 @@ mod tests {
         );
         assert_eq!(plan.execute(&mut device), WriteOutcome::Acked);
         assert!(device.inputs()[0].phase);
+    }
+
+    #[test]
+    fn a_matrix_cell_step_reaches_the_device() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let plan = WritePlan::from_ops(vec![WriteOp::MatrixCell {
+            channel: ChannelId::Input(0),
+            block: 2,
+            gain: 0.5,
+        }]);
+        assert_eq!(plan.execute(&mut device), WriteOutcome::Acked);
+        assert_eq!(
+            device.matrix_cell(ChannelId::Input(0), 2),
+            Some(0.5)
+        );
+    }
+
+    #[test]
+    fn a_matrix_step_that_the_device_clamps_is_rejected() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let plan = WritePlan::from_ops(vec![WriteOp::MatrixCell {
+            channel: ChannelId::Input(0),
+            block: 2,
+            gain: 3.0,
+        }]);
+        assert_eq!(plan.execute(&mut device), WriteOutcome::Rejected);
+    }
+
+    #[test]
+    fn a_failed_matrix_step_is_not_acknowledged() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let plan = WritePlan::from_ops(vec![WriteOp::MatrixCell {
+            channel: ChannelId::Input(0),
+            block: 999,
+            gain: 0.5,
+        }]);
+        assert_eq!(plan.execute(&mut device), WriteOutcome::TimedOut);
     }
 
     #[test]

@@ -355,6 +355,36 @@ impl DriverRow {
             (Family::Input, field) if is_input_dynamics_field(field) => {
                 execute_input_dynamics(device, channel, field, value)
             }
+            (Family::Output, FieldId::Phase) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Output(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_output_phase(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("output {index} phase write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Output, FieldId::FxReturn) => {
+                let Value::Number(db) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Output(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_fx_return(index, db) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("output {index} FX return write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
             _ => WriteOutcome::Rejected,
         }
     }

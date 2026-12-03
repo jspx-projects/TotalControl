@@ -172,6 +172,39 @@ The daemon must bind `127.0.0.2`, not the wildcard address. A wildcard bind
 would collide with the client's `127.0.0.1` bind and the client would fall
 back to an ephemeral UDP port.
 
+### Detach the unit from the VM
+
+A running VM can hand the unit to Linux without a shutdown. Detaching the USB
+device at runtime re-enumerates it on the host, and the host driver binds it
+automatically:
+
+```sh
+VBoxManage list runningvms
+VBoxManage list usbhost                 # find the RME entry and its UUID
+VBoxManage controlvm <vm> usbdetach <uuid>
+cat /proc/asound/cards                  # the Fireface card appears
+```
+
+Return it to the VM with `usbattach`:
+
+```sh
+VBoxManage controlvm <vm> usbattach <uuid>
+```
+
+The device keeps its state across a detach. If the host card does not appear
+after the detach, the unit is already unbound at the USB level: run
+`sudo -n reload-fireface-uc`, then `sudo -n reset-fireface-usb` if the card is
+still missing.
+
+A host card can appear on an older installed module whose hwdep ABI is below
+the checkout build. The tools then report an incompatible driver even though
+the card is present. Run `sudo -n reload-fireface-uc` to load the checkout
+build; this is a module swap, not a USB problem.
+
+The default lab rule preserves the unit scene across a hardware test. When
+the operator explicitly waives preservation, record the waiver with the test
+and leave the tested scene in place; do not spend time restoring it.
+
 ### Start and reconnect
 
 Start the daemon first and wait for `?t=deviceList`; then start the client.

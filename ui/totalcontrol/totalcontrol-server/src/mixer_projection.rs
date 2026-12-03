@@ -371,6 +371,54 @@ fn cell_authority(profile: &DeviceProfile, field: FieldId) -> Authority {
     }
 }
 
+/// Read one output cell back from the device.
+///
+/// The value is the served cell leaf: a linked pair into a split destination
+/// carries its +6.02 dB display offset.  `None` for the derived Main row or an
+/// address the profile does not have.
+pub fn projected_cell<D: RmeDevice>(
+    device: &D,
+    profile: &DeviceProfile,
+    family: Family,
+    index: usize,
+    destination: Destination,
+) -> Option<(f32, f32, bool)> {
+    let Destination::Output(channel) = destination else {
+        return None;
+    };
+    let position = profile
+        .output_display_order
+        .iter()
+        .position(|candidate| *candidate == channel)?;
+    let display_pair = position / 2;
+    let side = position % 2;
+    let output_pair = device.output_display_order().get(display_pair).copied()?;
+    let pair = index / 2;
+    let (source_linked, core) = match family {
+        Family::Input => (
+            device.input_pair_linked(pair),
+            DeviceChannelId::Input(index),
+        ),
+        Family::Playback => (
+            device.playback_linked(pair),
+            DeviceChannelId::Playback(index),
+        ),
+        Family::Output => return None,
+    };
+    let (level, pan) = cell_level_pan(
+        device,
+        family,
+        index,
+        core,
+        output_pair,
+        side,
+        source_linked,
+        device.output_linked(output_pair),
+    );
+    let solo = device.solo_at(core, output_pair).unwrap_or(false);
+    Some((level, pan, solo))
+}
+
 fn project_cells<D: RmeDevice>(
     device: &D,
     profile: &DeviceProfile,

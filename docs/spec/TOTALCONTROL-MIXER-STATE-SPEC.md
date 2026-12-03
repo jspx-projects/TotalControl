@@ -443,17 +443,30 @@ state that is not displayed.
 Hidden-ness is derived from link state and configuration. It is not a static
 profile flag and not a separate store.
 
+Output phase and output FX return are model-owned scalar actions. The record
+channel is a display index; the action converts it to the internal output
+channel. Phase is per side. FX return is pair-wide on a linked pair, and the
+action writes both sides. A write is `InSync` on an acknowledged device write
+with a matching read-back; a clamp or failed write is `Divergent`.
+
+Playback phase is host-owned. It has no device register; the action writes the
+device model that the projection reads and stores the field with authority
+Host. A linked pair keeps one phase value per channel.
+
 ### 6.4 Matrix
 
 A cell is selected by source and destination and carries level, pan and flags.
 The model stores the mono cell leaves as the device stores them, including the
 pair-sum offset and the hard split pans.
 
-A client write of an input hardware cell updates the model, executes the
-device write and serves the reconfirmed leaf from the model. The typed live
-state persists those cells in the mixer map. The Main display row and the
-link/split rebuild use the host leaf store; the model follows them after the
-transition.
+A client write of an input or playback hardware cell runs one set action.
+The model cell moves to `Pending`, the write plan executes the matrix step, and
+an acknowledged plan confirms the written leaf. A failed step replaces the
+leaf with the device projection and marks the field `Divergent`. The typed
+live state persists those cells in the mixer map.
+
+The Main display derivation and the link/split rebuild read the working cell
+leaves. The model is reconciled from those leaves after the transition.
 
 A linked source pair stores both mono source columns; the odd side mirrors the
 even side. A linked output pair stores both mono destination rows. The model
@@ -579,16 +592,16 @@ input FX send stores `-300 dB` for off and clamps a live send to `-65..0 dB`.
 
 ### 7.2 Link and split
 
-Link and split write the link field and rebuild derived cells, pans, flags and
-the Main display. The action defines the precondition, ordered steps, state
-changes, device writes, postcondition, which hidden-side value survives and
-what does not round-trip.
+An input or playback pair link or split writes the link through the write
+plan and rebuilds the derived cells, pans, flags and the Main display. An
+input-pair link or split writes the two input link registers `0x0402` and
+`0x0502`; it does not rewrite the matrix. The cell rebuild is host-side.
 
-An input-pair link or split writes the two input link registers `0x0402` and
-`0x0502`; it does not rewrite the matrix. The cell rebuild is host-side. The
-model owns both input link leaves, including the hidden odd side, and the
-rebuilt input cells. The served link record is the even base while the pair
-is linked and both channels while it is split.
+The model owns the link leaves of the input, playback and output families,
+including the hidden odd side, and the rebuilt cells. A link write follows the
+device read-back: the model leaf is `InSync` when the read-back equals the
+requested value and `Divergent` otherwise. The served link record is the even
+base while the pair is linked and both channels while it is split.
 
 ### 7.3 PFL
 
@@ -973,6 +986,16 @@ A write plan records:
 - atomic, best-effort or partially applicable;
 - readback and reconciliation;
 - divergence report on partial completion.
+
+A step is a channel-field driver row or a device operation. The device
+operation kinds are matrix cell, split-source fader, matrix coefficient,
+stereo-pair level, stereo-pair pan, per-submix solo scope and pair link.
+
+A step with a readable device leaf is confirmed after it executes. A read-back
+that differs from the requested value is a failed step. A step that reports an
+error after its effect landed is accepted when its own read-back matches. A
+failed step stops the plan; the action reports the divergence and reconciles
+the affected fields from the device.
 
 The profile declares the available write mechanism. The action layer builds the
 plan. The driver encodes it.
