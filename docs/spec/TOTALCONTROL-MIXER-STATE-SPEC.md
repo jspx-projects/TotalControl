@@ -742,7 +742,15 @@ input only.
 
 The typed load applies channel and fader records through the same semantic
 actions as a client write. The legacy record replay remains the migration
-fallback for fields that are not yet typed.
+fallback for fields that are not yet typed. The record-write operations of a
+load are collected into one plan and executed after the primary pass, before
+the Main derivation.
+
+A configuration shrink moves the state of absent channels and dormant cells
+into the optional `retained` section of the host stores. Retained state is not
+served and not written. When the address is present again the state returns.
+A cell, link or assignment whose target is absent is dormant: retained, not
+applied, and restored with the target.
 
 A set on field X changes only X's declared dependency cone. That is the frame
 law.
@@ -915,7 +923,7 @@ The `host` section carries the stores the mixer owns:
 
 | Section | Contents |
 |---|---|
-| `cells` | The host leaf store for the Main display row and the link/split rebuild, including hidden sides and the materialised flag. Input hardware cells are mirrored into the mixer map. |
+| `cells` | The host leaf store for hardware cells and hidden sides, including the materialised flag. The Main row is derived, not stored. |
 | `host_fields` | Host-only channel fields by block, channel and property. |
 | `link_leaves` | The per-channel link leaf, including hidden sides. |
 | `block5` | Committed 32-byte slot buffers. This is the Remote protocol representation; the semantic label, preset and layout stores replace it. |
@@ -923,6 +931,7 @@ The `host` section carries the stores the mixer owns:
 | `opaque` | Records the model does not interpret, keyed by protocol key. |
 | `runtime` | Control Room runtime values: External Input and the PFL mode flags. |
 | `sequence` | The served state sequence. |
+| `retained` | State for channels and destinations absent from the current configuration, as a sparse mixer document. It is not served. |
 
 The snapshot, layout, group and master libraries are separate live-state
 stores. They are not mixer-state fields and are migrated separately.

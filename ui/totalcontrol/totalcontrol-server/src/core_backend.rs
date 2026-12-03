@@ -209,6 +209,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// still projected from the device.  Device-backed values are reconciled
     /// from the device read-back before they are served.
     state: MixerState,
+    /// Typed state for channels and destinations absent from the current
+    /// configuration.  It is retained, not served, and restored when the
+    /// configuration makes the address present again.
+    retained: MixerState,
     /// Records the serializer does not produce yet, taken from a profile of
     /// the same unit (block 5 and the Control Room).  They are static per
     /// device.
@@ -277,6 +281,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// Device operations and read-back confirmations collected for one
     /// semantic write.
     action: Option<WriteAction>,
+    /// A typed load collects the record-write operations into one action and
+    /// executes them after the primary pass.
+    batch_action: bool,
 }
 
 /// The device a server run opens.
@@ -482,6 +489,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let mut backend = Self {
             device,
             state: MixerState::default(),
+            retained: MixerState::default(),
             extra: Vec::new(),
             sequence: 1,
             generation: 0,
@@ -501,6 +509,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             block5,
             block5_pending: std::collections::BTreeMap::new(),
             action: None,
+            batch_action: false,
         };
         backend.seed_cells();
         backend.seed_host_fields();
@@ -532,6 +541,104 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.state = mixer_projection::project(&self.device, profile);
         self.device_state_known = true;
         self.apply_labels_to_model();
+        self.sync_main_cells();
+    }
+
+    /// Move typed state for absent channels and dormant cells into the
+    /// retained store.  The entered state is not served and not written.
+    fn retain_absent(
+        &mut self,
+        present: &std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+    ) {
+        let absent: Vec<_> = self
+            .state
+            .channels
+            .keys()
+            .filter(|id| !present.contains(*id))
+            .copied()
+            .collect();
+        for id in absent {
+            if let Some(channel) = self.state.channels.remove(&id) {
+                self.retained.channels.insert(id, channel);
+            }
+        }
+        let dormant: Vec<_> = self
+            .state
+            .cells
+            .iter()
+            .filter(|((source, destination), _)| {
+                let Source::Channel(id) = source;
+                if !present.contains(id) {
+                    return true;
+                }
+                match destination {
+                    Destination::Main => false,
+                    Destination::Output(output) => !present.contains(output),
+                }
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in dormant {
+            if let Some(cell) = self.state.cells.remove(&key) {
+                self.retained.cells.insert(key, cell);
+            }
+        }
+    }
+
+    /// Restore retained state for addresses that are present again.
+    fn restore_retained(
+        &mut self,
+        present: &std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+    ) {
+        let ready: Vec<_> = self
+            .retained
+            .channels
+            .keys()
+            .filter(|id| present.contains(*id))
+            .copied()
+            .collect();
+        for id in ready {
+            if let Some(channel) = self.retained.channels.remove(&id) {
+                self.state.channels.entry(id).or_insert(channel);
+            }
+        }
+        let ready_cells: Vec<_> = self
+            .retained
+            .cells
+            .iter()
+            .filter(|((source, destination), _)| {
+                let Source::Channel(id) = source;
+                if !present.contains(id) {
+                    return false;
+                }
+                match destination {
+                    Destination::Main => true,
+                    Destination::Output(output) => present.contains(output),
+                }
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in ready_cells {
+            if let Some(cell) = self.retained.cells.remove(&key) {
+                self.state.cells.entry(key).or_insert(cell);
+            }
+        }
+    }
+
+    /// Reconfigure the typed model to a present-channel set.
+    ///
+    /// The transition retains absent channels and dormant cells, restores
+    /// retained state that is present again, and rebuilds the derived Main
+    /// row.  The caller supplies the present set from the device
+    /// configuration; the device topology is confirmed before this runs.
+    fn reconfigure(
+        &mut self,
+        present: &[crate::mixer_model::ChannelId],
+    ) {
+        let present: std::collections::BTreeSet<_> = present.iter().copied().collect();
+        self.retain_absent(&present);
+        self.restore_retained(&present);
+        self.recompute_main_display();
         self.sync_main_cells();
     }
 
@@ -618,6 +725,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 pfl_exclusive: self.pfl_exclusive,
             },
             sequence: self.sequence,
+            retained: if self.retained.channels.is_empty() && self.retained.cells.is_empty() {
+                None
+            } else {
+                Some(crate::live_state::encode_mixer(&self.retained))
+            },
         }
     }
 
@@ -3973,6 +4085,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         );
         self.pfl_mode = host.runtime.pfl_mode;
         self.pfl_exclusive = host.runtime.pfl_exclusive;
+        self.retained = host
+            .retained
+            .clone()
+            .map(crate::live_state::decode_mixer)
+            .transpose()?
+            .unwrap_or_default();
         self.block5 = host
             .block5
             .iter()
@@ -4620,6 +4738,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // keep the saved cell gains.
         let mut ordered: Vec<&Record> = records.iter().collect();
         ordered.sort_by_key(|(key, _)| load_rank(key));
+        let previous = self.begin_action();
+        self.batch_action = true;
         self.loading = true;
         for (key, value) in ordered {
             if *key == SEQUENCE_KEY {
@@ -4667,6 +4787,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if !changed.is_empty() {
             self.sequence = self.sequence.wrapping_add(1);
+        }
+        self.batch_action = false;
+        let outcome = self.finish_action(previous);
+        if outcome != WriteOutcome::Acked {
+            log::warn!("state load device plan not acknowledged: {outcome:?}");
         }
         self.loading = false;
         for (key, value) in records {
@@ -4744,6 +4869,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// `FUN_140009d10`); the odd side keeps its own value only for the
     /// per-channel fields: link, gain, phase and the group mask.
     fn write(&mut self, key: crate::record::Key, value: crate::record::Value) -> bool {
+        if self.batch_action {
+            let handled = self.write_record(key, value);
+            self.mirror_linked_pair_field(key, value);
+            return handled;
+        }
         let previous = self.begin_action();
         let handled = self.write_record(key, value);
         self.mirror_linked_pair_field(key, value);
@@ -9213,6 +9343,65 @@ mod tests {
         assert!(
             host.cells.iter().all(|cell| cell.destination != 0),
             "the Main row is derived, not a persisted host cell"
+        );
+    }
+
+    #[test]
+    fn reconfigure_retains_absent_channels_and_restores_them() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let all: Vec<_> = profile.channels.iter().map(|channel| channel.id).collect();
+        let input = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let reduced: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|id| *id != input)
+            .collect();
+        let cell = backend
+            .state
+            .cells
+            .keys()
+            .find(|(source, destination)| {
+                matches!(source, Source::Channel(id) if *id == input)
+                    && !matches!(destination, Destination::Main)
+            })
+            .copied()
+            .expect("input hardware cell");
+
+        backend.reconfigure(&reduced);
+        assert!(!backend.state.channels.contains_key(&input));
+        assert!(backend.retained.channels.contains_key(&input));
+        assert!(!backend.state.cells.contains_key(&cell));
+        assert!(backend.retained.cells.contains_key(&cell));
+
+        backend.reconfigure(&all);
+        assert!(backend.state.channels.contains_key(&input));
+        assert!(!backend.retained.channels.contains_key(&input));
+        assert!(backend.state.cells.contains_key(&cell));
+        assert!(!backend.retained.cells.contains_key(&cell));
+    }
+
+    #[test]
+    fn a_typed_document_round_trips_the_retained_store() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let input = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let mut channel = crate::mixer_model::ChannelState::default();
+        channel.fields.insert(
+            FieldId::Label,
+            FieldValue {
+                value: Value::Text("retained".into()),
+                meta: ValueMeta::default(),
+            },
+        );
+        backend.retained.channels.insert(input, channel);
+        let typed = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(
+            restored.retained.channels[&input].fields[&FieldId::Label].value,
+            Value::Text("retained".into())
         );
     }
 
