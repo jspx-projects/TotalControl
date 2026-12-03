@@ -705,6 +705,12 @@ reset that did not apply as a whole is sent again; the postcondition is the
 factory link set and the action's cell/routing result, not "the set was
 acknowledged".
 
+The server implements one action per Remote opcode in `reset_action.rs`. The
+ordered steps are defaults, settings, links, routing, monitor, Main recompute,
+solo clear, Main send and reconcile. The postcondition is read from the
+device: link state, the routing diagonal, output levels and solo flags. A
+failed postcondition is retried once and reported; the steps are idempotent.
+
 Remote selector codes live in the Remote map. The action table uses semantic
 scopes.
 
