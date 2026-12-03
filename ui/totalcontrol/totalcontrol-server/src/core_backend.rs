@@ -1388,6 +1388,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match field {
             FieldId::FxReturn => Some(output.fx_return_db),
             FieldId::OutputFaderLevel => Some(serialize::linear_to_db(output.volume)),
+            FieldId::OutputFaderBalance => Some(output.balance as f32 / 100.0),
             FieldId::TalkbackSelect => Some(output.talkback_select as f32),
             _ => None,
         }
@@ -1424,14 +1425,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let requested = match field_id {
             FieldId::FxReturn => requested.clamp(-65.0, 0.0),
             FieldId::OutputFaderLevel => requested.clamp(-65.0, 6.0),
+            FieldId::OutputFaderBalance => requested.clamp(-1.0, 1.0),
             FieldId::TalkbackSelect => requested.round().clamp(-1.0, 127.0),
             _ => requested,
         };
-        // The output FX return and talkback select are pair-wide on a linked
-        // pair.  The action writes both sides, so a backend whose setter does
-        // not mirror still matches the served leave.
-        let targets = if matches!(field_id, FieldId::FxReturn | FieldId::TalkbackSelect)
-            && self.device.output_linked(index / 2)
+        // The output FX return, fader balance and talkback select are
+        // pair-wide on a linked pair.  The action writes both sides, so a
+        // backend whose setter does not mirror still matches the served leaf.
+        let targets = if matches!(
+            field_id,
+            FieldId::FxReturn | FieldId::OutputFaderBalance | FieldId::TalkbackSelect
+        ) && self.device.output_linked(index / 2)
         {
             vec![index & !1, index | 1]
         } else {
@@ -1573,7 +1577,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
-            for field_id in [FieldId::FxReturn, FieldId::OutputFaderLevel, FieldId::TalkbackSelect] {
+            for field_id in [
+                FieldId::FxReturn,
+                FieldId::OutputFaderLevel,
+                FieldId::OutputFaderBalance,
+                FieldId::TalkbackSelect,
+            ] {
                 let Some(actual) = self.output_number(index, field_id) else {
                     continue;
                 };
@@ -4262,6 +4271,21 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 if outcome != WriteOutcome::Acked {
                     log::warn!(
                         "output fader {display} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
+            if key[3] & 0x7f == 0x42 && property & 0xff == 1 {
+                let display = (element & 0xff) as usize;
+                let index = display_to_internal(&self.device, display);
+                let outcome = self.set_output_number(
+                    index,
+                    FieldId::OutputFaderBalance,
+                    value_f32(value),
+                );
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "output fader balance {display} write not acknowledged: {outcome:?}"
                     );
                 }
                 continue;
@@ -7199,6 +7223,45 @@ mod tests {
         assert_eq!(field.value, Value::Number(target));
         assert_eq!(field.meta.authority, Authority::Host);
         assert_eq!(field.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn an_output_fader_balance_write_owns_the_model_field() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.device_mut().set_output_linked(1, true);
+        let wire = display_channel(backend.device(), 1);
+        let internal = display_to_internal(backend.device(), wire);
+        let key = fader_key(wire as u8, 1);
+        let before = backend
+            .output_number(internal, FieldId::OutputFaderBalance)
+            .expect("balance");
+        let target = if before.abs() < 0.01 { 0.5 } else { -0.5 };
+        backend.apply(&[(key, f32_value(target))]);
+        assert!(
+            (backend
+                .output_number(internal, FieldId::OutputFaderBalance)
+                .expect("balance")
+                - target)
+                .abs()
+                < 0.02
+        );
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::output_id(backend.device(), profile, internal)
+            .expect("output id");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::OutputFaderBalance))
+            .expect("model fader balance");
+        assert_eq!(field.meta.sync, Sync::InSync);
+        match &field.value {
+            Value::Number(value) => assert!((value - target).abs() < 0.02),
+            other => panic!("balance is {other:?}"),
+        }
     }
 
     #[test]
