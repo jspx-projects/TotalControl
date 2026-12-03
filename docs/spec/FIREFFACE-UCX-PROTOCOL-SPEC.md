@@ -820,10 +820,12 @@ changes a loopback state.
 
 Cue copies the selected hardware output's submix to the Cue/PFL target. The
 target is chosen in the application; it is not encoded by the Cue button.
-The host replaces the target's input and playback fader records and matrix
-crosspoints, sets both target FX returns to `0xFD76` (`-65.0 dB`), and writes
-the monitor mask. Releasing Cue restores the target from the channel model,
-restores the saved FX-return levels, and returns `0x3f98` to idle.
+The target selector `CueToChannel` value 0 is the current Main Out assignment
+and values 1..4 are the Phones 1..4 assignments. The host replaces the
+target's input and playback fader records and matrix crosspoints, sets both
+target FX returns to `0xFD76` (`-65.0 dB`), and writes the monitor mask.
+Releasing Cue restores the target from the channel model, restores the saved
+FX-return levels, and returns `0x3f98` to idle.
 
 The monitor mask is `0xfc40`, plus `0x80` when the target is not Main, plus
 the zero-based DSP output channel being cued. Examples: Cue on AN1/2

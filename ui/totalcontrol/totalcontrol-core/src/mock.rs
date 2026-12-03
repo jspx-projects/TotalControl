@@ -208,11 +208,15 @@ impl MockDevice {
                 external_input_gain_db: 0.0,
                 recall_db: -10.0,
                 speaker_b_linked: false,
+                cue_target: None,
                 cue_target_pair: None,
                 talk_channel: None,
                 listen_channel: None,
                 reset_balance_pan: false,
                 phones_out: None,
+                phones_2_out: None,
+                phones_3_out: None,
+                phones_4_out: None,
                 fx_send_db: None,
                 // A unit with an FX bus starts with both effects in the
                 // block's default state, the way the real one does.
@@ -1233,16 +1237,20 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_channel_fx_send(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
-        let db = db.clamp(-65.0, 0.0);
+        let stored = if db <= -300.0 {
+            -300.0
+        } else {
+            db.clamp(-65.0, 0.0)
+        };
         match channel {
             ChannelId::Input(idx) => {
                 if let Some(ch) = self.inputs.get_mut(idx) {
-                    ch.fx_send_db = db;
+                    ch.fx_send_db = stored;
                 }
             }
             ChannelId::Playback(idx) => {
                 if let Some(ch) = self.playbacks.get_mut(idx) {
-                    ch.fx_send_db = db;
+                    ch.fx_send_db = stored;
                 }
             }
             ChannelId::Output(_) => {}

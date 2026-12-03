@@ -267,6 +267,11 @@ pub struct DeviceSettings {
     /// Speaker B follows Main Out level changes.
     #[serde(default)]
     pub speaker_b_linked: bool,
+    /// Control-room Cue/PFL target selector: 0 = Main Out, 1..4 = Phones
+    /// 1..4.  The assigned pair is resolved from `main_out` or the matching
+    /// Phones assignment when the target is used.
+    #[serde(default)]
+    pub cue_target: Option<usize>,
     /// Control-room Cue/PFL target pair, in internal pair order.
     #[serde(default)]
     pub cue_target_pair: Option<usize>,
@@ -280,9 +285,18 @@ pub struct DeviceSettings {
     /// instead of writing hard left/right.  Host-side; no Remote record.
     #[serde(default)]
     pub reset_balance_pan: bool,
-    /// Control-room Phones assignment, as the Remote channel value.
+    /// Control-room Phones 1 assignment, as the Remote channel value.
     #[serde(default)]
     pub phones_out: Option<usize>,
+    /// Control-room Phones 2 assignment, as the Remote channel value.
+    #[serde(default)]
+    pub phones_2_out: Option<usize>,
+    /// Control-room Phones 3 assignment, as the Remote channel value.
+    #[serde(default)]
+    pub phones_3_out: Option<usize>,
+    /// Control-room Phones 4 assignment, as the Remote channel value.
+    #[serde(default)]
+    pub phones_4_out: Option<usize>,
     /// FX send level in dB (-65..0, None = unset). 0 dB = max send.
     /// `Option` so old scenes (no send) stay untouched on apply.
     #[serde(default)]

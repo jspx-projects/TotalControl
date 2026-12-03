@@ -7515,7 +7515,12 @@ impl RmeDevice for Fireface {
                 "Per-channel FX send is not decoded on the UC".into(),
             ));
         }
-        let db = db.clamp(-65.0, 0.0);
+        let stored = if db <= -300.0 {
+            -300.0
+        } else {
+            db.clamp(-65.0, 0.0)
+        };
+        let db = stored.clamp(-65.0, 0.0);
         match channel {
             ChannelId::Input(idx) => {
                 if idx >= self.inputs.len() {
@@ -7527,7 +7532,7 @@ impl RmeDevice for Fireface {
                     ucx::channel_reg(ch, ucx::offset::FX_SEND_OR_BALANCE),
                     (db * 10.0).round() as i16 as u16,
                 )?;
-                self.inputs[idx].fx_send_db = db;
+                self.inputs[idx].fx_send_db = stored;
                 Ok(())
             }
             ChannelId::Playback(idx) => {
@@ -7547,7 +7552,7 @@ impl RmeDevice for Fireface {
                 let base = 0x47a0u16 + idx as u16;
                 self.write_word(base, value)?;
                 self.write_word(base + 0x40, value)?;
-                self.playbacks[idx].fx_send_db = db;
+                self.playbacks[idx].fx_send_db = stored;
                 Ok(())
             }
             ChannelId::Output(_) => Ok(()),

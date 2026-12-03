@@ -535,6 +535,9 @@ uses the same actions.
 Set a channel field, a cell field or a monitor field. Effect fields use the set
 action of their address space.
 
+A level field with an off sentinel preserves the sentinel across a write. The
+input FX send stores `-300 dB` for off and clamps a live send to `-65..0 dB`.
+
 ### 7.2 Link and split
 
 Link and split write the link field and rebuild derived cells, pans, flags and
@@ -554,14 +557,20 @@ An input PFL record runs the shared Cue/PFL action. The field is host-owned:
 the device has no PFL flag, and the input's solo scope carries the monitoring
 state.
 
+The Cue/PFL target is a selector, not an output channel. The target record
+value 0 selects the current Main Out assignment; values 1..4 select the
+Phones 1..4 assignments. Reassigning Main Out moves target 0; reassigning a
+Phones channel moves its target.
+
 The on transition rewrites the assigned Cue/PFL target pair to contain only
 the active PFL inputs at unity. Every other input and playback cell in the
 pair is written to zero, and the pair's FX returns are set to `-65.0 dB`.
-The pressed input's cell flag leaves carry the solo flag. The off transition
-restores the pair and its FX returns from the cell store and clears the solo
-flag. Under exclusive PFL a second input pair replaces the active pair in the
-target; the target stays cued and the FX returns stay at `-65.0 dB` until the
-last PFL input is released.
+The pressed input's cell flag leaves carry the solo flag on the hardware
+destination cells. The Main display row is a derived display and is not a solo
+scope. The off transition restores the pair and its FX returns from the cell
+store and clears the solo flag. Under exclusive PFL a second input pair
+replaces the active pair in the target; the target stays cued and the FX
+returns stay at `-65.0 dB` until the last PFL input is released.
 
 ### 7.4 Main
 
@@ -1011,7 +1020,6 @@ These items need evidence. None changes the model shape.
 | Fader column and output strip leaf | Output channel | The coupling law is not captured. The model keeps the served fader and the strip leaf separate. A decisive line-output test or a DSP-writer decode is needed. |
 | Input and playback host-to-remote map | Remote map | The output map is verified. The input and playback map needs a behavioural differential. |
 | Monitor mapping | Monitor scope | The model shape is defined. The device API and Remote block 3 mapping need a capture. |
-| Cue/PFL target record | Monitor scope | A record value of 0 follows the Main Out assignment. The remaining values and the pair-to-record write are not decoded; the current mapping treats a value as a display channel. |
 | Device store and power-cycle persistence | Device profile | The capabilities and hazard bounds are not captured for every model. |
 | UCX ADAT and UFX III MADI presence | Configuration expansion | The channel presence at 2x/4x and 64/56 MADI is not captured. |
 | Model profiles | Device profile | UC and UCX are implemented. UFX III, UCX II, UFX/UFX II and Babyface Pro are profile data to be captured. |
