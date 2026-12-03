@@ -4121,287 +4121,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             // owned by the authoritative model.  They run as semantic
             // actions: model transition, write plan, device write and
             // read-back reconciliation.
-            let property = key[0] as u16 | (key[1] as u16) << 8;
-            let element = key[2] as u16 | (key[3] as u16) << 8;
-            let block = ((element >> 12) & 0x7) as u8;
-            let kind = element & 0x000f;
-            if block == 0 && kind == 0 {
-                let index = ((element >> 4) & 0xff) as usize;
-                let bool_field = match property {
-                    0x0002 => Some(FieldId::Mute),
-                    0x0007 => Some(FieldId::Phase),
-                    0x0008 => Some(FieldId::MsCoding),
-                    0x000a => Some(FieldId::Pfl),
-                    0x000d => Some(FieldId::Phantom),
-                    0x000e => Some(FieldId::Instrument),
-                    0x000f => Some(FieldId::Record),
-                    0x0010 => Some(FieldId::AutoSet),
-                    0x0014 => Some(FieldId::Pad),
-                    0x0015 => Some(FieldId::LowCutEnabled),
-                    0x0016 => Some(FieldId::EqEnabled),
-                    0x0024 => Some(FieldId::AutoLevelEnabled),
-                    0x0025 => Some(FieldId::DynamicsEnabled),
-                    _ => None,
-                };
-                if let Some(field_id) = bool_field {
-                    let on = value_f32(value) >= 0.5;
-                    let outcome = self.set_input_bool(index, field_id, on);
-                    if outcome != WriteOutcome::Acked {
-                        log::warn!(
-                            "input {field_id:?} {index} write not acknowledged: {outcome:?}"
-                        );
-                    }
-                    // The typed semantic path bypasses the generic strip
-                    // mirror.  A linked pair still mirrors every strip field
-                    // below 0x36 except link (0) and phase (7); gain is a
-                    // per-channel preamp value on this model family.
-                    if property != 0x0007 && self.device.input_pair_linked(index / 2) {
-                        let partner = index ^ 1;
-                        if partner < self.device.inputs().len() {
-                            let _ = self.set_input_bool(partner, field_id, on);
-                        }
-                    }
-                    continue;
-                }
-                if property == 0x0009 {
-                    let outcome = self.set_input_number(index, FieldId::Width, value_f32(value));
-                    if outcome != WriteOutcome::Acked {
-                        log::warn!("input width {index} write not acknowledged: {outcome:?}");
-                    }
-                    continue;
-                }
-                if property == 0x0005 {
-                    let outcome =
-                        self.set_input_number(index, FieldId::PreampGain, value_f32(value));
-                    if outcome != WriteOutcome::Acked {
-                        log::warn!("input gain {index} write not acknowledged: {outcome:?}");
-                    }
-                    continue;
-                }
-                if property == 0x0004 {
-                    let outcome = self.set_input_number(
-                        index,
-                        FieldId::ReferenceLevel,
-                        value_f32(value),
-                    );
-                    if outcome != WriteOutcome::Acked {
-                        log::warn!(
-                            "input reference level {index} write not acknowledged: {outcome:?}"
-                        );
-                    }
-                    continue;
-                }
-                if property == 0x000b {
-                    let outcome =
-                        self.set_input_number(index, FieldId::FxSend, value_f32(value));
-                    if outcome != WriteOutcome::Acked {
-                        log::warn!("input FX send {index} write not acknowledged: {outcome:?}");
-                    }
-                    continue;
-                }
-                let state_field = match property {
-                    0x0017 => Some(FieldId::LowCutSlope),
-                    0x0018 => Some(FieldId::LowCutFreq),
-                    0x0019 => Some(FieldId::EqBand1Freq),
-                    0x001a => Some(FieldId::EqBand1Q),
-                    0x001b => Some(FieldId::EqBand1Gain),
-                    0x001c => Some(FieldId::EqBand2Freq),
-                    0x001d => Some(FieldId::EqBand2Q),
-                    0x001e => Some(FieldId::EqBand2Gain),
-                    0x001f => Some(FieldId::EqBand3Freq),
-                    0x0020 => Some(FieldId::EqBand3Q),
-                    0x0021 => Some(FieldId::EqBand3Gain),
-                    0x0022 => Some(FieldId::EqBand1Type),
-                    0x0023 => Some(FieldId::EqBand3Type),
-                    0x0026 => Some(FieldId::AutoMaxGain),
-                    0x0027 => Some(FieldId::AutoHeadroom),
-                    0x0028 => Some(FieldId::AutoRise),
-                    0x0029 => Some(FieldId::CompGain),
-                    0x002a => Some(FieldId::CompAttack),
-                    0x002b => Some(FieldId::CompRelease),
-                    0x002c => Some(FieldId::CompThreshold),
-                    0x002d => Some(FieldId::CompRatio),
-                    0x002e => Some(FieldId::ExpThreshold),
-                    0x002f => Some(FieldId::ExpRatio),
-                    _ => None,
-                };
-                if let Some(field_id) = state_field {
-                    let outcome =
-                        self.set_input_number(index, field_id, value_f32(value));
-                    if outcome != WriteOutcome::Acked {
-                        log::warn!(
-                            "input {field_id:?} {index} write not acknowledged: {outcome:?}"
-                        );
-                    }
-                    continue;
-                }
-            }
-            // Output phase is the first model-owned output scalar.  The
-            // record channel is the display index; the device channel is its
-            // internal pair position.
-            if block == 2 && kind == 0 && property == 0x0007 {
-                let display = ((element >> 4) & 0xff) as usize;
-                let index = display_to_internal(&self.device, display);
-                let outcome =
-                    self.set_output_bool(index, FieldId::Phase, value_f32(value) >= 0.5);
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "output phase {display} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 2 && kind == 0 && property == 0x0002 {
-                let display = ((element >> 4) & 0xff) as usize;
-                let index = display_to_internal(&self.device, display);
-                let outcome =
-                    self.set_output_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "output mute {display} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 2 && kind == 0 && property == 0x000f {
-                let display = ((element >> 4) & 0xff) as usize;
-                let index = display_to_internal(&self.device, display);
-                let outcome =
-                    self.set_output_bool(index, FieldId::Record, value_f32(value) >= 0.5);
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "output record {display} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 2 && kind == 0 && property == 0x0011 {
-                let display = ((element >> 4) & 0xff) as usize;
-                let index = display_to_internal(&self.device, display);
-                let outcome = self.set_output_number(
-                    index,
-                    FieldId::TalkbackSelect,
-                    value_f32(value),
-                );
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "output talkback select {display} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 2 && kind == 0 && property == 0x0003 {
-                let display = ((element >> 4) & 0xff) as usize;
-                let index = display_to_internal(&self.device, display);
-                let outcome =
-                    self.set_output_number(index, FieldId::FxReturn, value_f32(value));
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "output FX return {display} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 1 && kind == 0 && property == 0x0007 {
-                let index = ((element >> 4) & 0xff) as usize;
-                let outcome =
-                    self.set_playback_bool(index, FieldId::Phase, value_f32(value) >= 0.5);
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "playback phase {index} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 1 && kind == 0 && property == 0x0002 {
-                let index = ((element >> 4) & 0xff) as usize;
-                let outcome =
-                    self.set_playback_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "playback mute {index} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 1 && kind == 0 && property == 0x000f {
-                let index = ((element >> 4) & 0xff) as usize;
-                let outcome =
-                    self.set_playback_bool(index, FieldId::Record, value_f32(value) >= 0.5);
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "playback record {index} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 1 && kind == 0 && property == 0x0008 {
-                let index = ((element >> 4) & 0xff) as usize;
-                let outcome = self.set_playback_bool(
-                    index,
-                    FieldId::MsCoding,
-                    value_f32(value) >= 0.5,
-                );
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "playback M/S {index} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 1 && kind == 0 && property == 0x0009 {
-                let index = ((element >> 4) & 0xff) as usize;
-                let outcome =
-                    self.set_playback_number(index, FieldId::Width, value_f32(value));
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "playback width {index} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if block == 1 && kind == 0 && property == 0x000b {
-                let index = ((element >> 4) & 0xff) as usize;
-                let outcome =
-                    self.set_playback_number(index, FieldId::FxSend, value_f32(value));
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "playback FX send {index} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if key[3] & 0x7f == 0x42 && property & 0xff == 0 {
-                let display = (element & 0xff) as usize;
-                let index = display_to_internal(&self.device, display);
-                let outcome = self.set_output_number(
-                    index,
-                    FieldId::OutputFaderLevel,
-                    value_f32(value),
-                );
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "output fader {display} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if key[3] & 0x7f == 0x42 && property & 0xff == 1 {
-                let display = (element & 0xff) as usize;
-                let index = display_to_internal(&self.device, display);
-                let outcome = self.set_output_number(
-                    index,
-                    FieldId::OutputFaderBalance,
-                    value_f32(value),
-                );
-                if outcome != WriteOutcome::Acked {
-                    log::warn!(
-                        "output fader balance {display} write not acknowledged: {outcome:?}"
-                    );
-                }
-                continue;
-            }
-            if !self.write(*key, *value) {
+            if !self.semantic_record(key, value)
+                && !self.write(*key, *value)
+            {
                 // The model has no field for this record.  Keep it opaquely,
                 // so a client change to block 3/5 survives a restart and is
                 // served back in the state blob.
@@ -4544,6 +4266,297 @@ fn fill_output_meters(words: &mut [u32; meter::SLOTS], outputs: &[MeterReading])
 }
 
 impl<D: RmeDevice + Send> CoreBackend<D> {
+    /// Apply one record through the semantic channel actions.
+    ///
+    /// Returns `true` when the record was handled by a typed action.
+    fn semantic_record(
+        &mut self,
+        key: &crate::record::Key,
+        value: &crate::record::Value,
+    ) -> bool {
+        let property = key[0] as u16 | (key[1] as u16) << 8;
+        let element = key[2] as u16 | (key[3] as u16) << 8;
+        let block = ((element >> 12) & 0x7) as u8;
+        let kind = element & 0x000f;
+        if block == 0 && kind == 0 {
+            let index = ((element >> 4) & 0xff) as usize;
+            let bool_field = match property {
+                0x0002 => Some(FieldId::Mute),
+                0x0007 => Some(FieldId::Phase),
+                0x0008 => Some(FieldId::MsCoding),
+                0x000a => Some(FieldId::Pfl),
+                0x000d => Some(FieldId::Phantom),
+                0x000e => Some(FieldId::Instrument),
+                0x000f => Some(FieldId::Record),
+                0x0010 => Some(FieldId::AutoSet),
+                0x0014 => Some(FieldId::Pad),
+                0x0015 => Some(FieldId::LowCutEnabled),
+                0x0016 => Some(FieldId::EqEnabled),
+                0x0024 => Some(FieldId::AutoLevelEnabled),
+                0x0025 => Some(FieldId::DynamicsEnabled),
+                _ => None,
+            };
+            if let Some(field_id) = bool_field {
+                let on = value_f32(value) >= 0.5;
+                let outcome = self.set_input_bool(index, field_id, on);
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "input {field_id:?} {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                // The typed semantic path bypasses the generic strip
+                // mirror.  A linked pair still mirrors every strip field
+                // below 0x36 except link (0) and phase (7); gain is a
+                // per-channel preamp value on this model family.
+                if property != 0x0007 && self.device.input_pair_linked(index / 2) {
+                    let partner = index ^ 1;
+                    if partner < self.device.inputs().len() {
+                        let _ = self.set_input_bool(partner, field_id, on);
+                    }
+                }
+                return true;
+            }
+            if property == 0x0009 {
+                let outcome = self.set_input_number(index, FieldId::Width, value_f32(value));
+                if outcome != WriteOutcome::Acked {
+                    log::warn!("input width {index} write not acknowledged: {outcome:?}");
+                }
+                return true;
+            }
+            if property == 0x0005 {
+                let outcome =
+                    self.set_input_number(index, FieldId::PreampGain, value_f32(value));
+                if outcome != WriteOutcome::Acked {
+                    log::warn!("input gain {index} write not acknowledged: {outcome:?}");
+                }
+                return true;
+            }
+            if property == 0x0004 {
+                let outcome = self.set_input_number(
+                    index,
+                    FieldId::ReferenceLevel,
+                    value_f32(value),
+                );
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "input reference level {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                return true;
+            }
+            if property == 0x000b {
+                let outcome =
+                    self.set_input_number(index, FieldId::FxSend, value_f32(value));
+                if outcome != WriteOutcome::Acked {
+                    log::warn!("input FX send {index} write not acknowledged: {outcome:?}");
+                }
+                return true;
+            }
+            let state_field = match property {
+                0x0017 => Some(FieldId::LowCutSlope),
+                0x0018 => Some(FieldId::LowCutFreq),
+                0x0019 => Some(FieldId::EqBand1Freq),
+                0x001a => Some(FieldId::EqBand1Q),
+                0x001b => Some(FieldId::EqBand1Gain),
+                0x001c => Some(FieldId::EqBand2Freq),
+                0x001d => Some(FieldId::EqBand2Q),
+                0x001e => Some(FieldId::EqBand2Gain),
+                0x001f => Some(FieldId::EqBand3Freq),
+                0x0020 => Some(FieldId::EqBand3Q),
+                0x0021 => Some(FieldId::EqBand3Gain),
+                0x0022 => Some(FieldId::EqBand1Type),
+                0x0023 => Some(FieldId::EqBand3Type),
+                0x0026 => Some(FieldId::AutoMaxGain),
+                0x0027 => Some(FieldId::AutoHeadroom),
+                0x0028 => Some(FieldId::AutoRise),
+                0x0029 => Some(FieldId::CompGain),
+                0x002a => Some(FieldId::CompAttack),
+                0x002b => Some(FieldId::CompRelease),
+                0x002c => Some(FieldId::CompThreshold),
+                0x002d => Some(FieldId::CompRatio),
+                0x002e => Some(FieldId::ExpThreshold),
+                0x002f => Some(FieldId::ExpRatio),
+                _ => None,
+            };
+            if let Some(field_id) = state_field {
+                let outcome =
+                    self.set_input_number(index, field_id, value_f32(value));
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "input {field_id:?} {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                return true;
+            }
+        }
+        // Output phase is the first model-owned output scalar.  The
+        // record channel is the display index; the device channel is its
+        // internal pair position.
+        if block == 2 && kind == 0 && property == 0x0007 {
+            let display = ((element >> 4) & 0xff) as usize;
+            let index = display_to_internal(&self.device, display);
+            let outcome =
+                self.set_output_bool(index, FieldId::Phase, value_f32(value) >= 0.5);
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "output phase {display} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 2 && kind == 0 && property == 0x0002 {
+            let display = ((element >> 4) & 0xff) as usize;
+            let index = display_to_internal(&self.device, display);
+            let outcome =
+                self.set_output_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "output mute {display} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 2 && kind == 0 && property == 0x000f {
+            let display = ((element >> 4) & 0xff) as usize;
+            let index = display_to_internal(&self.device, display);
+            let outcome =
+                self.set_output_bool(index, FieldId::Record, value_f32(value) >= 0.5);
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "output record {display} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 2 && kind == 0 && property == 0x0011 {
+            let display = ((element >> 4) & 0xff) as usize;
+            let index = display_to_internal(&self.device, display);
+            let outcome = self.set_output_number(
+                index,
+                FieldId::TalkbackSelect,
+                value_f32(value),
+            );
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "output talkback select {display} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 2 && kind == 0 && property == 0x0003 {
+            let display = ((element >> 4) & 0xff) as usize;
+            let index = display_to_internal(&self.device, display);
+            let outcome =
+                self.set_output_number(index, FieldId::FxReturn, value_f32(value));
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "output FX return {display} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 1 && kind == 0 && property == 0x0007 {
+            let index = ((element >> 4) & 0xff) as usize;
+            let outcome =
+                self.set_playback_bool(index, FieldId::Phase, value_f32(value) >= 0.5);
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "playback phase {index} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 1 && kind == 0 && property == 0x0002 {
+            let index = ((element >> 4) & 0xff) as usize;
+            let outcome =
+                self.set_playback_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "playback mute {index} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 1 && kind == 0 && property == 0x000f {
+            let index = ((element >> 4) & 0xff) as usize;
+            let outcome =
+                self.set_playback_bool(index, FieldId::Record, value_f32(value) >= 0.5);
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "playback record {index} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 1 && kind == 0 && property == 0x0008 {
+            let index = ((element >> 4) & 0xff) as usize;
+            let outcome = self.set_playback_bool(
+                index,
+                FieldId::MsCoding,
+                value_f32(value) >= 0.5,
+            );
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "playback M/S {index} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 1 && kind == 0 && property == 0x0009 {
+            let index = ((element >> 4) & 0xff) as usize;
+            let outcome =
+                self.set_playback_number(index, FieldId::Width, value_f32(value));
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "playback width {index} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if block == 1 && kind == 0 && property == 0x000b {
+            let index = ((element >> 4) & 0xff) as usize;
+            let outcome =
+                self.set_playback_number(index, FieldId::FxSend, value_f32(value));
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "playback FX send {index} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if key[3] & 0x7f == 0x42 && property & 0xff == 0 {
+            let display = (element & 0xff) as usize;
+            let index = display_to_internal(&self.device, display);
+            let outcome = self.set_output_number(
+                index,
+                FieldId::OutputFaderLevel,
+                value_f32(value),
+            );
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "output fader {display} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        if key[3] & 0x7f == 0x42 && property & 0xff == 1 {
+            let display = (element & 0xff) as usize;
+            let index = display_to_internal(&self.device, display);
+            let outcome = self.set_output_number(
+                index,
+                FieldId::OutputFaderBalance,
+                value_f32(value),
+            );
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "output fader balance {display} write not acknowledged: {outcome:?}"
+                );
+            }
+            return true;
+        }
+        false
+    }
+
     /// Load one state record set.
     ///
     /// `derive_main` selects the typed-document rule: the saved Main cache is
@@ -4636,6 +4649,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             {
                 // The Main row is a derived cache.  A typed document derives
                 // it from the primary cells after the write pass.
+                continue;
+            }
+            if self.semantic_record(key, value) {
+                changed.push((*key, *value));
                 continue;
             }
             if self.write(*key, *value) {

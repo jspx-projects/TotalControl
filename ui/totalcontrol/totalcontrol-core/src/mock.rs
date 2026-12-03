@@ -933,7 +933,7 @@ impl RmeDevice for MockDevice {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if !matches!(inp.channel_type, ChannelType::Mic | ChannelType::Instrument) {
+        if inp.gain_max.is_none() {
             return Err(Error::InvalidChannel(format!(
                 "Input {} has no gain control",
                 idx
