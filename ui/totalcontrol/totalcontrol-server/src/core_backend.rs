@@ -427,6 +427,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.state = mixer_projection::project(&self.device, profile);
         self.device_state_known = true;
         self.apply_labels_to_model();
+        self.sync_main_cells();
     }
 
     /// Snapshot the typed host stores for the live-state document.
@@ -945,11 +946,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Set one host-owned playback boolean from the typed action.
+    /// Read one model-owned playback boolean from the device read-back.
+    fn playback_bool(&self, index: usize, field: FieldId) -> Option<bool> {
+        let playback = self.device.playbacks().get(index)?;
+        match field {
+            FieldId::Phase => Some(playback.phase),
+            FieldId::MsCoding => Some(playback.ms_proc),
+            _ => None,
+        }
+    }
+
+    /// Set one playback boolean from the typed action.
     ///
     /// Playback phase has no device register: the value lives in the device
-    /// model that the projection reads.  The action is a model transition
-    /// with an empty device plan.
+    /// model that the projection reads.  M/S is a send-matrix rewrite on a
+    /// linked pair.
     fn set_playback_bool(
         &mut self,
         index: usize,
@@ -970,15 +981,45 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return WriteOutcome::Rejected;
         };
-        if !matches!(row.write, crate::driver_map::DeviceWrite::HostOnly) {
+        if matches!(
+            row.write,
+            crate::driver_map::DeviceWrite::Unsupported | crate::driver_map::DeviceWrite::Open
+        ) {
             return WriteOutcome::Rejected;
         }
-        let Some(playback) = self.device.playbacks_mut().get_mut(index) else {
+        if field_id == FieldId::MsCoding && !self.device.playback_linked(index / 2) {
             return WriteOutcome::Rejected;
-        };
-        match field_id {
-            FieldId::Phase => playback.phase = on,
-            _ => return WriteOutcome::Rejected,
+        }
+        if self.playback_bool(index, field_id) == Some(on) {
+            self.reconcile_channel_bool(id, field_id, on, WriteOutcome::Acked, Some(on));
+            return WriteOutcome::Acked;
+        }
+        if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly) {
+            let Some(playback) = self.device.playbacks_mut().get_mut(index) else {
+                return WriteOutcome::Rejected;
+            };
+            match field_id {
+                FieldId::Phase => playback.phase = on,
+                _ => return WriteOutcome::Rejected,
+            }
+            self.state
+                .channels
+                .entry(id)
+                .or_default()
+                .fields
+                .insert(
+                    field_id,
+                    FieldValue {
+                        value: Value::Bool(on),
+                        meta: ValueMeta::new(
+                            Authority::Host,
+                            Sync::InSync,
+                            Storage::Primary,
+                            Persistence::Snapshot,
+                        ),
+                    },
+                );
+            return WriteOutcome::Acked;
         }
         self.state
             .channels
@@ -990,17 +1031,124 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 FieldValue {
                     value: Value::Bool(on),
                     meta: ValueMeta::new(
-                        Authority::Host,
-                        Sync::InSync,
+                        Authority::Device,
+                        Sync::Pending,
                         Storage::Primary,
                         Persistence::Snapshot,
                     ),
                 },
             );
-        WriteOutcome::Acked
+        let plan = WritePlan::set_channel(
+            Family::Playback,
+            field_id,
+            ChannelId::Playback(index),
+            Value::Bool(on),
+            row,
+        );
+        let outcome = plan.execute(&mut self.device);
+        let actual = self.playback_bool(index, field_id);
+        self.reconcile_channel_bool(id, field_id, on, outcome, actual);
+        if outcome == WriteOutcome::Acked {
+            self.refresh_cells_from_device();
+        }
+        outcome
     }
 
-    /// Confirm the model's host-owned playback booleans from the read-back.
+    /// Read one model-owned playback numeric field from the device read-back.
+    fn playback_number(&self, index: usize, field: FieldId) -> Option<f32> {
+        let playback = self.device.playbacks().get(index)?;
+        match field {
+            FieldId::Width => Some(playback.width),
+            FieldId::FxSend => Some(playback.fx_send_db),
+            _ => None,
+        }
+    }
+
+    /// Set one playback numeric field through the state and a write plan.
+    fn set_playback_number(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if !self.hazard_write_allowed(id, field_id) {
+            return WriteOutcome::Rejected;
+        }
+        let Some(row) = crate::driver_map::for_profile(profile)
+            .row(Family::Playback, field_id)
+            .copied()
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if matches!(
+            row.write,
+            crate::driver_map::DeviceWrite::Unsupported | crate::driver_map::DeviceWrite::Open
+        ) {
+            return WriteOutcome::Rejected;
+        }
+        if field_id == FieldId::Width && !self.device.playback_linked(index / 2) {
+            return WriteOutcome::Rejected;
+        }
+        let requested = match field_id {
+            FieldId::Width => requested.clamp(-1.0, 1.0),
+            FieldId::FxSend => {
+                if requested <= -300.0 {
+                    -300.0
+                } else {
+                    requested.clamp(-65.0, 0.0)
+                }
+            }
+            _ => return WriteOutcome::Rejected,
+        };
+        if self.playback_number(index, field_id) == Some(requested) {
+            self.reconcile_channel_number(
+                id,
+                field_id,
+                requested,
+                WriteOutcome::Acked,
+                Some(requested),
+            );
+            return WriteOutcome::Acked;
+        }
+        self.state
+            .channels
+            .entry(id)
+            .or_default()
+            .fields
+            .insert(
+                field_id,
+                FieldValue {
+                    value: Value::Number(requested),
+                    meta: ValueMeta::new(
+                        Authority::Device,
+                        Sync::Pending,
+                        Storage::Primary,
+                        Persistence::Snapshot,
+                    ),
+                },
+            );
+        let plan = WritePlan::set_channel(
+            Family::Playback,
+            field_id,
+            ChannelId::Playback(index),
+            Value::Number(requested),
+            row,
+        );
+        let outcome = plan.execute(&mut self.device);
+        let actual = self.playback_number(index, field_id);
+        self.reconcile_channel_number(id, field_id, requested, outcome, actual);
+        if outcome == WriteOutcome::Acked {
+            self.refresh_cells_from_device();
+        }
+        outcome
+    }
+
+    /// Confirm the model's playback booleans from the read-back.
     fn reconcile_playback_bools(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
         for index in 0..self.device.playbacks().len() {
@@ -1008,20 +1156,53 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
-            let actual = self.device.playbacks()[index].phase;
-            let Some(field) = self
-                .state
-                .channels
-                .get_mut(&id)
-                .and_then(|channel| channel.fields.get_mut(&FieldId::Phase))
+            for field_id in [FieldId::Phase, FieldId::MsCoding] {
+                let Some(actual) = self.playback_bool(index, field_id) else {
+                    continue;
+                };
+                let Some(field) = self
+                    .state
+                    .channels
+                    .get_mut(&id)
+                    .and_then(|channel| channel.fields.get_mut(&field_id))
+                else {
+                    continue;
+                };
+                if field.meta.sync == Sync::Pending {
+                    continue;
+                }
+                field.value = Value::Bool(actual);
+                field.meta.sync = Sync::InSync;
+            }
+        }
+    }
+
+    /// Confirm the model's playback numeric fields from the read-back.
+    fn reconcile_playback_numbers(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        for index in 0..self.device.playbacks().len() {
+            let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
             else {
                 continue;
             };
-            if field.meta.sync == Sync::Pending {
-                continue;
+            for field_id in [FieldId::Width, FieldId::FxSend] {
+                let Some(actual) = self.playback_number(index, field_id) else {
+                    continue;
+                };
+                let Some(field) = self
+                    .state
+                    .channels
+                    .get_mut(&id)
+                    .and_then(|channel| channel.fields.get_mut(&field_id))
+                else {
+                    continue;
+                };
+                if field.meta.sync == Sync::Pending {
+                    continue;
+                }
+                field.value = Value::Number(actual);
+                field.meta.sync = Sync::InSync;
             }
-            field.value = Value::Bool(actual);
-            field.meta.sync = Sync::InSync;
         }
     }
 
@@ -1034,6 +1215,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             } else {
                 output.phase_r
             }),
+            FieldId::Mute => Some(output.mute),
             _ => None,
         }
     }
@@ -1064,9 +1246,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
+        // A linked output pair has one mute: the action writes both sides.
+        let targets = if field_id == FieldId::Mute
+            && self.device.output_linked(index / 2)
+        {
+            vec![index & !1, index | 1]
+        } else {
+            vec![index]
+        };
         // A write to the value the device already holds writes nothing.  The
         // read-back still confirms the model.
-        if self.output_bool(index, field_id) == Some(on) {
+        if targets
+            .iter()
+            .all(|&target| self.output_bool(target, field_id) == Some(on))
+        {
             self.reconcile_channel_bool(id, field_id, on, WriteOutcome::Acked, Some(on));
             return WriteOutcome::Acked;
         }
@@ -1087,16 +1280,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ),
                 },
             );
-        let plan = WritePlan::set_channel(
-            Family::Output,
-            field_id,
-            ChannelId::Output(index),
-            Value::Bool(on),
-            row,
+        let plan = WritePlan::from_ops(
+            targets
+                .iter()
+                .map(|&target| WriteOp::Channel {
+                    family: Family::Output,
+                    field: field_id,
+                    channel: ChannelId::Output(target),
+                    value: Value::Bool(on),
+                    row,
+                })
+                .collect(),
         );
         let outcome = plan.execute(&mut self.device);
         let actual = self.output_bool(index, field_id);
         self.reconcile_channel_bool(id, field_id, on, outcome, actual);
+        // The partner of a linked pair follows the same device value.
+        self.reconcile_output_bools();
         outcome
     }
 
@@ -1108,7 +1308,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
-            for field_id in [FieldId::Phase] {
+            for field_id in [FieldId::Phase, FieldId::Mute] {
                 let Some(actual) = self.output_bool(index, field_id) else {
                     continue;
                 };
@@ -1134,6 +1334,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let output = self.device.outputs().get(index)?;
         match field {
             FieldId::FxReturn => Some(output.fx_return_db),
+            FieldId::OutputFaderLevel => Some(serialize::linear_to_db(output.volume)),
             _ => None,
         }
     }
@@ -1156,6 +1357,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(row) = crate::driver_map::for_profile(profile)
             .row(Family::Output, field_id)
             .copied()
+            .or_else(|| crate::driver_map::other_row(profile, Family::Output, field_id))
         else {
             return WriteOutcome::Rejected;
         };
@@ -1167,6 +1369,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         let requested = match field_id {
             FieldId::FxReturn => requested.clamp(-65.0, 0.0),
+            FieldId::OutputFaderLevel => requested.clamp(-65.0, 6.0),
             _ => requested,
         };
         // The output FX return is pair-wide on a linked pair.  The action
@@ -1229,6 +1432,55 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         outcome
     }
 
+    /// Rebuild the working matrix from the device projection.
+    ///
+    /// A setter that rewrites sends (width, M/S, FX send) changes cells the
+    /// action did not address.  The projection is the device ground truth;
+    /// replacing the working leaves keeps the served matrix honest.
+    fn refresh_cells_from_device(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        let projected = mixer_projection::project(&self.device, profile);
+        let mut cells = std::collections::BTreeMap::new();
+        for ((source, destination), cell) in &projected.cells {
+            let Source::Channel(channel) = source else {
+                continue;
+            };
+            let (block, count) = match channel.family {
+                Family::Input => (serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
+                Family::Playback => (
+                    serialize::BLOCK_SOURCE_PLAYBACK,
+                    self.device.playbacks().len(),
+                ),
+                Family::Output => continue,
+            };
+            let Some(index) = (0..count).find(|&index| {
+                mixer_projection::family_id(profile, channel.family, index) == Some(*channel)
+            }) else {
+                continue;
+            };
+            let Some(dest) = self.wire_destination(destination) else {
+                continue;
+            };
+            let (Value::Number(level), Value::Number(pan), Value::Flags(flags)) =
+                (&cell.level.value, &cell.pan.value, &cell.flags.value)
+            else {
+                continue;
+            };
+            cells.insert(
+                (block, index as u8, dest as u8),
+                CellValue {
+                    level: *level,
+                    pan: *pan,
+                    flags: flags.bits() as f32,
+                    materialised: self.cell_displayed(block, index, dest),
+                },
+            );
+        }
+        self.cells = cells;
+        self.reconcile_cells();
+        self.sync_main_cells();
+    }
+
     /// Confirm the model's output numeric fields from the device read-back.
     fn reconcile_output_numbers(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
@@ -1237,7 +1489,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
-            for field_id in [FieldId::FxReturn] {
+            for field_id in [FieldId::FxReturn, FieldId::OutputFaderLevel] {
                 let Some(actual) = self.output_number(index, field_id) else {
                     continue;
                 };
@@ -1948,6 +2200,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.extra.push((key, value));
             }
         }
+        self.sync_main_cells();
         self
     }
 
@@ -2300,6 +2553,56 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         );
     }
 
+    /// Copy one derived Main display cell into the model.
+    ///
+    /// The Main row is a derived mirrored cache: it is recomputed from the
+    /// working cell leaves and never written by a device step.  Serving it
+    /// from the model keeps one read path for the whole matrix.
+    fn sync_main_cell(&mut self, source_block: u8, source: usize) {
+        let family = match source_block {
+            serialize::BLOCK_SOURCE_INPUT => Family::Input,
+            serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
+            _ => return,
+        };
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(id) = mixer_projection::family_id(profile, family, source) else {
+            return;
+        };
+        let cell = self.cell(source_block, source, 0);
+        let meta = ValueMeta::new(
+            Authority::Derived,
+            Sync::InSync,
+            Storage::MirroredCache,
+            Persistence::Never,
+        );
+        self.state.cells.insert(
+            (Source::Channel(id), Destination::Main),
+            CellState {
+                level: FieldValue {
+                    value: Value::Number(cell.level),
+                    meta,
+                },
+                pan: FieldValue {
+                    value: Value::Number(cell.pan),
+                    meta,
+                },
+                flags: FieldValue {
+                    value: Value::Flags(CellFlags::from_bits(
+                        cell.flags.max(0.0) as u32,
+                    )),
+                    meta,
+                },
+            },
+        );
+    }
+
+    /// Copy every derived Main display cell into the model.
+    fn sync_main_cells(&mut self) {
+        for (block, source) in self.all_sources() {
+            self.sync_main_cell(block, source);
+        }
+    }
+
     /// Mark one written cell `Pending` before its device plan executes.
     fn mark_cell_pending(
         &mut self,
@@ -2577,7 +2880,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let Some(dest) = self.wire_destination(destination) else {
                 continue;
             };
-            if dest < HARDWARE_DESTINATION_BASE {
+            if dest < HARDWARE_DESTINATION_BASE
+                && self.displayed_channel(block, index).is_none()
+            {
+                // The Main row is served for displayed sources only.
                 continue;
             }
             if !self.cell_displayed(block, index, dest) {
@@ -2674,6 +2980,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let linked = self.source_linked(block, source);
             self.link_leaves.insert((block, source as u8), linked);
         }
+        self.sync_main_cells();
     }
 
     /// The value of one Main bus cell.
@@ -2696,6 +3003,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             _ => {}
         }
         cell.materialised = true;
+        self.sync_main_cell(source_block, source as usize);
     }
 
     /// Set one Main bus cell without returning it in this write's delta.
@@ -3582,6 +3890,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.seed_order = parsed.record_order;
         }
         self.refresh_state();
+        // The typed host cells are authoritative; make the derived Main row
+        // follow them before the served state is built.
+        self.sync_main_cells();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         Ok(changed)
     }
@@ -3736,6 +4047,18 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 }
                 continue;
             }
+            if block == 2 && kind == 0 && property == 0x0002 {
+                let display = ((element >> 4) & 0xff) as usize;
+                let index = display_to_internal(&self.device, display);
+                let outcome =
+                    self.set_output_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "output mute {display} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
             if block == 2 && kind == 0 && property == 0x0003 {
                 let display = ((element >> 4) & 0xff) as usize;
                 let index = display_to_internal(&self.device, display);
@@ -3755,6 +4078,57 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 if outcome != WriteOutcome::Acked {
                     log::warn!(
                         "playback phase {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
+            if block == 1 && kind == 0 && property == 0x0008 {
+                let index = ((element >> 4) & 0xff) as usize;
+                let outcome = self.set_playback_bool(
+                    index,
+                    FieldId::MsCoding,
+                    value_f32(value) >= 0.5,
+                );
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "playback M/S {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
+            if block == 1 && kind == 0 && property == 0x0009 {
+                let index = ((element >> 4) & 0xff) as usize;
+                let outcome =
+                    self.set_playback_number(index, FieldId::Width, value_f32(value));
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "playback width {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
+            if block == 1 && kind == 0 && property == 0x000b {
+                let index = ((element >> 4) & 0xff) as usize;
+                let outcome =
+                    self.set_playback_number(index, FieldId::FxSend, value_f32(value));
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "playback FX send {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
+            if key[3] & 0x7f == 0x42 && property & 0xff == 0 {
+                let display = (element & 0xff) as usize;
+                let index = display_to_internal(&self.device, display);
+                let outcome = self.set_output_number(
+                    index,
+                    FieldId::OutputFaderLevel,
+                    value_f32(value),
+                );
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "output fader {display} write not acknowledged: {outcome:?}"
                     );
                 }
                 continue;
@@ -3980,6 +4354,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.reconcile_input_bools();
         self.reconcile_input_numbers();
         self.reconcile_playback_bools();
+        self.reconcile_playback_numbers();
         self.reconcile_output_bools();
         self.reconcile_output_numbers();
         self.reconcile_cells();
@@ -5415,6 +5790,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.reconcile_input_bools();
         self.reconcile_input_numbers();
         self.reconcile_playback_bools();
+        self.reconcile_playback_numbers();
         self.reconcile_output_bools();
         self.reconcile_output_numbers();
         self.reconcile_cells();
@@ -6404,6 +6780,174 @@ mod tests {
     }
 
     #[test]
+    fn a_playback_width_write_owns_the_model_and_cells() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.device_mut().set_playback_linked(2, true);
+        let key = channel_key(1, 4, 0x0009, 0);
+        let changed = backend.apply(&[(key, f32_value(0.5))]);
+        assert_eq!(changed, vec![(key, f32_value(0.5))]);
+        assert_eq!(backend.device().playbacks()[4].width, 0.5);
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Playback, 4)
+            .expect("playback 4");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Width))
+            .expect("model width");
+        assert_eq!(field.value, Value::Number(0.5));
+        assert_eq!(field.meta.sync, Sync::InSync);
+        assert_eq!(served_records(&backend.blob()).get(&key), Some(&f32_value(0.5)));
+    }
+
+    #[test]
+    fn a_playback_ms_write_owns_the_model_and_refreshes_cells() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.device_mut().set_playback_linked(2, true);
+        let key = channel_key(1, 4, 0x0008, 0);
+        let before = backend.device().playbacks()[4].ms_proc;
+        let target = !before;
+        let value = f32_value(if target { 1.0 } else { 0.0 });
+        backend.apply(&[(key, value)]);
+        assert_eq!(backend.device().playbacks()[4].ms_proc, target);
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Playback, 4)
+            .expect("playback 4");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::MsCoding))
+            .expect("model M/S");
+        assert_eq!(field.value, Value::Bool(target));
+        assert_eq!(field.meta.sync, Sync::InSync);
+
+        // The model cell set matches the refreshed device projection.
+        let source = mixer_projection::family_id(profile, Family::Playback, 4)
+            .expect("playback 4");
+        let destination =
+            Destination::Output(profile.output_display_order[0]);
+        let projected = mixer_projection::projected_cell(
+            backend.device(),
+            profile,
+            Family::Playback,
+            4,
+            destination,
+        )
+        .expect("projected cell");
+        let cell = backend
+            .state
+            .cells
+            .get(&(Source::Channel(source), destination))
+            .expect("model cell");
+        assert_eq!(cell.level.value, Value::Number(projected.0));
+    }
+
+    #[test]
+    fn a_playback_fx_send_write_owns_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(1, 0, 0x000b, 0);
+        let before = backend.device().playbacks()[0].fx_send_db;
+        let target = if (before - -12.0).abs() < 0.01 { -24.0 } else { -12.0 };
+        let value = f32_value(target);
+        backend.apply(&[(key, value)]);
+        assert_eq!(backend.device().playbacks()[0].fx_send_db, target);
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Playback, 0)
+            .expect("playback 0");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::FxSend))
+            .expect("model FX send");
+        assert_eq!(field.value, Value::Number(target));
+        assert_eq!(field.meta.sync, Sync::InSync);
+        assert_eq!(served_records(&backend.blob()).get(&key), Some(&value));
+    }
+
+    #[test]
+    fn an_output_mute_write_owns_the_model_field() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let wire = display_channel(backend.device(), 1);
+        let key = channel_key(2, wire as u8, 0x0002, 0);
+        let internal = display_to_internal(backend.device(), wire);
+        let before = backend.output_bool(internal, FieldId::Mute).expect("mute");
+        let target = !before;
+        let value = f32_value(if target { 1.0 } else { 0.0 });
+        backend.apply(&[(key, value)]);
+        assert_eq!(
+            backend.output_bool(internal, FieldId::Mute),
+            Some(target)
+        );
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::output_id(backend.device(), profile, internal)
+            .expect("output id");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Mute))
+            .expect("model output mute");
+        assert_eq!(field.value, Value::Bool(target));
+        assert_eq!(field.meta.sync, Sync::InSync);
+        assert_eq!(served_records(&backend.blob()).get(&key), Some(&value));
+
+        backend.apply(&[(key, f32_value(if before { 1.0 } else { 0.0 }))]);
+        assert_eq!(backend.output_bool(internal, FieldId::Mute), Some(before));
+    }
+
+    #[test]
+    fn an_output_fader_write_owns_the_model_field() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let wire = display_channel(backend.device(), 1);
+        let internal = display_to_internal(backend.device(), wire);
+        let key = fader_key(wire as u8, 0);
+        let before = backend
+            .output_number(internal, FieldId::OutputFaderLevel)
+            .expect("fader");
+        let target = if (before + 20.0).abs() < 0.1 { -12.0 } else { -20.0 };
+        let value = f32_value(target);
+        let changed = backend.apply(&[(key, value)]);
+        assert!(!changed.is_empty());
+
+        let actual = backend
+            .output_number(internal, FieldId::OutputFaderLevel)
+            .expect("fader");
+        assert!((actual - target).abs() < 0.05);
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::output_id(backend.device(), profile, internal)
+            .expect("output id");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::OutputFaderLevel))
+            .expect("model fader");
+        assert_eq!(field.meta.sync, Sync::InSync);
+        match &field.value {
+            Value::Number(db) => assert!((db - target).abs() < 0.05),
+            other => panic!("fader is {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_linked_source_cell_writes_both_channels() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -6921,6 +7465,39 @@ mod tests {
             .iter()
             .any(|(key, value)| *key == odd && *value == f32_value(-6.0)));
         assert_eq!(backend.main_cell(0, 0, 0), -6.0);
+    }
+
+    #[test]
+    fn the_served_main_display_is_the_model_cell() {
+        use crate::record::f32_value;
+        use crate::state_map::{cell_key, channel_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let main = cell_key(0, 0, 0, 0);
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let key = (Source::Channel(id), Destination::Main);
+
+        backend.apply(&[(cell_key(0, 0, 2, 0), f32_value(-6.0))]);
+        let served = served_records(&backend.blob());
+        let cell = backend.state.cells.get(&key).expect("model Main cell");
+        assert_eq!(
+            cell.level.value,
+            Value::Number(crate::record::value_f32(&served[&main]))
+        );
+        assert_eq!(cell.level.meta.authority, Authority::Derived);
+        assert_eq!(cell.level.meta.sync, Sync::InSync);
+
+        backend.apply(&[(channel_key(0, 0, 0x0000, 0), f32_value(0.0))]);
+        let served = served_records(&backend.blob());
+        let cell = backend.state.cells.get(&key).expect("model Main cell");
+        assert_eq!(
+            cell.level.value,
+            Value::Number(crate::record::value_f32(&served[&main]))
+        );
+        assert_eq!(
+            cell.pan.value,
+            Value::Number(crate::record::value_f32(&served[&cell_key(0, 0, 1, 0)]))
+        );
     }
 
     #[test]

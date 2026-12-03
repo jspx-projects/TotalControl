@@ -453,6 +453,17 @@ Playback phase is host-owned. It has no device register; the action writes the
 device model that the projection reads and stores the field with authority
 Host. A linked pair keeps one phase value per channel.
 
+Output mute is model-owned and pair-wide on a linked pair. The action writes
+both sides and preserves the stored output level.
+
+Output fader level is model-owned. The fader record writes the output volume
+words and the fader-derived word; it does not rewrite the output strip leaf.
+
+Playback width, M/S and FX send are model-owned device actions. Width and M/S
+require a linked pair. Each rewrites the send matrix, so the action refreshes
+the working cell leaves from the device projection before it serves the
+result.
+
 ### 6.4 Matrix
 
 A cell is selected by source and destination and carries level, pan and flags.
@@ -464,6 +475,10 @@ The model cell moves to `Pending`, the write plan executes the matrix step, and
 an acknowledged plan confirms the written leaf. A failed step replaces the
 leaf with the device projection and marks the field `Divergent`. The typed
 live state persists those cells in the mixer map.
+
+A field action that rewrites sends (playback width, M/S and FX send) refreshes
+the working cell leaves from the device projection. The model follows those
+leaves; the plan's own steps remain the addressed action.
 
 The Main display derivation and the link/split rebuild read the working cell
 leaves. The model is reconciled from those leaves after the transition.
@@ -539,16 +554,19 @@ The display is a derivation. It is never a write target. A divergence between
 the device-reported value and the host recomputation is reported; neither
 value silently wins.
 
+The served Main row is the model's derived Main cell. Every recomputation of
+the display updates that cell; no independent Main value is served.
+
 A Main display write is a protocol operation that redirects to the matrix. It
 is not a write to the cached display field.
 
 ### 6.6 Output fader and output strip
 
-The output fader is stored output-channel state. The fader column stores the
-served value. The output strip fields 4, 5 and 6 are an internal DSP leaf. The
-coupling between the served fader and the strip leaf is open. Do not model one
-as the other and do not write one from the other until the coupling law is
-settled.
+The output fader is stored output-channel state and a model-owned action. A
+fader write updates the output volume words and the fader-derived word. It
+does not rewrite the output strip leaf; the served fader and the strip leaf
+are independent fields in this state. The strip leaf fields 4, 5 and 6 remain
+a separate internal DSP leaf.
 
 ### 6.7 Monitor and effects
 
