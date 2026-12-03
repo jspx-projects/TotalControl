@@ -24,12 +24,13 @@
 //! Exit status: 0 when both endpoints agree, 1 when they differ, 2 on an
 //! error.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::thread;
 use std::time::Duration;
 
 use serde_json::{json, Value as Json};
@@ -37,7 +38,7 @@ use serde_json::{json, Value as Json};
 use totalcontrol_server::record::{
     f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY, SESSION_ID_KEY,
 };
-use totalcontrol_server::remote_client::{value_matches, Client, SetOutcome};
+use totalcontrol_server::remote_client::{value_matches, Client};
 
 const USAGE: &str = "\
 tm-diff — differential between two TotalMix Remote endpoints
@@ -53,8 +54,12 @@ tm-diff — differential between two TotalMix Remote endpoints
     --script <path>        JSON action script
     --random <n>           generate n actions instead of a script
     --seed <n>             random seed (default: 1)
-    --settle-ms <n>        wait after each set before the fetch (default: 100)
-    --reset-settle-ms <n>  wait after a Total Reset (default: 1000)
+    --batch <n>            compare every n actions with a full-state fetch;
+                           0 (default) compares the full state once at the end
+    --live                 compare the observer live state after every action
+                           (no HTTP fetch; for locating the first difference)
+    --checkpoint-from <n>  in full-speed mode, start a full-state check after
+                           every action from action n onward
     --no-reset             keep the current state instead of a Total Reset
     --report <path>        write the JSON report
     --show <n>             rows per action in the summary (default: 8)
@@ -69,6 +74,9 @@ The script shape:
 
 /// Total Reset command records: the selector is an action, not stored state.
 const RESET_KEY: Key = [0x05, 0x00, 0x00, 0xd0];
+/// The registration record is echoed only to the session that wrote it; it is
+/// session state, not a parameter difference.
+const REGISTRATION_KEY: Key = [0x1e, 0x00, 0x00, 0xb0];
 const RESET_NAMES_KEY: Key = [0x06, 0x00, 0x00, 0xd0];
 const TOTAL_RESET: f32 = 5002.0;
 
@@ -93,13 +101,15 @@ struct Config {
     script: Option<PathBuf>,
     random: Option<usize>,
     seed: u64,
-    settle: Duration,
-    reset_settle: Duration,
+    batch: usize,
+    live: bool,
+    checkpoint_from: usize,
     reset: bool,
     report: Option<PathBuf>,
     show: usize,
 }
 
+#[derive(Clone)]
 struct Action {
     label: String,
     set: Vec<Record>,
@@ -157,8 +167,9 @@ impl Config {
             script: None,
             random: None,
             seed: 1,
-            settle: Duration::from_millis(100),
-            reset_settle: Duration::from_millis(1000),
+            batch: 0,
+            live: false,
+            checkpoint_from: 0,
             reset: true,
             report: None,
             show: 8,
@@ -178,12 +189,13 @@ impl Config {
                 "--script" => config.script = Some(PathBuf::from(value()?)),
                 "--random" => config.random = Some(value()?.parse().map_err(|_| "bad --random")?),
                 "--seed" => config.seed = value()?.parse().map_err(|_| "bad --seed")?,
-                "--settle-ms" => {
-                    config.settle = Duration::from_millis(value()?.parse().map_err(|_| "bad --settle-ms")?)
+                "--batch" => {
+                    config.batch = value()?.parse().map_err(|_| "bad --batch")?;
                 }
-                "--reset-settle-ms" => {
-                    config.reset_settle =
-                        Duration::from_millis(value()?.parse().map_err(|_| "bad --reset-settle-ms")?)
+                "--live" => config.live = true,
+                "--checkpoint-from" => {
+                    config.checkpoint_from =
+                        value()?.parse().map_err(|_| "bad --checkpoint-from")?
                 }
                 "--no-reset" => config.reset = false,
                 "--report" => config.report = Some(PathBuf::from(value()?)),
@@ -318,13 +330,51 @@ fn snapshot(client: &Client, label: &str) -> Result<State, String> {
         .map_err(|error| format!("{label}: live state: {error}"))
 }
 
-fn reset_endpoint(client: &mut Client) -> Result<SetOutcome, String> {
+/// Send a Total Reset and wait for its `09` acknowledgement.  The caller
+/// reads the full state afterwards: a reset changes the served channel set,
+/// and a delta carries no removal marker for records that leave it.
+fn reset_endpoint(client: &mut Client) -> Result<(), String> {
     client
-        .set_records(&[
+        .send_set(&[
             (RESET_KEY, f32_value(TOTAL_RESET)),
             (RESET_NAMES_KEY, f32_value(0.0)),
         ])
         .map_err(|error| format!("{}: Total Reset: {error}", client.device))
+}
+
+/// Reset both endpoints and confirm the complete factory postcondition.
+///
+/// The campaign is reproducible from a seed only when both endpoints hold the
+/// same state before the first action.  The full-state fetch waits for the
+/// apply barrier.  A single differing served record means the reset did not
+/// apply as a whole, so retry until every record matches; never sleep.
+fn reset_and_confirm(
+    a: &mut Client,
+    b: &mut Client,
+    label_a: &str,
+    label_b: &str,
+) -> Result<(State, State), String> {
+    let mut last = None;
+    for attempt in 0..4 {
+        reset_endpoint(a)?;
+        reset_endpoint(b)?;
+        let state_a = fetch(a, label_a)?;
+        let state_b = fetch(b, label_b)?;
+        let differences = all_diff(&state_a, &state_b);
+        if differences.is_empty() {
+            return Ok((state_a, state_b));
+        }
+        eprintln!(
+            "reset postcondition not reached on attempt {}: {} differences",
+            attempt + 1,
+            differences.len()
+        );
+        last = Some((state_a, state_b));
+    }
+    Err(format!(
+        "the two endpoints did not reach the same reset state: {} differences remain",
+        last.as_ref().map(|(a, b)| all_diff(a, b).len()).unwrap_or(0)
+    ))
 }
 
 fn is_cell(key: &Key) -> bool {
@@ -406,7 +456,11 @@ fn changed_set(
     let mut out = BTreeMap::new();
     let keys: BTreeSet<Key> = before.keys().chain(after.keys()).copied().collect();
     for key in keys {
-        if key == SEQUENCE_KEY || key == SESSION_ID_KEY || NOISE_BLOCKS.contains(&key[3]) {
+        if key == SEQUENCE_KEY
+            || key == SESSION_ID_KEY
+            || key == REGISTRATION_KEY
+            || NOISE_BLOCKS.contains(&key[3])
+        {
             continue;
         }
         let old = before.get(&key).copied();
@@ -487,6 +541,58 @@ fn new_cell_differences(
             reason: "cell".to_string(),
         })
         .collect()
+}
+
+/// Absolute differences in every served record.  This is the authoritative
+/// comparison: the two live maps and the record classes are only aids for
+/// locating a difference.
+fn all_diff(a: &State, b: &State) -> Vec<DiffRow> {
+    let keys: BTreeSet<Key> = a.keys().chain(b.keys()).copied().collect();
+    let mut rows = Vec::new();
+    for key in keys {
+        if key == SEQUENCE_KEY
+            || key == SESSION_ID_KEY
+            || key == REGISTRATION_KEY
+            || NOISE_BLOCKS.contains(&key[3])
+        {
+            continue;
+        }
+        let a_value = a.get(&key).copied();
+        let b_value = b.get(&key).copied();
+        if !option_values_match(a_value, b_value) {
+            rows.push(DiffRow {
+                key,
+                a_before: a_value,
+                a_after: a_value,
+                b_before: b_value,
+                b_after: b_value,
+                reason: "state".to_string(),
+            });
+        }
+    }
+    rows
+}
+
+/// A stable hash of every served record that defines the campaign start.
+///
+/// Session, sequence and noise records are excluded, because the server
+/// changes them without a state transition.  Two runs of the same seed must
+/// report the same hash; a different hash proves the start state was not
+/// reproduced.
+fn state_hash(state: &State) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for (key, value) in state {
+        if *key == SEQUENCE_KEY
+            || *key == SESSION_ID_KEY
+            || *key == REGISTRATION_KEY
+            || NOISE_BLOCKS.contains(&key[3])
+        {
+            continue;
+        }
+        key.hash(&mut hasher);
+        value.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Absolute differences in the records the matrix model owns.
@@ -591,10 +697,36 @@ fn rand_pan(rng: &mut Rng, current: f32) -> f32 {
     }
 }
 
+/// Whether a cell belongs to a displayed source channel.
+///
+/// A linked pair is addressed by its even base; the odd source is hidden.
+/// Selecting an odd key would measure the host's odd-address handling, not
+/// the cell law, and TD is not required to reproduce a key the host does not
+/// address.
+fn source_displayed(state: &State, key: &Key) -> bool {
+    let kind = key[3] & 0x7f;
+    let block = match kind {
+        0x40 => 0u8,
+        0x41 => 1u8,
+        _ => return true,
+    };
+    let source = key[2] as u8;
+    if source % 2 == 0 {
+        return true;
+    }
+    let Some(link) = channel_key(state, block, 0, source - 1) else {
+        return true;
+    };
+    state
+        .get(&link)
+        .map(|value| value_f32(value) < 0.5)
+        .unwrap_or(true)
+}
+
 fn cell_inventory(state: &State) -> BTreeMap<CellId, (Key, f32)> {
     let mut out = BTreeMap::new();
     for (key, value) in state {
-        if !is_cell(key) {
+        if !is_cell(key) || !source_displayed(state, key) {
             continue;
         }
         out.insert(
@@ -655,7 +787,9 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
         let kind = rng.weighted(&KINDS);
         match kind {
             "level" | "pan" | "level+pan" => {
-                let field = if kind == "level" { 0 } else { 1 };
+                // A pair action writes the level cell and its pan cell; a
+                // single action writes one field.
+                let field = if kind == "pan" { 1 } else { 0 };
                 let pool: Vec<CellId> =
                     shared.iter().copied().filter(|cell| cell.3 == field).collect();
                 let Some(cell) = rng.pick(&pool).copied() else {
@@ -760,15 +894,6 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
 
 // Reporting ----------------------------------------------------------------
 
-fn outcome_name(outcome: SetOutcome) -> &'static str {
-    match outcome {
-        SetOutcome::Applied => "applied",
-        SetOutcome::AppliedAfterResync => "resynced",
-        SetOutcome::Unchanged => "unchanged",
-        SetOutcome::Partial => "partial",
-    }
-}
-
 fn format_value(value: Option<Value>) -> String {
     match value {
         Some(value) => {
@@ -872,19 +997,16 @@ fn run(config: Config) -> Result<bool, String> {
     );
 
     let mut reset_rows = Vec::new();
+    let mut start_state: Option<(State, State)> = None;
     if config.reset {
-        let outcome_a = reset_endpoint(&mut a)?;
-        let outcome_b = reset_endpoint(&mut b)?;
-        println!(
-            "total reset: {} {}, {} {}",
-            config.a.label,
-            outcome_name(outcome_a),
-            config.b.label,
-            outcome_name(outcome_b)
-        );
-        thread::sleep(config.reset_settle);
-        reset_rows = mapped_diff(&fetch(&a, &config.a.label)?, &fetch(&b, &config.b.label)?);
+        let (state_a, state_b) = reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
+        println!("total reset: confirmed on {} and {}", config.a.label, config.b.label);
+        // A reset changes which channel records are served.  A delta cannot
+        // express a removed record, so the reset boundary reads the full
+        // served state on both endpoints.
+        reset_rows = all_diff(&state_a, &state_b);
         print_rows("reset state", &reset_rows, &config);
+        start_state = Some((state_a, state_b));
     }
 
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
@@ -893,84 +1015,235 @@ fn run(config: Config) -> Result<bool, String> {
 
     let count = config.random.unwrap_or_else(|| actions.as_ref().map_or(0, Vec::len));
     let mut action_reports = Vec::with_capacity(count);
+    let mut batch_reports = Vec::new();
     let mut rng = Rng::new(config.seed);
-    for index in 1..=count {
-        let pre_a = snapshot(&a, &config.a.label)?;
-        let pre_b = snapshot(&b, &config.b.label)?;
-        let generated;
-        let action: &Action = match (&actions, config.random) {
-            (Some(actions), _) => &actions[index - 1],
-            (None, Some(_)) => {
-                let Some((label, set)) = choose_action(&mut rng, &pre_a, &pre_b) else {
-                    println!("{index:02} no valid action");
-                    action_reports.push(json!({
-                        "index": index,
-                        "skipped": "no valid action",
-                    }));
-                    continue;
-                };
-                generated = Action { label, set };
-                &generated
+    let full_speed = config.batch == 0 && !config.live;
+    let checkpoint_from = config.checkpoint_from;
+    // The confirmed reset state is the seed state for action generation.  It
+    // is identical on both endpoints by construction; a snapshot is taken
+    // only when the caller deliberately skips the reset.
+    let (mut shadow_a, mut shadow_b) = match start_state {
+        Some((state_a, state_b)) => (state_a, state_b),
+        None => (
+            snapshot(&a, &config.a.label)?,
+            snapshot(&b, &config.b.label)?,
+        ),
+    };
+    let start_hash = state_hash(&shadow_a);
+    let mut end_a_hash: Option<u64> = None;
+    let mut end_b_hash: Option<u64> = None;
+    let mut index = 1;
+    while index <= count {
+        let end = if full_speed {
+            if checkpoint_from == 0 || index >= checkpoint_from {
+                if checkpoint_from == 0 {
+                    count
+                } else {
+                    index
+                }
+            } else {
+                (checkpoint_from - 1).min(count)
             }
-            (None, None) => return Err("no actions".to_string()),
+        } else if config.live {
+            index
+        } else {
+            (index + config.batch - 1).min(count)
         };
-        let outcome_a = a
-            .set_records(&action.set)
-            .map_err(|error| format!("{}: set: {error}", config.a.label))?;
-        let outcome_b = b
-            .set_records(&action.set)
-            .map_err(|error| format!("{}: set: {error}", config.b.label))?;
-        if !config.settle.is_zero() {
-            thread::sleep(config.settle);
+        let pre_a = if full_speed {
+            shadow_a.clone()
+        } else {
+            snapshot(&a, &config.a.label)?
+        };
+        let pre_b = if full_speed {
+            shadow_b.clone()
+        } else {
+            snapshot(&b, &config.b.label)?
+        };
+        if !full_speed && !config.live {
+            shadow_a = pre_a.clone();
+            shadow_b = pre_b.clone();
         }
-        let post_a = snapshot(&a, &config.a.label)?;
-        let post_b = snapshot(&b, &config.b.label)?;
-        let effects = compare_effects(
-            &changed_set(&pre_a, &post_a),
-            &changed_set(&pre_b, &post_b),
-        );
-        let cells = new_cell_differences(&pre_a, &pre_b, &post_a, &post_b);
-        let differences = effects.len() + cells.len();
-        clean &= differences == 0;
-        count_classes(&mut totals, &effects);
-        count_classes(&mut totals, &cells);
+        let live_mark_a = a.delta_count();
+        let live_mark_b = b.delta_count();
+        // The protocol guards delivery: the `09` acknowledgement confirms
+        // the set was accepted, a missing acknowledgement is retransmitted,
+        // and the delta has its own acknowledgement.  Full speed sends every
+        // action back to back and never waits for a delta or a device write.
+        let mut sent = 0usize;
+        for action_index in index..=end {
+            let chosen: Option<Action> = match (&actions, config.random) {
+                (Some(actions), _) => actions.get(action_index - 1).cloned(),
+                (None, Some(_)) => choose_action(&mut rng, &shadow_a, &shadow_b)
+                    .map(|(label, set)| Action { label, set }),
+                (None, None) => return Err("no actions".to_string()),
+            };
+            let Some(action) = chosen else {
+                println!("{action_index:02} no valid action");
+                action_reports.push(json!({
+                    "index": action_index,
+                    "skipped": "no valid action",
+                }));
+                continue;
+            };
+            // The reference endpoint computes derived state (Main display,
+            // pair folds) after the primary write.  A following action can
+            // read that derived state in a gate, so wait for the observer
+            // delta stream to quiesce before the next action.  This is the
+            // protocol's own completion evidence, not a fixed delay.  TD's
+            // full-state fetch already waits for its apply barrier.
+            let action_mark_a = a.delta_count();
+            a.send_set(&action.set)
+                .map_err(|error| format!("{}: set: {error}", config.a.label))?;
+            b.send_set(&action.set)
+                .map_err(|error| format!("{}: set: {error}", config.b.label))?;
+            if full_speed {
+                let _ = a.wait_for_settled_with(
+                    action_mark_a,
+                    Duration::from_millis(80),
+                    Duration::from_millis(300),
+                    Duration::from_secs(3),
+                );
+            }
+            for (key, value) in &action.set {
+                shadow_a.insert(*key, *value);
+                shadow_b.insert(*key, *value);
+            }
+            sent += 1;
+            action_reports.push(json!({
+                "index": action_index,
+                "label": action.label,
+                "records": action.set.iter().map(|(key, value)| json!({
+                    "key": hex(key),
+                    "name": describe(key),
+                    "value": value_f32(value),
+                })).collect::<Vec<_>>(),
+            }));
+        }
+        if sent == 0 {
+            index = end + 1;
+            continue;
+        }
+        if full_speed && checkpoint_from > 0 && end < checkpoint_from {
+            // The prefix runs at protocol speed; checkpoints start later.
+            index = end + 1;
+            continue;
+        }
+        if full_speed {
+            // The full-state fetch is the postcondition, but TMFX applies
+            // derived work after the set acknowledgement.  Wait for the
+            // protocol's own evidence that the observer delta stream has
+            // quiesced; this is not a fixed delay.  Without it the reference
+            // endpoint can be read while a derived value (and the gate that
+            // reads it) is still the previous one.
+            let _ = a.wait_for_settled(a.delta_count(), Duration::from_secs(5));
+            let post_a = fetch(&a, &config.a.label)?;
+            let post_b = fetch(&b, &config.b.label)?;
+            end_a_hash = Some(state_hash(&post_a));
+            end_b_hash = Some(state_hash(&post_b));
+            let rows = all_diff(&post_a, &post_b);
+            clean &= rows.is_empty();
+            count_classes(&mut totals, &rows);
+            println!(
+                "{:02}-{:02} full state: {} differences",
+                index,
+                end,
+                rows.len()
+            );
+            print_rows("", &rows, &config);
+            batch_reports.push(json!({
+                "index": index,
+                "index_end": end,
+                "actions": sent,
+                "mode": "full-state",
+                "effects": rows.iter().map(row_json).collect::<Vec<_>>(),
+                "cells": [],
+            }));
+            index = end + 1;
+            continue;
+        }
+        if config.live {
+            // Live mode uses the observer deltas only.  It is the fast way to
+            // find the first action that diverges without a fetch per action.
+            let timeout = Duration::from_secs(5);
+            let settled_a = a.wait_for_settled(live_mark_a, timeout);
+            let settled_b = b.wait_for_settled(live_mark_b, timeout);
+            if settled_a.is_none() || settled_b.is_none() {
+                return Err(format!(
+                    "delta stream did not drain for action {index}"
+                ));
+            }
+            let post_a = snapshot(&a, &config.a.label)?;
+            let post_b = snapshot(&b, &config.b.label)?;
+            let effects = compare_effects(
+                &changed_set(&pre_a, &post_a),
+                &changed_set(&pre_b, &post_b),
+            );
+            let cells = new_cell_differences(&pre_a, &pre_b, &post_a, &post_b);
+            let differences = effects.len() + cells.len();
+            clean &= differences == 0;
+            count_classes(&mut totals, &effects);
+            count_classes(&mut totals, &cells);
+            println!(
+                "{index:02} {:width$} {}",
+                if differences == 0 {
+                    "ok".to_string()
+                } else {
+                    format!("{} effect, {} cell", effects.len(), cells.len())
+                },
+                width = 18
+            );
+            print_rows("", &effects, &config);
+            print_rows("", &cells, &config);
+            batch_reports.push(json!({
+                "index": index,
+                "index_end": end,
+                "actions": sent,
+                "mode": "live",
+                "effects": effects.iter().map(row_json).collect::<Vec<_>>(),
+                "cells": cells.iter().map(row_json).collect::<Vec<_>>(),
+            }));
+            index = end + 1;
+            continue;
+        }
+        // Checkpoint mode: a full-state fetch waits for the apply barrier, so
+        // it is authoritative and still needs no delta wait.
+        let post_a = fetch(&a, &config.a.label)?;
+        let post_b = fetch(&b, &config.b.label)?;
+        end_a_hash = Some(state_hash(&post_a));
+        end_b_hash = Some(state_hash(&post_b));
+        let rows = all_diff(&post_a, &post_b);
+        clean &= rows.is_empty();
+        count_classes(&mut totals, &rows);
+        let span = if index == end {
+            format!("{index:02}")
+        } else {
+            format!("{index:02}-{end:02}")
+        };
         println!(
-            "{index:02} {:width$} {}={:<9} {}={:<9} {}",
-            action.label,
-            config.a.label,
-            outcome_name(outcome_a),
-            config.b.label,
-            outcome_name(outcome_b),
-            if differences == 0 {
+            "{span:width$} {}",
+            if rows.is_empty() {
                 "ok".to_string()
             } else {
-                format!("{} effect, {} cell", effects.len(), cells.len())
+                format!("{} differences", rows.len())
             },
             width = 18
         );
-        print_rows("", &effects, &config);
-        print_rows("", &cells, &config);
-        action_reports.push(json!({
+        print_rows("", &rows, &config);
+        batch_reports.push(json!({
             "index": index,
-            "label": action.label,
-            "records": action.set.iter().map(|(key, value)| json!({
-                "key": hex(key),
-                "name": describe(key),
-                "value": value_f32(value),
-            })).collect::<Vec<_>>(),
-            "a": outcome_name(outcome_a),
-            "b": outcome_name(outcome_b),
-            "effects": effects.iter().map(row_json).collect::<Vec<_>>(),
-            "cells": cells.iter().map(row_json).collect::<Vec<_>>(),
+            "index_end": end,
+            "actions": sent,
+            "mode": "full-state",
+            "effects": rows.iter().map(row_json).collect::<Vec<_>>(),
+            "cells": [],
         }));
+        index = end + 1;
     }
 
     let mut final_rows = Vec::new();
     if config.reset {
-        reset_endpoint(&mut a)?;
-        reset_endpoint(&mut b)?;
-        thread::sleep(config.reset_settle);
-        final_rows = mapped_diff(&fetch(&a, &config.a.label)?, &fetch(&b, &config.b.label)?);
+        let (state_a, state_b) = reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
+        final_rows = all_diff(&state_a, &state_b);
         print_rows("final reset", &final_rows, &config);
         clean &= final_rows.is_empty();
         count_classes(&mut totals, &final_rows);
@@ -992,8 +1265,12 @@ fn run(config: Config) -> Result<bool, String> {
             "a": {"label": config.a.label, "device": a.device, "id": a.id},
             "b": {"label": config.b.label, "device": b.device, "id": b.id},
             "seed": config.seed,
+            "start_hash": start_hash,
+            "end_a_hash": end_a_hash,
+            "end_b_hash": end_b_hash,
             "reset": reset_rows.iter().map(row_json).collect::<Vec<_>>(),
             "actions": action_reports,
+            "batches": batch_reports,
             "final_reset": final_rows.iter().map(row_json).collect::<Vec<_>>(),
             "summary": {"clean": clean, "by_class": totals},
         });
