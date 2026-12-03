@@ -936,7 +936,7 @@ fn pan_split_equal_power(volume: f32, pan: i8) -> (f32, f32) {
 /// The 2x2 coefficients for one stereo pair: `[L→L, R→L, L→R, R→R]`.
 /// Width narrows the pair toward a mono sum; MS Proc applies the mid/side
 /// encoder on top of that matrix. Shared by the UC and UCX writers.
-fn width_ms_coefficients(gl: f32, gr: f32, width: f32, ms_proc: bool) -> [f32; 4] {
+pub(crate) fn width_ms_coefficients(gl: f32, gr: f32, width: f32, ms_proc: bool) -> [f32; 4] {
     let theta = (1.0 - width.clamp(-1.0, 1.0)) * std::f32::consts::FRAC_PI_4;
     let (sin, cos) = theta.sin_cos();
     if ms_proc {

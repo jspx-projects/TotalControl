@@ -272,6 +272,91 @@ impl UcxDump {
             }
         }
 
+        // Width and M/S are the pair's 2x2 send matrix.  The scalar MS word
+        // is checked above; reconstruct the matrix for a linked pair whose
+        // width or M/S is active, and compare the four coefficients.
+        for pair in 0..9 {
+            for base in (0..18).step_by(2) {
+                let linked = scene
+                    .settings
+                    .input_pair_link
+                    .get(base / 2)
+                    .copied()
+                    .unwrap_or(true);
+                if !linked {
+                    continue;
+                }
+                let Some(left) = scene.inputs.get(base) else {
+                    continue;
+                };
+                let Some(right) = scene.inputs.get(base + 1) else {
+                    continue;
+                };
+                let width = left.width;
+                let ms_proc = left.ms_proc;
+                if width == 1.0 && !ms_proc {
+                    continue;
+                }
+                let no_trim = |side: usize| {
+                    scene
+                        .outputs
+                        .get(pair * 2 + side)
+                        .is_some_and(|output| output.no_trim)
+                };
+                let left_trim = if no_trim(0) {
+                    1.0
+                } else {
+                    Self::db_to_linear(left.trim)
+                };
+                let right_trim = if no_trim(1) {
+                    1.0
+                } else {
+                    Self::db_to_linear(right.trim)
+                };
+                let balance = left
+                    .pans
+                    .get(pair)
+                    .copied()
+                    .unwrap_or(0)
+                    .clamp(-100, 100) as f32
+                    / 100.0;
+                let gl = left.volumes.get(pair).copied().unwrap_or(0.0)
+                    * left_trim
+                    * (1.0 - balance.max(0.0));
+                let gr = right.volumes.get(pair).copied().unwrap_or(0.0)
+                    * right_trim
+                    * (1.0 + balance.min(0.0));
+                if gl <= 0.0 && gr <= 0.0 {
+                    continue;
+                }
+                let [ll, lr, rl, rr] =
+                    super::device::width_ms_coefficients(gl, gr, width, ms_proc);
+                for (side, source, want) in [
+                    (0usize, base, ll),
+                    (0, base + 1, lr),
+                    (1, base, rl),
+                    (1, base + 1, rr),
+                ] {
+                    let Some((word, _)) = self.matrix_at(pair, side, source) else {
+                        continue;
+                    };
+                    let got = Self::matrix_level(word);
+                    // The device stores the matrix in 0.1 dB steps; allow
+                    // the quantisation error.
+                    if (got - want).abs() > 0.02 {
+                        out.push(format!(
+                            "AN{} width/M-S -> output {} side {}: device {:.3}, TotalControl {:.3}",
+                            base + 1,
+                            pair,
+                            side,
+                            got,
+                            want
+                        ));
+                    }
+                }
+            }
+        }
+
         for pair in 0..9 {
             for side in 0..2 {
                 let idx = pair * 2 + side;
@@ -902,6 +987,46 @@ mod tests {
 
     fn level_word(tenths: i16) -> u16 {
         (tenths.clamp(-650, 60) << 4) as u16
+    }
+
+    #[test]
+    fn width_matrix_is_reconstructed_for_a_linked_pair() {
+        let mut scene = scene();
+        scene.settings.input_pair_link = vec![false, false, true];
+        let width = 0.5;
+        for idx in 4..6 {
+            scene.inputs[idx].volumes[2] = 0.5;
+            scene.inputs[idx].pans[2] = 0;
+            scene.inputs[idx].width = width;
+            scene.inputs[idx].ms_proc = false;
+        }
+        let [ll, lr, rl, rr] =
+            super::super::device::width_ms_coefficients(0.5, 0.5, width, false);
+        let word = |linear: f32| -> u16 {
+            let tenths = (20.0 * linear.log10() * 10.0).round() as i16;
+            level_word(tenths)
+        };
+        let mut words = HashMap::new();
+        words.insert(0x14a8, word(ll));
+        words.insert(0x14aa, word(lr));
+        words.insert(0x15a8, word(rl));
+        words.insert(0x15aa, word(rr));
+        for addr in [0x14a9, 0x14ab, 0x15a9, 0x15ab] {
+            words.insert(addr, 0);
+        }
+        let diff = UcxDump::new(words).differences_into(&mut scene.clone());
+        assert!(!diff.iter().any(|s| s.contains("width/M-S")), "{diff:?}");
+
+        let mut words = HashMap::new();
+        words.insert(0x14a8, word(ll * 0.1));
+        words.insert(0x14aa, word(lr));
+        words.insert(0x15a8, word(rl));
+        words.insert(0x15aa, word(rr));
+        for addr in [0x14a9, 0x14ab, 0x15a9, 0x15ab] {
+            words.insert(addr, 0);
+        }
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert!(diff.iter().any(|s| s.contains("width/M-S")), "{diff:?}");
     }
 
     #[test]
