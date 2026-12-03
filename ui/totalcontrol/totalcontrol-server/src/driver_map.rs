@@ -288,6 +288,21 @@ impl DriverRow {
                     }
                 }
             }
+            (Family::Input, FieldId::PreampGain) => {
+                let Value::Number(gain) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_gain(index, gain.round().max(0.0) as u32) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} gain write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
             _ => WriteOutcome::Rejected,
         }
     }

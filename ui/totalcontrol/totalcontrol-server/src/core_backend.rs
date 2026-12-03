@@ -272,7 +272,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::Pad,
     ];
     /// The input numeric fields the authoritative model owns.
-    const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[FieldId::Width];
+    const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[FieldId::Width, FieldId::PreampGain];
 
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
@@ -649,8 +649,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let channel = self.device.inputs().get(index)?;
         match field {
             FieldId::Width => Some(channel.width),
+            FieldId::PreampGain => Some(
+                channel
+                    .gain
+                    .map(|gain| gain as f32)
+                    .unwrap_or(channel.gain_value),
+            ),
             _ => None,
         }
+    }
+
+    /// The safe input-gain range of one channel, in device steps.
+    ///
+    /// Gain is a physical hazard.  The profile range is the bound the action
+    /// clamps to before any device write.
+    fn input_gain_range(&self, index: usize) -> Option<(f32, f32)> {
+        let profile = mixer_profile::for_device(&self.device);
+        let preamp = profile.preamps.iter().find(|preamp| preamp.input == index)?;
+        if preamp.gain_step <= 0.0 || preamp.gain_max <= preamp.gain_min {
+            return None;
+        }
+        let steps = ((preamp.gain_max - preamp.gain_min) / preamp.gain_step).round();
+        Some((0.0, steps))
     }
 
     /// Set one model-owned input numeric field through the state and a write
@@ -686,6 +706,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         let requested = match field_id {
             FieldId::Width => requested.clamp(-1.0, 1.0),
+            // Gain is a physical hazard.  Round to the device step and clamp
+            // to the profile range before the write.
+            FieldId::PreampGain => {
+                let Some((_, max)) = self.input_gain_range(index) else {
+                    return WriteOutcome::Rejected;
+                };
+                requested.round().clamp(0.0, max)
+            }
             _ => requested,
         };
         if self.input_number(index, field_id) == Some(requested) {
@@ -2017,6 +2045,14 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     let outcome = self.set_input_number(index, FieldId::Width, value_f32(value));
                     if outcome != WriteOutcome::Acked {
                         log::warn!("input width {index} write not acknowledged: {outcome:?}");
+                    }
+                    continue;
+                }
+                if property == 0x0005 {
+                    let outcome =
+                        self.set_input_number(index, FieldId::PreampGain, value_f32(value));
+                    if outcome != WriteOutcome::Acked {
+                        log::warn!("input gain {index} write not acknowledged: {outcome:?}");
                     }
                     continue;
                 }
@@ -5940,6 +5976,117 @@ mod tests {
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         restored.load_live_state(&typed).expect("typed load");
         assert_eq!(restored.device().inputs()[0].width, 0.25);
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn a_gain_record_reaches_the_device_and_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0005, 0);
+        let changed = backend.apply(&[(key, f32_value(21.0))]);
+        assert_eq!(changed, vec![(key, f32_value(21.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(21));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::PreampGain))
+            .expect("model gain");
+        assert_eq!(model.value, Value::Number(21.0));
+        assert_eq!(model.meta.sync, Sync::InSync);
+
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(served.get(&key).copied(), Some(f32_value(21.0)));
+    }
+
+    #[test]
+    fn a_gain_record_clamps_to_the_profile_bound() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0005, 0);
+        backend.apply(&[(key, f32_value(21.0))]);
+
+        let changed = backend.apply(&[(key, f32_value(100.0))]);
+        assert_eq!(changed, vec![(key, f32_value(65.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(65));
+
+        let changed = backend.apply(&[(key, f32_value(-5.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn a_gain_record_rounds_to_the_device_step() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0005, 0);
+        let changed = backend.apply(&[(key, f32_value(21.4))]);
+        assert_eq!(changed, vec![(key, f32_value(21.0))]);
+        assert_eq!(backend.device().inputs()[0].gain, Some(21));
+    }
+
+    #[test]
+    fn a_gain_record_on_a_channel_without_a_preamp_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let before = backend.device().inputs()[4].gain;
+        let key = channel_key(0, 4, 0x0005, 0);
+        let changed = backend.apply(&[(key, f32_value(10.0))]);
+        assert!(changed.is_empty());
+        assert_eq!(backend.device().inputs()[4].gain, before);
+    }
+
+    #[test]
+    fn a_device_originated_gain_updates_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        backend.device_mut().inputs_mut()[0].gain = Some(30);
+        let key = channel_key(0, 0, 0x0005, 0);
+        let changed = backend.poll_changes();
+        assert!(changed.contains(&(key, f32_value(30.0))));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::PreampGain))
+            .expect("model gain");
+        assert_eq!(model.value, Value::Number(30.0));
+        assert_eq!(model.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_input_gain() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0005, 0);
+        backend.apply(&[(key, f32_value(21.0))]);
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(restored.device().inputs()[0].gain, Some(21));
         assert_eq!(
             served_records(&backend.blob()),
             served_records(&restored.blob())
