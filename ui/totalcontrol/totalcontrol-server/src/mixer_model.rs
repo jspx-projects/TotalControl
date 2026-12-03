@@ -544,6 +544,16 @@ pub const STATUS_FIELDS: &[FieldId] = &[
     FieldId::Reserved1,
 ];
 
+/// The hazard class of one field.  A field outside the registry has no
+/// hazard.
+pub fn hazard(field: FieldId) -> Hazard {
+    REGISTRY
+        .iter()
+        .find(|spec| spec.id == field)
+        .map(|spec| spec.hazard)
+        .unwrap_or(Hazard::None)
+}
+
 macro_rules! field {
     ($id:ident, $name:literal, $kind:ident, $unit:ident, $domain:ident, $scopes:expr, $families:expr, $coupling:ident, $role:ident, $hazard:ident) => {
         FieldSpec {

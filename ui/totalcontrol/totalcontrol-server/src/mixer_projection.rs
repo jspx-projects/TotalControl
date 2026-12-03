@@ -817,6 +817,11 @@ pub fn materialize<D: RmeDevice>(
             };
             let channel = state.channels.entry(id).or_default();
             for (field, value) in &defaults.fields {
+                // A hazard field is never materialized from a profile
+                // default.  A sparse document stores it explicitly.
+                if crate::mixer_model::hazard(*field) != crate::mixer_model::Hazard::None {
+                    continue;
+                }
                 channel.fields.entry(*field).or_insert_with(|| value.clone());
             }
         }
@@ -828,6 +833,9 @@ pub fn materialize<D: RmeDevice>(
         };
         let channel = state.channels.entry(id).or_default();
         for (field, value) in &defaults.fields {
+            if crate::mixer_model::hazard(*field) != crate::mixer_model::Hazard::None {
+                continue;
+            }
             channel.fields.entry(*field).or_insert_with(|| value.clone());
         }
     }

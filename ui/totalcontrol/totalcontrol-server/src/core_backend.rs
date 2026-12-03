@@ -9,8 +9,8 @@ use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice};
 
 use crate::backend::Backend;
 use crate::mixer_model::{
-    Authority, Destination, Family, FieldId, FieldValue, MixerState, Persistence, Storage, Sync,
-    Value, ValueMeta, WriteOutcome,
+    Authority, Destination, Family, FieldId, FieldValue, Hazard, MixerState, Persistence,
+    Storage, Sync, Value, ValueMeta, WriteOutcome,
 };
 use crate::live_state::{
     Block5Document, CellStoreDocument, HostDocument, HostFieldDocument, LinkLeafDocument,
@@ -138,6 +138,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// The records last handed to the client, for the device-originated
     /// delta. `None` until the first poll seeds it.
     last_state: Option<std::collections::BTreeMap<[u8; 4], [u8; 4]>>,
+    /// Whether the device state has been read and reconciled.  A hazard field
+    /// is not written until this is true, so a reconnect or an unread device
+    /// never authorizes a hazard write.
+    device_state_known: bool,
     /// The committed 32-byte buffer of every block 5 slot, keyed by
     /// `(base, slot)`.
     block5: std::collections::BTreeMap<(u16, u16), [u8; 32]>,
@@ -300,6 +304,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             loading: false,
             suppress_delta: std::collections::BTreeSet::new(),
             last_state: None,
+            device_state_known: false,
             block5,
             block5_pending: std::collections::BTreeMap::new(),
         };
@@ -331,6 +336,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn refresh_state(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
         self.state = mixer_projection::project(&self.device, profile);
+        self.device_state_known = true;
     }
 
     /// Snapshot the typed host stores for the live-state document.
@@ -458,6 +464,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         records
     }
 
+    /// Whether a hazard write is allowed for one field.
+    ///
+    /// A hazard field requires an explicit action, a known device state and a
+    /// value that is not Unknown.  A non-hazard field is always allowed.
+    fn hazard_write_allowed(
+        &self,
+        id: crate::mixer_model::ChannelId,
+        field: FieldId,
+    ) -> bool {
+        if crate::mixer_model::hazard(field) == Hazard::None {
+            return true;
+        }
+        if !self.device_state_known {
+            return false;
+        }
+        self.state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&field))
+            .map(|field| field.meta.sync != Sync::Unknown)
+            .unwrap_or(false)
+    }
+
     /// Read one model-owned input boolean from the device read-back.
     fn input_bool(&self, index: usize, field: FieldId) -> Option<bool> {
         let channel = self.device.inputs().get(index)?;
@@ -483,6 +512,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
             return WriteOutcome::Rejected;
         };
+        if !self.hazard_write_allowed(id, field_id) {
+            return WriteOutcome::Rejected;
+        }
         let Some(row) = crate::driver_map::for_profile(profile)
             .row(Family::Input, field_id)
             .copied()
@@ -712,6 +744,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
             return WriteOutcome::Rejected;
         };
+        if !self.hazard_write_allowed(id, field_id) {
+            return WriteOutcome::Rejected;
+        }
         let Some(row) = crate::driver_map::for_profile(profile)
             .row(Family::Input, field_id)
             .copied()
@@ -2698,6 +2733,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             };
             let Some(id) = self.channel(block, channel) else {
                 return false;
+            };
+            // A hazard write needs a known device state.  The bulk load runs
+            // after the device is open and projected; this gate covers a
+            // reconnect or an unread device.
+            let family = match block {
+                0 => Some(Family::Input),
+                1 => Some(Family::Playback),
+                2 => Some(Family::Output),
+                _ => None,
+            };
+            if let Some(family) = family {
+                if let Some(field_id) = crate::remote_map::channel_field(family, property) {
+                    if crate::mixer_model::hazard(field_id) != Hazard::None
+                        && !self.device_state_known
+                    {
+                        return false;
+                    }
+                }
+            }
+            // Gain is a physical hazard: clamp the saved value to the target
+            // profile bound before it reaches the device and the model.
+            let number = if block == 0 && property == 0x0005 {
+                match self.input_gain_range(channel) {
+                    Some((_, max)) => number.round().clamp(0.0, max),
+                    None => return false,
+                }
+            } else {
+                number
             };
             let on = number >= 0.5;
             if property == 0x0000 {
@@ -6412,6 +6475,87 @@ mod tests {
             served_records(&backend.blob()),
             served_records(&restored.blob())
         );
+    }
+
+    #[test]
+    fn a_hazard_field_is_stored_even_at_its_default() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let typed = backend.persist_live_state();
+        let document: serde_json::Value = serde_json::from_slice(&typed).expect("json");
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let key = format!("input:{}:{}", id.port.0, id.lane);
+        let fields = document["mixer"]["channels"][key.as_str()]["fields"]
+            .as_object()
+            .expect("fields");
+        // Gain is 0 dB (the profile default) but is a physical hazard, so it
+        // is stored explicitly.
+        assert!(fields.contains_key("preamp_gain"), "gain default was omitted");
+        // Mute is false (the profile default) and is not a hazard, so the
+        // sparse document omits it.
+        assert!(!fields.contains_key("mute"), "non-hazard default was stored");
+    }
+
+    #[test]
+    fn a_hazard_field_is_not_materialized_from_a_default() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let typed = backend.persist_live_state();
+        let mut document: serde_json::Value = serde_json::from_slice(&typed).expect("json");
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let key = format!("input:{}:{}", id.port.0, id.lane);
+        document["mixer"]["channels"][key.as_str()]["fields"]
+            .as_object_mut()
+            .expect("fields")
+            .remove("preamp_gain");
+        let data = serde_json::to_vec(&document).expect("json");
+        let mut mixer = crate::live_state::parse(&data)
+            .expect("parse")
+            .mixer
+            .expect("mixer");
+        mixer_projection::materialize(backend.device(), profile, &mut mixer);
+        assert!(
+            mixer.channels[&id].fields.get(&FieldId::PreampGain).is_none(),
+            "materialize invented a hazard default"
+        );
+    }
+
+    #[test]
+    fn a_hazard_write_is_rejected_while_the_device_is_unknown() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let phantom_before = backend.device().inputs()[0].phantom;
+        let gain_before = backend.device().inputs()[0].gain;
+        backend.device_state_known = false;
+
+        let phantom = channel_key(0, 0, 0x000d, 0);
+        let gain = channel_key(0, 0, 0x0005, 0);
+        let changed = backend.apply(&[
+            (phantom, f32_value(if phantom_before { 0.0 } else { 1.0 })),
+            (gain, f32_value(10.0)),
+        ]);
+        assert!(changed.is_empty());
+        assert_eq!(backend.device().inputs()[0].phantom, phantom_before);
+        assert_eq!(backend.device().inputs()[0].gain, gain_before);
+    }
+
+    #[test]
+    fn a_loaded_gain_clamps_to_the_target_profile_bound() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let typed = backend.persist_live_state();
+        let mut document: serde_json::Value = serde_json::from_slice(&typed).expect("json");
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
+        let key = format!("input:{}:{}", id.port.0, id.lane);
+        document["mixer"]["channels"][key.as_str()]["fields"]["preamp_gain"]
+            ["value"]["value"] = serde_json::json!(100.0);
+        let data = serde_json::to_vec(&document).expect("json");
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&data).expect("load");
+        // UCX inputs 3/4 top out at 24 steps (12 dB, 0.5 dB per step).
+        assert_eq!(restored.device().inputs()[2].gain, Some(24));
     }
 
     #[test]

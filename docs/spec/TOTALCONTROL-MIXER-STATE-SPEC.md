@@ -362,6 +362,17 @@ Rules:
 - a hazard write requires an explicit user action, not an inferred default;
 - the failure matrix includes the no-write-on-Unknown and safe-bound checks.
 
+Implemented behaviour:
+
+- a hazard field is always stored explicitly in the sparse live-state
+  document; the reader never materializes a hazard default;
+- a hazard action is rejected while the device state has not been reconciled
+  or the field value is `Unknown`;
+- a saved input gain is clamped to the target profile range on load, and the
+  action clamps it before the write;
+- the output-fader and monitor hearing fields take the same rule when their
+  actions are implemented.
+
 ## 6. Mixer state
 
 ### 6.1 Value axes
@@ -778,10 +789,12 @@ The mixer document has four maps:
 | `settings` | field key | A field value. |
 
 The mixer maps are sparse. A channel field whose value equals its versioned
-default is omitted. A non-Main cell at its structural default (silence, centre
-pan, no flags) is omitted. Main cells are always stored because the Main
-display is derived from the routing. The reader materializes the versioned
-defaults before it uses the model, so the in-memory model is complete.
+default is omitted, except a hazard field, which is always stored explicitly.
+A non-Main cell at its structural default (silence, centre pan, no flags) is
+omitted. Main cells are always stored because the Main display is derived from
+the routing. The reader materializes the versioned defaults before it uses the
+model, so the in-memory model is complete; it never materializes a hazard
+default.
 
 A field value is one of:
 
