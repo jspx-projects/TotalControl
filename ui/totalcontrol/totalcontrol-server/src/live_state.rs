@@ -15,15 +15,14 @@ use serde::{Deserialize, Serialize};
 use totalcontrol_core::RmeDevice;
 
 use crate::mixer_model::{
-    Authority, CellFlags, CellState, ChannelId, ChannelState, Destination, Family, FieldId,
-    FieldValue, MixerState, MonitorPath, PathId, Persistence, Source, Storage, Sync, Value,
-    ValueMeta, REGISTRY,
+    CellFlags, CellState, ChannelId, ChannelState, Destination, Family, FieldId, FieldValue,
+    MixerState, MonitorPath, PathId, Source, Value, ValueMeta, REGISTRY,
 };
 use crate::mixer_profile::DeviceProfile;
 use crate::record::{decode_records, Key, Record};
 
 /// The current typed live-state schema version.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 /// The capability version written into the profile section.
 const CAPABILITY_VERSION: u32 = 1;
 
@@ -145,6 +144,9 @@ pub struct Document {
     /// The typed host stores, from schema 2.
     #[serde(default)]
     pub host: Option<HostDocument>,
+    /// The default baseline version the sparse mixer was encoded against.
+    #[serde(default)]
+    pub defaults_version: u32,
     /// The served record order.  The Remote client builds its channel list
     /// from it.
     pub record_order: Vec<[u8; 4]>,
@@ -166,6 +168,8 @@ pub struct Parsed {
     pub mixer: Option<MixerState>,
     /// The typed host stores, from schema 2.
     pub host: Option<HostDocument>,
+    /// The default baseline version, or zero for a full document.
+    pub defaults_version: u32,
     /// The served record order.
     pub record_order: Vec<Key>,
     /// The migration records from schema 1 or a legacy blob.
@@ -178,18 +182,37 @@ impl Parsed {
     }
 }
 
-/// Build the typed document from the current device, profile, mixer and host
-/// stores.
-pub fn encode<D: RmeDevice>(
+/// One owned live-state snapshot.
+///
+/// Building the snapshot reads the model and host stores.  Encoding it to
+/// JSON is a separate step, so a save can release the backend lock before the
+/// document is serialized.
+pub enum Snapshot {
+    /// A typed snapshot encoded by [`encode_snapshot`].
+    Typed(TypedSnapshot),
+    /// An already-encoded document from a backend without typed state.
+    Bytes(Vec<u8>),
+}
+
+/// The owned data of one typed snapshot.
+pub struct TypedSnapshot {
+    profile: ProfileDocument,
+    configuration: ConfigurationDocument,
+    mixer: MixerState,
+    host: HostDocument,
+    record_order: Vec<Key>,
+}
+
+/// Build a typed snapshot from the live model and host stores.
+pub fn snapshot<D: RmeDevice>(
     device: &D,
     profile: &DeviceProfile,
-    mixer: &MixerState,
+    mixer: MixerState,
     host: HostDocument,
-    record_order: &[Key],
-) -> Vec<u8> {
+    record_order: Vec<Key>,
+) -> Snapshot {
     let settings = device.settings();
-    let document = Document {
-        schema_version: SCHEMA_VERSION,
+    Snapshot::Typed(TypedSnapshot {
         profile: ProfileDocument {
             model: profile.model.to_string(),
             capability_version: CAPABILITY_VERSION,
@@ -199,14 +222,51 @@ pub fn encode<D: RmeDevice>(
             clock_source: settings.clock_source.clone(),
             pitch_percent: settings.pitch_percent,
         },
-        mixer: mixer_document(mixer),
-        host: Some(host),
-        record_order: record_order.iter().copied().collect(),
-        device_observation: None,
-        host_records: None,
-        extra: BTreeMap::new(),
-    };
-    serde_json::to_vec(&document).expect("the live-state document is serializable")
+        mixer,
+        host,
+        record_order,
+    })
+}
+
+/// Encode one snapshot into the live-state document bytes.
+pub fn encode_snapshot(snapshot: Snapshot) -> Vec<u8> {
+    match snapshot {
+        Snapshot::Bytes(bytes) => bytes,
+        Snapshot::Typed(snapshot) => {
+            let document = Document {
+                schema_version: SCHEMA_VERSION,
+                profile: snapshot.profile,
+                configuration: snapshot.configuration,
+                mixer: mixer_document(&snapshot.mixer),
+                host: Some(snapshot.host),
+                defaults_version: crate::mixer_projection::DEFAULTS_VERSION,
+                record_order: snapshot.record_order,
+                device_observation: None,
+                host_records: None,
+                extra: BTreeMap::new(),
+            };
+            serde_json::to_vec(&document)
+                .expect("the live-state document is serializable")
+        }
+    }
+}
+
+/// Build the typed document from the current device, profile, mixer and host
+/// stores.
+pub fn encode<D: RmeDevice>(
+    device: &D,
+    profile: &DeviceProfile,
+    mixer: &MixerState,
+    host: HostDocument,
+    record_order: &[Key],
+) -> Vec<u8> {
+    encode_snapshot(snapshot(
+        device,
+        profile,
+        mixer.clone(),
+        host,
+        record_order.to_vec(),
+    ))
 }
 
 /// Parse a typed document or accept a legacy record blob.
@@ -216,6 +276,7 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
             schema_version: 0,
             mixer: None,
             host: None,
+            defaults_version: 0,
             record_order: Vec::new(),
             legacy_records: decode_records(data),
         });
@@ -223,6 +284,13 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
     let document: Document = serde_json::from_slice(data)
         .map_err(|error| format!("typed live state is not valid JSON: {error}"))?;
     let record_order = document.record_order.iter().copied().collect();
+    let defaults_version = document.defaults_version;
+    if defaults_version != 0 && defaults_version != crate::mixer_projection::DEFAULTS_VERSION {
+        return Err(format!(
+            "unsupported defaults version {defaults_version} (current {})",
+            crate::mixer_projection::DEFAULTS_VERSION
+        ));
+    }
     match document.schema_version {
         1 => {
             let records = document
@@ -232,6 +300,7 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
                 schema_version: 1,
                 mixer: None,
                 host: None,
+                defaults_version: 0,
                 record_order,
                 legacy_records: records
                     .iter()
@@ -239,16 +308,17 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
                     .collect(),
             })
         }
-        2 => {
+        2 | 3 => {
             let host = document
                 .host
-                .ok_or_else(|| "schema-2 document has no host section".to_string())?;
+                .ok_or_else(|| "typed document has no host section".to_string())?;
             let mixer_document: MixerDocument = serde_json::from_value(document.mixer)
                 .map_err(|error| format!("typed mixer is not valid: {error}"))?;
             Ok(Parsed {
-                schema_version: 2,
+                schema_version: document.schema_version,
                 mixer: Some(mixer_state(mixer_document)?),
                 host: Some(host),
+                defaults_version,
                 record_order,
                 legacy_records: Vec::new(),
             })
@@ -263,11 +333,22 @@ fn mixer_document(mixer: &MixerState) -> serde_json::Value {
     let channels = mixer
         .channels
         .iter()
-        .map(|(id, state)| (channel_key(*id), channel_document(state)))
+        .filter_map(|(id, state)| {
+            let document = sparse_channel_document(id.family, state);
+            if document.fields.is_empty() {
+                None
+            } else {
+                Some((channel_key(*id), document))
+            }
+        })
         .collect();
     let cells = mixer
         .cells
         .iter()
+        .filter(|((_, destination), cell)| {
+            matches!(destination, Destination::Main)
+                || !crate::mixer_projection::cell_is_default(cell)
+        })
         .map(|((source, destination), cell)| cell_document(*source, *destination, cell))
         .collect();
     let paths = mixer
@@ -304,9 +385,6 @@ struct ChannelDocument {
 #[derive(Serialize, Deserialize)]
 struct FieldDocument {
     value: ValueDocument,
-    authority: String,
-    storage: String,
-    persistence: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -364,6 +442,21 @@ fn channel_document(state: &ChannelState) -> ChannelDocument {
     }
 }
 
+/// A channel document with every field at its default omitted.
+fn sparse_channel_document(family: Family, state: &ChannelState) -> ChannelDocument {
+    ChannelDocument {
+        fields: state
+            .fields
+            .iter()
+            .filter(|(field, value)| {
+                crate::mixer_projection::channel_default(family, **field).as_ref()
+                    != Some(&value.value)
+            })
+            .map(|(field, value)| (field_key(*field), field_document(value)))
+            .collect(),
+    }
+}
+
 fn field_document(field: &FieldValue) -> FieldDocument {
     FieldDocument {
         value: match &field.value {
@@ -372,9 +465,6 @@ fn field_document(field: &FieldValue) -> FieldDocument {
             Value::Text(value) => ValueDocument::Text(value.clone()),
             Value::Flags(value) => ValueDocument::Flags(value.bits()),
         },
-        authority: authority_key(field.meta.authority).to_string(),
-        storage: storage_key(field.meta.storage).to_string(),
-        persistence: persistence_key(field.meta.persistence).to_string(),
     }
 }
 
@@ -477,26 +567,12 @@ fn field_value(document: FieldDocument) -> Result<FieldValue, String> {
         ValueDocument::Text(value) => Value::Text(value),
         ValueDocument::Flags(value) => Value::Flags(CellFlags::from_bits(value)),
     };
-    let authority = authority_from_key(&document.authority)
-        .ok_or_else(|| format!("typed mixer has an unknown authority {}", document.authority))?;
-    let storage = storage_from_key(&document.storage)
-        .ok_or_else(|| format!("typed mixer has an unknown storage {}", document.storage))?;
-    let persistence = persistence_from_key(&document.persistence).ok_or_else(|| {
-        format!(
-            "typed mixer has an unknown persistence {}",
-            document.persistence
-        )
-    })?;
-    let sync = if matches!(authority, Authority::Device) {
-        Sync::Reported
-    } else if matches!(authority, Authority::None) {
-        Sync::Unknown
-    } else {
-        Sync::InSync
-    };
+    // The metadata is derived from the registry and the profile.  The load
+    // path re-projects the model after applying the saved values, so the
+    // parsed metadata is transient.
     Ok(FieldValue {
         value,
-        meta: ValueMeta::new(authority, sync, storage, persistence),
+        meta: ValueMeta::default(),
     })
 }
 
@@ -597,61 +673,6 @@ fn path_kind_from_key(key: &str) -> Option<MonitorPath> {
     }
 }
 
-fn authority_key(authority: Authority) -> &'static str {
-    match authority {
-        Authority::Device => "device",
-        Authority::Host => "host",
-        Authority::Derived => "derived",
-        Authority::None => "none",
-    }
-}
-
-fn authority_from_key(key: &str) -> Option<Authority> {
-    match key {
-        "device" => Some(Authority::Device),
-        "host" => Some(Authority::Host),
-        "derived" => Some(Authority::Derived),
-        "none" => Some(Authority::None),
-        _ => None,
-    }
-}
-
-fn storage_key(storage: Storage) -> &'static str {
-    match storage {
-        Storage::Primary => "primary",
-        Storage::MirroredCache => "mirrored_cache",
-        Storage::Transient => "transient",
-    }
-}
-
-fn storage_from_key(key: &str) -> Option<Storage> {
-    match key {
-        "primary" => Some(Storage::Primary),
-        "mirrored_cache" => Some(Storage::MirroredCache),
-        "transient" => Some(Storage::Transient),
-        _ => None,
-    }
-}
-
-fn persistence_key(persistence: Persistence) -> &'static str {
-    match persistence {
-        Persistence::Snapshot => "snapshot",
-        Persistence::Reset => "reset",
-        Persistence::Device => "device",
-        Persistence::Never => "never",
-    }
-}
-
-fn persistence_from_key(key: &str) -> Option<Persistence> {
-    match key {
-        "snapshot" => Some(Persistence::Snapshot),
-        "reset" => Some(Persistence::Reset),
-        "device" => Some(Persistence::Device),
-        "never" => Some(Persistence::Never),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,9 +704,70 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_schema_version_is_rejected() {
+    fn a_schema_two_field_document_ignores_its_derived_metadata() {
+        let document = serde_json::json!({
+            "schema_version": 2,
+            "profile": { "model": "Fireface UCX", "capability_version": 1 },
+            "configuration": { "sample_rate": 48000, "clock_source": "Internal", "pitch_percent": 0.0 },
+            "mixer": {
+                "channels": {
+                    "input:0:0": {
+                        "fields": {
+                            "mute": {
+                                "value": { "kind": "bool", "value": true },
+                                "authority": "device",
+                                "storage": "primary",
+                                "persistence": "snapshot"
+                            }
+                        }
+                    }
+                },
+                "cells": [],
+                "monitor": { "paths": [], "global": { "fields": {} } },
+                "settings": { "fields": {} }
+            },
+            "host": {},
+            "record_order": [],
+            "device_observation": null
+        });
+        let data = serde_json::to_vec(&document).unwrap();
+        let parsed = parse(&data).expect("schema-2 document");
+        assert_eq!(parsed.schema_version, 2);
+        let mixer = parsed.mixer.expect("typed mixer");
+        let id = ChannelId::new(Family::Input, 0, 0);
+        assert_eq!(
+            mixer
+                .channels
+                .get(&id)
+                .expect("channel")
+                .fields
+                .get(&FieldId::Mute)
+                .expect("mute")
+                .value,
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
+    fn an_unknown_defaults_version_is_rejected() {
         let document = serde_json::json!({
             "schema_version": 3,
+            "profile": { "model": "Fireface UCX", "capability_version": 1 },
+            "configuration": { "sample_rate": 48000, "clock_source": "Internal", "pitch_percent": 0.0 },
+            "mixer": {},
+            "host": {},
+            "defaults_version": 2,
+            "record_order": [],
+            "device_observation": null
+        });
+        let data = serde_json::to_vec(&document).unwrap();
+        assert!(parse(&data).is_err());
+    }
+
+    #[test]
+    fn a_newer_schema_version_is_rejected() {
+        let document = serde_json::json!({
+            "schema_version": 4,
             "profile": { "model": "Fireface UCX", "capability_version": 1 },
             "configuration": { "sample_rate": 48000, "clock_source": "Internal", "pitch_percent": 0.0 },
             "mixer": {},

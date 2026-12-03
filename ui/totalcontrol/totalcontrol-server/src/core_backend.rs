@@ -93,6 +93,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     extra: Vec<Record>,
     /// The sequence record the client uses to detect a state change.
     sequence: u32,
+    /// A counter that changes when the durable live state changes.  The state
+    /// saver uses it to avoid rebuilding and serializing a clean document.
+    generation: u64,
     /// The record order of the loaded state.  The Remote client builds its
     /// channel list from the order of the records, so the served blob keeps
     /// the seed order instead of sorting by key.
@@ -270,6 +273,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             state: MixerState::default(),
             extra: Vec::new(),
             sequence: 1,
+            generation: 0,
             seed_order: Vec::new(),
             ext_in: (false, None, 0.0),
             pfl_mode: false,
@@ -1577,6 +1581,14 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn persist_live_state(&self) -> Vec<u8> {
+        crate::live_state::encode_snapshot(self.live_state_snapshot())
+    }
+
+    fn live_state_generation(&self) -> Option<u64> {
+        Some(self.generation)
+    }
+
+    fn live_state_snapshot(&self) -> crate::live_state::Snapshot {
         let profile = mixer_profile::for_device(&self.device);
         let mixer = mixer_projection::project(&self.device, profile);
         let order: Vec<Key> = if self.seed_order.is_empty() {
@@ -1587,12 +1599,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         } else {
             self.seed_order.clone()
         };
-        crate::live_state::encode(
+        crate::live_state::snapshot(
             &self.device,
             profile,
-            &mixer,
+            mixer,
             self.host_document(),
-            &order,
+            order,
         )
     }
 
@@ -1613,13 +1625,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             return Ok(self.load_state(&records));
         }
 
-        let mixer = parsed
+        let mut mixer = parsed
             .mixer
             .ok_or_else(|| "typed document has no mixer".to_string())?;
         let host = parsed
             .host
             .ok_or_else(|| "typed document has no host stores".to_string())?;
         let profile = mixer_profile::for_device(&self.device);
+        // The document stores only the values that differ from the default
+        // baseline.  Restore the full model before serializing it to the
+        // device and the served state.
+        mixer_projection::materialize(&self.device, profile, &mut mixer);
 
         // Stores that load_state does not own.  Block 5 is set before the
         // load so the block-5 chunk pass keeps the typed slots.
@@ -1838,6 +1854,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if self.last_state.is_none() {
             self.last_state = Some(current);
         }
+        self.generation = self.generation.wrapping_add(1);
         changed
     }
 
@@ -1846,6 +1863,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             log::warn!("full mixer write failed: {error}");
         }
         self.refresh_state();
+        self.generation = self.generation.wrapping_add(1);
     }
 
     fn load_state(&mut self, records: &[Record]) -> Vec<Record> {
@@ -1999,6 +2017,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.apply_main_to_device();
         self.refresh_state();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
+        self.generation = self.generation.wrapping_add(1);
         changed
     }
 
@@ -2020,6 +2039,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .collect(),
             None => Vec::new(),
         };
+        if !changed.is_empty() {
+            self.generation = self.generation.wrapping_add(1);
+        }
         self.last_state = Some(current);
         changed
     }
@@ -5524,7 +5546,8 @@ mod tests {
         assert_eq!(typed.first(), Some(&b'{'));
         let document: serde_json::Value =
             serde_json::from_slice(&typed).expect("typed live state");
-        assert_eq!(document["schema_version"], 2);
+        assert_eq!(document["schema_version"], 3);
+        assert_eq!(document["defaults_version"], 1);
         assert!(document["mixer"]["channels"].is_object());
         assert!(document["host"].is_object());
         assert!(!document["host"]["cells"]
@@ -5561,6 +5584,101 @@ mod tests {
     }
 
     #[test]
+    fn a_live_state_snapshot_encodes_the_same_document() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0002, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+
+        let snapshot = backend.live_state_snapshot();
+        let encoded = crate::live_state::encode_snapshot(snapshot);
+        assert_eq!(encoded, backend.persist_live_state());
+    }
+
+    #[test]
+    fn a_change_advances_the_live_state_generation() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let before = backend.live_state_generation();
+        let key = channel_key(0, 0, 0x0002, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+        assert_ne!(backend.live_state_generation(), before);
+    }
+
+    #[test]
+    fn a_device_change_advances_the_live_state_generation() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let before = backend.live_state_generation();
+        backend.device_mut().inputs_mut()[0].mute = true;
+        let _ = backend.poll_changes();
+        assert_ne!(backend.live_state_generation(), before);
+    }
+
+    #[test]
+    fn an_idle_poll_keeps_the_live_state_generation() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let before = backend.live_state_generation();
+        let _ = backend.poll_changes();
+        assert_eq!(backend.live_state_generation(), before);
+    }
+
+    #[test]
+    fn the_sparse_document_omits_default_channel_fields() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let typed = backend.persist_live_state();
+        let value: serde_json::Value = serde_json::from_slice(&typed).expect("json");
+        let channels = value["mixer"]["channels"]
+            .as_object()
+            .expect("channels");
+        assert!(channels
+            .values()
+            .all(|channel| channel["fields"].get("mute").is_none()));
+
+        let key = channel_key(0, 0, 0x0002, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+        let typed = backend.persist_live_state();
+        let value: serde_json::Value = serde_json::from_slice(&typed).expect("json");
+        let channels = value["mixer"]["channels"]
+            .as_object()
+            .expect("channels");
+        let stored: Vec<_> = channels
+            .values()
+            .filter(|channel| channel["fields"].get("mute").is_some())
+            .collect();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0]["fields"]["mute"]["value"]["value"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn the_sparse_document_materializes_every_cell() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let typed = backend.persist_live_state();
+        let parsed = crate::live_state::parse(&typed).expect("parse");
+        let mut mixer = parsed.mixer.expect("mixer");
+        let profile = mixer_profile::for_device(backend.device());
+        let sparse = mixer.cells.len();
+        mixer_projection::materialize(backend.device(), profile, &mut mixer);
+        let projected = mixer_projection::project(backend.device(), profile);
+        assert!(sparse < projected.cells.len(), "the document stored every cell");
+        assert_eq!(mixer.cells.len(), projected.cells.len());
+        for (key, cell) in &projected.cells {
+            let materialized = mixer.cells.get(key).expect("materialized cell");
+            assert_eq!(materialized.level.value, cell.level.value, "{key:?}");
+            assert_eq!(materialized.pan.value, cell.pan.value, "{key:?}");
+            assert_eq!(materialized.flags.value, cell.flags.value, "{key:?}");
+        }
+    }
+
+    #[test]
     fn a_legacy_record_blob_loads_and_is_rewritten_as_typed() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let legacy = backend.persist();
@@ -5582,7 +5700,7 @@ mod tests {
         let typed = backend.persist_live_state();
         let mut document: serde_json::Value =
             serde_json::from_slice(&typed).expect("typed live state");
-        document["schema_version"] = serde_json::json!(3);
+        document["schema_version"] = serde_json::json!(4);
         let newer = serde_json::to_vec(&document).expect("newer document");
 
         let before = backend.blob();

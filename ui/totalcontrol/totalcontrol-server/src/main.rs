@@ -22,6 +22,7 @@ use log::info;
 use totalcontrol_server::backend::{Backend, BlobBackend};
 use totalcontrol_server::core_backend::Device as CoreDevice;
 use totalcontrol_server::http::{self, Device};
+use totalcontrol_server::live_state;
 use totalcontrol_server::record::{parse_key, Key};
 use totalcontrol_server::remote_client::{Client, ProbeStep};
 use totalcontrol_server::remote_session::{self, RemoteSessions};
@@ -506,6 +507,8 @@ fn spawn_state_saver(
             .map(Duration::from_secs)
             .unwrap_or(Duration::from_secs(60));
         let mut last: Vec<u8> = Vec::new();
+        let mut last_generation: Option<u64> = None;
+        let mut last_path: Option<PathBuf> = None;
         let mut last_save = Instant::now();
         loop {
             // The served unit can change under the saver; the current path
@@ -515,24 +518,50 @@ fn spawn_state_saver(
                 thread::sleep(Duration::from_millis(500));
                 continue;
             };
-            let blob = match backend.lock() {
-                Ok(mut backend) => backend.persist_live_state(),
+            let forced = save_now.swap(false, Ordering::Relaxed);
+            // A unit switch starts a new backend and a new file.  Snapshot it
+            // even when its generation happens to match the outgoing unit.
+            if last_path.as_ref() != Some(&current) {
+                last_generation = None;
+                last_path = Some(current.clone());
+            }
+            // Take the snapshot under the lock.  The generation is read in the
+            // same critical section, so a concurrent change cannot be missed.
+            // The JSON encoding runs after the lock is released.
+            let snapshot = match backend.lock() {
+                Ok(backend) => {
+                    let generation = backend.live_state_generation();
+                    let dirty = generation
+                        .map_or(true, |generation| Some(generation) != last_generation);
+                    if dirty && (forced || last_save.elapsed() >= interval) {
+                        Some((generation, backend.live_state_snapshot()))
+                    } else {
+                        None
+                    }
+                }
                 Err(_) => return,
             };
-            let dirty = blob != last;
-            let forced = save_now.swap(false, Ordering::Relaxed);
-            if dirty && (forced || last_save.elapsed() >= interval) {
-                match write_state_atomic(&current, &blob) {
-                    Ok(()) => {
-                        last = blob;
-                        last_save = Instant::now();
+            if let Some((generation, snapshot)) = snapshot {
+                let blob = live_state::encode_snapshot(snapshot);
+                if blob == last {
+                    // The generation moved but the document did not.
+                    last_generation = generation;
+                    last_save = Instant::now();
+                } else {
+                    match write_state_atomic(&current, &blob) {
+                        Ok(()) => {
+                            last = blob;
+                            last_generation = generation;
+                            last_save = Instant::now();
+                        }
+                        Err(error) => log::warn!("state save failed: {error}"),
                     }
-                    Err(error) => log::warn!("state save failed: {error}"),
                 }
             }
             if SHUTDOWN.load(Ordering::SeqCst) {
-                if let Ok(mut backend) = backend.lock() {
-                    let blob = backend.persist_live_state();
+                if let Ok(backend) = backend.lock() {
+                    let blob =
+                        live_state::encode_snapshot(backend.live_state_snapshot());
                     if blob != last {
                         let _ = write_state_atomic(&current, &blob);
                     }

@@ -742,11 +742,12 @@ the typed `MixerState`; the host stores are carried beside it.
 
 | Field | Contents |
 |---|---|
-| `schema_version` | Integer schema version. The current version is 2. |
+| `schema_version` | Integer schema version. The current version is 3. |
 | `profile` | Model name, profile id and capability version. |
 | `configuration` | Rate band, clock source and transport configuration. |
 | `mixer` | The typed `MixerState` document. |
 | `host` | The typed host stores: cells, host fields, link leaves, block 5, presets, opaque records, runtime and sequence. |
+| `defaults_version` | Integer baseline version of the sparse mixer. Zero marks a full document. |
 | `device_observation` | Optional last-known device values for diagnostics. It is not authoritative and is never used to authorize a write. |
 | `extra` | Unknown top-level fields, preserved on read and write. |
 
@@ -776,6 +777,12 @@ The mixer document has four maps:
 | `monitor` | path id or `global` | A channel state. |
 | `settings` | field key | A field value. |
 
+The mixer maps are sparse. A channel field whose value equals its versioned
+default is omitted. A non-Main cell at its structural default (silence, centre
+pan, no flags) is omitted. Main cells are always stored because the Main
+display is derived from the routing. The reader materializes the versioned
+defaults before it uses the model, so the in-memory model is complete.
+
 A field value is one of:
 
 | Value kind | JSON form |
@@ -785,11 +792,9 @@ A field value is one of:
 | Text | String |
 | Flags | Integer raw flag word |
 
-A field value carries `authority`, `storage` and `persistence`. `sync` is not
-persisted: the device read-back establishes it at startup. A persisted
-authority is the ownership the value had when it was saved; a host-owned value
-keeps authority Host, a device-backed value keeps authority Device, and a
-derived value keeps authority Derived.
+`authority`, `storage` and `persistence` are derived from the field registry
+and the profile; they are not stored. `sync` is transient and is established
+by the device read-back at startup.
 
 An opaque record carries the 4-byte key, the 4-byte value and its provenance
 (a Remote record or a seed record). It never overrides a typed field. A typed
@@ -801,6 +806,12 @@ write removes the matching opaque record.
   and every older version it has a migration for.
 - A reader rejects a newer version without writing the device or the file. It
   reports the version mismatch.
+- `defaults_version` zero marks a full mixer document. A nonzero value marks a
+  sparse document encoded against that default baseline.
+- A change to a default value or to the set of defaults bumps
+  `defaults_version`. The previous baseline remains available for migration.
+  A reader rejects an unknown or newer baseline without writing the device or
+  the file.
 - A new field is additive and has a default so an older file loads. A field
   that is removed keeps its old name reserved and is never reused.
 - Unknown top-level fields are preserved in `extra`. Unknown mixer fields are
@@ -809,8 +820,9 @@ write removes the matching opaque record.
   that finds the legacy blob loads it, builds the typed model, and writes the
   typed document on the next save.
 - A schema-1 document carried the whole record set in `host_records`. It is
-  accepted as a migration input and rewritten as schema 2 on the next save.
-  A schema-2 document has no `host_records`.
+  accepted as a migration input and rewritten as the current schema on the
+  next save. A schema-2 document is a full typed document; it is accepted and
+  rewritten as a sparse schema-3 document on the next save.
 - A write is atomic through a sibling temporary file and a rename. A failed
   write leaves the previous complete document.
 - The `device_observation` timestamp, firmware and configuration are

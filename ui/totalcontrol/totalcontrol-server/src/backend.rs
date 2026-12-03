@@ -71,6 +71,24 @@ pub trait Backend: Send {
         self.persist()
     }
 
+    /// A cheap counter that changes when the durable state changes.
+    ///
+    /// The state saver reads this before it takes a snapshot.  `None` means
+    /// the backend cannot count changes, so the saver snapshots it on every
+    /// check.
+    fn live_state_generation(&self) -> Option<u64> {
+        None
+    }
+
+    /// Snapshot the durable live state for off-lock encoding.
+    ///
+    /// The default encodes immediately.  A typed backend returns an owned
+    /// snapshot so the JSON encoding can run after the backend lock is
+    /// released.
+    fn live_state_snapshot(&self) -> crate::live_state::Snapshot {
+        crate::live_state::Snapshot::Bytes(self.persist_live_state())
+    }
+
     /// Load a durable live-state document.
     ///
     /// The default reads the legacy record blob.
