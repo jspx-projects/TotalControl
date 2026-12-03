@@ -303,6 +303,36 @@ impl DriverRow {
                     }
                 }
             }
+            (Family::Input, FieldId::ReferenceLevel) => {
+                let Value::Number(code) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_ref_level(index, code.round().clamp(0.0, 255.0) as u16) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} reference level write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::FxSend) => {
+                let Value::Number(db) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_channel_fx_send(channel, db) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} FX send write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
             _ => WriteOutcome::Rejected,
         }
     }

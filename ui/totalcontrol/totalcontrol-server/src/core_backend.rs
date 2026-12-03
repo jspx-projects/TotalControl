@@ -272,7 +272,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::Pad,
     ];
     /// The input numeric fields the authoritative model owns.
-    const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[FieldId::Width, FieldId::PreampGain];
+    const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[
+        FieldId::Width,
+        FieldId::PreampGain,
+        FieldId::ReferenceLevel,
+        FieldId::FxSend,
+    ];
 
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
@@ -655,6 +660,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .map(|gain| gain as f32)
                     .unwrap_or(channel.gain_value),
             ),
+            FieldId::ReferenceLevel => Some(
+                channel
+                    .level
+                    .map(|level| level.code() as f32)
+                    .unwrap_or(channel.ref_level as f32),
+            ),
+            FieldId::FxSend => Some(channel.fx_send_db),
             _ => None,
         }
     }
@@ -671,6 +683,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         let steps = ((preamp.gain_max - preamp.gain_min) / preamp.gain_step).round();
         Some((0.0, steps))
+    }
+
+    /// Whether one input has a selectable reference level in the profile.
+    fn input_has_level(&self, index: usize) -> bool {
+        let profile = mixer_profile::for_device(&self.device);
+        profile
+            .preamps
+            .iter()
+            .any(|preamp| preamp.input == index && preamp.level)
     }
 
     /// Set one model-owned input numeric field through the state and a write
@@ -714,6 +735,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 };
                 requested.round().clamp(0.0, max)
             }
+            FieldId::ReferenceLevel => {
+                if !self.input_has_level(index) {
+                    return WriteOutcome::Rejected;
+                }
+                let code = requested.round();
+                if !(0.0..=2.0).contains(&code) {
+                    return WriteOutcome::Rejected;
+                }
+                code
+            }
+            FieldId::FxSend => requested.clamp(-65.0, 0.0),
             _ => requested,
         };
         if self.input_number(index, field_id) == Some(requested) {
@@ -2053,6 +2085,27 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                         self.set_input_number(index, FieldId::PreampGain, value_f32(value));
                     if outcome != WriteOutcome::Acked {
                         log::warn!("input gain {index} write not acknowledged: {outcome:?}");
+                    }
+                    continue;
+                }
+                if property == 0x0004 {
+                    let outcome = self.set_input_number(
+                        index,
+                        FieldId::ReferenceLevel,
+                        value_f32(value),
+                    );
+                    if outcome != WriteOutcome::Acked {
+                        log::warn!(
+                            "input reference level {index} write not acknowledged: {outcome:?}"
+                        );
+                    }
+                    continue;
+                }
+                if property == 0x000b {
+                    let outcome =
+                        self.set_input_number(index, FieldId::FxSend, value_f32(value));
+                    if outcome != WriteOutcome::Acked {
+                        log::warn!("input FX send {index} write not acknowledged: {outcome:?}");
                     }
                     continue;
                 }
@@ -6087,6 +6140,166 @@ mod tests {
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         restored.load_live_state(&typed).expect("typed load");
         assert_eq!(restored.device().inputs()[0].gain, Some(21));
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn a_reference_level_record_reaches_the_device_and_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::channel::InputLevel;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 2, 0x0004, 0);
+        let changed = backend.apply(&[(key, f32_value(0.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(
+            backend.device().inputs()[2].level,
+            Some(InputLevel::Minus10dBV)
+        );
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::ReferenceLevel))
+            .expect("model reference level");
+        assert_eq!(model.value, Value::Number(0.0));
+        assert_eq!(model.meta.sync, Sync::InSync);
+
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(served.get(&key).copied(), Some(f32_value(0.0)));
+    }
+
+    #[test]
+    fn a_reference_level_record_needs_a_level_control() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let before = backend.device().inputs()[0].level;
+        let key = channel_key(0, 0, 0x0004, 0);
+        let changed = backend.apply(&[(key, f32_value(0.0))]);
+        assert!(changed.is_empty());
+        assert_eq!(backend.device().inputs()[0].level, before);
+    }
+
+    #[test]
+    fn a_reference_level_record_rejects_an_unknown_code() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 2, 0x0004, 0);
+        let changed = backend.apply(&[(key, f32_value(7.0))]);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn a_reference_level_record_on_the_uc_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 2, 0x0004, 0);
+        let changed = backend.apply(&[(key, f32_value(0.0))]);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_reference_level() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 2, 0x0004, 0);
+        backend.apply(&[(key, f32_value(0.0))]);
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(
+            restored.device().inputs()[2].level,
+            Some(totalcontrol_core::channel::InputLevel::Minus10dBV)
+        );
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn an_fx_send_record_reaches_the_device_and_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x000b, 0);
+        let changed = backend.apply(&[(key, f32_value(-6.0))]);
+        assert_eq!(changed, vec![(key, f32_value(-6.0))]);
+        assert_eq!(backend.device().inputs()[0].fx_send_db, -6.0);
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::FxSend))
+            .expect("model FX send");
+        assert_eq!(model.value, Value::Number(-6.0));
+        assert_eq!(model.meta.sync, Sync::InSync);
+
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(served.get(&key).copied(), Some(f32_value(-6.0)));
+    }
+
+    #[test]
+    fn an_fx_send_record_clamps_to_the_device_range() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x000b, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+        let changed = backend.apply(&[(key, f32_value(-100.0))]);
+        assert_eq!(changed, vec![(key, f32_value(-65.0))]);
+        assert_eq!(backend.device().inputs()[0].fx_send_db, -65.0);
+
+        let changed = backend.apply(&[(key, f32_value(10.0))]);
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
+        assert_eq!(backend.device().inputs()[0].fx_send_db, 0.0);
+    }
+
+    #[test]
+    fn an_fx_send_record_on_the_uc_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x000b, 0);
+        let changed = backend.apply(&[(key, f32_value(-6.0))]);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_fx_send() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x000b, 0);
+        backend.apply(&[(key, f32_value(-6.0))]);
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(restored.device().inputs()[0].fx_send_db, -6.0);
         assert_eq!(
             served_records(&backend.blob()),
             served_records(&restored.blob())

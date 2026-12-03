@@ -1287,12 +1287,13 @@ impl RmeDevice for MockDevice {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        if inp.channel_type != ChannelType::Instrument {
+        if inp.level.is_none() {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no ref-level switch"
             )));
         }
         inp.ref_level = raw;
+        inp.level = InputLevel::from_code(raw);
         Ok(())
     }
 
