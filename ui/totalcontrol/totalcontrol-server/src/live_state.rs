@@ -132,6 +132,10 @@ pub struct HostDocument {
     pub runtime: RuntimeDocument,
     #[serde(default)]
     pub sequence: u32,
+    /// State for channels and destinations that are absent from the current
+    /// configuration.  It is a sparse mixer document and is never served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -367,6 +371,18 @@ fn mixer_document(mixer: &MixerState) -> serde_json::Value {
         settings: channel_document(&mixer.settings),
     })
     .expect("the mixer document is serializable")
+}
+
+/// Encode one mixer as the sparse persistence document.
+pub fn encode_mixer(mixer: &MixerState) -> serde_json::Value {
+    mixer_document(mixer)
+}
+
+/// Decode one sparse mixer document.
+pub fn decode_mixer(value: serde_json::Value) -> Result<MixerState, String> {
+    let document: MixerDocument = serde_json::from_value(value)
+        .map_err(|error| format!("retained mixer is not valid: {error}"))?;
+    mixer_state(document)
 }
 
 #[derive(Serialize, Deserialize)]
