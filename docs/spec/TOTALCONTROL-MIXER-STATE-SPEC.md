@@ -362,6 +362,17 @@ Rules:
 - a hazard write requires an explicit user action, not an inferred default;
 - the failure matrix includes the no-write-on-Unknown and safe-bound checks.
 
+Implemented behaviour:
+
+- a hazard field is always stored explicitly in the sparse live-state
+  document; the reader never materializes a hazard default;
+- a hazard action is rejected while the device state has not been reconciled
+  or the field value is `Unknown`;
+- a saved input gain is clamped to the target profile range on load, and the
+  action clamps it before the write;
+- the output-fader and monitor hearing fields take the same rule when their
+  actions are implemented.
+
 ## 6. Mixer state
 
 ### 6.1 Value axes
@@ -438,9 +449,25 @@ A cell is selected by source and destination and carries level, pan and flags.
 The model stores the mono cell leaves as the device stores them, including the
 pair-sum offset and the hard split pans.
 
+A client write of an input hardware cell updates the model, executes the
+device write and serves the reconfirmed leaf from the model. The typed live
+state persists those cells in the mixer map. The Main display row and the
+link/split rebuild use the host leaf store; the model follows them after the
+transition.
+
 A linked source pair stores both mono source columns; the odd side mirrors the
 even side. A linked output pair stores both mono destination rows. The model
 collapses a linked pair only in the protocol read projection.
+
+A split destination has one mono cell per side. A cell write addresses that
+side's source: a linked source pair uses its even channel on the left and its
+odd channel on the right. The other source cell at that destination does not
+change. The displayed level of a linked source pair is the device gain plus
+6.02 dB.
+
+The cell pan of a split destination is stored but not written to the device;
+the side is the pan. A split cell level write updates the Main display level
+and pan.
 
 The Main destination row is always part of the matrix. The fader column is a
 separate per-destination field set. It stores the served output fader.
@@ -518,6 +545,9 @@ uses the same actions.
 Set a channel field, a cell field or a monitor field. Effect fields use the set
 action of their address space.
 
+A level field with an off sentinel preserves the sentinel across a write. The
+input FX send stores `-300 dB` for off and clamps a live send to `-65..0 dB`.
+
 ### 7.2 Link and split
 
 Link and split write the link field and rebuild derived cells, pans, flags and
@@ -525,12 +555,39 @@ the Main display. The action defines the precondition, ordered steps, state
 changes, device writes, postcondition, which hidden-side value survives and
 what does not round-trip.
 
-### 7.3 Main
+An input-pair link or split writes the two input link registers `0x0402` and
+`0x0502`; it does not rewrite the matrix. The cell rebuild is host-side. The
+model owns both input link leaves, including the hidden odd side, and the
+rebuilt input cells. The served link record is the even base while the pair
+is linked and both channels while it is split.
+
+### 7.3 PFL
+
+An input PFL record runs the shared Cue/PFL action. The field is host-owned:
+the device has no PFL flag, and the input's solo scope carries the monitoring
+state.
+
+The Cue/PFL target is a selector, not an output channel. The target record
+value 0 selects the current Main Out assignment; values 1..4 select the
+Phones 1..4 assignments. Reassigning Main Out moves target 0; reassigning a
+Phones channel moves its target.
+
+The on transition rewrites the assigned Cue/PFL target pair to contain only
+the active PFL inputs at unity. Every other input and playback cell in the
+pair is written to zero, and the pair's FX returns are set to `-65.0 dB`.
+The pressed input's cell flag leaves carry the solo flag on the hardware
+destination cells. The Main display row is a derived display and is not a solo
+scope. The off transition restores the pair and its FX returns from the cell
+store and clears the solo flag. Under exclusive PFL a second input pair
+replaces the active pair in the target; the target stays cued and the FX
+returns stay at `-65.0 dB` until the last PFL input is released.
+
+### 7.4 Main
 
 Main assignment, Main display update and output fader are separate actions.
 They are not one field.
 
-### 7.4 Group
+### 7.5 Group
 
 Group actions set mute, solo and fader group flags. They define their scope and
 their interaction with per-channel flags. Group membership and masters are host
@@ -538,7 +595,7 @@ control state outside `MixerState`; the resulting channel flags are mixer
 state. The exact store and persistence of group membership and masters are
 under review; see §14.
 
-### 7.5 Reset
+### 7.6 Reset
 
 Reset is an action table per semantic scope, profile and configuration
 expansion:
@@ -705,7 +762,7 @@ The fader is not one field and not one projection:
 
 | Family | Fader view | Evidence |
 |---|---|---|
-| Input | Cell from the input to the selected submix | Provisional; direct capture still needed |
+| Input | Cell from the input to the selected submix | Verified; a fader move writes the cell and the separate `0x12e4`/`0x13e5` level/pan record. The cell is the served fader; the fader record is a device leaf. |
 | Playback | Cell from the playback to the selected submix | Verified |
 | Output | Fader column for the destination | Verified |
 
@@ -755,7 +812,7 @@ The `host` section carries the stores the mixer owns:
 
 | Section | Contents |
 |---|---|
-| `cells` | The authoritative matrix cell leaves, including hidden sides and the materialised flag. |
+| `cells` | The host leaf store for the Main display row and the link/split rebuild, including hidden sides and the materialised flag. Input hardware cells are mirrored into the mixer map. |
 | `host_fields` | Host-only channel fields by block, channel and property. |
 | `link_leaves` | The per-channel link leaf, including hidden sides. |
 | `block5` | Committed 32-byte slot buffers. This is the Remote protocol representation; the semantic label, preset and layout stores replace it. |
@@ -778,10 +835,12 @@ The mixer document has four maps:
 | `settings` | field key | A field value. |
 
 The mixer maps are sparse. A channel field whose value equals its versioned
-default is omitted. A non-Main cell at its structural default (silence, centre
-pan, no flags) is omitted. Main cells are always stored because the Main
-display is derived from the routing. The reader materializes the versioned
-defaults before it uses the model, so the in-memory model is complete.
+default is omitted, except a hazard field, which is always stored explicitly.
+A non-Main cell at its structural default (silence, centre pan, no flags) is
+omitted. Main cells are always stored because the Main display is derived from
+the routing. The reader materializes the versioned defaults before it uses the
+model, so the in-memory model is complete; it never materializes a hazard
+default.
 
 A field value is one of:
 
@@ -969,7 +1028,6 @@ These items need evidence. None changes the model shape.
 | Item | Condition | Missing |
 |---|---|---|
 | Fader column and output strip leaf | Output channel | The coupling law is not captured. The model keeps the served fader and the strip leaf separate. A decisive line-output test or a DSP-writer decode is needed. |
-| Input fader | Input channel | The cell view is provisional. A direct input fader capture is needed. |
 | Input and playback host-to-remote map | Remote map | The output map is verified. The input and playback map needs a behavioural differential. |
 | Monitor mapping | Monitor scope | The model shape is defined. The device API and Remote block 3 mapping need a capture. |
 | Device store and power-cycle persistence | Device profile | The capabilities and hazard bounds are not captured for every model. |

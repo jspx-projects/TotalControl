@@ -50,7 +50,7 @@ block; `gain` is linear.
 
 | Group | Contents |
 |---|---|
-| Control Room | Main Out pair, Main Out B pair, Phones assignment, Speaker B pair, Speaker B link, Speaker B active, Dim and amount, Recall level, Cue target, Mono, Mute FX, External Input and its channel/gain, Talk channel, Talkback |
+| Control Room | Main Out pair, Main Out B pair, Phones 1..4 assignments, Speaker B pair, Speaker B link, Speaker B active, Dim and amount, Recall level, Cue target selector, Mono, Mute FX, External Input and its channel/gain, Talk channel, Talkback |
 | Effects | Reverb, Echo, width |
 | Links | Input pair links, output pair links |
 | Other | Mixer-wide flags that the model exposes |

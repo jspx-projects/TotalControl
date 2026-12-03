@@ -14,6 +14,7 @@ use totalcontrol_core::{ChannelId, RmeDevice};
 
 use crate::mixer_model::{Family, FieldId, Value, WriteOutcome};
 use crate::mixer_profile::DeviceProfile;
+use crate::reset_defaults;
 
 /// One device write path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,7 +214,346 @@ impl DriverRow {
                     }
                 }
             }
+            (Family::Input, FieldId::Phantom) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_phantom(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input phantom write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::Instrument) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_instrument(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input instrument write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::AutoSet) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_autoset(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input AutoSet write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::Pad) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_pad(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input pad write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::Width) => {
+                let Value::Number(width) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_channel_width(channel, width) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} width write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::PreampGain) => {
+                let Value::Number(gain) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_gain(index, gain.round().max(0.0) as u32) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} gain write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::ReferenceLevel) => {
+                let Value::Number(code) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_ref_level(index, code.round().clamp(0.0, 255.0) as u16) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} reference level write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::FxSend) => {
+                let Value::Number(db) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_channel_fx_send(channel, db) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} FX send write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::MsCoding) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_ms_proc(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input {index} M/S write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, field) if is_input_eq_field(field) => {
+                execute_input_eq(device, channel, field, value)
+            }
+            (Family::Input, field) if is_input_dynamics_field(field) => {
+                execute_input_dynamics(device, channel, field, value)
+            }
             _ => WriteOutcome::Rejected,
+        }
+    }
+}
+
+/// Whether one field lives in the input EQ state object.
+fn is_input_eq_field(field: FieldId) -> bool {
+    matches!(
+        field,
+        FieldId::LowCutEnabled
+            | FieldId::EqEnabled
+            | FieldId::LowCutSlope
+            | FieldId::LowCutFreq
+            | FieldId::EqBand1Freq
+            | FieldId::EqBand1Q
+            | FieldId::EqBand1Gain
+            | FieldId::EqBand2Freq
+            | FieldId::EqBand2Q
+            | FieldId::EqBand2Gain
+            | FieldId::EqBand3Freq
+            | FieldId::EqBand3Q
+            | FieldId::EqBand3Gain
+            | FieldId::EqBand1Type
+            | FieldId::EqBand3Type
+    )
+}
+
+/// Execute one input EQ write through the decoded granular setters.
+fn execute_input_eq<D: RmeDevice>(
+    device: &mut D,
+    channel: ChannelId,
+    field: FieldId,
+    value: Value,
+) -> WriteOutcome {
+    let ChannelId::Input(index) = channel else {
+        return WriteOutcome::Rejected;
+    };
+    let result = match field {
+        FieldId::LowCutEnabled => {
+            let Value::Bool(on) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_low_cut_enabled(index, on)
+        }
+        FieldId::EqEnabled => {
+            let Value::Bool(on) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_enabled(index, on)
+        }
+        FieldId::LowCutSlope => {
+            let Value::Number(code) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_low_cut_slope(index, reset_defaults::low_cut_slope_db(code))
+        }
+        FieldId::LowCutFreq => {
+            let Value::Number(hz) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_low_cut_freq(index, hz.round().clamp(20.0, 500.0) as u16)
+        }
+        FieldId::EqBand1Freq => {
+            let Value::Number(hz) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_freq(index, 0, hz.round().clamp(20.0, 20_000.0) as u16)
+        }
+        FieldId::EqBand1Q => {
+            let Value::Number(q) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_q(index, 0, q)
+        }
+        FieldId::EqBand1Gain => {
+            let Value::Number(db) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_gain(index, 0, db)
+        }
+        FieldId::EqBand2Freq => {
+            let Value::Number(hz) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_freq(index, 1, hz.round().clamp(20.0, 20_000.0) as u16)
+        }
+        FieldId::EqBand2Q => {
+            let Value::Number(q) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_q(index, 1, q)
+        }
+        FieldId::EqBand2Gain => {
+            let Value::Number(db) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_gain(index, 1, db)
+        }
+        FieldId::EqBand3Freq => {
+            let Value::Number(hz) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_freq(index, 2, hz.round().clamp(20.0, 20_000.0) as u16)
+        }
+        FieldId::EqBand3Q => {
+            let Value::Number(q) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_q(index, 2, q)
+        }
+        FieldId::EqBand3Gain => {
+            let Value::Number(db) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_gain(index, 2, db)
+        }
+        FieldId::EqBand1Type => {
+            let Value::Number(code) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_type(index, 0, reset_defaults::band_type_from_code(0, code))
+        }
+        FieldId::EqBand3Type => {
+            let Value::Number(code) = value else {
+                return WriteOutcome::Rejected;
+            };
+            device.set_eq_band_type(index, 2, reset_defaults::band_type_from_code(2, code))
+        }
+        _ => return WriteOutcome::Rejected,
+    };
+    match result {
+        Ok(()) => WriteOutcome::Acked,
+        Err(error) => {
+            log::warn!("input EQ {field:?} write failed: {error}");
+            WriteOutcome::TimedOut
+        }
+    }
+}
+
+/// Whether one field lives in the input dynamics state object.
+fn is_input_dynamics_field(field: FieldId) -> bool {
+    matches!(
+        field,
+        FieldId::AutoLevelEnabled
+            | FieldId::DynamicsEnabled
+            | FieldId::AutoMaxGain
+            | FieldId::AutoHeadroom
+            | FieldId::AutoRise
+            | FieldId::CompGain
+            | FieldId::CompAttack
+            | FieldId::CompRelease
+            | FieldId::CompThreshold
+            | FieldId::CompRatio
+            | FieldId::ExpThreshold
+            | FieldId::ExpRatio
+    )
+}
+
+/// Execute one input dynamics write through the whole-struct device setter.
+fn execute_input_dynamics<D: RmeDevice>(
+    device: &mut D,
+    channel: ChannelId,
+    field: FieldId,
+    value: Value,
+) -> WriteOutcome {
+    let ChannelId::Input(index) = channel else {
+        return WriteOutcome::Rejected;
+    };
+    let number = match value {
+        Value::Bool(on) => {
+            if on {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Value::Number(number) => number,
+        _ => return WriteOutcome::Rejected,
+    };
+    let Some(property) = crate::remote_map::channel_property(Family::Input, field) else {
+        return WriteOutcome::Rejected;
+    };
+    let dynamics = {
+        let Some(input) = device.inputs_mut().get_mut(index) else {
+            return WriteOutcome::Rejected;
+        };
+        if !reset_defaults::write_input(input, property, number) {
+            return WriteOutcome::Rejected;
+        }
+        input.dynamics
+    };
+    let Some(dynamics) = dynamics else {
+        return WriteOutcome::Rejected;
+    };
+    match device.set_dynamics(ChannelId::Input(index), &dynamics) {
+        Ok(()) => WriteOutcome::Acked,
+        Err(error) => {
+            log::warn!("input dynamics {field:?} write failed: {error}");
+            WriteOutcome::TimedOut
         }
     }
 }

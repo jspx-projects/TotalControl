@@ -1082,7 +1082,7 @@ mismatch.
 | `0x0013`..`0x0016` | Phones1Chan..Phones4Chan | Channel, -1 = none |
 | `0x0017` | SpeakerBSelect | 1 = Speaker B on |
 | `0x0018` | CueChannel | Channel, -1 = none |
-| `0x0019` | CueToChannel | Channel |
+| `0x0019` | CueToChannel | Switch 0..4: 0 = Main Out, 1..4 = Phones 1..4 |
 | `0x001a` | DIM Enable | 1 = on |
 | `0x001b` | DIM Level | dB |
 | `0x001e` | HW Pre Post | 1 = post; present with the meter pre/post capability |
@@ -1131,6 +1131,12 @@ copied to `this+0x11444`.
 The default is the third float of an entry. A captured offline state matches
 the template default for every transmitted property, except the phone channel
 assignments `0x0013` and `0x0014`, which carry the workspace assignment.
+
+`CueToChannel` is a switch, not an output channel. Value 0 selects the
+current Main Out assignment; values 1..4 select the Phones 1..4 assignments.
+The host resolves the selected assignment to an output pair when Cue or PFL
+engages. Reassigning Main Out moves target 0; reassigning a Phones channel
+moves its target.
 
 Group actions set the MuteGroup, SoloGroup and FaderGroup flags. The Reverb
 and Echo properties carry the values of the current page. Both are live

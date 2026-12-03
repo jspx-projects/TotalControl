@@ -938,6 +938,12 @@ pub mod ucx {
         (tenths.clamp(MINUS_INF_TENTHS, 60) << 4) as u16
     }
 
+    /// The source fader level for one side of a split destination.  Bit 2
+    /// marks the mono cell; the upper bits carry the same tenths-dB level.
+    pub fn fader_split_level(tenths: i16) -> u16 {
+        fader_level(tenths) | 0x4
+    }
+
     pub fn fader_pan(pan: i16) -> u16 {
         (((pan.clamp(-100, 100) << 4) as u16) | 0x8) as u16
     }
@@ -1009,6 +1015,9 @@ mod tests {
     fn ucx_fader_fields_match_captures() {
         assert_eq!(ucx::fader_level(-106), 0xf960);
         assert_eq!(ucx::fader_level(-650), 0xd760);
+        assert_eq!(ucx::fader_split_level(-120), 0xf884);
+        assert_eq!(ucx::fader_split_level(-650), 0xd764);
+        assert_eq!(ucx::fader_split_level(-60), 0xfc44);
         assert_eq!(ucx::fader_pan(-100), 0xf9c8);
         assert_eq!(ucx::fader_pan(100), 0x0648);
         assert_eq!(ucx::fader_pan(0), 0x0008);

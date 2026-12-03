@@ -443,14 +443,19 @@ fn channel_document(state: &ChannelState) -> ChannelDocument {
 }
 
 /// A channel document with every field at its default omitted.
+///
+/// A hazard field is always stored, even when it equals the default.  The
+/// document then carries an explicit value, and the reader never invents a
+/// hazard default.
 fn sparse_channel_document(family: Family, state: &ChannelState) -> ChannelDocument {
     ChannelDocument {
         fields: state
             .fields
             .iter()
             .filter(|(field, value)| {
-                crate::mixer_projection::channel_default(family, **field).as_ref()
-                    != Some(&value.value)
+                crate::mixer_model::hazard(**field) != crate::mixer_model::Hazard::None
+                    || crate::mixer_projection::channel_default(family, **field).as_ref()
+                        != Some(&value.value)
             })
             .map(|(field, value)| (field_key(*field), field_document(value)))
             .collect(),

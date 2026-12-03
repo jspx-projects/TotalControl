@@ -267,6 +267,11 @@ pub struct DeviceSettings {
     /// Speaker B follows Main Out level changes.
     #[serde(default)]
     pub speaker_b_linked: bool,
+    /// Control-room Cue/PFL target selector: 0 = Main Out, 1..4 = Phones
+    /// 1..4.  The assigned pair is resolved from `main_out` or the matching
+    /// Phones assignment when the target is used.
+    #[serde(default)]
+    pub cue_target: Option<usize>,
     /// Control-room Cue/PFL target pair, in internal pair order.
     #[serde(default)]
     pub cue_target_pair: Option<usize>,
@@ -280,9 +285,18 @@ pub struct DeviceSettings {
     /// instead of writing hard left/right.  Host-side; no Remote record.
     #[serde(default)]
     pub reset_balance_pan: bool,
-    /// Control-room Phones assignment, as the Remote channel value.
+    /// Control-room Phones 1 assignment, as the Remote channel value.
     #[serde(default)]
     pub phones_out: Option<usize>,
+    /// Control-room Phones 2 assignment, as the Remote channel value.
+    #[serde(default)]
+    pub phones_2_out: Option<usize>,
+    /// Control-room Phones 3 assignment, as the Remote channel value.
+    #[serde(default)]
+    pub phones_3_out: Option<usize>,
+    /// Control-room Phones 4 assignment, as the Remote channel value.
+    #[serde(default)]
+    pub phones_4_out: Option<usize>,
     /// FX send level in dB (-65..0, None = unset). 0 dB = max send.
     /// `Option` so old scenes (no send) stay untouched on apply.
     #[serde(default)]
@@ -720,6 +734,19 @@ pub trait RmeDevice {
         self.set_volume(channel, block / 2, gain)
     }
 
+    /// Write the source fader record for one side of a split destination.
+    /// The matrix cell carries the audio; this record carries the source
+    /// fader level for the device's own fader leaf.  A backend without a
+    /// separate split-fader leaf treats it as a no-op.
+    fn set_split_source_fader(
+        &mut self,
+        _channel: ChannelId,
+        _block: usize,
+        _gain: f32,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Write one matrix coefficient to the device without changing the
     /// model.  The Main Out bus uses this to reach the output pair assigned
     /// as Main while that pair keeps its own stored cells.
@@ -1127,6 +1154,22 @@ pub trait RmeDevice {
         let _ = on;
         Err(Error::InvalidChannel(
             "MS proc is not supported on this backend".into(),
+        ))
+    }
+
+    /// Toggle M/S processing on a linked input pair.
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let _ = (idx, on);
+        Err(Error::InvalidChannel(
+            "Input M/S is not supported on this backend".into(),
+        ))
+    }
+
+    /// Toggle M/S processing on a linked software-playback pair.
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let _ = (idx, on);
+        Err(Error::InvalidChannel(
+            "Playback M/S is not supported on this backend".into(),
         ))
     }
 

@@ -60,6 +60,8 @@ pub struct MockDevice {
     /// Per-cell gains written through `set_matrix_cell`, for the split-output
     /// matrix model. The pair volumes remain the defaults.
     matrix_overrides: std::collections::HashMap<(ChannelId, usize), f32>,
+    /// Source fader gains written for one side of a split destination.
+    split_source_faders: std::collections::HashMap<(ChannelId, usize), f32>,
     /// Coefficients written through `set_matrix_coefficient`.  These reach
     /// the DSP only; they do not change the stored cells.
     main_coefficients: std::collections::HashMap<(ChannelId, usize), f32>,
@@ -85,6 +87,11 @@ impl MockDevice {
     /// The last coefficient written through `set_matrix_coefficient`.
     pub fn main_coefficient(&self, channel: ChannelId, block: usize) -> Option<f32> {
         self.main_coefficients.get(&(channel, block)).copied()
+    }
+
+    /// The split-destination source fader gain written for one channel/block.
+    pub fn split_source_fader(&self, channel: ChannelId, block: usize) -> Option<f32> {
+        self.split_source_faders.get(&(channel, block)).copied()
     }
 
     /// Whether this in-memory device is the Fireface UC.
@@ -208,11 +215,15 @@ impl MockDevice {
                 external_input_gain_db: 0.0,
                 recall_db: -10.0,
                 speaker_b_linked: false,
+                cue_target: None,
                 cue_target_pair: None,
                 talk_channel: None,
                 listen_channel: None,
                 reset_balance_pan: false,
                 phones_out: None,
+                phones_2_out: None,
+                phones_3_out: None,
+                phones_4_out: None,
                 fx_send_db: None,
                 // A unit with an FX bus starts with both effects in the
                 // block's default state, the way the real one does.
@@ -245,6 +256,7 @@ impl MockDevice {
             // anything.
             connected: std::env::var_os("TOTALCONTROL_MOCK_DISCONNECT").is_none(),
             matrix_overrides: std::collections::HashMap::new(),
+            split_source_faders: std::collections::HashMap::new(),
             main_coefficients: std::collections::HashMap::new(),
             soloed_at: std::collections::HashSet::new(),
             clock_pitch: 0.0,
@@ -710,6 +722,20 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_split_source_fader(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if block >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        self.split_source_faders
+            .insert((channel, block), gain.clamp(0.0, 2.0));
+        Ok(())
+    }
+
     fn set_matrix_coefficient(
         &mut self,
         channel: ChannelId,
@@ -997,6 +1023,14 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <MockDevice>::set_input_ms_proc(self, idx, on)
+    }
+
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <MockDevice>::set_playback_ms_proc(self, idx, on)
+    }
+
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
         self.settings.dim = on;
         Ok(())
@@ -1225,16 +1259,20 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_channel_fx_send(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
-        let db = db.clamp(-65.0, 0.0);
+        let stored = if db <= -300.0 {
+            -300.0
+        } else {
+            db.clamp(-65.0, 0.0)
+        };
         match channel {
             ChannelId::Input(idx) => {
                 if let Some(ch) = self.inputs.get_mut(idx) {
-                    ch.fx_send_db = db;
+                    ch.fx_send_db = stored;
                 }
             }
             ChannelId::Playback(idx) => {
                 if let Some(ch) = self.playbacks.get_mut(idx) {
-                    ch.fx_send_db = db;
+                    ch.fx_send_db = stored;
                 }
             }
             ChannelId::Output(_) => {}
@@ -1287,12 +1325,13 @@ impl RmeDevice for MockDevice {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        if inp.channel_type != ChannelType::Instrument {
+        if inp.level.is_none() {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no ref-level switch"
             )));
         }
         inp.ref_level = raw;
+        inp.level = InputLevel::from_code(raw);
         Ok(())
     }
 

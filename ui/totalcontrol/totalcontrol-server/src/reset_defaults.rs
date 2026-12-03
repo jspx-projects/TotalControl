@@ -171,7 +171,7 @@ pub fn low_cut_slope_code(db_oct: u8) -> f32 {
 }
 
 /// Inverse of [`low_cut_slope_code`].
-fn low_cut_slope_db(code: f32) -> u8 {
+pub fn low_cut_slope_db(code: f32) -> u8 {
     (code.round().clamp(0.0, 3.0) as u8 + 1) * 6
 }
 
@@ -185,7 +185,7 @@ pub fn band_type_code(band: usize, kind: EqBandType) -> f32 {
     }
 }
 
-fn band_type_from_code(band: usize, code: f32) -> EqBandType {
+pub fn band_type_from_code(band: usize, code: f32) -> EqBandType {
     match (band, code.round().clamp(0.0, 3.0) as u8) {
         (0, 1) => EqBandType::LowShelf,
         (2, 1) => EqBandType::HighShelf,

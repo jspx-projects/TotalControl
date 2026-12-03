@@ -666,6 +666,16 @@ impl RmeDevice for Mirror {
         Ok(())
     }
 
+    fn set_split_source_fader(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_split_source_fader(channel, block, gain));
+        Ok(())
+    }
+
     fn clear_all_routings(&mut self) {
         self.run(|d| d.clear_all_routings());
     }
