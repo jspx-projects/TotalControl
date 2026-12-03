@@ -263,7 +263,14 @@ impl Device {
 
 impl<D: RmeDevice + Send> CoreBackend<D> {
     /// The input boolean fields the authoritative model owns.
-    const INPUT_BOOL_FIELDS: &'static [FieldId] = &[FieldId::Mute, FieldId::Phase];
+    const INPUT_BOOL_FIELDS: &'static [FieldId] = &[
+        FieldId::Mute,
+        FieldId::Phase,
+        FieldId::Phantom,
+        FieldId::Instrument,
+        FieldId::AutoSet,
+        FieldId::Pad,
+    ];
 
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
@@ -449,6 +456,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match field {
             FieldId::Mute => Some(channel.mute),
             FieldId::Phase => Some(channel.phase),
+            FieldId::Phantom => Some(channel.phantom),
+            FieldId::Instrument => Some(channel.instrument),
+            FieldId::AutoSet => Some(channel.autoset),
+            FieldId::Pad => Some(channel.pad),
             _ => None,
         }
     }
@@ -1792,6 +1803,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 match property {
                     0x0002 => Some(FieldId::Mute),
                     0x0007 => Some(FieldId::Phase),
+                    0x000d => Some(FieldId::Phantom),
+                    0x000e => Some(FieldId::Instrument),
+                    0x0010 => Some(FieldId::AutoSet),
+                    0x0014 => Some(FieldId::Pad),
                     _ => None,
                 }
             } else {
@@ -5505,6 +5520,113 @@ mod tests {
         assert_eq!(field.meta.sync, Sync::Divergent);
     }
 
+    fn input_bool_of(backend: &CoreBackend<MockDevice>, index: usize, field: FieldId) -> bool {
+        let channel = &backend.device().inputs()[index];
+        match field {
+            FieldId::Mute => channel.mute,
+            FieldId::Phase => channel.phase,
+            FieldId::Phantom => channel.phantom,
+            FieldId::Instrument => channel.instrument,
+            FieldId::AutoSet => channel.autoset,
+            FieldId::Pad => channel.pad,
+            _ => panic!("not an input boolean"),
+        }
+    }
+
+    #[test]
+    fn the_input_switch_records_reach_the_device_and_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let cases = [
+            (0x000d, FieldId::Phantom, 0usize),
+            (0x000e, FieldId::Instrument, 2usize),
+            (0x0010, FieldId::AutoSet, 0usize),
+        ];
+        for (property, field, index) in cases {
+            let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+            backend.refresh_state();
+            let before = input_bool_of(&backend, index, field);
+            let target = !before;
+            let key = channel_key(0, index as u8, property, 0);
+            let value = f32_value(if target { 1.0 } else { 0.0 });
+            let changed = backend.apply(&[(key, value)]);
+            assert_eq!(changed, vec![(key, value)], "{field:?}");
+            assert_eq!(input_bool_of(&backend, index, field), target, "{field:?}");
+
+            let profile = mixer_profile::for_device(backend.device());
+            let id = mixer_projection::family_id(profile, Family::Input, index)
+                .expect("input id");
+            let model = backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&field))
+                .expect("model field");
+            assert_eq!(model.value, Value::Bool(target), "{field:?}");
+            assert_eq!(model.meta.sync, Sync::InSync, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn the_ucx_pad_record_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0014, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+        assert!(!backend.device().inputs()[0].pad);
+    }
+
+    #[test]
+    fn a_device_originated_input_phantom_updates_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        let before = backend.device().inputs()[0].phantom;
+        backend.device_mut().inputs_mut()[0].phantom = !before;
+        let key = channel_key(0, 0, 0x000d, 0);
+        let changed = backend.poll_changes();
+        assert!(changed.contains(&(key, f32_value(if before { 0.0 } else { 1.0 }))));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Phantom))
+            .expect("model phantom");
+        assert_eq!(model.value, Value::Bool(!before));
+        assert_eq!(model.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_input_switches() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        for (property, field, index) in [
+            (0x000d, FieldId::Phantom, 0usize),
+            (0x000e, FieldId::Instrument, 2usize),
+            (0x0010, FieldId::AutoSet, 0usize),
+        ] {
+            let target = !input_bool_of(&backend, index, field);
+            let key = channel_key(0, index as u8, property, 0);
+            backend.apply(&[(key, f32_value(if target { 1.0 } else { 0.0 }))]);
+        }
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
     #[test]
     fn an_input_boolean_above_channel_fifteen_reaches_the_model() {
         use crate::record::f32_value;
@@ -5725,24 +5847,20 @@ mod tests {
         use crate::state_map::channel_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let phantom = channel_key(0, 0, 0x000d, 0);
-        let pad = channel_key(0, 0, 0x0014, 0);
         let instrument = channel_key(0, 2, 0x000e, 0);
         let phantom_on = backend.device().inputs()[0].phantom;
-        let pad_on = backend.device().inputs()[0].pad;
         let instrument_on = backend.device().inputs()[2].instrument;
         let changed = backend.apply(&[
             (phantom, f32_value(if phantom_on { 0.0 } else { 1.0 })),
-            (pad, f32_value(if pad_on { 0.0 } else { 1.0 })),
             (instrument, f32_value(if instrument_on { 0.0 } else { 1.0 })),
         ]);
         assert_eq!(backend.device().inputs()[0].phantom, !phantom_on);
-        assert_eq!(backend.device().inputs()[0].pad, !pad_on);
         assert_eq!(backend.device().inputs()[2].instrument, !instrument_on);
         // The delta carries only records the served state holds.  A hidden
         // channel's switch stays model state until the pair is split.
         assert!(!changed.is_empty());
         for (key, _) in &changed {
-            assert!([phantom, pad, instrument].contains(key), "{key:02x?}");
+            assert!([phantom, instrument].contains(key), "{key:02x?}");
         }
     }
 

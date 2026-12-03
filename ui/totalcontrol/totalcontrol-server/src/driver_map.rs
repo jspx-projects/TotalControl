@@ -213,6 +213,66 @@ impl DriverRow {
                     }
                 }
             }
+            (Family::Input, FieldId::Phantom) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_phantom(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input phantom write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::Instrument) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_instrument(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input instrument write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::AutoSet) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_autoset(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input AutoSet write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::Pad) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_pad(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input pad write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
             _ => WriteOutcome::Rejected,
         }
     }
