@@ -709,6 +709,153 @@ fn insert_cell(
     );
 }
 
+/// The current version of the default baseline used by the sparse document.
+pub const DEFAULTS_VERSION: u32 = 1;
+
+/// The default value of one projected channel field.
+///
+/// `None` means the field has no stable default, so the sparse document always
+/// stores it.
+pub fn channel_default(family: Family, field: FieldId) -> Option<Value> {
+    if STATUS_FIELDS.contains(&field) {
+        return None;
+    }
+    let spec = REGISTRY.iter().find(|spec| spec.id == field)?;
+    if !spec.scopes.contains(&Scope::Channel) || !spec.families.contains(&family) {
+        return None;
+    }
+    match field {
+        FieldId::Label => return Some(Value::Text(String::new())),
+        // The factory link depends on the profile and configuration.
+        FieldId::Link => return None,
+        _ => {}
+    }
+    let property = remote_map::channel_property(family, field)?;
+    let reset_family = match family {
+        Family::Input => reset_defaults::Family::Input,
+        Family::Playback => reset_defaults::Family::Playback,
+        Family::Output => reset_defaults::Family::Output,
+    };
+    let number = reset_defaults::scalar_default(reset_family, property)?;
+    Some(match spec.kind {
+        FieldKind::Bool => Value::Bool(number != 0.0),
+        FieldKind::Label => Value::Text(String::new()),
+        _ => Value::Number(number),
+    })
+}
+
+/// Every projected field of one family at its default value.
+fn default_channel_state(profile: &DeviceProfile, family: Family) -> ChannelState {
+    let mut fields = BTreeMap::new();
+    for spec in REGISTRY.iter().filter(|spec| {
+        spec.scopes.contains(&Scope::Channel) && spec.families.contains(&family)
+    }) {
+        let authority = channel_authority(profile, family, spec.id);
+        if matches!(authority, Authority::None) {
+            continue;
+        }
+        let Some(value) = channel_default(family, spec.id) else {
+            continue;
+        };
+        fields.insert(
+            spec.id,
+            FieldValue {
+                value,
+                meta: meta_for(spec, authority),
+            },
+        );
+    }
+    ChannelState { fields }
+}
+
+/// The structural default of a non-Main cell.
+fn default_cell_state() -> CellState {
+    let meta = ValueMeta::new(
+        Authority::Device,
+        Sync::Reported,
+        Storage::Primary,
+        Persistence::Snapshot,
+    );
+    CellState {
+        level: FieldValue {
+            value: Value::Number(SILENCE_DB),
+            meta,
+        },
+        pan: FieldValue {
+            value: Value::Number(0.0),
+            meta,
+        },
+        flags: FieldValue {
+            value: Value::Flags(CellFlags::from_bits(0)),
+            meta,
+        },
+    }
+}
+
+/// Whether a non-Main cell carries the structural default.
+pub fn cell_is_default(cell: &CellState) -> bool {
+    matches!(&cell.level.value, Value::Number(level) if *level == SILENCE_DB)
+        && matches!(&cell.pan.value, Value::Number(pan) if *pan == 0.0)
+        && matches!(&cell.flags.value, Value::Flags(flags) if flags.bits() == 0)
+}
+
+/// Fill every channel field and non-Main cell a sparse document omitted with
+/// its default.
+pub fn materialize<D: RmeDevice>(
+    device: &D,
+    profile: &DeviceProfile,
+    state: &mut MixerState,
+) {
+    for (family, count) in [
+        (Family::Input, device.inputs().len()),
+        (Family::Playback, device.playbacks().len()),
+    ] {
+        let defaults = default_channel_state(profile, family);
+        for index in 0..count {
+            let Some(id) = family_id(profile, family, index) else {
+                continue;
+            };
+            let channel = state.channels.entry(id).or_default();
+            for (field, value) in &defaults.fields {
+                channel.fields.entry(*field).or_insert_with(|| value.clone());
+            }
+        }
+    }
+    let defaults = default_channel_state(profile, Family::Output);
+    for index in 0..device.outputs().len() {
+        let Some(id) = output_id(device, profile, index) else {
+            continue;
+        };
+        let channel = state.channels.entry(id).or_default();
+        for (field, value) in &defaults.fields {
+            channel.fields.entry(*field).or_insert_with(|| value.clone());
+        }
+    }
+
+    let cell = default_cell_state();
+    for (family, count) in [
+        (Family::Input, device.inputs().len()),
+        (Family::Playback, device.playbacks().len()),
+    ] {
+        for index in 0..count {
+            let Some(source) = family_id(profile, family, index) else {
+                continue;
+            };
+            let source = Source::Channel(source);
+            for &destination in profile.output_display_order {
+                state
+                    .cells
+                    .entry((source, Destination::Output(destination)))
+                    .or_insert_with(|| cell.clone());
+            }
+            state
+                .cells
+                .entry((source, Destination::Main))
+                .or_insert_with(|| cell.clone());
+        }
+    }
+}
+
 fn project_settings<D: RmeDevice>(
     device: &D,
     profile: &DeviceProfile,
