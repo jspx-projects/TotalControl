@@ -729,6 +729,12 @@ Derivations terminate by construction. The dependency graph is acyclic. There
 is no fixpoint iteration. A cycle or an open law fails the apply as
 `Unresolved`.
 
+The typed live-state load validates before it writes. Every present channel,
+cell, setting and monitor field is checked against the profile and the field
+registry. A document that names a channel or destination outside the profile,
+uses a field in the wrong scope or family, or carries a non-finite number is
+rejected whole; no device write starts.
+
 A set on field X changes only X's declared dependency cone. That is the frame
 law.
 
