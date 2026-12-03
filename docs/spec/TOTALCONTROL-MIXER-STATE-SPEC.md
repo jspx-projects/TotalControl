@@ -464,6 +464,13 @@ require a linked pair. Each rewrites the send matrix, so the action refreshes
 the working cell leaves from the device projection before it serves the
 result.
 
+Playback mute is model-owned. It zeroes the channel's sends on the device and
+restores them on unmute; the action refreshes the working matrix from the
+device projection. A linked pair mutes both sides.
+
+Playback and output record are host-owned. Output talkback select is
+host-owned and pair-wide on a linked pair.
+
 ### 6.4 Matrix
 
 A cell is selected by source and destination and carries level, pan and flags.
