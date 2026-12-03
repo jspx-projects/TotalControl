@@ -1130,6 +1130,22 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Toggle M/S processing on a linked input pair.
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let _ = (idx, on);
+        Err(Error::InvalidChannel(
+            "Input M/S is not supported on this backend".into(),
+        ))
+    }
+
+    /// Toggle M/S processing on a linked software-playback pair.
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let _ = (idx, on);
+        Err(Error::InvalidChannel(
+            "Playback M/S is not supported on this backend".into(),
+        ))
+    }
+
     /// AN 1>2 toggle (0x17 wIdx=0x1000 flag).
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;

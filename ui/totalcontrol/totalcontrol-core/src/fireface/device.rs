@@ -6697,6 +6697,14 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <Fireface>::set_input_ms_proc(self, idx, on)
+    }
+
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <Fireface>::set_playback_ms_proc(self, idx, on)
+    }
+
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
         self.settings.an12 = on;
         Ok(())

@@ -270,6 +270,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::Instrument,
         FieldId::AutoSet,
         FieldId::Pad,
+        FieldId::MsCoding,
     ];
     /// The input numeric fields the authoritative model owns.
     const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[
@@ -467,6 +468,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             FieldId::Instrument => Some(channel.instrument),
             FieldId::AutoSet => Some(channel.autoset),
             FieldId::Pad => Some(channel.pad),
+            FieldId::MsCoding => Some(channel.ms_proc),
             _ => None,
         }
     }
@@ -491,6 +493,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             row.write,
             crate::driver_map::DeviceWrite::Unsupported | crate::driver_map::DeviceWrite::Open
         ) {
+            return WriteOutcome::Rejected;
+        }
+        // M/S is a linked-pair control on the device.
+        if field_id == FieldId::MsCoding && !self.device.input_pair_linked(index / 2) {
             return WriteOutcome::Rejected;
         }
         let Some(device_channel) = self.channel(0, index) else {
@@ -2058,6 +2064,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 let bool_field = match property {
                     0x0002 => Some(FieldId::Mute),
                     0x0007 => Some(FieldId::Phase),
+                    0x0008 => Some(FieldId::MsCoding),
                     0x000d => Some(FieldId::Phantom),
                     0x000e => Some(FieldId::Instrument),
                     0x0010 => Some(FieldId::AutoSet),
@@ -2803,6 +2810,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             (0, 0x0010) => self.device.set_autoset(channel, on).is_ok(),
             // The bulk load path restores the saved state through the device
             // model.  Client writes use the model action and never reach here.
+            (0, 0x0008) => self.device.set_input_ms_proc(channel, on).is_ok(),
+            (1, 0x0008) => self.device.set_playback_ms_proc(channel, on).is_ok(),
             (0, 0x0007) => self.device.set_phase(channel, on).is_ok(),
             (2, 0x0007) => self.device.set_output_phase(channel, on).is_ok(),
             (0, 0x0004) | (2, 0x0004) => self
@@ -6300,6 +6309,105 @@ mod tests {
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         restored.load_live_state(&typed).expect("typed load");
         assert_eq!(restored.device().inputs()[0].fx_send_db, -6.0);
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn an_ms_coding_record_reaches_the_device_and_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0008, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.contains(&(key, f32_value(1.0))));
+        assert!(backend.device().inputs()[0].ms_proc);
+        assert!(backend.device().inputs()[1].ms_proc);
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::MsCoding))
+            .expect("model M/S");
+        assert_eq!(model.value, Value::Bool(true));
+        assert_eq!(model.meta.sync, Sync::InSync);
+
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(served.get(&key).copied(), Some(f32_value(1.0)));
+    }
+
+    #[test]
+    fn an_ms_coding_record_on_a_split_pair_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split pair 0");
+        backend.refresh_state();
+        let key = channel_key(0, 0, 0x0008, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+        assert!(!backend.device().inputs()[0].ms_proc);
+    }
+
+    #[test]
+    fn a_no_op_ms_coding_does_not_change_the_sequence() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0008, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+        let sequence = backend.sequence;
+        let second = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(second.is_empty(), "a no-op M/S emitted a delta");
+        assert_eq!(backend.sequence, sequence, "a no-op M/S rebuilt the state");
+    }
+
+    #[test]
+    fn a_device_originated_ms_coding_updates_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        backend.device_mut().inputs_mut()[0].ms_proc = true;
+        backend.device_mut().inputs_mut()[1].ms_proc = true;
+        let key = channel_key(0, 0, 0x0008, 0);
+        let changed = backend.poll_changes();
+        assert!(changed.contains(&(key, f32_value(1.0))));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::MsCoding))
+            .expect("model M/S");
+        assert_eq!(model.value, Value::Bool(true));
+        assert_eq!(model.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_ms_coding() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x0008, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(restored.device().inputs()[0].ms_proc);
         assert_eq!(
             served_records(&backend.blob()),
             served_records(&restored.blob())

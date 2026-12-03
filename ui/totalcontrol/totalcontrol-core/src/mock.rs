@@ -997,6 +997,14 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <MockDevice>::set_input_ms_proc(self, idx, on)
+    }
+
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <MockDevice>::set_playback_ms_proc(self, idx, on)
+    }
+
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
         self.settings.dim = on;
         Ok(())
