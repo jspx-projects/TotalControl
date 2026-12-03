@@ -626,6 +626,20 @@ the affected sends:
   `(R→R) = -gr*w/2`.  The equal-gain case was measured from the TMFX USB
   writes: width `1.0` gave `0.5`/`0.5`/`0.5`/`-0.5`, and width `0.5` gave
   `0.5`/`0.25`/`0.5`/`-0.25`.  Mono inputs reject MS Proc.
+- **Fader balance and pan** — a linked source pair into a linked destination
+  uses the balance law: centre keeps both side gains, and balance `b` writes
+  `left = G*(1 - max(b, 0))` and `right = G*(1 + min(b, 0))` with no cross
+  cells. A mono source uses the equal-power pan into both linked and split
+  destinations: centre writes `G/sqrt(2)` to each side, and hard left or
+  right writes `G` to one side and `0` to the other. A linked source pair
+  into a split destination writes the pair level to the selected mono block;
+  the display leaf, the +6.02 dB offset and the hard-pan rule are in
+  `TOTALCONTROL-GUI-SPEC.md` §8.1.1.
+
+  The laws were measured from the TMFX USB writes on the UCX. A mono input
+  at -6 dB centre wrote `0.354370` to both cells, which is
+  `0.500977 / sqrt(2)`; a linked pair at balance -0.5 wrote `0.500977` and
+  `0.250580` on the two sides with no cross cells.
 - **Talkback receive per output** and **No Trim** — host-side flags; they
   write nothing.  With a talkback source selected, enabling talkback on an
   output injects that source as ordinary send words into the output and dims

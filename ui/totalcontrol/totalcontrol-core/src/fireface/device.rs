@@ -1955,22 +1955,30 @@ impl Fireface {
                 let volume = *ch.volumes.get(pair)?;
                 if self.input_pair_linked(i / 2) {
                     if self.output_linked(pair) {
-                        Some(if side == i % 2 { volume } else { 0.0 })
+                        let base = i & !1;
+                        let other = base ^ 1;
+                        let left = self.inputs.get(base)?.volumes.get(pair).copied()?;
+                        let right = self.inputs.get(other)?.volumes.get(pair).copied()?;
+                        let balance =
+                            self.inputs[base].pans.get(pair).copied().unwrap_or(0) as f32
+                                / 100.0;
+                        let gl = left * (1.0 - balance.max(0.0));
+                        let gr = right * (1.0 + balance.min(0.0));
+                        Some(if side == i % 2 {
+                            if i % 2 == 0 { gl } else { gr }
+                        } else {
+                            0.0
+                        })
                     } else {
                         // A split destination carries the pair level on both
                         // mono blocks.
                         Some(volume)
                     }
                 } else {
-                    // An unlinked input is mono; its pan into a linked
-                    // destination uses the balance law and two split
-                    // destinations use the equal-power law.
+                    // A mono input uses the equal-power pan into either
+                    // destination shape.
                     let pan = ch.pans.get(pair).copied().unwrap_or(0);
-                    let (left, right) = if self.output_linked(pair) {
-                        pan_split(volume, pan)
-                    } else {
-                        pan_split_equal_power(volume, pan)
-                    };
+                    let (left, right) = pan_split_equal_power(volume, pan);
                     Some(if side == 0 { left } else { right })
                 }
             }
@@ -1984,15 +1992,10 @@ impl Fireface {
                         Some(volume)
                     }
                 } else {
-                    // An unlinked playback channel is mono; its pan into a
-                    // linked destination uses the balance law and two split
-                    // destinations use the equal-power law.
+                    // A mono playback channel uses the equal-power pan into
+                    // either destination shape.
                     let pan = ch.pans.get(pair).copied().unwrap_or(0);
-                    let (left, right) = if self.output_linked(pair) {
-                        pan_split(volume, pan)
-                    } else {
-                        pan_split_equal_power(volume, pan)
-                    };
+                    let (left, right) = pan_split_equal_power(volume, pan);
                     Some(if side == 0 { left } else { right })
                 }
             }
@@ -2759,11 +2762,7 @@ impl Fireface {
         if !self.input_pair_linked(idx / 2) {
             let volume = self.inputs[idx].volumes.get(pair).copied().unwrap_or(0.0)
                 * self.trim_gain(ChannelId::Input(idx));
-            let (l, r) = if self.output_linked(pair) {
-                pan_split_equal_power(volume, pan)
-            } else {
-                pan_split(volume, pan)
-            };
+            let (l, r) = pan_split_equal_power(volume, pan);
             // `pair` is the matrix display column (AN1/2 first), which is
             // already the raw UC matrix block order.  Do not run it through
             // matrix_block(): that maps the internal Phones-first order and
@@ -3032,12 +3031,12 @@ impl Fireface {
             .ok_or_else(|| Error::InvalidChannel(format!("output pair {pair}")))?;
         let pan = self.inputs[idx].pans.get(pair).copied().unwrap_or(0);
         let base = idx & !1;
-        if idx < 4 {
+        if !self.input_pair_linked(idx / 2) {
             let volume = self.inputs[idx].volumes.get(pair).copied().unwrap_or(0.0);
             if self.inputs[base].width != 1.0 || self.inputs[base].ms_proc {
                 self.ucx_write_input_pair(base, pair)?;
             } else {
-                let (l, r) = pan_split(volume, pan);
+                let (l, r) = pan_split_equal_power(volume, pan);
                 let (l, r) = (
                     l * self.dest_trim(ChannelId::Input(idx), pair * 2),
                     r * self.dest_trim(ChannelId::Input(idx), pair * 2 + 1),
@@ -9484,6 +9483,50 @@ mod tests {
     }
 
     #[test]
+    fn ucx_mono_input_uses_the_equal_power_pan_into_linked_and_split_outputs() {
+        for output_linked in [true, false] {
+            let (mut dev, writes) = open(Model::Ucx);
+            dev.set_input_pair_linked(0, false).unwrap();
+            dev.set_output_linked(1, output_linked).unwrap();
+            dev.set_pan(ChannelId::Input(0), 1, 0).unwrap();
+            writes.lock().unwrap().clear();
+            dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+            let mixed = ucx::matrix_gain(0.5 * std::f32::consts::FRAC_1_SQRT_2 as f64);
+            let w = written_words(&writes);
+            assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(0)), mixed)));
+            assert!(w.contains(&(ucx::matrix_reg(1, Source::Input(0)), mixed)));
+
+            writes.lock().unwrap().clear();
+            dev.set_pan(ChannelId::Input(0), 1, -100).unwrap();
+            let w = written_words(&writes);
+            assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(0)), ucx::matrix_gain(0.5))));
+            assert!(w.contains(&(ucx::matrix_reg(1, Source::Input(0)), 0)));
+        }
+    }
+
+    #[test]
+    fn ucx_linked_input_balance_attenuates_only_its_own_side() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(0, true).unwrap();
+        dev.set_output_linked(1, true).unwrap();
+        dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+        dev.set_volume(ChannelId::Input(1), 1, 0.5).unwrap();
+        dev.set_pan(ChannelId::Input(0), 1, -50).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+        let w = written_words(&writes);
+        assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(0)), ucx::matrix_gain(0.5))));
+        assert!(w.contains(&(
+            ucx::matrix_reg(1, Source::Input(1)),
+            ucx::matrix_gain(0.25)
+        )));
+        assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(0, Source::Input(1))));
+        assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(1, Source::Input(0))));
+        assert_eq!(dev.matrix_cell(ChannelId::Input(0), 0), Some(0.5));
+        assert_eq!(dev.matrix_cell(ChannelId::Input(1), 1), Some(0.25));
+    }
+
+    #[test]
     fn ucx_channel_width_rewrites_the_pair_matrix() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_input_pair_linked(0, true).unwrap();
@@ -9616,6 +9659,8 @@ mod tests {
     fn ucx_no_trim_excludes_the_destination_from_trim() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_trim(ChannelId::Input(0), -6.0).unwrap();
+        dev.set_pan(ChannelId::Input(0), 1, -100).unwrap();
+        writes.lock().unwrap().clear();
         dev.set_volume(ChannelId::Input(0), 1, 1.0).unwrap();
         let trimmed = ucx::matrix_gain(10f64.powf(-6.0 / 20.0));
         {
@@ -10424,7 +10469,8 @@ mod tests {
 
         dev.set_cue(1, true).unwrap();
         let words = written_words(&writes);
-        assert!(words.contains(&(ucx::matrix_reg(6, Source::Input(0)), ucx::matrix_gain(0.5))));
+        let centre = ucx::matrix_gain(0.5 * std::f32::consts::FRAC_1_SQRT_2 as f64);
+        assert!(words.contains(&(ucx::matrix_reg(6, Source::Input(0)), centre)));
         assert!(words.contains(&(0x18e0, ucx::fader_level(ucx::linear_to_tenths(0.5) as i16))));
         assert!(words.contains(&(0x1803, 0xfd76)));
         assert!(words.contains(&(0x1903, 0xfd76)));
@@ -10437,7 +10483,8 @@ mod tests {
         dev.set_cue(1, false).unwrap();
         let words = written_words(&writes);
         assert!(words.contains(&(0x3f98, 0xffff)));
-        assert!(words.contains(&(0x4180, 0x9000)));
+        let centre = ucx::matrix_gain(std::f32::consts::FRAC_1_SQRT_2 as f64);
+        assert!(words.contains(&(0x4180, centre)));
         assert!(!dev.outputs()[2].cue);
         assert!(!dev.outputs()[3].cue);
     }
@@ -12135,6 +12182,8 @@ mod tests {
     #[test]
     fn ucx_input_fader_and_matrix_cell_reach_plus_six_db() {
         let (mut dev, writes) = open(Model::Ucx);
+        dev.set_pan(ChannelId::Input(0), 0, -100).unwrap();
+        writes.lock().unwrap().clear();
         dev.set_volume(ChannelId::Input(0), 0, 2.0).unwrap();
         assert_eq!(dev.volume(ChannelId::Input(0), 0).unwrap(), 2.0);
         let dsp = ucx::output_pair_dsp(0).unwrap();
