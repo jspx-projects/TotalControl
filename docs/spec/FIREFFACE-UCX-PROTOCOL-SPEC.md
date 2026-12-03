@@ -402,9 +402,9 @@ record; a left-only write leaves the right post-fader level at its power-on
 value.
 
 A split destination writes the source fader record for the addressed side.
-Its level word carries a `0x4` low-nibble marker: `(tenths_db << 4) | 0x4`.
-Both sides of the split destination carry the marker. A split cell pan writes
-no device word; the side is the pan.
+Its level word carries bit 2: `(tenths_db << 4) | 0x4`. The bit is present for
+both linked and split sources and absent on a linked destination; it marks
+the mono cell. A split cell pan writes no device word; the side is the pan.
 
 The `0x4000` matrix is the live mixer gain and is write-only.  The requested
 dump does not contain it.  The `0x?a0`/`0x?c0`/`0x?e0` records in the output

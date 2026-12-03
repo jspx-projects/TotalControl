@@ -5850,6 +5850,33 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn set_split_source_fader(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if self.is_uc() {
+            // The UC fader path is different; this leaf is captured on the
+            // UCX only.
+            return Ok(());
+        }
+        if block >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        let ChannelId::Input(index) = channel else {
+            // The playback split-fader leaf is not captured yet.
+            return Ok(());
+        };
+        if index >= self.inputs.len() {
+            return Err(Error::InvalidChannel(format!("input {index}")));
+        }
+        let tenths = ucx::linear_to_tenths(gain.clamp(0.0, 2.0)) as i16;
+        let word = ucx::fader_split_level(tenths);
+        let table = ucx::fader_table_reg(block as u8, index);
+        self.write_word(table, word)
+    }
+
     fn set_matrix_coefficient(
         &mut self,
         channel: ChannelId,

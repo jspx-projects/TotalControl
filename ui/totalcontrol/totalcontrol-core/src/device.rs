@@ -734,6 +734,19 @@ pub trait RmeDevice {
         self.set_volume(channel, block / 2, gain)
     }
 
+    /// Write the source fader record for one side of a split destination.
+    /// The matrix cell carries the audio; this record carries the source
+    /// fader level for the device's own fader leaf.  A backend without a
+    /// separate split-fader leaf treats it as a no-op.
+    fn set_split_source_fader(
+        &mut self,
+        _channel: ChannelId,
+        _block: usize,
+        _gain: f32,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Write one matrix coefficient to the device without changing the
     /// model.  The Main Out bus uses this to reach the output pair assigned
     /// as Main while that pair keeps its own stored cells.

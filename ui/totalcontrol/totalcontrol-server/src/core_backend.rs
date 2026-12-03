@@ -3494,6 +3494,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             channel
                         };
                         let _ = self.device.set_matrix_cell(target, block, gain);
+                        let _ = self.device.set_split_source_fader(target, block, gain);
                     }
                     for &index in &source_indexes {
                         let materialised = self.cell_displayed(source_block, index, dest);
@@ -5273,6 +5274,24 @@ mod tests {
             -18.0,
             "the right source cell at the left destination is not updated"
         );
+        let expected = db_to_linear(-18.0 - 6.02);
+        assert!(
+            (backend
+                .device()
+                .split_source_fader(ChannelId::Input(0), left_block)
+                .expect("left split fader")
+                - expected)
+                .abs()
+                < 0.001,
+            "the left source fader leaf is written"
+        );
+        assert!(
+            backend
+                .device()
+                .split_source_fader(ChannelId::Input(1), left_block)
+                .is_none(),
+            "the right source fader leaf is not written"
+        );
 
         backend.apply(&[(cell_key(0, 5, 0, 0), f32_value(-18.0))]);
         assert!(
@@ -5300,6 +5319,23 @@ mod tests {
             backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 5).level,
             -18.0,
             "the left source cell at the right destination is not updated"
+        );
+        assert!(
+            (backend
+                .device()
+                .split_source_fader(ChannelId::Input(1), right_block)
+                .expect("right split fader")
+                - expected)
+                .abs()
+                < 0.001,
+            "the right source fader leaf is written"
+        );
+        assert!(
+            backend
+                .device()
+                .split_source_fader(ChannelId::Input(0), right_block)
+                .is_none(),
+            "the left source fader leaf is not written"
         );
     }
 

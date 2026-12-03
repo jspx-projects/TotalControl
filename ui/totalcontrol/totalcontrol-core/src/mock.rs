@@ -60,6 +60,8 @@ pub struct MockDevice {
     /// Per-cell gains written through `set_matrix_cell`, for the split-output
     /// matrix model. The pair volumes remain the defaults.
     matrix_overrides: std::collections::HashMap<(ChannelId, usize), f32>,
+    /// Source fader gains written for one side of a split destination.
+    split_source_faders: std::collections::HashMap<(ChannelId, usize), f32>,
     /// Coefficients written through `set_matrix_coefficient`.  These reach
     /// the DSP only; they do not change the stored cells.
     main_coefficients: std::collections::HashMap<(ChannelId, usize), f32>,
@@ -85,6 +87,11 @@ impl MockDevice {
     /// The last coefficient written through `set_matrix_coefficient`.
     pub fn main_coefficient(&self, channel: ChannelId, block: usize) -> Option<f32> {
         self.main_coefficients.get(&(channel, block)).copied()
+    }
+
+    /// The split-destination source fader gain written for one channel/block.
+    pub fn split_source_fader(&self, channel: ChannelId, block: usize) -> Option<f32> {
+        self.split_source_faders.get(&(channel, block)).copied()
     }
 
     /// Whether this in-memory device is the Fireface UC.
@@ -249,6 +256,7 @@ impl MockDevice {
             // anything.
             connected: std::env::var_os("TOTALCONTROL_MOCK_DISCONNECT").is_none(),
             matrix_overrides: std::collections::HashMap::new(),
+            split_source_faders: std::collections::HashMap::new(),
             main_coefficients: std::collections::HashMap::new(),
             soloed_at: std::collections::HashSet::new(),
             clock_pitch: 0.0,
@@ -710,6 +718,20 @@ impl RmeDevice for MockDevice {
             return Err(Error::InvalidChannel(format!("output block {block}")));
         }
         self.matrix_overrides
+            .insert((channel, block), gain.clamp(0.0, 2.0));
+        Ok(())
+    }
+
+    fn set_split_source_fader(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        if block >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output block {block}")));
+        }
+        self.split_source_faders
             .insert((channel, block), gain.clamp(0.0, 2.0));
         Ok(())
     }

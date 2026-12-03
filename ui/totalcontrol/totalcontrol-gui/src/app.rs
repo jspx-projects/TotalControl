@@ -487,6 +487,14 @@ impl RmeDevice for DeviceHandle {
     ) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_matrix_cell(channel, block, gain))
     }
+    fn set_split_source_fader(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_split_source_fader(channel, block, gain))
+    }
     fn open() -> Result<Self, totalcontrol_core::Error> {
         unreachable!()
     }
