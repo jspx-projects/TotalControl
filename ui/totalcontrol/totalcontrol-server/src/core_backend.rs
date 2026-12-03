@@ -68,6 +68,111 @@ struct WriteAction {
     derived: bool,
 }
 
+/// Validate a typed mixer against a device profile before any write.
+///
+/// The check rejects a document that cannot describe this device: an unknown
+/// channel, a cell on an unknown destination, an unknown field, a field used
+/// in the wrong scope or family, a value of the wrong shape, or a non-finite
+/// number.  Range clamping remains the load path's job, so a saved value
+/// outside the device range is accepted and clamped later.
+pub fn validate_mixer(
+    mixer: &MixerState,
+    profile: &DeviceProfile,
+) -> Result<(), String> {
+    use crate::mixer_model::{field, FieldKind, Scope};
+
+    let present = |id: &crate::mixer_model::ChannelId| {
+        profile.channels.iter().any(|channel| channel.id == *id)
+    };
+    let check_value = |name: &str, field_id: FieldId, kind: FieldKind, value: &Value| {
+        if matches!(value, Value::Flags(_)) {
+            return if field_id == FieldId::CellFlags {
+                Ok(())
+            } else {
+                Err(format!("{name}: a flag word is not valid for {field_id:?}"))
+            };
+        }
+        let ok = match kind {
+            FieldKind::Bool => matches!(value, Value::Bool(_)),
+            FieldKind::Label => matches!(value, Value::Text(_)),
+            _ => match value {
+                Value::Number(number) => number.is_finite(),
+                _ => false,
+            },
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("{name}: value {value:?} does not match {kind:?}"))
+        }
+    };
+
+    for (id, channel) in &mixer.channels {
+        if !present(id) {
+            return Err(format!("channel {id:?} is not in the profile"));
+        }
+        for (field_id, field_value) in &channel.fields {
+            let Some(spec) = field(*field_id) else {
+                return Err(format!("channel {id:?}: unknown field {field_id:?}"));
+            };
+            if !spec.scopes.contains(&Scope::Channel) || !spec.families.contains(&id.family) {
+                return Err(format!(
+                    "channel {id:?}: field {field_id:?} is not valid for this scope"
+                ));
+            }
+            check_value(&format!("channel {id:?} {field_id:?}"), *field_id, spec.kind, &field_value.value)?;
+        }
+    }
+
+    for ((source, destination), cell) in &mixer.cells {
+        let source_id = match source {
+            crate::mixer_model::Source::Channel(id) => id,
+        };
+        if source_id.family == Family::Output || !present(source_id) {
+            return Err(format!("cell source {source_id:?} is not a present input or playback"));
+        }
+        if let Destination::Output(id) = destination {
+            if id.family != Family::Output || !present(id) {
+                return Err(format!("cell destination {id:?} is not a present output"));
+            }
+        }
+        for (field_id, field_value) in [
+            (FieldId::CellLevel, &cell.level),
+            (FieldId::CellPan, &cell.pan),
+            (FieldId::CellFlags, &cell.flags),
+        ] {
+            let Some(spec) = field(field_id) else {
+                return Err(format!("cell: unknown field {field_id:?}"));
+            };
+            check_value(&format!("cell {source:?} {destination:?} {field_id:?}"), field_id, spec.kind, &field_value.value)?;
+        }
+    }
+
+    for (field_id, field_value) in &mixer.settings.fields {
+        let Some(spec) = field(*field_id) else {
+            return Err(format!("setting: unknown field {field_id:?}"));
+        };
+        if !spec.scopes.contains(&Scope::Setting) {
+            return Err(format!("setting: field {field_id:?} is not a setting"));
+        }
+        check_value(&format!("setting {field_id:?}"), *field_id, spec.kind, &field_value.value)?;
+    }
+
+    for (path, channel) in &mixer.monitor.paths {
+        for (field_id, field_value) in &channel.fields {
+            let Some(spec) = field(*field_id) else {
+                return Err(format!("monitor {path:?}: unknown field {field_id:?}"));
+            };
+            if !spec.scopes.contains(&Scope::Monitor) {
+                return Err(format!("monitor {path:?}: field {field_id:?} is not a monitor field"));
+            }
+            check_value(&format!("monitor {path:?} {field_id:?}"), *field_id, spec.kind, &field_value.value)?;
+        }
+    }
+
+    Ok(())
+}
+
 fn typed_link(mixer: &MixerState, id: crate::mixer_model::ChannelId) -> bool {
     mixer
         .channels
@@ -3850,6 +3955,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .host
             .ok_or_else(|| "typed document has no host stores".to_string())?;
         let profile = mixer_profile::for_device(&self.device);
+        // Reject a document that cannot describe this device before any
+        // materialisation or device write.
+        validate_mixer(&mixer, profile)?;
         // The document stores only the values that differ from the default
         // baseline.  Restore the full model before serializing it to the
         // device and the served state.
@@ -8988,6 +9096,63 @@ mod tests {
                 op.code
             );
         }
+    }
+
+    #[test]
+    fn the_projected_mixer_validates() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        validate_mixer(&backend.state, profile).expect("the projection is valid");
+    }
+
+    #[test]
+    fn a_typed_mixer_with_an_unknown_channel_is_rejected() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        let profile = mixer_profile::for_device(&device);
+        let mut mixer = MixerState::default();
+        mixer.channels.insert(
+            crate::mixer_model::ChannelId::new(Family::Input, 999, 0),
+            crate::mixer_model::ChannelState::default(),
+        );
+        assert!(validate_mixer(&mixer, profile).is_err());
+    }
+
+    #[test]
+    fn a_typed_mixer_with_a_non_finite_value_is_rejected() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        let profile = mixer_profile::for_device(&device);
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let mut mixer = MixerState::default();
+        let mut channel = crate::mixer_model::ChannelState::default();
+        channel.fields.insert(
+            FieldId::Width,
+            FieldValue {
+                value: Value::Number(f32::NAN),
+                meta: ValueMeta::default(),
+            },
+        );
+        mixer.channels.insert(id, channel);
+        assert!(validate_mixer(&mixer, profile).is_err());
+    }
+
+    #[test]
+    fn a_typed_mixer_with_a_cell_on_an_unknown_output_is_rejected() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        let profile = mixer_profile::for_device(&device);
+        let source = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let mut mixer = MixerState::default();
+        mixer.cells.insert(
+            (
+                Source::Channel(source),
+                Destination::Output(crate::mixer_model::ChannelId::new(
+                    Family::Output,
+                    999,
+                    0,
+                )),
+            ),
+            CellState::default(),
+        );
+        assert!(validate_mixer(&mixer, profile).is_err());
     }
 
     #[test]
