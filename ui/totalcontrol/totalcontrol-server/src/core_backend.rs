@@ -951,6 +951,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let playback = self.device.playbacks().get(index)?;
         match field {
             FieldId::Phase => Some(playback.phase),
+            FieldId::Mute => Some(playback.mute),
+            FieldId::Record => Some(playback.record),
             FieldId::MsCoding => Some(playback.ms_proc),
             _ => None,
         }
@@ -990,16 +992,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::MsCoding && !self.device.playback_linked(index / 2) {
             return WriteOutcome::Rejected;
         }
-        if self.playback_bool(index, field_id) == Some(on) {
+        // A linked playback pair mutes both sides.
+        let targets = if field_id == FieldId::Mute
+            && self.device.playback_linked(index / 2)
+        {
+            vec![index & !1, index | 1]
+        } else {
+            vec![index]
+        };
+        if targets
+            .iter()
+            .all(|&target| self.playback_bool(target, field_id) == Some(on))
+        {
             self.reconcile_channel_bool(id, field_id, on, WriteOutcome::Acked, Some(on));
             return WriteOutcome::Acked;
         }
-        if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly) {
+        if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly)
+            && matches!(field_id, FieldId::Phase | FieldId::Record)
+        {
             let Some(playback) = self.device.playbacks_mut().get_mut(index) else {
                 return WriteOutcome::Rejected;
             };
             match field_id {
                 FieldId::Phase => playback.phase = on,
+                FieldId::Record => playback.record = on,
                 _ => return WriteOutcome::Rejected,
             }
             self.state
@@ -1038,18 +1054,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ),
                 },
             );
-        let plan = WritePlan::set_channel(
-            Family::Playback,
-            field_id,
-            ChannelId::Playback(index),
-            Value::Bool(on),
-            row,
+        let plan = WritePlan::from_ops(
+            targets
+                .iter()
+                .map(|&target| WriteOp::Channel {
+                    family: Family::Playback,
+                    field: field_id,
+                    channel: ChannelId::Playback(target),
+                    value: Value::Bool(on),
+                    row,
+                })
+                .collect(),
         );
         let outcome = plan.execute(&mut self.device);
         let actual = self.playback_bool(index, field_id);
         self.reconcile_channel_bool(id, field_id, on, outcome, actual);
         if outcome == WriteOutcome::Acked {
             self.refresh_cells_from_device();
+            self.reconcile_playback_bools();
         }
         outcome
     }
@@ -1156,7 +1178,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
-            for field_id in [FieldId::Phase, FieldId::MsCoding] {
+            for field_id in [FieldId::Phase, FieldId::Mute, FieldId::Record, FieldId::MsCoding] {
                 let Some(actual) = self.playback_bool(index, field_id) else {
                     continue;
                 };
@@ -1216,6 +1238,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 output.phase_r
             }),
             FieldId::Mute => Some(output.mute),
+            FieldId::Record => Some(output.record),
             _ => None,
         }
     }
@@ -1246,8 +1269,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
-        // A linked output pair has one mute: the action writes both sides.
-        let targets = if field_id == FieldId::Mute
+        // A linked output pair has one mute or record: the action writes both
+        // sides.
+        let targets = if matches!(field_id, FieldId::Mute | FieldId::Record)
             && self.device.output_linked(index / 2)
         {
             vec![index & !1, index | 1]
@@ -1261,6 +1285,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .all(|&target| self.output_bool(target, field_id) == Some(on))
         {
             self.reconcile_channel_bool(id, field_id, on, WriteOutcome::Acked, Some(on));
+            return WriteOutcome::Acked;
+        }
+        if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly) {
+            if field_id != FieldId::Record {
+                return WriteOutcome::Rejected;
+            }
+            for &target in &targets {
+                if let Some(output) = self.device.outputs_mut().get_mut(target) {
+                    output.record = on;
+                }
+            }
+            self.state
+                .channels
+                .entry(id)
+                .or_default()
+                .fields
+                .insert(
+                    field_id,
+                    FieldValue {
+                        value: Value::Bool(on),
+                        meta: ValueMeta::new(
+                            Authority::Host,
+                            Sync::InSync,
+                            Storage::Primary,
+                            Persistence::Snapshot,
+                        ),
+                    },
+                );
+            self.reconcile_output_bools();
             return WriteOutcome::Acked;
         }
         self.state
@@ -1308,7 +1361,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
-            for field_id in [FieldId::Phase, FieldId::Mute] {
+            for field_id in [FieldId::Phase, FieldId::Mute, FieldId::Record] {
                 let Some(actual) = self.output_bool(index, field_id) else {
                     continue;
                 };
@@ -1335,6 +1388,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match field {
             FieldId::FxReturn => Some(output.fx_return_db),
             FieldId::OutputFaderLevel => Some(serialize::linear_to_db(output.volume)),
+            FieldId::TalkbackSelect => Some(output.talkback_select as f32),
             _ => None,
         }
     }
@@ -1370,12 +1424,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let requested = match field_id {
             FieldId::FxReturn => requested.clamp(-65.0, 0.0),
             FieldId::OutputFaderLevel => requested.clamp(-65.0, 6.0),
+            FieldId::TalkbackSelect => requested.round().clamp(-1.0, 127.0),
             _ => requested,
         };
-        // The output FX return is pair-wide on a linked pair.  The action
-        // writes both sides, so a backend whose setter does not mirror still
-        // matches the served leave.
-        let targets = if field_id == FieldId::FxReturn
+        // The output FX return and talkback select are pair-wide on a linked
+        // pair.  The action writes both sides, so a backend whose setter does
+        // not mirror still matches the served leave.
+        let targets = if matches!(field_id, FieldId::FxReturn | FieldId::TalkbackSelect)
             && self.device.output_linked(index / 2)
         {
             vec![index & !1, index | 1]
@@ -1393,6 +1448,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::Acked,
                 Some(requested),
             );
+            return WriteOutcome::Acked;
+        }
+        if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly) {
+            if field_id != FieldId::TalkbackSelect {
+                return WriteOutcome::Rejected;
+            }
+            for &target in &targets {
+                if let Some(output) = self.device.outputs_mut().get_mut(target) {
+                    output.talkback_select = requested as i8;
+                }
+            }
+            self.state
+                .channels
+                .entry(id)
+                .or_default()
+                .fields
+                .insert(
+                    field_id,
+                    FieldValue {
+                        value: Value::Number(requested),
+                        meta: ValueMeta::new(
+                            Authority::Host,
+                            Sync::InSync,
+                            Storage::Primary,
+                            Persistence::Snapshot,
+                        ),
+                    },
+                );
+            self.reconcile_output_numbers();
             return WriteOutcome::Acked;
         }
         self.state
@@ -1489,7 +1573,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
-            for field_id in [FieldId::FxReturn, FieldId::OutputFaderLevel] {
+            for field_id in [FieldId::FxReturn, FieldId::OutputFaderLevel, FieldId::TalkbackSelect] {
                 let Some(actual) = self.output_number(index, field_id) else {
                     continue;
                 };
@@ -4059,6 +4143,33 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 }
                 continue;
             }
+            if block == 2 && kind == 0 && property == 0x000f {
+                let display = ((element >> 4) & 0xff) as usize;
+                let index = display_to_internal(&self.device, display);
+                let outcome =
+                    self.set_output_bool(index, FieldId::Record, value_f32(value) >= 0.5);
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "output record {display} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
+            if block == 2 && kind == 0 && property == 0x0011 {
+                let display = ((element >> 4) & 0xff) as usize;
+                let index = display_to_internal(&self.device, display);
+                let outcome = self.set_output_number(
+                    index,
+                    FieldId::TalkbackSelect,
+                    value_f32(value),
+                );
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "output talkback select {display} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
             if block == 2 && kind == 0 && property == 0x0003 {
                 let display = ((element >> 4) & 0xff) as usize;
                 let index = display_to_internal(&self.device, display);
@@ -4078,6 +4189,28 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 if outcome != WriteOutcome::Acked {
                     log::warn!(
                         "playback phase {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
+            if block == 1 && kind == 0 && property == 0x0002 {
+                let index = ((element >> 4) & 0xff) as usize;
+                let outcome =
+                    self.set_playback_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "playback mute {index} write not acknowledged: {outcome:?}"
+                    );
+                }
+                continue;
+            }
+            if block == 1 && kind == 0 && property == 0x000f {
+                let index = ((element >> 4) & 0xff) as usize;
+                let outcome =
+                    self.set_playback_bool(index, FieldId::Record, value_f32(value) >= 0.5);
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "playback record {index} write not acknowledged: {outcome:?}"
                     );
                 }
                 continue;
@@ -6945,6 +7078,127 @@ mod tests {
             Value::Number(db) => assert!((db - target).abs() < 0.05),
             other => panic!("fader is {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_playback_mute_write_owns_the_model_field() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.device_mut().set_playback_linked(2, true);
+        let key = channel_key(1, 4, 0x0002, 0);
+        let before = backend.playback_bool(4, FieldId::Mute).expect("mute");
+        let target = !before;
+        let value = f32_value(if target { 1.0 } else { 0.0 });
+        backend.apply(&[(key, value)]);
+        assert_eq!(backend.playback_bool(4, FieldId::Mute), Some(target));
+        assert_eq!(
+            backend.playback_bool(5, FieldId::Mute),
+            Some(target),
+            "a linked pair mutes both sides"
+        );
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Playback, 4)
+            .expect("playback 4");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Mute))
+            .expect("model mute");
+        assert_eq!(field.value, Value::Bool(target));
+        assert_eq!(field.meta.sync, Sync::InSync);
+        assert_eq!(served_records(&backend.blob()).get(&key), Some(&value));
+
+        backend.apply(&[(key, f32_value(if before { 1.0 } else { 0.0 }))]);
+        assert_eq!(backend.playback_bool(4, FieldId::Mute), Some(before));
+    }
+
+    #[test]
+    fn a_playback_record_write_owns_the_model_field() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(1, 0, 0x000f, 0);
+        let before = backend.playback_bool(0, FieldId::Record).expect("record");
+        let target = !before;
+        let value = f32_value(if target { 1.0 } else { 0.0 });
+        backend.apply(&[(key, value)]);
+        assert_eq!(backend.playback_bool(0, FieldId::Record), Some(target));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Playback, 0)
+            .expect("playback 0");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Record))
+            .expect("model record");
+        assert_eq!(field.value, Value::Bool(target));
+        assert_eq!(field.meta.authority, Authority::Host);
+        assert_eq!(field.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn an_output_record_write_owns_the_model_field() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let wire = display_channel(backend.device(), 1);
+        let internal = display_to_internal(backend.device(), wire);
+        let key = channel_key(2, wire as u8, 0x000f, 0);
+        let before = backend.output_bool(internal, FieldId::Record).expect("record");
+        let target = !before;
+        let value = f32_value(if target { 1.0 } else { 0.0 });
+        backend.apply(&[(key, value)]);
+        assert_eq!(backend.output_bool(internal, FieldId::Record), Some(target));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::output_id(backend.device(), profile, internal)
+            .expect("output id");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Record))
+            .expect("model record");
+        assert_eq!(field.value, Value::Bool(target));
+        assert_eq!(field.meta.authority, Authority::Host);
+        assert_eq!(field.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn an_output_talkback_select_write_owns_the_model_field() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let wire = display_channel(backend.device(), 1);
+        let internal = display_to_internal(backend.device(), wire);
+        let key = channel_key(2, wire as u8, 0x0011, 0);
+        let before = backend
+            .output_number(internal, FieldId::TalkbackSelect)
+            .expect("talkback select");
+        let target = if (before - 1.0).abs() < 0.01 { 2.0 } else { 1.0 };
+        backend.apply(&[(key, f32_value(target))]);
+        assert_eq!(
+            backend.output_number(internal, FieldId::TalkbackSelect),
+            Some(target)
+        );
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::output_id(backend.device(), profile, internal)
+            .expect("output id");
+        let field = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::TalkbackSelect))
+            .expect("model talkback select");
+        assert_eq!(field.value, Value::Number(target));
+        assert_eq!(field.meta.authority, Authority::Host);
+        assert_eq!(field.meta.sync, Sync::InSync);
     }
 
     #[test]

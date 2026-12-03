@@ -355,6 +355,21 @@ impl DriverRow {
             (Family::Input, field) if is_input_dynamics_field(field) => {
                 execute_input_dynamics(device, channel, field, value)
             }
+            (Family::Playback, FieldId::Mute) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Playback(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_mute(ChannelId::Playback(index), on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("playback {index} mute write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
             (Family::Playback, FieldId::MsCoding) => {
                 let Value::Bool(on) = value else {
                     return WriteOutcome::Rejected;
