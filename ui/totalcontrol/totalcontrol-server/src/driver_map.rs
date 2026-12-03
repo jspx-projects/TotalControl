@@ -352,6 +352,9 @@ impl DriverRow {
             (Family::Input, field) if is_input_eq_field(field) => {
                 execute_input_eq(device, channel, field, value)
             }
+            (Family::Input, field) if is_input_dynamics_field(field) => {
+                execute_input_dynamics(device, channel, field, value)
+            }
             _ => WriteOutcome::Rejected,
         }
     }
@@ -486,6 +489,70 @@ fn execute_input_eq<D: RmeDevice>(
         Ok(()) => WriteOutcome::Acked,
         Err(error) => {
             log::warn!("input EQ {field:?} write failed: {error}");
+            WriteOutcome::TimedOut
+        }
+    }
+}
+
+/// Whether one field lives in the input dynamics state object.
+fn is_input_dynamics_field(field: FieldId) -> bool {
+    matches!(
+        field,
+        FieldId::AutoLevelEnabled
+            | FieldId::DynamicsEnabled
+            | FieldId::AutoMaxGain
+            | FieldId::AutoHeadroom
+            | FieldId::AutoRise
+            | FieldId::CompGain
+            | FieldId::CompAttack
+            | FieldId::CompRelease
+            | FieldId::CompThreshold
+            | FieldId::CompRatio
+            | FieldId::ExpThreshold
+            | FieldId::ExpRatio
+    )
+}
+
+/// Execute one input dynamics write through the whole-struct device setter.
+fn execute_input_dynamics<D: RmeDevice>(
+    device: &mut D,
+    channel: ChannelId,
+    field: FieldId,
+    value: Value,
+) -> WriteOutcome {
+    let ChannelId::Input(index) = channel else {
+        return WriteOutcome::Rejected;
+    };
+    let number = match value {
+        Value::Bool(on) => {
+            if on {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Value::Number(number) => number,
+        _ => return WriteOutcome::Rejected,
+    };
+    let Some(property) = crate::remote_map::channel_property(Family::Input, field) else {
+        return WriteOutcome::Rejected;
+    };
+    let dynamics = {
+        let Some(input) = device.inputs_mut().get_mut(index) else {
+            return WriteOutcome::Rejected;
+        };
+        if !reset_defaults::write_input(input, property, number) {
+            return WriteOutcome::Rejected;
+        }
+        input.dynamics
+    };
+    let Some(dynamics) = dynamics else {
+        return WriteOutcome::Rejected;
+    };
+    match device.set_dynamics(ChannelId::Input(index), &dynamics) {
+        Ok(()) => WriteOutcome::Acked,
+        Err(error) => {
+            log::warn!("input dynamics {field:?} write failed: {error}");
             WriteOutcome::TimedOut
         }
     }

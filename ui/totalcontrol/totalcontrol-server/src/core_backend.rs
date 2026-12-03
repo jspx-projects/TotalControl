@@ -277,6 +277,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::MsCoding,
         FieldId::LowCutEnabled,
         FieldId::EqEnabled,
+        FieldId::AutoLevelEnabled,
+        FieldId::DynamicsEnabled,
     ];
     /// The input numeric fields the authoritative model owns.
     const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[
@@ -297,6 +299,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::EqBand3Gain,
         FieldId::EqBand1Type,
         FieldId::EqBand3Type,
+        FieldId::AutoMaxGain,
+        FieldId::AutoHeadroom,
+        FieldId::AutoRise,
+        FieldId::CompGain,
+        FieldId::CompAttack,
+        FieldId::CompRelease,
+        FieldId::CompThreshold,
+        FieldId::CompRatio,
+        FieldId::ExpThreshold,
+        FieldId::ExpRatio,
     ];
     /// The input fields that live in the channel EQ state object.
     const INPUT_EQ_FIELDS: &'static [FieldId] = &[
@@ -315,6 +327,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::EqBand3Gain,
         FieldId::EqBand1Type,
         FieldId::EqBand3Type,
+    ];
+    /// The input fields that live in the channel dynamics state object.
+    const INPUT_DYNAMICS_FIELDS: &'static [FieldId] = &[
+        FieldId::AutoLevelEnabled,
+        FieldId::DynamicsEnabled,
+        FieldId::AutoMaxGain,
+        FieldId::AutoHeadroom,
+        FieldId::AutoRise,
+        FieldId::CompGain,
+        FieldId::CompAttack,
+        FieldId::CompRelease,
+        FieldId::CompThreshold,
+        FieldId::CompRatio,
+        FieldId::ExpThreshold,
+        FieldId::ExpRatio,
     ];
 
     /// Wrap an open device.
@@ -533,6 +560,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             FieldId::MsCoding => Some(channel.ms_proc),
             FieldId::LowCutEnabled => channel.eq.as_ref().map(|eq| eq.low_cut_enabled),
             FieldId::EqEnabled => channel.eq.as_ref().map(|eq| eq.enabled),
+            FieldId::AutoLevelEnabled => {
+                channel.dynamics.as_ref().map(|dynamics| dynamics.auto_level)
+            }
+            FieldId::DynamicsEnabled => channel.dynamics.as_ref().map(|dynamics| dynamics.on),
             _ => None,
         }
     }
@@ -551,6 +582,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         if Self::INPUT_EQ_FIELDS.contains(&field_id) && !self.input_has_eq(index) {
+            return WriteOutcome::Rejected;
+        }
+        if Self::INPUT_DYNAMICS_FIELDS.contains(&field_id) && !self.input_has_dynamics(index) {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -759,6 +793,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let property = crate::remote_map::channel_property(Family::Input, field)?;
                 reset_defaults::read_input(channel, property)
             }
+            FieldId::AutoMaxGain
+            | FieldId::AutoHeadroom
+            | FieldId::AutoRise
+            | FieldId::CompGain
+            | FieldId::CompAttack
+            | FieldId::CompRelease
+            | FieldId::CompThreshold
+            | FieldId::CompRatio
+            | FieldId::ExpThreshold
+            | FieldId::ExpRatio => {
+                let property = crate::remote_map::channel_property(Family::Input, field)?;
+                reset_defaults::read_input(channel, property)
+            }
             _ => None,
         }
     }
@@ -792,6 +839,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .inputs()
             .get(index)
             .map_or(false, |channel| channel.eq.is_some())
+    }
+
+    /// Whether one input has a dynamics state object.
+    fn input_has_dynamics(&self, index: usize) -> bool {
+        self.device
+            .inputs()
+            .get(index)
+            .map_or(false, |channel| channel.dynamics.is_some())
+    }
+
+    /// Clamp one numeric dynamics field to the device range.
+    fn clamp_dynamics_number(&self, field: FieldId, requested: f32) -> Option<f32> {
+        Some(match field {
+            FieldId::AutoMaxGain => requested.clamp(0.0, 18.0),
+            FieldId::AutoHeadroom => requested.clamp(3.0, 12.0),
+            FieldId::AutoRise => requested.clamp(0.1, 9.9),
+            FieldId::CompGain => requested.clamp(-30.0, 30.0),
+            FieldId::CompAttack => requested.round().clamp(0.0, 200.0),
+            FieldId::CompRelease => requested.round().clamp(100.0, 999.0),
+            FieldId::CompThreshold => requested.clamp(-60.0, 0.0),
+            FieldId::CompRatio => requested.clamp(1.0, 10.0),
+            FieldId::ExpThreshold => requested.clamp(-99.0, -20.0),
+            FieldId::ExpRatio => requested.clamp(1.0, 10.0),
+            _ => return None,
+        })
     }
 
     /// Clamp one numeric EQ field to the device range.
@@ -829,6 +901,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         if Self::INPUT_EQ_FIELDS.contains(&field_id) && !self.input_has_eq(index) {
+            return WriteOutcome::Rejected;
+        }
+        if Self::INPUT_DYNAMICS_FIELDS.contains(&field_id) && !self.input_has_dynamics(index) {
             return WriteOutcome::Rejected;
         }
         let Some(row) = crate::driver_map::for_profile(profile)
@@ -871,10 +946,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 code
             }
             FieldId::FxSend => requested.clamp(-65.0, 0.0),
-            _ => match self.clamp_eq_number(field_id, requested) {
-                Some(value) => value,
-                None => requested,
-            },
+            _ => self
+                .clamp_eq_number(field_id, requested)
+                .or_else(|| self.clamp_dynamics_number(field_id, requested))
+                .unwrap_or(requested),
         };
         if self.input_number(index, field_id) == Some(requested) {
             self.reconcile_input_number(
@@ -2193,6 +2268,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     0x0014 => Some(FieldId::Pad),
                     0x0015 => Some(FieldId::LowCutEnabled),
                     0x0016 => Some(FieldId::EqEnabled),
+                    0x0024 => Some(FieldId::AutoLevelEnabled),
+                    0x0025 => Some(FieldId::DynamicsEnabled),
                     _ => None,
                 };
                 if let Some(field_id) = bool_field {
@@ -2240,7 +2317,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     }
                     continue;
                 }
-                let eq_field = match property {
+                let state_field = match property {
                     0x0017 => Some(FieldId::LowCutSlope),
                     0x0018 => Some(FieldId::LowCutFreq),
                     0x0019 => Some(FieldId::EqBand1Freq),
@@ -2254,9 +2331,19 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     0x0021 => Some(FieldId::EqBand3Gain),
                     0x0022 => Some(FieldId::EqBand1Type),
                     0x0023 => Some(FieldId::EqBand3Type),
+                    0x0026 => Some(FieldId::AutoMaxGain),
+                    0x0027 => Some(FieldId::AutoHeadroom),
+                    0x0028 => Some(FieldId::AutoRise),
+                    0x0029 => Some(FieldId::CompGain),
+                    0x002a => Some(FieldId::CompAttack),
+                    0x002b => Some(FieldId::CompRelease),
+                    0x002c => Some(FieldId::CompThreshold),
+                    0x002d => Some(FieldId::CompRatio),
+                    0x002e => Some(FieldId::ExpThreshold),
+                    0x002f => Some(FieldId::ExpRatio),
                     _ => None,
                 };
-                if let Some(field_id) = eq_field {
+                if let Some(field_id) = state_field {
                     let outcome =
                         self.set_input_number(index, field_id, value_f32(value));
                     if outcome != WriteOutcome::Acked {
@@ -6793,6 +6880,141 @@ mod tests {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.refresh_state();
         for (property, value) in [(0x0016, 1.0), (0x0018, 120.0), (0x001b, 6.0)] {
+            let key = channel_key(0, 0, property, 0);
+            backend.apply(&[(key, f32_value(value))]);
+        }
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
+    fn the_input_dynamics_records_reach_the_device_and_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let cases: &[(u16, FieldId, f32)] = &[
+            (0x0024, FieldId::AutoLevelEnabled, 1.0),
+            (0x0025, FieldId::DynamicsEnabled, 1.0),
+            (0x0026, FieldId::AutoMaxGain, 12.0),
+            (0x0027, FieldId::AutoHeadroom, 9.0),
+            (0x0028, FieldId::AutoRise, 3.0),
+            (0x0029, FieldId::CompGain, 6.0),
+            (0x002a, FieldId::CompAttack, 50.0),
+            (0x002b, FieldId::CompRelease, 500.0),
+            (0x002c, FieldId::CompThreshold, -20.0),
+            (0x002d, FieldId::CompRatio, 4.0),
+            (0x002e, FieldId::ExpThreshold, -40.0),
+            (0x002f, FieldId::ExpRatio, 3.0),
+        ];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        for (property, field, value) in cases {
+            let key = channel_key(0, 0, *property, 0);
+            let changed = backend.apply(&[(key, f32_value(*value))]);
+            assert!(
+                changed.contains(&(key, f32_value(*value))),
+                "{field:?} did not reach the served state"
+            );
+            let profile = mixer_profile::for_device(backend.device());
+            let id = mixer_projection::family_id(profile, Family::Input, 0)
+                .expect("input 0");
+            let model = backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(field))
+                .expect("model dynamics field");
+            assert_eq!(model.meta.sync, Sync::InSync, "{field:?}");
+        }
+    }
+
+    #[test]
+    fn the_dynamics_numeric_fields_clamp_to_the_device_range() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let cases: &[(u16, f32, f32)] = &[
+            (0x0026, 100.0, 18.0),
+            (0x0027, 1.0, 3.0),
+            (0x0028, 100.0, 9.9),
+            (0x0029, 100.0, 30.0),
+            (0x002a, 1000.0, 200.0),
+            (0x002b, 1.0, 100.0),
+            (0x002c, -100.0, -60.0),
+            (0x002d, 100.0, 10.0),
+            (0x002e, -200.0, -99.0),
+            (0x002f, 100.0, 10.0),
+        ];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        for (property, requested, expected) in cases {
+            let key = channel_key(0, 0, *property, 0);
+            let changed = backend.apply(&[(key, f32_value(*requested))]);
+            assert_eq!(changed, vec![(key, f32_value(*expected))], "{property:#06x}");
+        }
+    }
+
+    #[test]
+    fn a_dynamics_record_on_a_channel_without_dynamics_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().inputs_mut()[4].dynamics = None;
+        backend.refresh_state();
+        let key = channel_key(0, 4, 0x0025, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn a_dynamics_record_on_the_uc_is_rejected() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(0, 2, 0x0025, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn a_device_originated_dynamics_change_updates_the_model() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.poll_changes();
+        backend.device_mut().inputs_mut()[0]
+            .dynamics
+            .as_mut()
+            .expect("input 0 dynamics")
+            .on = true;
+        let key = channel_key(0, 0, 0x0025, 0);
+        let changed = backend.poll_changes();
+        assert!(changed.contains(&(key, f32_value(1.0))));
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let model = backend
+            .state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::DynamicsEnabled))
+            .expect("model dynamics enabled");
+        assert_eq!(model.value, Value::Bool(true));
+        assert_eq!(model.meta.sync, Sync::InSync);
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_input_dynamics() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        for (property, value) in [(0x0025, 1.0), (0x0029, 6.0), (0x002c, -20.0)] {
             let key = channel_key(0, 0, property, 0);
             backend.apply(&[(key, f32_value(value))]);
         }
