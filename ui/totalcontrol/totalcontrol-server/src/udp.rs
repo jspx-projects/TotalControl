@@ -902,7 +902,17 @@ fn serve_with_stop(
                     );
                 }
                 let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
-                let sent = session.send(&ack)?;
+                let sent = match session.send(&ack) {
+                    Ok(sent) => sent,
+                    Err(error) => {
+                        // A closed client port reports ECONNREFUSED on the
+                        // connected session socket.  The session is gone;
+                        // the receive loop keeps serving the other clients.
+                        warn!("ack to {target} failed: {error}");
+                        session.closed = true;
+                        0
+                    }
+                };
                 debug!("ack {sent} bytes -> {target}");
                 // A repeated sequence is the client's retransmit.  The host
                 // acknowledges it and does not apply the parameter records
@@ -1029,10 +1039,16 @@ fn serve_with_stop(
                     remote.note_heartbeat(key);
                 }
                 match frame {
-                    Some(frame) => {
-                        let sent = session.send(&frame)?;
-                        debug!("meters {sent} bytes -> {target}");
-                    }
+                    Some(frame) => match session.send(&frame) {
+                        Ok(sent) => debug!("meters {sent} bytes -> {target}"),
+                        Err(error) => {
+                            // A closed client port reports ECONNREFUSED on
+                            // the connected session socket.  Drop the
+                            // session and keep the receive loop alive.
+                            warn!("meters to {target} failed: {error}");
+                            session.closed = true;
+                        }
+                    },
                     None => debug!("meters skipped: no real reading yet"),
                 }
                 flush_outbox(session, key, &remote, &backend);
