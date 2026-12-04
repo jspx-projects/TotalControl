@@ -3130,6 +3130,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         true
     }
 
+    /// The highest stored level a destination cell can carry.
+    ///
+    /// A linked destination stores the fader level.  A split destination
+    /// stores the mono matrix level; a linked source pair adds the `+6.02 dB`
+    /// pair-sum display offset.  The device fader maximum is linear `2.0`.
+    fn cell_level_max(&self, source_block: u8, source: usize, dest: usize) -> f32 {
+        const FADER_MAX_DB: f32 = 6.0206;
+        if dest < HARDWARE_DESTINATION_BASE {
+            return FADER_MAX_DB;
+        }
+        let offset = dest - HARDWARE_DESTINATION_BASE;
+        let display_pair = offset / 2;
+        let order = self.device.output_display_order();
+        let internal = order.get(display_pair).copied().unwrap_or(display_pair);
+        if self.device.output_linked(internal) {
+            return FADER_MAX_DB;
+        }
+        let source_linked = match source_block {
+            serialize::BLOCK_SOURCE_INPUT => self.device.input_pair_linked(source / 2),
+            serialize::BLOCK_SOURCE_PLAYBACK => self.device.playback_linked(source / 2),
+            _ => false,
+        };
+        if source_linked {
+            FADER_MAX_DB + 6.02
+        } else {
+            FADER_MAX_DB
+        }
+    }
+
     /// One cell from the store.  Absent cells use the host descriptor
     /// default: level, pan and flags zero.
     fn cell(&self, source_block: u8, source: usize, dest: usize) -> CellValue {
@@ -3887,7 +3916,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.emit(WriteOp::PairVolume {
                     channel,
                     pair,
-                    gain: db_to_linear(level),
+                    gain: db_to_linear(level).clamp(0.0, 2.0),
                 });
             }
         }
@@ -4045,7 +4074,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(pair) = self.device.settings().main_out else {
             return;
         };
-        let gain = db_to_linear(self.main_cell(source_block, source as u8, 0));
+        let gain =
+            db_to_linear(self.main_cell(source_block, source as u8, 0)).clamp(0.0, 2.0);
         let blocks = self.device.matrix_blocks_for_pair(pair);
         let channel = if source_block == serialize::BLOCK_SOURCE_INPUT {
             ChannelId::Input(source)
@@ -4657,16 +4687,30 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.apply_mixer_trims(&mixer);
 
         // Restore the exact structured stores, including hidden leaves and
-        // the materialised flag that the record path recomputes.
+        // the materialised flag that the record path recomputes.  A saved
+        // level above the fader maximum is clamped with the device write, so
+        // the restored leaf keeps the value the device can hold.
+        let level_max: Vec<f32> = host
+            .cells
+            .iter()
+            .map(|cell| {
+                self.cell_level_max(
+                    cell.block,
+                    cell.source as usize,
+                    cell.destination as usize,
+                )
+            })
+            .collect();
         self.cells = host
             .cells
             .iter()
-            .filter(|cell| cell.destination != 0)
-            .map(|cell| {
+            .zip(level_max)
+            .filter(|(cell, _)| cell.destination != 0)
+            .map(|(cell, max)| {
                 (
                     (cell.block, cell.source, cell.destination),
                     CellValue {
-                        level: cell.level,
+                        level: cell.level.min(max),
                         pan: cell.pan,
                         flags: cell.flags,
                         materialised: cell.materialised,
@@ -5424,7 +5468,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.batch_action = false;
         let outcome = self.finish_action(previous);
         if outcome != WriteOutcome::Acked {
-            log::warn!("state load device plan not acknowledged: {outcome:?}");
+            let failed = self
+                .last_load_failure
+                .map(|key| format!("{key:02x?}"))
+                .unwrap_or_else(|| "no record".to_string());
+            log::warn!("state load device plan not acknowledged: {outcome:?} at {failed}");
         }
         self.loading = false;
         for (key, value) in records {
@@ -5996,15 +6044,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // per-block matrix level.
                     // The fader minimum is -64.9 dB. A write at -65 dB or
                     // below removes the routing; the off record is -300.
-                    let gain = if number <= -65.0 {
-                        0.0
+                    // The device clamps a fader at 2.0 (+6.02 dB), so the
+                    // displayed leaf is clamped with the gain; a saved level
+                    // above the range otherwise fails the plan read-back.
+                    let (gain, level) = if number <= -65.0 {
+                        (0.0, number)
                     } else {
                         let gain_db = if split && linked {
                             number - 6.02
                         } else {
                             number
                         };
-                        db_to_linear(gain_db)
+                        let gain = db_to_linear(gain_db).clamp(0.0, 2.0);
+                        let level = if gain_db > 6.0206 {
+                            if split && linked {
+                                linear_to_db(gain) + 6.02
+                            } else {
+                                linear_to_db(gain)
+                            }
+                        } else {
+                            number
+                        };
+                        (gain, level)
                     };
                     let was_unrouted = self.device.routed_pairs_for(channel).is_empty();
                     let reference = dest - HARDWARE_DESTINATION_BASE < 2;
@@ -6041,7 +6102,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     for &index in &source_indexes {
                         let materialised = self.cell_displayed(source_block, index, dest);
                         let cell = self.cell_mut(source_block, index, dest);
-                        cell.level = number;
+                        cell.level = level;
                         cell.materialised = materialised;
                     }
                     // A level write to any cell other than the Main display
@@ -6056,7 +6117,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                 source_block,
                                 main_source as u8,
                                 0,
-                                number,
+                                level,
                             );
                             if split && linked {
                                 let pan = self
@@ -6873,7 +6934,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // destination rows are averaged and the pair-sum display
                     // offset is removed.
                     let offset = if self.ms_on(block, source) { 0.0 } else { 6.02 };
-                    let level = (even.level + odd.level) * 0.5 - offset;
+                    let level = ((even.level + odd.level) * 0.5 - offset)
+                        .min(self.cell_level_max(block, source, dest));
                     let pan = if reset_balance_pan {
                         0.0
                     } else {
@@ -6894,7 +6956,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         (
                             Self::level_from_amp(
                                 (amp_even * amp_even + amp_odd * amp_odd).sqrt(),
-                            ),
+                            )
+                            .min(self.cell_level_max(block, source, dest)),
                             if reset_balance_pan {
                                 0.0
                             } else {
@@ -6952,9 +7015,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Fold a linked output pair whose saved cells are still the two split
     /// mono rows.
     ///
-    /// The split shape is a different pan on the two destination rows; the
-    /// default linked shape mirrors the even row.  The join removes the odd
-    /// row, so a later pass is a no-op.
+    /// The split shape is two materialised destination rows with different
+    /// pans.  The join removes the odd row, so a missing odd row is the
+    /// folded shape, not a split side.
     fn repair_linked_output_cells(&mut self) {
         let outputs = self.device.outputs().len();
         let order = self.device.output_display_order();
@@ -6970,7 +7033,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let split_shaped = sources.iter().any(|(block, source)| {
                 let even = self.cell(*block, *source, even_dest);
                 let odd = self.cell(*block, *source, odd_dest);
-                (even.pan - odd.pan).abs() > 0.01
+                even.materialised
+                    && odd.materialised
+                    && (even.pan - odd.pan).abs() > 0.01
             });
             if split_shaped {
                 self.normalise_output_pair(pair * 2, true);
@@ -11816,6 +11881,135 @@ mod tests {
         backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(64.0))]);
         assert_eq!(backend.cell(0, 0, 2).flags, 64.0);
         assert_eq!(backend.cell(0, 2, 2).flags, 0.0);
+    }
+
+    #[test]
+    fn a_linked_output_pair_without_an_odd_row_is_not_refolded() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device
+            .set_output_linked(2, true)
+            .expect("link output pair");
+        backend
+            .device
+            .set_input_pair_linked(0, false)
+            .expect("mono input");
+        // The stored shape after a join: the even row remains, the odd row
+        // is gone.  A non-zero pan must not read the absent row as a split
+        // side and fold a phantom send.
+        backend.set_cell(0, 0, 4, 4.7712, -0.2163, 0.0);
+        backend.repair_linked_output_cells();
+        let cell = backend.cell(0, 0, 4);
+        assert!(
+            (cell.level - 4.7712).abs() < 0.01,
+            "level changed to {}",
+            cell.level
+        );
+        assert!(!backend.cell(0, 0, 5).materialised);
+    }
+
+    #[test]
+    fn a_split_shaped_linked_output_pair_is_folded_once() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device
+            .set_output_linked(2, true)
+            .expect("link output pair");
+        backend
+            .device
+            .set_input_pair_linked(0, false)
+            .expect("mono input");
+        // Store the split shape while the pair is still unlinked, then
+        // link it: the two materialised rows are the input to the join law.
+        backend
+            .device
+            .set_output_linked(2, false)
+            .expect("unlink output pair");
+        backend.set_cell(0, 0, 4, 0.0, -1.0, 0.0);
+        backend.set_cell(0, 0, 5, 0.0, 1.0, 0.0);
+        backend
+            .device
+            .set_output_linked(2, true)
+            .expect("link output pair");
+        backend.repair_linked_output_cells();
+        let folded = backend.cell(0, 0, 4).level;
+        assert!(
+            (folded - 3.0103).abs() < 0.02,
+            "folded level {folded}"
+        );
+        assert!(!backend.cell(0, 0, 5).materialised);
+        backend.repair_linked_output_cells();
+        let again = backend.cell(0, 0, 4).level;
+        assert!((again - folded).abs() < 0.001, "second fold changed {again}");
+    }
+
+    #[test]
+    fn an_over_range_cell_level_is_written_at_the_fader_maximum() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device
+            .set_output_linked(2, true)
+            .expect("link output pair");
+        backend
+            .device
+            .set_input_pair_linked(0, false)
+            .expect("mono input");
+        backend.load_state(&[(cell_key(0, 4, 0, 0), f32_value(6.9897))]);
+        assert_eq!(backend.last_action_outcome, WriteOutcome::Acked);
+        let cell = backend.cell(0, 0, 4);
+        assert!(
+            (cell.level - 6.0206).abs() < 0.01,
+            "stored level {}",
+            cell.level
+        );
+        let volume = backend
+            .device
+            .volume(ChannelId::Input(0), 2)
+            .expect("volume");
+        assert!((volume - 2.0).abs() < 0.001, "device volume {volume}");
+    }
+
+    #[test]
+    fn a_typed_load_clamps_an_over_range_cell() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source
+            .device
+            .set_output_linked(2, true)
+            .expect("link output pair");
+        source
+            .device
+            .set_input_pair_linked(0, false)
+            .expect("mono input");
+        source.set_cell(0, 0, 4, 6.9897, -0.2163, 0.0);
+        let typed = source.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored
+            .device
+            .set_output_linked(2, true)
+            .expect("link output pair");
+        restored
+            .device
+            .set_input_pair_linked(0, false)
+            .expect("mono input");
+        restored.load_live_state(&typed).expect("typed load");
+        assert_eq!(restored.last_action_outcome, WriteOutcome::Acked);
+        let cell = restored.cell(0, 0, 4);
+        assert!(
+            (cell.level - 6.0206).abs() < 0.01,
+            "restored level {}",
+            cell.level
+        );
     }
 
     #[test]

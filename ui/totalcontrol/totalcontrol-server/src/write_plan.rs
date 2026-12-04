@@ -145,6 +145,7 @@ impl WritePlan {
                 outcome = WriteOutcome::Acked;
             }
             if op.can_verify() && !op.verify(device) {
+                log::warn!("write step did not verify: {op:?}");
                 return (WriteOutcome::Rejected, Some(index));
             }
         }
