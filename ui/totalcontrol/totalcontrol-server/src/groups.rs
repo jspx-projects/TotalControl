@@ -14,6 +14,20 @@ use crate::mixer_model::ChannelId;
 /// Number of groups per kind.
 pub const GROUP_COUNT: usize = 4;
 
+/// Bit 12 of the fader property-2 mask: Fader Group 1.
+pub const FADER_GROUP_BIT: u32 = 0x1000;
+
+/// Bit 16 of the fader property-2 mask: the free (shift-click) group.
+pub const FREE_FADER_BIT: u32 = 0x10000;
+
+/// The fader property-2 bits that carry group membership.
+pub const FADER_GROUP_MASK: u32 = 0x1f000;
+
+/// The fader property-2 mask of one stored fader group.
+pub const fn fader_group_bit(group: usize) -> u32 {
+    FADER_GROUP_BIT << group
+}
+
 /// One group kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GroupKind {
@@ -134,6 +148,27 @@ impl Groups {
         out
     }
 
+    /// The fader property-2 mask of every enabled stored fader group.
+    ///
+    /// The host excludes a cell from the free group while it belongs to an
+    /// enabled stored group.
+    pub fn enabled_fader_mask(&self) -> u32 {
+        let index = GroupKind::Fader.index();
+        (0..GROUP_COUNT)
+            .filter(|&group| self.flags[index][group])
+            .fold(0, |mask, group| mask | fader_group_bit(group))
+    }
+
+    /// Set one channel's membership from a fader property-2 mask.
+    ///
+    /// Bits 12..15 are Fader Groups 1..4 and bit 16 is the free group.
+    pub fn set_fader_mask(&mut self, channel: ChannelId, mask: u32) {
+        for group in 0..GROUP_COUNT {
+            self.set_fader_member(group, channel, mask & fader_group_bit(group) != 0);
+        }
+        self.set_global_member(channel, mask & FREE_FADER_BIT != 0);
+    }
+
     /// Clear the four stored groups per kind.
     ///
     /// Total Reset clears the Groups card, including its memberships.  The
@@ -184,8 +219,9 @@ impl Groups {
     /// Set one channel's membership in a stored fader group.
     ///
     /// The Remote client sends fader property 2 for every member: bits 12..15
-    /// are Fader Groups 1..4.  The enable flag (`0x000b`..`0x000e`) decides
-    /// whether the stored group acts on the device.
+    /// are Fader Groups 1..4.  The mask selects the group that follows a
+    /// fader move; the block-3 flag (`0x000b`..`0x000e`) reports the group as
+    /// enabled and excludes stored members from the free group.
     pub fn set_fader_member(&mut self, group: usize, channel: ChannelId, member: bool) {
         if group >= GROUP_COUNT {
             return;

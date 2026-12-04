@@ -539,10 +539,63 @@ channel is the low byte of the element.
 
 Verified by a TMFX state diff after editing Fader Group 1: the member
 channels moved from `0` to `4096` (`0x1000`), and the previous members moved
-back to `0`. A client click on a fader also moved block-5 `0x0032` (the page
-scalar), see §6.8.
+back to `0`.
 
 The volume and the pan are in opposite record groups, as in a mixer cell.
+
+#### 4.7.1 Fader click, the current submix and the group mask
+
+A click on a fader sends its property-2 record.  The key's high property byte
+is the selected submix destination at the click:
+
+| Fader | Key | Selection byte |
+|---|---|---|
+| Output fader | `00 <dest> <channel> <0x42 \| group << 7>` | The clicked output's destination |
+| Input or playback fader | `00 <dest> <source> <0x40 \| group << 7 \| block>` | The submix already shown |
+
+Destination `0` is the Main bus.  Hardware destinations start at `2` and
+follow the host's output display order.  Only a click on an output fader
+selects a submix.  A click on an input or playback fader carries its cell's
+destination in the key but does not change the selection.
+
+The host serves the last output-fader selection as block-5 property `0x0032`.
+The record value is a 32-bit integer stored as binary32, not a source index
+and not a page number.  A Remote with Follow Submix of Host reads it.  The
+server updates it from the destination byte of an output fader property-2
+set and leaves it unchanged for an input or playback cell set.
+
+A plain click changes only the selection.  It does not add or remove a group
+member.  A member click leaves the mask at its current value; a non-member
+click leaves it at zero.  Membership changes in a Groups card edit, and the
+free-group bit changes on a shift-click.
+
+The property-2 value is a mask:
+
+| Bits | Meaning |
+|---|---|
+| 12..15 | Fader Groups 1..4 |
+| 16 | Free (shift-click) fader group |
+| Other | The cell's other flags; bit 6 is Solo |
+
+A cell property-2 value carries the same group bits and keeps the Solo bit.
+A Groups card edit writes the mask to the member's cell at the selected
+submix.  An input or playback member therefore has one cell record per
+submix; the same source in another submix is a different record.  The
+block-3 properties `0x000b`..`0x000e` report Fader Groups 1..4 as enabled
+and `0x000f` reports the free group.
+
+A fader move reads the moved cell's own property-2 mask.  It selects every
+stored group whose bit is set in that mask and moves each other cell whose
+mask shares the bit by the same dB delta.  The free group follows bit 16 and
+excludes a cell that belongs to an enabled stored group.  The block-3 stored
+group flags qualify the free group; they are not the stored-group move
+selector.  This is the law of the host functions `model_setter`
+(`0x14001d9a0`) and `cell_followup` (`0x14001bf10`).
+
+The client sends the mask in the key and value of the property-2 record while
+the Groups card session is open.  The server stores the membership, serves the
+mask back and moves the members.  The client colours the member faders from
+the served mask and the block-3 flags.
 
 ### 4.8 Verified state keys
 
@@ -706,13 +759,15 @@ A live state carries 1012 block 5 records:
 
 | Region | Records | Role |
 |---|---:|---|
-| Scalars | 20 | Sequence counter, action scalars, monitor scalars and page scalar |
+| Scalars | 20 | Sequence counter, action scalars, monitor scalars and current submix |
 | Named slots | 944 | 118 slots, eight four-byte chunks each |
 | Layout names | 48 | 6 slots, eight four-byte chunks each |
 
 The scalar records are properties `0x0000`..`0x0012` and `0x0032`.
 Property `0x0000` with element `0xd000` is the protocol sequence counter. A
 client set to this key is the undo command.
+Property `0x0032` is the current submix destination, the last fader click's
+selection byte (§4.7.1).
 Properties `0x001e`..`0x0029` are Control Room records written by the server
 state builder.
 
@@ -803,8 +858,8 @@ The Dynamics rename also changes chunk 4 of the slot. That chunk is byte 16
 of the same name buffer.
 
 Every block 5 record is a scalar, a name chunk or a layout chunk. Assigning a
-preset writes the destination channel's DSP records and property `0x0032`,
-and rewrites the name-buffer tail of the preset slot.
+preset writes the destination channel's DSP records and its `0x0032` layout
+record, and rewrites the name-buffer tail of the preset slot.
 
 Channel strip names are the name records of the channel blocks in §4.5.1.
 
@@ -826,6 +881,11 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x000b` | Preset store | `0b 00 00 50` | Family offset + zero-based slot |
 | `0x000c` | Factory preset apply | `0c 00 00 d0` | `channel * 1000 + factory index` |
 
+The sample rate is the block-5 status record `04 00 00 50`.  Its value is an
+index into the client rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
+5=96k, 6=128k, 7=176.4k, 8=192k.  The host writes it from the current device
+rate; a rate change is an ordinary state delta.
+
 The reset channel names action writes an empty name prefix into every channel
 strip name. It leaves each old suffix after the terminator unchanged. It does
 not write the block-5 named slots.
@@ -839,7 +899,7 @@ to the one-based slot and changes the live state; the `0x0008` record itself
 stays at its previous value. The store action captures the current state into
 the slot without changing the mixer.
 
-Properties `0x0001`..`0x0006`, `0x0009`, `0x000d`, `0x0010`..`0x0014`
+Properties `0x0001`..`0x0003`, `0x0009`, `0x000d`, `0x0010`..`0x0014`
 and the remaining scalars are not yet classified. They are not the DUREC
 transport. The recorder UI descriptor table at `0x14017ddc0` is a UI label
 table; its indices are not wire block 5 properties. The client serializer
@@ -1052,7 +1112,7 @@ not expose Room EQ.
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded. Properties `0x0001`..`0x0004`, `0x0009`, `0x000d`, `0x0010`..`0x0014` and the page scalar `0x0032` remain unclassified | Their classification and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded, property `0x0004` is the sample-rate code, and property `0x0032` is the current submix destination. Properties `0x0001`..`0x0003`, `0x0009`, `0x000d` and `0x0010`..`0x0014` remain unclassified | Their classification and, for DUREC, the transport framing |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table
@@ -1195,6 +1255,10 @@ A group enable flag is host state. Setting or clearing it changes only the
 flag record; the served channel mute records stay individual. The client
 renders the member channels from its own group membership. The host applies
 the mute group to the device as an override.
+
+For a fader group, the block-3 flag reports the group as enabled and excludes
+its members from the free group.  The move selector is the fader property-2
+mask of the moved cell (§4.7.1).
 
 The block 3 set key equals the state key. A direct set of `00 00 00 b0` to 1
 and `02 00 00 30` to 1 changed the state.
@@ -1815,8 +1879,8 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 |---|---|
 | The state-session 750-tick countdown and the live UDP delta path share the ten-session table. The reset or refresh rule for a session that stays live for more than 15 s is not decoded. | One session held for 30 s with periodic deltas, recording whether the state session is reallocated. |
 | The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | A state capture with the host device connected and disconnected. |
-| A fader click in TotalMix FX moves block-5 `0x0032` (the page scalar): inputs 0–17, playbacks 18–35. TotalMix Remote 2.0 did not send it on a tested click, and did not send the stored-group mask (`0x1000`) or enable flag on a tested group edit. | A client trace of the commit/Store gesture, or the same gesture against a 2.x host. |
-| The fader group mask (`0x1000`..`0x8000`) is verified in the TotalMix FX host state. A client-to-host write of the mask is not yet observed. | A Remote client trace while a stored group is committed. |
+| The exact set batch a Remote sends while a Groups card session is open. The key carries the destination byte and the value carries the mask; the host and the 2026-12-04 click trace carry the field meanings. | A client trace of a full Groups card edit against a 2.x host. |
+| The client gesture that writes a block-3 fader-group flag (`0x000b`..`0x000e`). The flag is decoded as the group status. | The same client trace, recording whether the flag changes at group creation or enable. |
 
 ## 7. Decode status
 
@@ -1841,8 +1905,10 @@ without interpreting the device operation.
 | Solo device write | A Remote cell property-2 set with bit 6 runs the shared solo action for the cell's source in the cell's destination pair. Every other source into that pair is silenced; other pairs keep their mix. Bit 6 is serialized on the cells of the soloed pair only |
 | Output strip device writes | Phase, reference level, width and Talkback receive route to the UC setters defined in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10. M/S is state-only on the UC |
 | Output volume and pan scope | A fader write to a linked pair writes both channels; a split pair writes one channel (§4.10) |
+| Fader click | The property-2 key's destination byte is the selected submix. An output fader click selects that output's destination; the host serves the last selection as block-5 `0x0032` (§4.7.1) |
+| Fader group | Fader property 2 bits 12..16 are the group mask. The moved cell's own mask selects the stored groups and the free group; members move by the same dB delta (§4.7.1) |
 | Block 3 | The Control Room fields are the keys of §4.8. The remaining fields are static settings or status; the client does not bind them to controls |
-| Block 5 | Snapshot, preset and layout labels, the action scalars `0x0007`, `0x0008`, `0x000a`, `0x000b`, `0x000c`, `0x000e` and `0x000f`, and the page scalars. Every label is a 32-byte slot in the eight chunks of §4.12.1. Assigning a preset rewrites the label tail, not a separate payload |
+| Block 5 | Snapshot, preset and layout labels, the action scalars `0x0007`, `0x0008`, `0x000a`, `0x000b`, `0x000c`, `0x000e` and `0x000f`, and the current submix scalar `0x0032`. Every label is a 32-byte slot in the eight chunks of §4.12.1. Assigning a preset rewrites the label tail, not a separate payload |
 | Meter calibration | The fourth meter section carries per-channel meter trim. The client scales the two signed bytes by 0.8319467 and 0.5; byte 3 bit 0 selects the second channel half |
 | Writable records | The client sends records from the state map plus the registration key. The server applies the records its setter maps; a record outside that map remains state-only |
 
@@ -1865,6 +1931,8 @@ block-3 rows above.
 | Timing, tick, heartbeat and watchdog | Yes | Yes |
 | HTTP requests and URL templates | Yes | Yes |
 | State blob key layout and group rules | Yes | Yes |
+| Fader click and current submix | Yes: the property-2 destination byte selects the submix; block-5 `0x0032` serves it | Yes |
+| Fader group mask and gang law | Yes: mask bits 12..15 and 16, the moved cell's mask selects the groups | Yes |
 | Client set vocabulary | Yes: state map plus registration | Yes |
 | Channel property table | Mapped controls and status records | Payload semantics, not framing |
 | Block 3 field table | Control Room fields plus static settings | Payload semantics, not framing |

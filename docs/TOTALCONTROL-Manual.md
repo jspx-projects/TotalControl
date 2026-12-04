@@ -290,6 +290,105 @@ will replace them.  The Audio page writes the unit immediately.  The MIDI and
 OSC pages edit the shared host settings document and apply at the next
 surface start.
 
+### TotalMix remote
+
+TotalMix Remote is RME's separate mixer GUI.  TotalControl is the host: it
+keeps the mixer state and owns the host options that a mixer GUI normally
+manages, including the device, clock, Control Room, groups, snapshots,
+layouts and the workspace.  TotalMix Remote is a GUI binding to that state.
+A change in the Remote is applied by TotalControl to the device; the Remote
+does not keep a second mixer.
+
+The same client runs in two places:
+
+- **Local GUI.** TotalMix Remote runs on the same Linux machine as
+  TotalControl.  It uses the loopback path and gives the vendor Remote UI on
+  the desktop.
+- **Remote GUI.** TotalMix Remote runs on another machine on the network.
+  TotalControl serves the mixer over the network and the Remote shows it
+  there.
+
+Use TotalMix Remote 2.0 with TotalControl.
+
+The Remote's Preferences page holds the client-side options: Follow Submix of
+Host, channel-layout sync, MADI channel grouping and the local MIDI page.
+Host options stay with TotalControl.  The Remote's Settings pages that are
+host-only are configured through TotalDaemon.
+
+#### Connect from another machine
+
+1. Start TotalDaemon and select the unit to serve from its tray menu.
+2. Start TotalDaemon so the daemon listens on the network address.  Set
+   `TOTALCONTROL_HOST_IP` to the address clients use and keep
+   `TOTALCONTROL_PORT` at `7010`:
+
+   ```sh
+   TOTALCONTROL_HOST_IP=0.0.0.0 TOTALCONTROL_PORT=7010 totaldaemon
+   ```
+
+   For a source build the supplied script takes the same variables:
+
+   ```sh
+   TOTALCONTROL_HOST_IP=0.0.0.0 TOTALCONTROL_PORT=7010 \
+     scripts/run-totalcontrol-daemon.sh
+   ```
+
+   `0.0.0.0` listens on every interface.  A specific address listens on that
+   interface only.  TotalDaemon reads the variables when it starts, so set
+   them before the tray or the script starts.
+3. Allow both TCP and UDP on the same port in the host firewall.  For
+   firewalld:
+
+   ```sh
+   sudo firewall-cmd --permanent --add-port=7010/tcp
+   sudo firewall-cmd --permanent --add-port=7010/udp
+   sudo firewall-cmd --reload
+   ```
+
+4. In TotalMix Remote open **Host Connection Settings**.  Set **Host Name**
+   to the TotalControl machine's address, set **Port** to `7010`, enable the
+   host and connect.
+5. The client title shows the served unit and its sample rate.
+
+The Remote uses one port for both sockets: it sends to the host on that port
+and binds the same port locally.  Use the same number for the daemon and the
+client.
+
+#### Connect on the same machine
+
+Run the daemon on `127.0.0.2` and the client on `127.0.0.1`, with both on
+port `7010`.  The client's Host Name is `127.0.0.2`.  The supplied
+`scripts/tm-remote-client.sh` sets the client side up, including the local
+bind and the host-name lookup.  Do not run the daemon on `0.0.0.0` and the
+client on the same machine: both would try to bind the same port.
+
+#### Use the Remote
+
+The Remote shows the same mixer, metering and Control Room state as the host
+mixer.  Several Remote clients can connect at once.  They share the live
+mixer state: a change from one client reaches the others, while each client
+keeps its own meter stream.
+
+Editing a stored group in the Remote's `groups` card changes the host groups.
+The host stores the membership and moves the members together; the Remote
+colours the member faders from the served state.  **Follow Submix of Host**
+shows the submix selected by the last output-fader click.
+
+#### If the Remote does not connect
+
+- The title `(offline)` means no Remote data has arrived for about 1.5
+  seconds.  Check the address, the port and both TCP and UDP on the host
+  firewall.
+- The title `(disconnected)` reports the host's audio device, not the Remote
+  link.
+- A Remote that asks for a new full state while all state sessions are busy
+  waits for one to be released.
+- Selecting another unit in the TotalDaemon tray switches the served unit.
+  The Remote reloads the state and reconnects.
+
+The Remote protocol in TotalControl does not authenticate users.  Run it only
+on a trusted local network and do not expose the Remote port to the internet.
+
 ### Check the device
 
 1. Open the device card in the sidebar.
