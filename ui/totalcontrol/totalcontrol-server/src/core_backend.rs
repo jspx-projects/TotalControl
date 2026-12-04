@@ -2119,6 +2119,75 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         outcome
     }
 
+    /// Set one monitor path level through the assigned output pair's fader.
+    pub fn set_monitor_level(
+        &mut self,
+        path: crate::mixer_model::PathId,
+        db: f32,
+    ) -> WriteOutcome {
+        let Some(pair) = self.monitor_pair_for_path(path) else {
+            return WriteOutcome::Rejected;
+        };
+        let mut outcome = WriteOutcome::Acked;
+        for side in 0..2 {
+            let result = self.set_output_number(
+                pair * 2 + side,
+                FieldId::OutputFaderLevel,
+                db,
+            );
+            if result != WriteOutcome::Acked {
+                outcome = result;
+            }
+        }
+        self.state.monitor.paths.entry(path).or_default().fields.insert(
+            FieldId::MonitorLevel,
+            FieldValue {
+                value: Value::Number(db),
+                meta: ValueMeta::new(
+                    Authority::Device,
+                    Sync::InSync,
+                    Storage::Primary,
+                    Persistence::Snapshot,
+                ),
+            },
+        );
+        outcome
+    }
+
+    /// Set one monitor path mute through the assigned output pair's mute.
+    pub fn set_monitor_mute(
+        &mut self,
+        path: crate::mixer_model::PathId,
+        on: bool,
+    ) -> WriteOutcome {
+        let Some(pair) = self.monitor_pair_for_path(path) else {
+            return WriteOutcome::Rejected;
+        };
+        let mut outcome = WriteOutcome::Acked;
+        for side in 0..2 {
+            let result = self.set_output_bool(pair * 2 + side, FieldId::Mute, on);
+            if result != WriteOutcome::Acked {
+                outcome = result;
+            }
+        }
+        let actual = self
+            .output_bool(pair * 2, FieldId::Mute)
+            .unwrap_or(on);
+        self.state.monitor.paths.entry(path).or_default().fields.insert(
+            FieldId::MonitorMute,
+            FieldValue {
+                value: Value::Bool(actual),
+                meta: ValueMeta::new(
+                    Authority::Device,
+                    Sync::InSync,
+                    Storage::Primary,
+                    Persistence::Snapshot,
+                ),
+            },
+        );
+        outcome
+    }
+
     /// Rebuild the working matrix from the device projection.
     ///
     /// A setter that rewrites sends (width, M/S, FX send) changes cells the
@@ -4699,6 +4768,22 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         })
     }
 
+    fn set_monitor_level(
+        &mut self,
+        path: crate::mixer_model::PathId,
+        db: f32,
+    ) -> WriteOutcome {
+        CoreBackend::set_monitor_level(self, path, db)
+    }
+
+    fn set_monitor_mute(
+        &mut self,
+        path: crate::mixer_model::PathId,
+        on: bool,
+    ) -> WriteOutcome {
+        CoreBackend::set_monitor_mute(self, path, on)
+    }
+
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
         // The served state is the record set the client sees.  A write can
         // add or remove records as well as change values (a split adds the
@@ -6464,6 +6549,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// The Phones assignment pair of one slot.
     fn phones_assignment_pair(&self, slot: usize) -> Option<usize> {
         self.assigned_output_pair(self.phones_assignment(slot))
+    }
+
+    /// The internal output pair assigned to one monitor path.
+    fn monitor_pair_for_path(
+        &self,
+        path: crate::mixer_model::PathId,
+    ) -> Option<usize> {
+        use crate::mixer_model::MonitorPath;
+        match path.kind {
+            MonitorPath::Main => self.device.settings().main_out,
+            MonitorPath::MainB => self.device.settings().main_b_out,
+            MonitorPath::Phones => self.phones_assignment_pair(path.index as usize + 1),
+            MonitorPath::Other => None,
+        }
     }
 
     /// The output pair a Cue/PFL target code selects. Code 0 is the current
@@ -11370,6 +11469,62 @@ mod tests {
         backend.toggle_global_fader_member(input2);
         backend.toggle_global_fader_member(output0);
         assert!(!backend.groups.global_enabled());
+    }
+
+    #[test]
+    fn a_monitor_path_projects_and_sets_the_assigned_output_level_and_mute() {
+        use crate::mixer_model::{MonitorPath, PathId};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("link output 0/1");
+        backend.set_output_number(0, FieldId::OutputFaderLevel, -10.0);
+        backend.set_output_number(1, FieldId::OutputFaderLevel, -10.0);
+        backend.refresh_state();
+        let path = PathId {
+            kind: MonitorPath::Main,
+            index: 0,
+        };
+        let monitor_level = |backend: &CoreBackend<MockDevice>| {
+            match backend.state.monitor.paths[&path].fields[&FieldId::MonitorLevel].value {
+                Value::Number(value) => value,
+                _ => panic!("monitor level is not a number"),
+            }
+        };
+        let monitor_mute = |backend: &CoreBackend<MockDevice>| {
+            match backend.state.monitor.paths[&path].fields[&FieldId::MonitorMute].value {
+                Value::Bool(value) => value,
+                _ => panic!("monitor mute is not a bool"),
+            }
+        };
+        assert!((monitor_level(&backend) + 10.0).abs() < 0.01);
+        assert!(!monitor_mute(&backend));
+
+        assert_eq!(
+            backend.set_monitor_level(path, -20.0),
+            WriteOutcome::Acked
+        );
+        assert!((monitor_level(&backend) + 20.0).abs() < 0.01);
+        assert!(
+            (backend
+                .output_number(0, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 20.0)
+                .abs()
+                < 0.01
+        );
+
+        assert_eq!(
+            backend.set_monitor_mute(path, true),
+            WriteOutcome::Acked
+        );
+        assert!(monitor_mute(&backend));
+        assert!(backend.output_bool(0, FieldId::Mute).unwrap_or(false));
+        assert!(backend.output_bool(1, FieldId::Mute).unwrap_or(false));
     }
 
     #[test]

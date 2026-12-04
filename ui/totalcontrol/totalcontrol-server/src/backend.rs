@@ -106,6 +106,24 @@ pub trait Backend: Send {
         Err("scene apply is not supported by this backend".to_string())
     }
 
+    /// Set one monitor path level through the assigned output pair.
+    fn set_monitor_level(
+        &mut self,
+        _path: crate::mixer_model::PathId,
+        _db: f32,
+    ) -> crate::mixer_model::WriteOutcome {
+        crate::mixer_model::WriteOutcome::Rejected
+    }
+
+    /// Set one monitor path mute through the assigned output pair.
+    fn set_monitor_mute(
+        &mut self,
+        _path: crate::mixer_model::PathId,
+        _on: bool,
+    ) -> crate::mixer_model::WriteOutcome {
+        crate::mixer_model::WriteOutcome::Rejected
+    }
+
     /// Apply records and return the ones that actually changed.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 

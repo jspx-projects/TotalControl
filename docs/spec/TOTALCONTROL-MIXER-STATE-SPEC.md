@@ -593,6 +593,13 @@ keeps one balance per side. A balance write does not rewrite the strip leaf.
 Monitor is a distinct live address space with paths and global fields. It is
 not a flat bag of Control Room fields and not the Remote monitor encoding.
 
+A monitor path carries its assignment, level and mute. The level is the
+assigned output pair's fader level and the mute is that pair's output mute;
+the device has no distinct monitor level or mute register. A monitor path
+action resolves the assigned internal pair and writes both output sides.
+Dim, mono, mute FX, external input, talkback, listenback, cue/PFL and the
+assignments are monitor global fields.
+
 Effect parameters are fields in the address space they belong to. There is no
 separate live processor store.
 
