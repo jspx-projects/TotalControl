@@ -795,6 +795,11 @@ served and not written. When the address is present again the state returns.
 A cell, link or assignment whose target is absent is dormant: retained, not
 applied, and restored with the target.
 
+A scene apply skips a record whose channel or destination is absent from the
+current configuration. The retained value stays in the retained section. The
+UCX optical port exposes six ADAT channels named ADAT 3..8: all six at 1x,
+ADAT 3/4 at 2x and none at 4x. The SPDIF pair stays present at every rate.
+
 A set on field X changes only X's declared dependency cone. That is the frame
 law.
 
