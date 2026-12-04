@@ -3785,6 +3785,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Serve the fader property-2 group mask of every displayed output.
+    ///
+    /// The mask is the stored leaf plus the host group model: bits 12..15
+    /// are the stored Fader Groups and bit 16 is the enabled free group.
+    /// The Remote colours and gangs the channel from this record.
+    fn overlay_fader_masks(&self, records: &mut Vec<Record>) {
+        let order = self.device.output_display_order();
+        for index in 0..self.device.outputs().len() {
+            let linked = self.device.output_linked(index / 2);
+            if index % 2 == 1 && linked {
+                continue;
+            }
+            let wire = (internal_to_display(&order, index / 2) * 2 + index % 2) as u8;
+            let key = crate::state_map::fader_key(wire, 2);
+            let value = f32_value(self.output_fader_mask(index) as f32);
+            if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                record.1 = value;
+            } else {
+                records.push((key, value));
+            }
+        }
+    }
+
     /// Serve the group enable flags from the host group store.
     fn overlay_group_flags(&self, records: &mut Vec<Record>) {
         for (property, value) in self.groups.block3_records() {
@@ -4531,6 +4554,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             }
         }
         self.overlay_group_flags(&mut records);
+        self.overlay_fader_masks(&mut records);
         // The registration key is a session command, not a device parameter.
         // TMFX omits it from `?t=all`; a saved state must never carry it.
         records.retain(|(key, _)| !crate::udp::is_session_record(key));
@@ -12279,6 +12303,24 @@ mod tests {
         assert!(backend.groups.global_members().is_empty());
         let flags = backend.cell(0, 0, 2).flags.round() as u32;
         assert_ne!(flags & 0x40, 0, "the solo bit was not stored");
+    }
+
+    #[test]
+    fn the_served_blob_carries_the_output_fader_group_mask() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        // The Remote sets fader property 2 for a group member.  The output
+        // row must serve that mask back so the client colours and gangs it.
+        backend.apply(&[(fader_key(2, 2), f32_value(0x2000 as f32))]);
+        let records = decode_records(&backend.blob());
+        let value = records
+            .iter()
+            .find(|(key, _)| *key == fader_key(2, 2))
+            .map(|(_, value)| crate::record::value_f32(value))
+            .expect("served fader property 2");
+        assert_eq!(value.round() as u32 & 0x2000, 0x2000);
     }
 
     #[test]
