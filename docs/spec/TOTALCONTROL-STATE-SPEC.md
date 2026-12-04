@@ -241,6 +241,12 @@ such state: a store or recall changes it, but a client never receives it. A
 private record is filtered out before a client load and is never served in the
 state blob.
 
+Group membership and the group enable flags are host control state in the live
+state. The typed host store carries `groups` and `free_fader`. Each of the four
+mute, four solo and four fader groups stores its own set of stable channel
+identities and its enable flag. The block-3 group flags are served records; the
+membership is never served.
+
 ## 6. Complete GUI state
 
 The GUI state restores the durable presentation state:

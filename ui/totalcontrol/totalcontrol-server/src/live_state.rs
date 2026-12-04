@@ -113,6 +113,25 @@ pub struct RuntimeDocument {
     pub pfl_exclusive: bool,
 }
 
+/// One channel in a group membership, by stable identity.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GroupMemberDocument {
+    pub family: u8,
+    pub port: u16,
+    pub lane: u16,
+}
+
+/// One group's membership and enable flag.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GroupDocument {
+    pub kind: u8,
+    pub group: u8,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub members: Vec<GroupMemberDocument>,
+}
+
 /// The typed host stores.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HostDocument {
@@ -130,6 +149,12 @@ pub struct HostDocument {
     pub opaque: Vec<RecordDocument>,
     #[serde(default)]
     pub runtime: RuntimeDocument,
+    /// Host group memberships and enable flags.
+    #[serde(default)]
+    pub groups: Vec<GroupDocument>,
+    /// Block-3 0x000f, the Free FaderGroup flag.
+    #[serde(default)]
+    pub free_fader: bool,
     #[serde(default)]
     pub sequence: u32,
     /// State for channels and destinations that are absent from the current

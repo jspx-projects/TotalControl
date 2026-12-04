@@ -1178,6 +1178,11 @@ Group actions set the MuteGroup, SoloGroup and FaderGroup flags. The Reverb
 and Echo properties carry the values of the current page. Both are live
 state.
 
+A group enable flag is host state. Setting or clearing it changes only the
+flag record; the served channel mute records stay individual. The client
+renders the member channels from its own group membership. The host applies
+the mute group to the device as an override.
+
 The block 3 set key equals the state key. A direct set of `00 00 00 b0` to 1
 and `02 00 00 30` to 1 changed the state.
 

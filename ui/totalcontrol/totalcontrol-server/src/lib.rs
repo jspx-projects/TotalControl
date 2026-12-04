@@ -9,6 +9,7 @@
 pub mod backend;
 pub mod core_backend;
 pub mod driver_map;
+pub mod groups;
 pub mod http;
 pub mod live_state;
 pub mod meter;
