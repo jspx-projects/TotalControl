@@ -22,7 +22,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use log::{info, warn};
@@ -41,6 +41,32 @@ pub fn socket_path() -> Option<PathBuf> {
 /// backend, the served name and the state path; the listener sockets stay.
 pub type SwitchFn = Arc<dyn Fn(&str, Option<&str>) -> Result<(), String> + Send + Sync>;
 
+/// Claim the settings socket without taking it from a live server.
+///
+/// A standalone `totalcontrol-server` used for a mock or a second unit must
+/// not replace the daemon's settings endpoint: the settings dialog would then
+/// describe the second server's unit while the tray still serves the first.
+/// A refused connection means a stale socket from an earlier crash, which is
+/// safe to remove.  A successful connection means another server owns it.
+fn claim_socket(path: &Path) -> std::io::Result<UnixListener> {
+    match UnixStream::connect(path) {
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                "another settings server owns this socket",
+            ));
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::ConnectionRefused
+                || error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        Err(error) => return Err(error),
+    }
+    UnixListener::bind(path)
+}
+
 /// Answer settings requests for the whole server run.
 pub fn serve(backend: Arc<Mutex<Box<dyn Backend>>>, on_switch: SwitchFn) {
     let Some(path) = socket_path() else {
@@ -53,11 +79,13 @@ pub fn serve(backend: Arc<Mutex<Box<dyn Backend>>>, on_switch: SwitchFn) {
             return;
         }
     }
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    let listener = match claim_socket(&path) {
         Ok(listener) => listener,
         Err(error) => {
-            warn!("settings: cannot bind {}: {error}", path.display());
+            warn!(
+                "settings: cannot claim {}: {error}; leaving it to the running daemon",
+                path.display()
+            );
             return;
         }
     };
@@ -144,9 +172,47 @@ fn respond(
 
 #[cfg(test)]
 mod tests {
-    use super::{respond, SwitchFn};
+    use super::{claim_socket, respond, SwitchFn};
     use crate::backend::{Backend, BlobBackend};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
+
+    fn test_socket(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "totalcontrol-settings-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test runtime directory");
+        dir.join("settings.sock")
+    }
+
+    #[test]
+    fn a_live_settings_socket_is_not_replaced() {
+        let path = test_socket("live");
+        let live = UnixListener::bind(&path).expect("bind live socket");
+        assert!(claim_socket(&path).is_err(), "a live socket was replaced");
+        assert!(
+            UnixStream::connect(&path).is_ok(),
+            "the live server lost its socket"
+        );
+        drop(live);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_stale_settings_socket_is_reclaimed() {
+        let path = test_socket("stale");
+        {
+            let _stale = UnixListener::bind(&path).expect("bind stale socket");
+        }
+        assert!(
+            claim_socket(&path).is_ok(),
+            "a stale socket was not reclaimed"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 
     fn backend() -> Arc<Mutex<Box<dyn Backend>>> {
         Arc::new(Mutex::new(Box::new(BlobBackend::empty())))

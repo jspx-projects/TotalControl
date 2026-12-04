@@ -17,7 +17,8 @@
 //!
 //! StatusNotifierItem only, no other toolkit.
 
-use std::path::PathBuf;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -531,8 +532,53 @@ fn watch() {
     }
 }
 
+/// The tray's single-instance claim.
+///
+/// A second TotalDaemon would add a second tray icon and could start a second
+/// daemon against the same unit.  The socket is the lock: a live listener
+/// rejects a second instance, while a stale socket from an earlier crash is
+/// reclaimed.
+fn claim_instance(path: &Path) -> std::io::Result<UnixListener> {
+    match UnixStream::connect(path) {
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                "another TotalDaemon is already running",
+            ));
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::ConnectionRefused
+                || error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        Err(error) => return Err(error),
+    }
+    UnixListener::bind(path)
+}
+
+fn instance_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
+    Some(base.join("totalcontrol").join("totaldaemon.sock"))
+}
+
 fn main() {
     use ksni::blocking::TrayMethods;
+    let _instance = match instance_path() {
+        Some(path) => {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match claim_instance(&path) {
+                Ok(listener) => Some(listener),
+                Err(error) => {
+                    eprintln!("{error}");
+                    return;
+                }
+            }
+        }
+        None => None,
+    };
     let tray = Tray::new();
     let handle = match tray.spawn() {
         Ok(handle) => handle,
@@ -550,7 +596,45 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{argb_network_order, decode, ICON_PNGS};
+    use super::{argb_network_order, claim_instance, decode, ICON_PNGS};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+
+    fn test_socket(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "totaldaemon-instance-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test runtime directory");
+        dir.join("totaldaemon.sock")
+    }
+
+    #[test]
+    fn a_live_instance_is_not_replaced() {
+        let path = test_socket("live");
+        let live = UnixListener::bind(&path).expect("bind live socket");
+        assert!(claim_instance(&path).is_err(), "a second instance was allowed");
+        assert!(
+            UnixStream::connect(&path).is_ok(),
+            "the live instance lost its socket"
+        );
+        drop(live);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_stale_instance_socket_is_reclaimed() {
+        let path = test_socket("stale");
+        {
+            let _stale = UnixListener::bind(&path).expect("bind stale socket");
+        }
+        assert!(
+            claim_instance(&path).is_ok(),
+            "a stale instance socket was not reclaimed"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 
     /// Every panel size must decode: a skipped size makes the icon disappear
     /// at the scale the panel happens to ask for.
