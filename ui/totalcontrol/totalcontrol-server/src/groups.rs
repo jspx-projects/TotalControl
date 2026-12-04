@@ -72,6 +72,10 @@ pub struct Groups {
     flags: [[bool; GROUP_COUNT]; 3],
     /// Block-3 0x000f, the Free FaderGroup flag.
     pub free_fader: bool,
+    /// The shift-click global fader group.  It is level-only and per row.
+    global_members: BTreeSet<ChannelId>,
+    /// The global `F` master.  An empty group leaves it off.
+    global_enabled: bool,
 }
 
 impl Groups {
@@ -128,6 +132,60 @@ impl Groups {
             }
         }
         out
+    }
+
+    pub fn global_members(&self) -> &BTreeSet<ChannelId> {
+        &self.global_members
+    }
+
+    pub fn global_enabled(&self) -> bool {
+        self.global_enabled
+    }
+
+    pub fn set_global_members(&mut self, members: BTreeSet<ChannelId>) {
+        self.global_members = members;
+        if self.global_members.is_empty() {
+            self.global_enabled = false;
+        }
+    }
+
+    pub fn set_global_enabled(&mut self, on: bool) {
+        if on && self.global_members.is_empty() {
+            self.global_enabled = false;
+            return;
+        }
+        self.global_enabled = on;
+    }
+
+    /// Shift-click one strip.  The first member turns the global master on;
+    /// removing the last member turns it off.
+    pub fn toggle_global_member(&mut self, channel: ChannelId) -> bool {
+        if self.global_members.remove(&channel) {
+            if self.global_members.is_empty() {
+                self.global_enabled = false;
+            }
+            false
+        } else {
+            self.global_members.insert(channel);
+            self.global_enabled = true;
+            true
+        }
+    }
+
+    /// The other global members in the same row as `channel`.
+    pub fn global_peers(
+        &self,
+        family: crate::mixer_model::Family,
+        channel: ChannelId,
+    ) -> BTreeSet<ChannelId> {
+        if !self.global_enabled || !self.global_members.contains(&channel) {
+            return BTreeSet::new();
+        }
+        self.global_members
+            .iter()
+            .copied()
+            .filter(|member| member.family == family && *member != channel)
+            .collect()
     }
 
     /// The block-3 group flag records.  A disabled group serves 0.
