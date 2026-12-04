@@ -64,6 +64,9 @@ struct CellConfirm {
 struct WriteAction {
     plan: WritePlan,
     cells: Vec<CellConfirm>,
+    /// The semantic record that emitted each plan step, in plan order.  A
+    /// scene apply uses it to report the failed address.
+    op_keys: Vec<Key>,
     /// The write changes the derived Main display row.
     derived: bool,
 }
@@ -286,6 +289,39 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// A typed load collects the record-write operations into one action and
     /// executes them after the primary pass.
     batch_action: bool,
+    /// The semantic record currently being applied.  Plan steps carry it so a
+    /// scene apply can name the failed address.
+    current_key: Option<Key>,
+    /// The outcome of the last semantic record, used to stop a scene apply at
+    /// the first rejected write.
+    last_action_outcome: WriteOutcome,
+    /// The first record a load could not apply, if any.
+    last_load_failure: Option<Key>,
+    /// A scene apply skips a record whose value equals the live state.
+    scene_apply: bool,
+    /// The configuration the model was last reconciled against.
+    present_signature: std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+}
+
+/// How far a scene apply reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyStatus {
+    /// Every change was applied and confirmed.
+    Complete,
+    /// The apply stopped at the first rejected change.
+    Partial,
+}
+
+/// The result of one scene apply.
+#[derive(Clone, Debug)]
+pub struct SceneApplyReport {
+    pub status: ApplyStatus,
+    /// Number of changed records before the failed address.
+    pub applied: usize,
+    /// The first address that did not apply.
+    pub failed: Option<Key>,
+    /// The records the apply changed.
+    pub changed: Vec<Record>,
 }
 
 /// The device a server run opens.
@@ -405,6 +441,34 @@ impl Device {
 }
 
 impl<D: RmeDevice + Send> CoreBackend<D> {
+    /// Apply a scene through the same typed semantic path as a client write.
+    ///
+    /// Validation runs before any device write.  A rejected change stops the
+    /// apply and reports the applied prefix and the failed address; the device
+    /// is not rolled back.
+    pub fn apply_scene(&mut self, data: &[u8]) -> Result<SceneApplyReport, String> {
+        self.last_load_failure = None;
+        let previous = self.scene_apply;
+        self.scene_apply = true;
+        let result = self.load_live_state(data);
+        self.scene_apply = previous;
+        let changed = result?;
+        let failed = self.last_load_failure.take();
+        let applied = failed
+            .and_then(|key| changed.iter().position(|(changed_key, _)| *changed_key == key))
+            .unwrap_or(changed.len());
+        Ok(SceneApplyReport {
+            status: if failed.is_some() {
+                ApplyStatus::Partial
+            } else {
+                ApplyStatus::Complete
+            },
+            applied,
+            failed,
+            changed,
+        })
+    }
+
     /// The input boolean fields the authoritative model owns.
     const INPUT_BOOL_FIELDS: &'static [FieldId] = &[
         FieldId::Mute,
@@ -526,7 +590,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             block5_pending: std::collections::BTreeMap::new(),
             action: None,
             batch_action: false,
+            current_key: None,
+            last_action_outcome: WriteOutcome::Acked,
+            last_load_failure: None,
+            scene_apply: false,
+            present_signature: std::collections::BTreeSet::new(),
         };
+        let profile = mixer_profile::for_device(&backend.device);
+        backend.present_signature = profile.channels.iter().map(|channel| channel.id).collect();
         backend.seed_cells();
         backend.seed_host_fields();
         backend.refresh_state();
@@ -653,15 +724,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// retained state that is present again, and rebuilds the derived Main
     /// row.  The caller supplies the present set from the device
     /// configuration; the device topology is confirmed before this runs.
-    fn reconfigure(
-        &mut self,
-        present: &[crate::mixer_model::ChannelId],
-    ) {
+    /// Retain absent channels and destinations, restore the ones that return,
+    /// and rebuild the derived Main row.
+    pub fn reconfigure(&mut self, present: &[crate::mixer_model::ChannelId]) {
         let present: std::collections::BTreeSet<_> = present.iter().copied().collect();
         self.retain_absent(&present);
         self.restore_retained(&present);
+        self.present_signature = present;
         self.recompute_main_display();
         self.sync_main_cells();
+    }
+
+    /// Reconfigure when the configuration source reports a different present
+    /// set.  Returns true when a reconfigure ran.
+    pub fn note_configuration(
+        &mut self,
+        present: &[crate::mixer_model::ChannelId],
+    ) -> bool {
+        let next: std::collections::BTreeSet<_> = present.iter().copied().collect();
+        if next == self.present_signature {
+            return false;
+        }
+        self.reconfigure(present);
+        true
     }
 
     /// Snapshot the typed host stores for the live-state document.
@@ -2958,6 +3043,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn emit(&mut self, op: WriteOp) -> WriteOutcome {
         if let Some(action) = self.action.as_mut() {
             action.plan.push(op);
+            action
+                .op_keys
+                .push(self.current_key.unwrap_or([0x00; 4]));
             WriteOutcome::Acked
         } else {
             let outcome = WritePlan::from_ops(vec![op]).execute(&mut self.device);
@@ -2980,13 +3068,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn finish_action(&mut self, previous: Option<WriteAction>) -> WriteOutcome {
         let action = self.action.take().unwrap_or_default();
         self.action = previous;
-        let outcome = action.plan.execute(&mut self.device);
+        let (outcome, failed) = action.plan.execute_with_progress(&mut self.device);
+        if let Some(index) = failed {
+            if let Some(key) = action.op_keys.get(index) {
+                if *key != [0x00; 4] {
+                    self.last_load_failure = Some(*key);
+                }
+            }
+        }
         for cell in &action.cells {
             self.reconcile_cell_from_device(cell.family, cell.index, cell.dest, outcome);
         }
         if action.derived {
             self.reconcile_cells();
         }
+        self.last_action_outcome = outcome;
         outcome
     }
 
@@ -4653,6 +4749,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         key: &crate::record::Key,
         value: &crate::record::Value,
     ) -> bool {
+        self.last_action_outcome = WriteOutcome::Acked;
         let property = key[0] as u16 | (key[1] as u16) << 8;
         let element = key[2] as u16 | (key[3] as u16) << 8;
         let block = ((element >> 12) & 0x7) as u8;
@@ -4678,6 +4775,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if let Some(field_id) = bool_field {
                 let on = value_f32(value) >= 0.5;
                 let outcome = self.set_input_bool(index, field_id, on);
+                self.last_action_outcome = outcome;
                 if outcome != WriteOutcome::Acked {
                     log::warn!(
                         "input {field_id:?} {index} write not acknowledged: {outcome:?}"
@@ -5008,6 +5106,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // keep the saved cell gains.
         let mut ordered: Vec<&Record> = records.iter().collect();
         ordered.sort_by_key(|(key, _)| load_rank(key));
+        self.last_load_failure = None;
+        let current: std::collections::BTreeMap<Key, crate::record::Value> = if self.scene_apply
+        {
+            decode_records(&self.blob()).into_iter().collect()
+        } else {
+            std::collections::BTreeMap::new()
+        };
         let previous = self.begin_action();
         self.batch_action = true;
         self.loading = true;
@@ -5041,7 +5146,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // it from the primary cells after the write pass.
                 continue;
             }
+            if self.scene_apply && current.get(key) == Some(value) {
+                // A scene value equal to the live value is not a change.
+                continue;
+            }
+            self.current_key = Some(*key);
             if self.semantic_record(key, value) {
+                if self.scene_apply && self.last_action_outcome != WriteOutcome::Acked {
+                    self.last_load_failure = Some(*key);
+                    break;
+                }
                 changed.push((*key, *value));
                 continue;
             }
@@ -5055,6 +5169,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.remember_extra(*key, *value);
             }
         }
+        self.current_key = None;
         if !changed.is_empty() {
             self.sequence = self.sequence.wrapping_add(1);
         }
@@ -10195,6 +10310,75 @@ mod tests {
             host.cells.iter().all(|cell| cell.destination != 0),
             "the Main row is derived, not a persisted host cell"
         );
+    }
+
+    #[test]
+    fn a_scene_apply_reports_the_applied_prefix_and_failed_address() {
+        use crate::record::{encode_records, f32_value};
+        use crate::state_map::channel_key;
+
+        // The UCX has no PAD switch.  The record validates against the
+        // registry and then the device write is rejected, which is the
+        // partial-failure path a scene apply must report.
+        let scene = encode_records(&[
+            (channel_key(0, 0, 0x0002, 0), f32_value(1.0)),
+            (channel_key(0, 0, 0x0014, 0), f32_value(1.0)),
+        ]);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let report = backend.apply_scene(&scene).expect("apply");
+        assert_eq!(report.status, ApplyStatus::Partial);
+        assert_eq!(report.failed, Some(channel_key(0, 0, 0x0014, 0)));
+        assert!(report.applied <= 1);
+        assert!(
+            backend.device().inputs()[0].mute,
+            "the valid prefix before the failure is applied"
+        );
+    }
+
+    #[test]
+    fn a_complete_scene_apply_and_a_second_apply_produce_the_same_served_state() {
+        use crate::record::{decode_records, f32_value};
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source.apply(&[(channel_key(0, 0, 0x0002, 0), f32_value(1.0))]);
+        let scene = source.persist_live_state();
+
+        let mut target = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let first = target.apply_scene(&scene).expect("first apply");
+        assert_eq!(first.status, ApplyStatus::Complete);
+        assert_eq!(first.failed, None);
+        let before: std::collections::BTreeMap<_, _> = decode_records(&target.blob())
+            .into_iter()
+            .filter(|(key, _)| *key != crate::record::SEQUENCE_KEY)
+            .collect();
+        let second = target.apply_scene(&scene).expect("second apply");
+        assert_eq!(second.status, ApplyStatus::Complete);
+        let after: std::collections::BTreeMap<_, _> = decode_records(&target.blob())
+            .into_iter()
+            .filter(|(key, _)| *key != crate::record::SEQUENCE_KEY)
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn the_configuration_source_triggers_one_reconfigure() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let all: Vec<_> = profile.channels.iter().map(|channel| channel.id).collect();
+        let input = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let reduced: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|id| *id != input)
+            .collect();
+
+        assert!(backend.note_configuration(&reduced));
+        assert!(!backend.state.channels.contains_key(&input));
+        assert!(!backend.note_configuration(&reduced));
+        assert!(backend.note_configuration(&all));
+        assert!(backend.state.channels.contains_key(&input));
     }
 
     #[test]

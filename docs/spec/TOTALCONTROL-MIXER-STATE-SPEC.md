@@ -781,6 +781,14 @@ fallback for fields that are not yet typed. The record-write operations of a
 load are collected into one plan and executed after the primary pass, before
 the Main derivation.
 
+A scene apply uses the same typed path. A record whose value equals the live
+state is not a change and is skipped. Validation runs before any write. The
+first rejected change stops the apply; the report carries the applied prefix
+and the failed address. The device is not rolled back. The configuration
+source calls `note_configuration` when it samples a different present set;
+that runs one reconfigure: retain the absent addresses, restore the returning
+ones, and rebuild the Main row.
+
 A configuration shrink moves the state of absent channels and dormant cells
 into the optional `retained` section of the host stores. Retained state is not
 served and not written. When the address is present again the state returns.

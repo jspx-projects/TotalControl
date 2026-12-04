@@ -138,6 +138,14 @@ unit, the channel counts must match the profile, and every level and balance
 must be inside its range. A scene that fails validation is rejected without
 changing the device or the live state.
 
+TD applies a scene as a typed document through the same semantic actions as a
+client write. A record whose value equals the live state is not a change and is
+skipped. The first change the device rejects stops the apply; the report carries
+the applied prefix and the failed address, and the device is not rolled back.
+The configuration source calls `note_configuration` when the present set
+changes; a reconfigure retains absent addresses, restores returning addresses
+and rebuilds the Main row before the scene values are applied.
+
 ## 6. Startup sync
 
 TD compares the live state with the unit where the unit can report state.
