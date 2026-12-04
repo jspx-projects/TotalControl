@@ -569,7 +569,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             present_signature: std::collections::BTreeSet::new(),
         };
         let profile = mixer_profile::for_device(&backend.device);
-        backend.present_signature = profile.channels.iter().map(|channel| channel.id).collect();
+        backend.present_signature =
+            mixer_profile::present_channels(profile, backend.device.settings().sample_rate)
+                .into_iter()
+                .collect();
         backend.seed_cells();
         backend.seed_host_fields();
         backend.refresh_state();
@@ -601,9 +604,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     ///
     /// This is the reconciliation step after a load, a full mixer write or a
     /// device reset.  A later action path refreshes only the affected fields.
+    fn id_present(&self, id: &crate::mixer_model::ChannelId) -> bool {
+        self.present_signature.is_empty() || self.present_signature.contains(id)
+    }
+
     fn refresh_state(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
         self.state = mixer_projection::project(&self.device, profile);
+        if !self.present_signature.is_empty() {
+            let present = self.present_signature.clone();
+            self.state.channels.retain(|id, _| present.contains(id));
+            self.state.cells.retain(|(source, destination), _| {
+                let Source::Channel(id) = source;
+                if !present.contains(id) {
+                    return false;
+                }
+                match destination {
+                    Destination::Main => true,
+                    Destination::Output(output) => present.contains(output),
+                }
+            });
+        }
         self.device_state_known = true;
         self.apply_labels_to_model();
         self.sync_main_cells();
@@ -1238,6 +1259,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             for &field_id in Self::INPUT_BOOL_FIELDS {
                 let Some(actual) = self.input_bool(index, field_id) else {
                     continue;
@@ -1258,6 +1282,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             for &field_id in Self::INPUT_BOOL_FIELDS {
                 let Some(property) =
                     crate::remote_map::channel_property(Family::Input, field_id)
@@ -1656,6 +1683,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             for field_id in [FieldId::Phase, FieldId::Mute, FieldId::Record, FieldId::MsCoding] {
                 let Some(actual) = self.playback_bool(index, field_id) else {
                     continue;
@@ -1673,6 +1703,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             for field_id in [FieldId::Width, FieldId::FxSend] {
                 let Some(actual) = self.playback_number(index, field_id) else {
                     continue;
@@ -1839,6 +1872,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             for field_id in [FieldId::Phase, FieldId::Mute, FieldId::Record] {
                 let Some(actual) = self.output_bool(index, field_id) else {
                     continue;
@@ -2105,6 +2141,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             for field_id in [
                 FieldId::FxReturn,
                 FieldId::OutputFaderLevel,
@@ -2416,6 +2455,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             for &field_id in Self::INPUT_NUMBER_FIELDS {
                 let Some(actual) = self.input_number(index, field_id) else {
                     continue;
@@ -2445,6 +2487,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             for &field_id in Self::INPUT_NUMBER_FIELDS {
                 let Some(property) =
                     crate::remote_map::channel_property(Family::Input, field_id)
@@ -3142,6 +3187,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
+        if !self.id_present(&source) {
+            return;
+        }
         let Some(destination) = self.model_destination(dest) else {
             return;
         };
@@ -3200,6 +3248,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(id) = mixer_projection::family_id(profile, family, source) else {
             return;
         };
+        if !self.id_present(&id) {
+            return;
+        }
         let cell = self.cell(source_block, source, 0);
         let meta = ValueMeta::new(
             Authority::Derived,
@@ -3248,6 +3299,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
+        if !self.id_present(&source) {
+            return;
+        }
         let Some(destination) = self.model_destination(dest) else {
             return;
         };
@@ -3294,6 +3348,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
+        if !self.id_present(&source) {
+            return;
+        }
         let Some(destination) = self.model_destination(dest) else {
             return;
         };
@@ -3364,6 +3421,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let Some(id) = id else {
                 continue;
             };
+            if !self.id_present(&id) {
+                continue;
+            }
             self.state
                 .channels
                 .entry(id)
@@ -4046,6 +4106,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.device
                 .set_sample_rate(value as u32)
                 .map_err(|error| error.to_string())?;
+            let profile = mixer_profile::for_device(&self.device);
+            let present =
+                mixer_profile::present_channels(profile, self.device.settings().sample_rate);
+            self.note_configuration(&present);
         }
         if let Some(value) = change.get("pitch_percent").and_then(|v| v.as_f64()) {
             self.device
@@ -4376,12 +4440,25 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.pfl_exclusive = host.runtime.pfl_exclusive;
         self.groups = crate::groups::Groups::from_documents(&host.groups);
         self.groups.free_fader = host.free_fader;
-        self.retained = host
+        let scene_retained = host
             .retained
             .clone()
             .map(crate::live_state::decode_mixer)
             .transpose()?
             .unwrap_or_default();
+        if self.scene_apply {
+            // A scene apply keeps the channels already retained for the
+            // current configuration and adds any retained state the scene
+            // carries.
+            for (id, channel) in scene_retained.channels {
+                self.retained.channels.entry(id).or_insert(channel);
+            }
+            for (key, cell) in scene_retained.cells {
+                self.retained.cells.entry(key).or_insert(cell);
+            }
+        } else {
+            self.retained = scene_retained;
+        }
         self.block5 = host
             .block5
             .iter()
@@ -5150,6 +5227,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // A scene value equal to the live value is not a change.
                 continue;
             }
+            if self.scene_apply && !self.record_present(key) {
+                // A channel or destination absent from the configuration is
+                // retained, not written.
+                continue;
+            }
             self.current_key = Some(*key);
             if self.semantic_record(key, value) {
                 if self.scene_apply && self.last_action_outcome != WriteOutcome::Acked {
@@ -5323,6 +5405,72 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let partner_key =
             crate::state_map::channel_key(block, wire_partner, property, 0);
         let _ = self.write_record(partner_key, value);
+    }
+
+    /// Whether a record addresses a channel that is present in the current
+    /// configuration.  A record with no channel identity is present.
+    fn record_present(&self, key: &Key) -> bool {
+        if !self.scene_apply {
+            return true;
+        }
+        let property = key[0] as u16 | (key[1] as u16) << 8;
+        let element = key[2] as u16 | (key[3] as u16) << 8;
+        let kind = key[3] & 0x7f;
+        let profile = mixer_profile::for_device(&self.device);
+        if kind == 0x42 {
+            let display = (element & 0xff) as usize;
+            let internal = display_to_internal(&self.device, display);
+            return mixer_projection::output_id(&self.device, profile, internal)
+                .map(|id| self.present_signature.contains(&id))
+                .unwrap_or(true);
+        }
+        if kind == 0x40 || kind == 0x41 {
+            let block = kind & 1;
+            let source = (element & 0xff) as usize;
+            let source_id = if block == serialize::BLOCK_SOURCE_INPUT {
+                mixer_projection::family_id(profile, Family::Input, source)
+            } else {
+                mixer_projection::family_id(profile, Family::Playback, source)
+            };
+            if source_id
+                .map(|id| !self.present_signature.contains(&id))
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            let destination = (property >> 8) as usize;
+            if destination >= HARDWARE_DESTINATION_BASE {
+                let internal =
+                    display_to_internal(&self.device, destination - HARDWARE_DESTINATION_BASE);
+                if let Some(id) = mixer_projection::output_id(&self.device, profile, internal) {
+                    if !self.present_signature.contains(&id) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        if kind <= 2 {
+            let block = ((element >> 12) & 0x7) as u8;
+            let channel = ((element >> 4) & 0xff) as usize;
+            let id = match block {
+                serialize::BLOCK_SOURCE_INPUT => {
+                    mixer_projection::family_id(profile, Family::Input, channel)
+                }
+                serialize::BLOCK_SOURCE_PLAYBACK => {
+                    mixer_projection::family_id(profile, Family::Playback, channel)
+                }
+                serialize::BLOCK_SOURCE_OUTPUT => {
+                    let internal = display_to_internal(&self.device, channel);
+                    mixer_projection::output_id(&self.device, profile, internal)
+                }
+                _ => return true,
+            };
+            return id
+                .map(|id| self.present_signature.contains(&id))
+                .unwrap_or(true);
+        }
+        true
     }
 
     /// The body of [`Self::write`], without the linked-pair mirror.
@@ -10360,6 +10508,63 @@ mod tests {
             .filter(|(key, _)| *key != crate::record::SEQUENCE_KEY)
             .collect();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn adat_channels_are_retained_across_a_rate_band_change() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let adat = profile
+            .channels
+            .iter()
+            .find(|channel| channel.name == "ADAT 7" && channel.id.family == Family::Input)
+            .expect("ADAT 7 input")
+            .id;
+        backend.state.channels.entry(adat).or_default().fields.insert(
+            FieldId::Label,
+            FieldValue {
+                value: Value::Text("ADAT 7".into()),
+                meta: ValueMeta::new(
+                    Authority::Host,
+                    Sync::InSync,
+                    Storage::Primary,
+                    Persistence::Snapshot,
+                ),
+            },
+        );
+        let at_48 = mixer_profile::present_channels(profile, 48_000);
+        let at_96 = mixer_profile::present_channels(profile, 96_000);
+        assert!(at_48.contains(&adat));
+        assert!(!at_96.contains(&adat));
+        let scene = backend.persist_live_state();
+
+        assert!(backend.note_configuration(&at_96));
+        assert!(!backend.state.channels.contains_key(&adat));
+        assert!(backend.retained.channels.contains_key(&adat));
+        let report = backend.apply_scene(&scene).expect("apply at 96 kHz");
+        assert_eq!(report.status, ApplyStatus::Complete);
+        let retained = backend
+            .retained
+            .channels
+            .get(&adat)
+            .and_then(|channel| channel.fields.get(&FieldId::Label))
+            .and_then(|field| match &field.value {
+                Value::Text(text) => Some(text.as_str()),
+                _ => None,
+            });
+        assert_eq!(retained, Some("ADAT 7"));
+
+        assert!(backend.note_configuration(&at_48));
+        let restored = backend
+            .state
+            .channels
+            .get(&adat)
+            .and_then(|channel| channel.fields.get(&FieldId::Label))
+            .and_then(|field| match &field.value {
+                Value::Text(text) => Some(text.as_str()),
+                _ => None,
+            });
+        assert_eq!(restored, Some("ADAT 7"));
     }
 
     #[test]
