@@ -498,14 +498,24 @@ The Main display derivation and the link/split rebuild read the working cell
 leaves. The model is reconciled from those leaves after the transition.
 
 A linked source pair stores both mono source columns; the odd side mirrors the
-even side. A linked output pair stores both mono destination rows. The model
-collapses a linked pair only in the protocol read projection.
+even side. A split output pair stores both mono destination rows. A join folds
+the two rows into the even row and removes the odd row. The model collapses a
+linked pair only in the protocol read projection.
 
 A split destination has one mono cell per side. A cell write addresses that
 side's source: a linked source pair uses its even channel on the left and its
 odd channel on the right. The other source cell at that destination does not
 change. The displayed level of a linked source pair is the device gain plus
 6.02 dB.
+
+A stored cell level above the fader maximum is written at the maximum and
+stored at the matching display value. The fader maximum is linear `2.0`,
+`+6.02 dB`; a split destination with a linked source stores `+12.04 dB`. An
+out-of-range stored level cannot stop the write plan.
+
+The split shape of an output pair is two materialised destination rows with
+different pans. A missing odd row is the joined shape. The repair folds a
+split-shaped pair once; a joined pair is not folded again.
 
 A split or re-link of an output pair writes the cells of that pair's
 **display** destinations, `2 + 2p` and `3 + 2p`. The internal device pair is
