@@ -50,6 +50,16 @@ pub fn fader_key(channel: u8, field: u8) -> Key {
     [field, 0, channel, kind]
 }
 
+/// The client form of an output fader key: `00 <dest> <channel> <0x42 | group << 7>`.
+///
+/// The destination is the selected submix at the time of the write.  A click
+/// carries the clicked output's destination, which selects that submix.
+pub fn fader_set_key(dest: u8, channel: u8, field: u8) -> Key {
+    let mut key = fader_key(channel, field);
+    key[1] = dest;
+    key
+}
+
 /// The record group of a mixer cell.  The group bit is the odd-parity bit
 /// of the whole key, not a semantic field.
 pub fn cell_group(src: u8, dest: u8, source_block: u8, field: u8) -> u8 {
