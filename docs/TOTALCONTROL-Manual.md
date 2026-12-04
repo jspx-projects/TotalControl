@@ -369,10 +369,11 @@ mixer.  Several Remote clients can connect at once.  They share the live
 mixer state: a change from one client reaches the others, while each client
 keeps its own meter stream.
 
-Editing a stored group in the Remote's `groups` card changes the host groups.
-The host stores the membership and moves the members together; the Remote
-colours the member faders from the served state.  **Follow Submix of Host**
-shows the submix selected by the last output-fader click.
+The `groups` card on the Remote displays and uses the host groups, but it
+does not add or remove members. Groups are stored on the host, in TotalMix FX
+or the TotalControl groups card; the Remote colours the member faders from the
+served state and gangs their fader moves.  **Follow Submix of Host** shows the
+submix selected by the last output-fader click.
 
 #### If the Remote does not connect
 

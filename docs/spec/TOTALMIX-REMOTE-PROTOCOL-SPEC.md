@@ -586,7 +586,7 @@ set and leaves it unchanged for an input or playback cell set.
 
 A plain click changes only the selection.  It does not add or remove a group
 member.  A member click leaves the mask at its current value; a non-member
-click leaves it at zero.  Membership changes in a Groups card edit, and the
+click leaves it at zero.  Membership changes in a host Groups card edit, and the
 free-group bit changes on a shift-click.
 
 The property-2 value is a mask:
@@ -598,7 +598,7 @@ The property-2 value is a mask:
 | Other | The cell's other flags; bit 6 is Solo |
 
 A cell property-2 value carries the same group bits and keeps the Solo bit.
-A Groups card edit writes the mask to the member's cell at the selected
+A host Groups card edit writes the mask to the member's cell at the selected
 submix.  An input or playback member therefore has one cell record per
 submix; the same source in another submix is a different record.  The
 block-3 properties `0x000b`..`0x000e` report Fader Groups 1..4 as enabled
@@ -612,10 +612,12 @@ group flags qualify the free group; they are not the stored-group move
 selector.  This is the law of the host functions `model_setter`
 (`0x14001d9a0`) and `cell_followup` (`0x14001bf10`).
 
-The client sends the mask in the key and value of the property-2 record while
-the Groups card session is open.  The server stores the membership, serves the
-mask back and moves the members.  The client colours the member faders from
-the served mask and the block-3 flags.
+The host owns group membership.  The Remote's Groups card displays the host
+groups and can use them, but it does not add or remove members.  The Remote
+manual states that groups can only be stored by TotalMix FX in a Workspace on
+the host computer.  The host writes the mask; the server stores the membership,
+serves the mask and moves the members.  The Remote colours the member faders
+from the served mask and the block-3 flags.
 
 ### 4.8 Verified state keys
 
@@ -1905,8 +1907,7 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 |---|---|
 | The state-session 750-tick countdown and the live UDP delta path share the ten-session table. The reset or refresh rule for a session that stays live for more than 15 s is not decoded. | One session held for 30 s with periodic deltas, recording whether the state session is reallocated. |
 | The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | A state capture with the host device connected and disconnected. |
-| The exact set batch a Remote sends while a Groups card session is open. The key carries the destination byte and the value carries the mask; the host and the 2026-12-04 click trace carry the field meanings. | A client trace of a full Groups card edit against a 2.x host. |
-| The client gesture that writes a block-3 fader-group flag (`0x000b`..`0x000e`). The flag is decoded as the group status. | The same client trace, recording whether the flag changes at group creation or enable. |
+| Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TD's own. |
 
 ## 7. Decode status
 
