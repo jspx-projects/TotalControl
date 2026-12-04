@@ -657,10 +657,13 @@ fn apply_device_switch(
         return false;
     }
     *last_epoch = current;
-    close_sessions(socket, sessions, reply_port);
+    // Clear the session table before the close frames reach the clients.  A
+    // client that re-registers on its close frame must keep the entry it
+    // creates for the new device.
     if let Ok(mut remote) = remote.lock() {
         remote.reset_for(current);
     }
+    close_sessions(socket, sessions, reply_port);
     true
 }
 
