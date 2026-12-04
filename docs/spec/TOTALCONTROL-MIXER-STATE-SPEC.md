@@ -690,9 +690,14 @@ unchanged. An individual mute write while the group is enabled stores the
 individual value and writes the OR. A device read-back that contradicts the OR
 is `Divergent`; the individual value is retained.
 
-The Solo and Fader member actions are open. The flags and memberships are
-stored and served. The current-submix solo and the relative fader delta need a
-capture of the host action.
+A fader group moves relatively. When an enabled group member's fader moves by
+`Δ` dB, every other member of the same family in the group moves by `Δ` dB.
+An input or playback member moves its cell at the written destination; an
+output member moves its output fader level. The action is family-scoped, so a
+group spanning families moves only the family that moved.
+
+The Solo member action is open. The flags and memberships are stored and
+served. The current-submix solo rule needs a capture of the host action.
 
 ### 7.6 Reset
 
