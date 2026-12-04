@@ -297,6 +297,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     last_action_outcome: WriteOutcome,
     /// The first record a load could not apply, if any.
     last_load_failure: Option<Key>,
+    /// Live channel records a typed load still applied through the legacy
+    /// record path.  A gate test requires this to stay empty.
+    typed_fallback_keys: Vec<Key>,
     /// A scene apply skips a record whose value equals the live state.
     scene_apply: bool,
     /// A group fader fan-out is running; do not recurse.
@@ -569,6 +572,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             current_key: None,
             last_action_outcome: WriteOutcome::Acked,
             last_load_failure: None,
+            typed_fallback_keys: Vec::new(),
             scene_apply: false,
             group_fanout: false,
             solo_group_fanout: false,
@@ -5046,32 +5050,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 return true;
             }
-            let state_field = match property {
-                0x0017 => Some(FieldId::LowCutSlope),
-                0x0018 => Some(FieldId::LowCutFreq),
-                0x0019 => Some(FieldId::EqBand1Freq),
-                0x001a => Some(FieldId::EqBand1Q),
-                0x001b => Some(FieldId::EqBand1Gain),
-                0x001c => Some(FieldId::EqBand2Freq),
-                0x001d => Some(FieldId::EqBand2Q),
-                0x001e => Some(FieldId::EqBand2Gain),
-                0x001f => Some(FieldId::EqBand3Freq),
-                0x0020 => Some(FieldId::EqBand3Q),
-                0x0021 => Some(FieldId::EqBand3Gain),
-                0x0022 => Some(FieldId::EqBand1Type),
-                0x0023 => Some(FieldId::EqBand3Type),
-                0x0026 => Some(FieldId::AutoMaxGain),
-                0x0027 => Some(FieldId::AutoHeadroom),
-                0x0028 => Some(FieldId::AutoRise),
-                0x0029 => Some(FieldId::CompGain),
-                0x002a => Some(FieldId::CompAttack),
-                0x002b => Some(FieldId::CompRelease),
-                0x002c => Some(FieldId::CompThreshold),
-                0x002d => Some(FieldId::CompRatio),
-                0x002e => Some(FieldId::ExpThreshold),
-                0x002f => Some(FieldId::ExpRatio),
-                _ => None,
-            };
+            let state_field = dsp_field(property);
             if let Some(field_id) = state_field {
                 let outcome =
                     self.set_input_number(index, field_id, value_f32(value));
@@ -5157,6 +5136,52 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 );
             }
             return true;
+        }
+        if block == 2 && kind == 0 && property == 0x0004 {
+            // Output reference level is host state: the unit has no output
+            // reference register.  The projection reads the stored leaf.
+            let display = ((element >> 4) & 0xff) as usize;
+            let index = display_to_internal(&self.device, display);
+            let Some(id) = mixer_projection::output_id(
+                &self.device,
+                mixer_profile::for_device(&self.device),
+                index,
+            ) else {
+                return false;
+            };
+            let Some(output) = self.device.outputs_mut().get_mut(index) else {
+                return false;
+            };
+            let value = value_f32(value).round().clamp(0.0, 255.0) as u8;
+            output.ref_level = value;
+            self.state.channels.entry(id).or_default().fields.insert(
+                FieldId::ReferenceLevel,
+                FieldValue {
+                    value: Value::Number(value as f32),
+                    meta: ValueMeta::new(
+                        Authority::Host,
+                        Sync::InSync,
+                        Storage::Primary,
+                        Persistence::Snapshot,
+                    ),
+                },
+            );
+            return true;
+        }
+        if block == 2 && kind == 0 {
+            if let Some(field_id) = dsp_field(property) {
+                let display = ((element >> 4) & 0xff) as usize;
+                let index = display_to_internal(&self.device, display);
+                let outcome =
+                    self.set_output_dsp(index, property, field_id, value_f32(value));
+                self.last_action_outcome = outcome;
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "output {field_id:?} {display} write not acknowledged: {outcome:?}"
+                    );
+                }
+                return true;
+            }
         }
         if block == 1 && kind == 0 && property == 0x0007 {
             let index = ((element >> 4) & 0xff) as usize;
@@ -5324,6 +5349,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let mut ordered: Vec<&Record> = records.iter().collect();
         ordered.sort_by_key(|(key, _)| load_rank(key));
         self.last_load_failure = None;
+        self.typed_fallback_keys.clear();
         let current: std::collections::BTreeMap<Key, crate::record::Value> = if self.scene_apply
         {
             decode_records(&self.blob()).into_iter().collect()
@@ -5479,16 +5505,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if self.batch_action {
             let handled = self.write_record(key, value);
             self.mirror_linked_pair_field(key, value);
+            self.note_typed_fallback(&key, handled);
             return handled;
         }
         let previous = self.begin_action();
         let handled = self.write_record(key, value);
         self.mirror_linked_pair_field(key, value);
+        self.note_typed_fallback(&key, handled);
         let outcome = self.finish_action(previous);
         if outcome != WriteOutcome::Acked {
             log::warn!("record write not acknowledged: {outcome:?}");
         }
         handled
+    }
+
+    /// Record an output DSP or reference field that reached the legacy
+    /// record path during a typed load.  Links, cells, faders, monitor
+    /// records, labels and status records are not counted: they are action,
+    /// name or status paths by design.
+    fn note_typed_fallback(&mut self, key: &Key, handled: bool) {
+        if !self.loading || !handled {
+            return;
+        }
+        let property = key[0] as u16 | (key[1] as u16) << 8;
+        let element = key[2] as u16 | (key[3] as u16) << 8;
+        let kind = key[3] & 0x0f;
+        let block = (element >> 12) & 0x7;
+        if kind == 0
+            && block == 2
+            && (property == 0x0004 || (0x0015..=0x002f).contains(&property))
+        {
+            self.typed_fallback_keys.push(*key);
+        }
     }
 
     /// Mirror one strip field write to the partner channel of a linked pair.
@@ -5779,43 +5827,42 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let field = property & 0xff;
             match field {
                 0 => {
-                    // A linked output pair has one fader.  The device
-                    // applies the same dB offset to both channels, keeps
-                    // the balance across a silent pair, and writes only
-                    // the moved channel when the pair is split.
-                    let old = self
-                        .output_number(channel, FieldId::OutputFaderLevel)
-                        .unwrap_or(0.0);
-                    let volume = db_to_linear(number);
-                    let _ = self
-                        .device
-                        .set_output_volume(channel / 2, channel % 2, volume);
-                    self.fan_out_fader_delta(
-                        Family::Output,
-                        serialize::BLOCK_SOURCE_OUTPUT,
+                    let outcome = self.set_output_number(
                         channel,
-                        0,
-                        number - old,
+                        FieldId::OutputFaderLevel,
+                        number,
                     );
-                    true
+                    self.last_action_outcome = outcome;
+                    outcome == WriteOutcome::Acked
                 }
                 1 => {
-                    // The output fader pan is the pair balance. A linked
-                    // pair has one balance on both channels; a split pair
-                    // keeps one balance per channel.
-                    let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
-                    let linked = self.device.output_linked(channel / 2);
-                    let targets: Vec<usize> = if linked {
-                        vec![channel & !1, channel | 1]
-                    } else {
-                        vec![channel]
+                    let outcome = self.set_output_number(
+                        channel,
+                        FieldId::OutputFaderBalance,
+                        number,
+                    );
+                    self.last_action_outcome = outcome;
+                    outcome == WriteOutcome::Acked
+                }
+                2 => {
+                    let profile = mixer_profile::for_device(&self.device);
+                    let Some(id) =
+                        mixer_projection::output_id(&self.device, profile, channel)
+                    else {
+                        return false;
                     };
-                    let outputs = self.device.outputs_mut();
-                    for target in targets {
-                        if let Some(output) = outputs.get_mut(target) {
-                            output.balance = balance;
-                        }
-                    }
+                    self.state.channels.entry(id).or_default().fields.insert(
+                        FieldId::OutputFaderProperty,
+                        FieldValue {
+                            value: Value::Number(number),
+                            meta: ValueMeta::new(
+                                Authority::Host,
+                                Sync::InSync,
+                                Storage::Primary,
+                                Persistence::Snapshot,
+                            ),
+                        },
+                    );
                     true
                 }
                 _ => false,
@@ -6339,6 +6386,58 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 .is_ok(),
             _ => false,
         }
+    }
+
+    /// Set one output EQ or dynamics field through the semantic action.
+    fn set_output_dsp(
+        &mut self,
+        index: usize,
+        property: u16,
+        field_id: FieldId,
+        value: f32,
+    ) -> WriteOutcome {
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+            return WriteOutcome::Rejected;
+        };
+        let side = index % 2;
+        let Some(output) = self.device.outputs_mut().get_mut(index) else {
+            return WriteOutcome::Rejected;
+        };
+        if !reset_defaults::write_output(output, property, value, side) {
+            return WriteOutcome::Rejected;
+        }
+        self.sync_dsp(2, index);
+        let actual = self
+            .device
+            .outputs()
+            .get(index)
+            .and_then(|output| reset_defaults::read_output(output, property, side))
+            .unwrap_or(value);
+        let stored = if matches!(
+            field_id,
+            FieldId::LowCutEnabled
+                | FieldId::EqEnabled
+                | FieldId::DynamicsEnabled
+                | FieldId::AutoLevelEnabled
+        ) {
+            Value::Bool(actual >= 0.5)
+        } else {
+            Value::Number(actual)
+        };
+        self.state.channels.entry(id).or_default().fields.insert(
+            field_id,
+            FieldValue {
+                value: stored,
+                meta: ValueMeta::new(
+                    Authority::Device,
+                    Sync::InSync,
+                    Storage::Primary,
+                    Persistence::Snapshot,
+                ),
+            },
+        );
+        WriteOutcome::Acked
     }
 
     /// Push the updated EQ/dynamics struct to the device.  The model write
@@ -8126,6 +8225,40 @@ fn sample_rate_index(rate: u32) -> f32 {
                 .map(|(index, _)| index)
         })
         .unwrap_or(2) as f32
+}
+
+/// The semantic DSP field of one channel property.
+fn dsp_field(property: u16) -> Option<FieldId> {
+    match property {
+        0x0015 => Some(FieldId::LowCutEnabled),
+        0x0016 => Some(FieldId::EqEnabled),
+        0x0017 => Some(FieldId::LowCutSlope),
+        0x0018 => Some(FieldId::LowCutFreq),
+        0x0019 => Some(FieldId::EqBand1Freq),
+        0x001a => Some(FieldId::EqBand1Q),
+        0x001b => Some(FieldId::EqBand1Gain),
+        0x001c => Some(FieldId::EqBand2Freq),
+        0x001d => Some(FieldId::EqBand2Q),
+        0x001e => Some(FieldId::EqBand2Gain),
+        0x001f => Some(FieldId::EqBand3Freq),
+        0x0020 => Some(FieldId::EqBand3Q),
+        0x0021 => Some(FieldId::EqBand3Gain),
+        0x0022 => Some(FieldId::EqBand1Type),
+        0x0023 => Some(FieldId::EqBand3Type),
+        0x0024 => Some(FieldId::AutoLevelEnabled),
+        0x0025 => Some(FieldId::DynamicsEnabled),
+        0x0026 => Some(FieldId::AutoMaxGain),
+        0x0027 => Some(FieldId::AutoHeadroom),
+        0x0028 => Some(FieldId::AutoRise),
+        0x0029 => Some(FieldId::CompGain),
+        0x002a => Some(FieldId::CompAttack),
+        0x002b => Some(FieldId::CompRelease),
+        0x002c => Some(FieldId::CompThreshold),
+        0x002d => Some(FieldId::CompRatio),
+        0x002e => Some(FieldId::ExpThreshold),
+        0x002f => Some(FieldId::ExpRatio),
+        _ => None,
+    }
 }
 
 /// Whether a state record is a channel-pair link.
@@ -11683,6 +11816,54 @@ mod tests {
         backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(64.0))]);
         assert_eq!(backend.cell(0, 0, 2).flags, 64.0);
         assert_eq!(backend.cell(0, 2, 2).flags, 0.0);
+    }
+
+    #[test]
+    fn a_typed_load_uses_no_live_record_fallback() {
+        use crate::record::{decode_records, f32_value, value_f32};
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source.apply(&[(channel_key(2, 0, 0x0016, 0), f32_value(1.0))]);
+        source.apply(&[(channel_key(2, 0, 0x0004, 0), f32_value(1.0))]);
+        source.set_output_number(0, FieldId::OutputFaderLevel, -20.0);
+        source.set_output_number(0, FieldId::OutputFaderBalance, 0.5);
+        let typed = source.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(
+            restored.typed_fallback_keys.is_empty(),
+            "live fallbacks: {:02x?}",
+            restored.typed_fallback_keys
+        );
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&restored.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&channel_key(2, 0, 0x0016, 0)]),
+            1.0
+        );
+        assert_eq!(
+            value_f32(&records[&channel_key(2, 0, 0x0004, 0)]),
+            1.0
+        );
+        assert!(
+            (restored
+                .output_number(0, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 20.0)
+                .abs()
+                < 0.01
+        );
+        assert!(
+            (restored
+                .output_number(0, FieldId::OutputFaderBalance)
+                .unwrap_or(0.0)
+                - 0.5)
+                .abs()
+                < 0.01
+        );
     }
 
     #[test]

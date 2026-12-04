@@ -588,6 +588,9 @@ a separate internal DSP leaf.
 The fader balance is host-held and pair-wide on a linked pair. A split pair
 keeps one balance per side. A balance write does not rewrite the strip leaf.
 
+Output reference level is host state. The unit has no output reference
+register; the served value comes from the stored model leaf.
+
 ### 6.7 Monitor and effects
 
 Monitor is a distinct live address space with paths and global fields. It is
@@ -800,10 +803,13 @@ not persisted in the typed host store; a saved Main row is a legacy-blob
 input only.
 
 The typed load applies channel and fader records through the same semantic
-actions as a client write. The legacy record replay remains the migration
-fallback for fields that are not yet typed. The record-write operations of a
-load are collected into one plan and executed after the primary pass, before
-the Main derivation.
+actions as a client write. Output EQ, dynamics and low cut use the output DSP
+action. Output fader level and balance use the output fader action. Output
+reference level is host state stored in the model. The legacy record replay
+remains for labels, status records and opaque records; no live output DSP or
+reference field uses it. The record-write operations of a load are collected
+into one plan and executed after the primary pass, before the Main
+derivation.
 
 A scene apply uses the same typed path. A record whose value equals the live
 state is not a change and is skipped. Validation runs before any write. The
