@@ -178,6 +178,8 @@ impl Scene {
                 cue_target_pair: None,
                 talk_channel: None,
                 listen_channel: None,
+                talkback_dim_db: -20.0,
+                listenback_dim_db: -20.0,
                 reset_balance_pan: false,
                 phones_out: None,
                 phones_2_out: None,

@@ -19,7 +19,7 @@ use log::{debug, warn};
 use crate::backend::Backend;
 use crate::meter;
 use crate::record::{
-    decode_records, encode_records, Record, SEQUENCE_KEY, SESSION_ID_KEY,
+    decode_records, encode_records, Key, Record, SEQUENCE_KEY, SESSION_ID_KEY,
 };
 use crate::remote_session::{ApplyBarrier, ChangesError, ClientKey, RemoteSessions};
 
@@ -436,6 +436,9 @@ struct ApplyOutcome {
     epoch: u64,
     sequence: u16,
     delta: Vec<Record>,
+    /// The parameter keys the set itself wrote.  Every other record in
+    /// `delta` was derived by the transition and must reach the origin.
+    direct: Vec<Key>,
 }
 
 /// Apply one set and return the records the client sees as a result.
@@ -508,6 +511,7 @@ fn apply_worker(
                     epoch: job.epoch,
                     sequence: job.sequence,
                     delta: Vec::new(),
+                    direct: Vec::new(),
                 };
                 if results.send(outcome).is_err() {
                     break;
@@ -537,6 +541,7 @@ fn apply_worker(
                 epoch: job.epoch,
                 sequence: job.sequence,
                 delta: Vec::new(),
+                direct: Vec::new(),
             };
             if results.send(outcome).is_err() {
                 break;
@@ -548,6 +553,12 @@ fn apply_worker(
             epoch: job.epoch,
             sequence: job.sequence,
             delta,
+            direct: job
+                .writes
+                .iter()
+                .filter(|(key, _)| !is_session_record(key))
+                .map(|(key, _)| *key)
+                .collect(),
         };
         if results.send(outcome).is_err() {
             break;
@@ -597,7 +608,7 @@ fn drain_results(
                 .collect();
             if !parameters.is_empty() {
                 if let Ok(mut remote) = remote.lock() {
-                    remote.record(&parameters, Some(outcome.key.nonce));
+                    remote.record_apply(&parameters, outcome.key.nonce, &outcome.direct);
                 }
             }
         }
@@ -664,6 +675,7 @@ pub fn serve(
     session_epoch: Arc<AtomicU64>,
     state_fetch_waiting: Arc<AtomicUsize>,
     barrier: Arc<ApplyBarrier>,
+    stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
     serve_with_stop(
         socket,
@@ -672,7 +684,7 @@ pub fn serve(
         meter_path,
         reply_port,
         save_now,
-        None,
+        Some(stop),
         Some(session_epoch),
         state_fetch_waiting,
         barrier,
@@ -736,6 +748,10 @@ fn serve_with_stop(
             .as_ref()
             .map_or(false, |flag| flag.load(Ordering::Relaxed))
         {
+            // A server that stops must return every client to the fetch
+            // state; a live client would otherwise keep the old session and
+            // its stale Control Room.
+            close_sessions(&socket, &mut sessions, reply_port);
             return Ok(());
         }
         if apply_device_switch(
@@ -949,8 +965,14 @@ fn serve_with_stop(
                                 .copied()
                                 .collect();
                             if !parameters.is_empty() {
+                                let direct: Vec<Key> = request
+                                    .writes
+                                    .iter()
+                                    .filter(|(key, _)| !is_session_record(key))
+                                    .map(|(key, _)| *key)
+                                    .collect();
                                 if let Ok(mut remote) = remote.lock() {
-                                    remote.record(&parameters, Some(key.nonce));
+                                    remote.record_apply(&parameters, key.nonce, &direct);
                                 }
                             }
                         }
@@ -1096,6 +1118,80 @@ mod tests {
         let delta = apply_set(&mut backend, &writes);
         assert!(delta.contains(&(SESSION_KEY, f32_value(0.0))));
         assert!(delta.contains(&(mute, f32_value(1.0))));
+    }
+
+    /// A monitor assignment writes a derived link the client never sent.
+    /// The writer must receive it, or its Control Room keeps the base
+    /// channel only and leaves the odd channel behind.
+    #[test]
+    fn a_derived_relink_reaches_the_client_that_assigned_main() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::mock::MockDevice;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut core =
+            crate::core_backend::CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // AN 5/6 is internal output array pair 3 and display base channel 4.
+        core.device_mut()
+            .set_output_linked(3, false)
+            .expect("split AN 5/6");
+        let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(core)));
+
+        let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+        let server_addr = server.local_addr().expect("server address");
+        let client = UdpSocket::bind("127.0.0.1:0").expect("client socket");
+        client
+            .set_read_timeout(Some(Duration::from_millis(3000)))
+            .expect("client timeout");
+        let stop = Arc::new(AtomicBool::new(false));
+        let save_now = Arc::new(AtomicBool::new(false));
+        let remote = test_remote();
+        let magic = [0x5a, 0x31, 0x42];
+        register(&remote, magic);
+        let server_remote = Arc::clone(&remote);
+        let server_stop = Arc::clone(&stop);
+        let server_thread = std::thread::spawn(move || {
+            serve_with_stop(
+                server,
+                backend,
+                server_remote,
+                None,
+                None,
+                save_now,
+                Some(server_stop),
+                None,
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
+            )
+            .expect("server");
+        });
+
+        let link = channel_key(2, 4, 0, 0);
+        let main = [0x11, 0, 0, 0xb0];
+        let body = encode_records(&[(main, f32_value(4.0))]);
+        client
+            .send_to(&frame(CMD_SET, magic, 5, &body), server_addr)
+            .expect("set");
+        recv_command(&client, CMD_ACK);
+        std::thread::sleep(Duration::from_millis(100));
+        // A heartbeat wakes the receive loop so it drains the apply result.
+        client
+            .send_to(&frame(CMD_HEARTBEAT, magic, 0, &[]), server_addr)
+            .expect("heartbeat");
+        recv_command(&client, CMD_METERS);
+        let (_, records) = recv_command(&client, CMD_DELTA);
+        assert!(
+            records.contains(&(link, f32_value(1.0))),
+            "the derived relink did not reach the writer: {records:?}"
+        );
+        assert!(
+            !records.iter().any(|(key, _)| *key == main),
+            "the writer's own record was echoed: {records:?}"
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        server_thread.join().expect("server thread");
     }
 
     #[test]
@@ -1799,6 +1895,49 @@ mod tests {
         recv_command(&client, CMD_METERS);
 
         stop.store(true, Ordering::SeqCst);
+        server_thread.join().expect("server thread");
+    }
+
+    #[test]
+    fn a_shutdown_closes_every_live_session() {
+        let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+        let server_addr = server.local_addr().expect("server address");
+        let client = UdpSocket::bind("127.0.0.1:0").expect("client socket");
+        client
+            .set_read_timeout(Some(Duration::from_millis(2000)))
+            .expect("client timeout");
+        let stop = Arc::new(AtomicBool::new(false));
+        let save_now = Arc::new(AtomicBool::new(false));
+        let remote = test_remote();
+        let magic = [0x5a, 0x71, 0x72];
+        register(&remote, magic);
+        let server_remote = Arc::clone(&remote);
+        let server_stop = Arc::clone(&stop);
+        let server_thread = std::thread::spawn(move || {
+            serve_with_stop(
+                server,
+                test_backend(),
+                server_remote,
+                None,
+                None,
+                save_now,
+                Some(server_stop),
+                None,
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
+            )
+            .expect("server");
+        });
+
+        client
+            .send_to(&frame(CMD_HEARTBEAT, magic, 0, &[]), server_addr)
+            .expect("heartbeat");
+        recv_command(&client, CMD_METERS);
+
+        stop.store(true, Ordering::SeqCst);
+        // The loop wakes from its read timeout, closes the session, and
+        // returns.
+        recv_command(&client, CMD_SESSION_CLOSE);
         server_thread.join().expect("server thread");
     }
 

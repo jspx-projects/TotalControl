@@ -5175,14 +5175,13 @@ fn apply_control_room_settings(state: &mut TotalControl) {
 /// settings changes.
 fn sync_control_room_runtime(state: &mut TotalControl) {
     // Cue is an output-strip latch.  `set_cue_target` releases an active
-    // Cue, so remember the cued pair and re-engage it after the target is
-    // in place.
+    // Cue, so remember the cued channel and re-engage it after the target
+    // is in place.
     let cued = state
         .device
         .outputs()
         .iter()
-        .position(|output| output.cue)
-        .map(|idx| idx / 2);
+        .position(|output| output.cue);
     if let Err(e) = state.device.set_cue_target(control_room_cue_pair(state)) {
         log::warn!("Could not set the Cue/PFL target: {e}");
     }
@@ -5207,8 +5206,8 @@ fn sync_control_room_runtime(state: &mut TotalControl) {
             }
         }
     }
-    if let Some(pair) = cued {
-        if let Err(e) = state.device.set_cue(pair, true) {
+    if let Some(channel) = cued {
+        if let Err(e) = state.device.set_cue(channel, true) {
             log::warn!("Could not restore active Cue: {e}");
         }
     }
@@ -7604,7 +7603,10 @@ fn global_control_room_messages(
                 .get(channel / 2)
                 .copied()
                 .unwrap_or(channel / 2);
-            vec![Message::CueChanged(ChannelId::Output(pair * 2), true)]
+            vec![Message::CueChanged(
+                ChannelId::Output(pair * 2 + channel % 2),
+                true,
+            )]
         }
         ControlRoomControl::CueChannel(None) => state
             .device
@@ -11964,7 +11966,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::CueChanged(cid, on) => {
             select_strip(state, cid);
             if let ChannelId::Output(idx) = cid {
-                if let Err(e) = state.device.set_cue(idx / 2, on) {
+                if let Err(e) = state.device.set_cue(idx, on) {
                     fail(state, "set_cue", &e);
                 }
                 notify_osc_bool(state, format!("/output/{idx}/cue"), on);
@@ -25508,6 +25510,20 @@ mod tests {
         let _ = update(&mut state, Message::CueChanged(b, false));
         assert!(!state.device.outputs()[2].cue, "explicit off clears it");
         assert!(!state.device.outputs()[3].cue);
+    }
+
+    #[test]
+    fn cue_on_a_split_output_cues_only_the_selected_side() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut state = new(true, None, None);
+        state
+            .device
+            .set_output_linked(0, false)
+            .expect("split PH 7/8");
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(1), true));
+        assert!(!state.device.outputs()[0].cue);
+        assert!(state.device.outputs()[1].cue);
     }
 
     #[test]

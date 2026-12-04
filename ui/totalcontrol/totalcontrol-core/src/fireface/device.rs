@@ -5194,23 +5194,44 @@ impl Fireface {
         }
     }
 
+    /// The zero-based DSP output channel of one cue source channel.
+    ///
+    /// The cue source is a mono output channel.  Its DSP channel is the
+    /// pair's DSP base plus the side within the pair.
+    fn cue_source_dsp(&self, channel: usize) -> Option<usize> {
+        ucx::output_pair_dsp(channel / 2).map(|base| base + channel % 2)
+    }
+
     fn cue_monitor_mask(&self, source: usize, target: usize) -> u16 {
-        let dsp = ucx::output_pair_dsp(source).unwrap_or(0) as u16;
+        let dsp = self.cue_source_dsp(source).unwrap_or(0) as u16;
         let phones = self.settings.main_out != Some(target);
         0xfc40 | if phones { 0x80 } else { 0 } | dsp
     }
 
     /// Copy the cued output's submix into the Cue/PFL target.  The target
     /// is replaced, not mixed with the source.
+    ///
+    /// The source is one output channel.  A linked pair carries one stereo
+    /// submix, so its left and right cells go to the target's left and right
+    /// sides.  A split pair carries one mono submix on the selected side, so
+    /// that side's cells feed both target sides.
     fn apply_cue(&mut self, source: usize, target: usize) -> Result<(), Error> {
+        let source_pair = source / 2;
+        let source_side = source % 2;
+        let linked = self.output_linked(source_pair);
         let (source_left, source_right) = self
-            .display_blocks_for_pair(source)
+            .display_blocks_for_pair(source_pair)
             .ok_or_else(|| Error::InvalidChannel(format!("cue source {source}")))?;
         let (target_left, target_right) = self
             .display_blocks_for_pair(target)
             .ok_or_else(|| Error::InvalidChannel(format!("cue target {target}")))?;
         let target_dsp = ucx::output_pair_dsp(target)
             .ok_or_else(|| Error::InvalidChannel(format!("cue target {target}")))?;
+        let source_block = if source_side == 0 {
+            source_left
+        } else {
+            source_right
+        };
 
         for source_idx in 0..self.inputs.len() + self.playbacks.len() {
             let Some(channel) = Self::matrix_source_channel(source_idx) else {
@@ -5221,17 +5242,27 @@ impl Fireface {
                 ChannelId::Playback(p) => Source::Playback(p),
                 ChannelId::Output(_) => continue,
             };
-            let left = self.cell_gain(channel, source_left).unwrap_or(0.0)
-                * self.dest_trim(channel, target * 2);
-            let right = self.cell_gain(channel, source_right).unwrap_or(0.0)
-                * self.dest_trim(channel, target * 2 + 1);
+            let (left_cell, right_cell) = if linked {
+                (
+                    self.cell_gain(channel, source_left).unwrap_or(0.0),
+                    self.cell_gain(channel, source_right).unwrap_or(0.0),
+                )
+            } else {
+                let gain = self.cell_gain(channel, source_block).unwrap_or(0.0);
+                (gain, gain)
+            };
+            let left = left_cell * self.dest_trim(channel, target * 2);
+            let right = right_cell * self.dest_trim(channel, target * 2 + 1);
             self.ucx_write_matrix(target_left as u8, source, left as f64)?;
             self.ucx_write_matrix(target_right as u8, source, right as f64)?;
         }
 
         for (idx, input) in self.inputs.iter().enumerate() {
-            let volume = input.volumes.get(source).copied().unwrap_or(0.0);
-            let pan = input.pans.get(source).copied().unwrap_or(0);
+            // The input fader record is stored per output pair, so a split
+            // side uses its pair's record.  The matrix copy above carries the
+            // side-specific gain.
+            let volume = input.volumes.get(source_pair).copied().unwrap_or(0.0);
+            let pan = input.pans.get(source_pair).copied().unwrap_or(0);
             let level = ucx::linear_to_tenths(volume) as i16;
             let pan_word = ucx::fader_pan(pan as i16);
             for side in 0..2 {
@@ -6903,6 +6934,9 @@ impl RmeDevice for Fireface {
             if pair >= BLOCKS / 2 {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            // The Control Room Main is always a stereo path.  TotalMix
+            // relinks the assigned pair when it is selected while mono.
+            self.set_output_linked(pair, true)?;
         }
         let previous = self.settings.main_out;
         if previous == pair {
@@ -6973,6 +7007,8 @@ impl RmeDevice for Fireface {
             if pair >= BLOCKS / 2 {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            // Speaker B is a stereo monitor path as well.
+            self.set_output_linked(pair, true)?;
         }
         let previous = self.settings.main_b_out;
         if previous == pair {
@@ -7292,18 +7328,21 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
-    fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= BLOCKS / 2 {
-            return Err(Error::InvalidChannel(format!("output {idx}")));
+    fn set_cue(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        if channel >= BLOCKS {
+            return Err(Error::InvalidChannel(format!("output {channel}")));
         }
+        let pair = channel / 2;
         if self.is_uc() {
-            return self.uc_set_cue(idx, on);
+            // The UC keeps its pair-level Cue path; the base channel is the
+            // cue source.
+            return self.uc_set_cue(pair, on);
         }
         if !on {
             if self
                 .cue_state
                 .as_ref()
-                .is_some_and(|(source, _, _)| *source == idx)
+                .is_some_and(|(source, _, _)| *source == channel)
             {
                 self.release_cue()?;
             }
@@ -7315,7 +7354,7 @@ impl RmeDevice for Fireface {
         let target = self
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("Cue needs a Cue/PFL target".into()))?;
-        if target == idx {
+        if target == pair {
             // TotalMix cannot cue the output that receives Cue/PFL.
             for output in &mut self.outputs {
                 output.cue = false;
@@ -7332,19 +7371,35 @@ impl RmeDevice for Fireface {
         for (out, _) in &fx {
             self.ucx_write_fx_return(*out, -65.0)?;
         }
-        self.cue_state = Some((idx, target, fx));
-        self.apply_cue(idx, target)?;
+        self.cue_state = Some((channel, target, fx));
+        self.apply_cue(channel, target)?;
         for output in &mut self.outputs {
             output.cue = false;
         }
-        if let Some(left) = self.outputs.get_mut(idx * 2) {
-            left.cue = true;
+        if self.output_linked(pair) {
+            // A linked pair is one output.  The strip is on its base
+            // channel and both DSP sides are cued.
+            for side in 0..2 {
+                if let Some(output) = self.outputs.get_mut(pair * 2 + side) {
+                    output.cue = true;
+                }
+            }
+        } else if let Some(output) = self.outputs.get_mut(channel) {
+            output.cue = true;
         }
-        if let Some(right) = self.outputs.get_mut(idx * 2 + 1) {
-            right.cue = true;
-        }
-        self.write_word(0x3f98, self.cue_monitor_mask(idx, target))?;
+        self.write_word(0x3f98, self.cue_monitor_mask(channel, target))?;
         Ok(())
+    }
+
+    fn cue(&self) -> Option<usize> {
+        self.cue_state.as_ref().map(|(source, _, _)| {
+            if self.is_uc() {
+                // The UC stores the source pair.
+                *source * 2
+            } else {
+                *source
+            }
+        })
     }
 
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
@@ -7457,6 +7512,14 @@ impl RmeDevice for Fireface {
 
     fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
         Fireface::set_talkback(self, on)
+    }
+
+    fn set_talkback_with(
+        &mut self,
+        on: bool,
+        config: &TalkbackConfig,
+    ) -> Result<(), Error> {
+        Fireface::set_talkback_with(self, on, config)
     }
 
     fn set_output_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
@@ -10499,7 +10562,8 @@ mod tests {
         dev.inputs[0].pans[1] = 0;
         writes.lock().unwrap().clear();
 
-        dev.set_cue(1, true).unwrap();
+        // Channel 2 is the AN 1/2 base; the pair is linked.
+        dev.set_cue(2, true).unwrap();
         let words = written_words(&writes);
         let centre = ucx::matrix_gain(0.5 * std::f32::consts::FRAC_1_SQRT_2 as f64);
         assert!(words.contains(&(ucx::matrix_reg(6, Source::Input(0)), centre)));
@@ -10512,7 +10576,7 @@ mod tests {
         assert!(!dev.outputs()[0].cue);
 
         writes.lock().unwrap().clear();
-        dev.set_cue(1, false).unwrap();
+        dev.set_cue(2, false).unwrap();
         let words = written_words(&writes);
         assert!(words.contains(&(0x3f98, 0xffff)));
         let centre = ucx::matrix_gain(std::f32::consts::FRAC_1_SQRT_2 as f64);
@@ -10527,8 +10591,29 @@ mod tests {
         dev.set_main_out(Some(0)).unwrap();
         dev.set_cue_target(Some(0)).unwrap();
         writes.lock().unwrap().clear();
-        dev.set_cue(1, true).unwrap();
+        dev.set_cue(2, true).unwrap();
         assert!(written_words(&writes).contains(&(0x3f98, 0xfc40)));
+    }
+
+    #[test]
+    fn ucx_cue_split_side_uses_the_selected_dsp_and_flag() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_cue_target(Some(1)).unwrap();
+        // PH 7/8 is internal pair 0; cue its odd side, DSP channel 7.
+        dev.set_output_linked(0, false).unwrap();
+        writes.lock().unwrap().clear();
+
+        dev.set_cue(1, true).unwrap();
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x3f98, 0xfc47)));
+        assert_eq!(dev.cue(), Some(1));
+        assert!(dev.outputs()[1].cue);
+        assert!(!dev.outputs()[0].cue);
+
+        dev.set_cue(1, false).unwrap();
+        assert_eq!(dev.cue(), None);
+        assert!(!dev.outputs()[1].cue);
     }
 
     #[test]

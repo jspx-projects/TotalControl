@@ -281,6 +281,12 @@ pub struct DeviceSettings {
     /// Control-room listen channel, as the Remote channel value.
     #[serde(default)]
     pub listen_channel: Option<usize>,
+    /// Control-room Talkback dim attenuation in dB.
+    #[serde(default = "default_talkback_dim_db")]
+    pub talkback_dim_db: f32,
+    /// Control-room Listenback dim attenuation in dB.
+    #[serde(default = "default_listenback_dim_db")]
+    pub listenback_dim_db: f32,
     /// TotalMix preference `ResetBalPan`: a link reset centres the pans
     /// instead of writing hard left/right.  Host-side; no Remote record.
     #[serde(default)]
@@ -371,6 +377,16 @@ fn default_sample_rate() -> u32 {
 
 /// Serde default for [`DeviceSettings::dim_amount_db`].
 fn default_dim_amount_db() -> f32 {
+    -20.0
+}
+
+/// Serde default for [`DeviceSettings::talkback_dim_db`].
+fn default_talkback_dim_db() -> f32 {
+    -20.0
+}
+
+/// Serde default for [`DeviceSettings::listenback_dim_db`].
+fn default_listenback_dim_db() -> f32 {
     -20.0
 }
 
@@ -1277,6 +1293,18 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Control-room Talkback switch with the source and dim values.
+    ///
+    /// Backends without a level-controlled Talkback path use the plain switch.
+    fn set_talkback_with(
+        &mut self,
+        on: bool,
+        config: &TalkbackConfig,
+    ) -> Result<(), Error> {
+        let _ = config;
+        self.set_talkback(on)
+    }
+
     /// Control-room Speaker B switch.
     fn set_speaker_b(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;
@@ -1318,16 +1346,22 @@ pub trait RmeDevice {
         ))
     }
 
-    /// CUE: exclusively monitors output `idx`'s own dedicated playback
-    /// pair through the AN1/2 bus, muting every other playback pair
-    /// there (`on = true`); `false` restores the normal monitor mix.
-    /// Exclusive across every output, same as solo — engaging CUE on
-    /// one output silently disengages whichever other output had it.
-    fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let _ = (idx, on);
+    /// Cue the mono output `channel` into the Cue/PFL target.
+    ///
+    /// `channel` is the device output channel, not the pair.  A linked pair
+    /// cues its base channel; a split pair cues the selected side.  `false`
+    /// releases the cue.  Exclusive across every output, same as solo:
+    /// engaging Cue on one output releases the previous cue.
+    fn set_cue(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        let _ = (channel, on);
         Err(Error::InvalidChannel(
             "CUE is not supported on this backend".into(),
         ))
+    }
+
+    /// The mono output channel whose submix is listened to through Cue/PFL.
+    fn cue(&self) -> Option<usize> {
+        None
     }
 
     /// Input-strip stereo link (the AN1/2 pair): `true` = linked (the

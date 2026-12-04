@@ -5,9 +5,9 @@
 //! channel, cell and Main-display values through the Remote map. It does not
 //! write the device.
 //!
-//! Channels, hardware matrix cells, the Main display row and settings are
-//! projected. Monitor paths are not: the device API has no distinct monitor
-//! level or mute, and the Remote monitor mapping is open.
+//! Channels, hardware matrix cells, the Main display row, settings and the
+//! Control Room monitor paths and globals are projected. A monitor level and
+//! mute stay open: the device API has no distinct monitor level or mute.
 //!
 //! Decisions this projection implements:
 //!
@@ -37,8 +37,8 @@ use totalcontrol_core::RmeDevice;
 use crate::driver_map::{self, DeviceWrite};
 use crate::mixer_model::{
     Authority, CellFlags, CellState, ChannelId, ChannelState, Destination, Family, FieldId,
-    FieldKind, FieldSpec, FieldValue, MixerState, Persistence, Scope, SemanticRole, Source,
-    Storage, Sync, Value, ValueMeta, REGISTRY, STATUS_FIELDS,
+    FieldKind, FieldSpec, FieldValue, MixerState, MonitorPath, PathId, Persistence, Scope,
+    SemanticRole, Source, Storage, Sync, Value, ValueMeta, REGISTRY, STATUS_FIELDS,
 };
 use crate::mixer_profile::{ChannelSpec, DeviceProfile};
 use crate::remote_map::{self, RemoteKind};
@@ -56,6 +56,7 @@ pub fn project<D: RmeDevice>(device: &D, profile: &DeviceProfile) -> MixerState 
     project_channels(device, profile, &mut state);
     project_cells(device, profile, &mut state);
     project_settings(device, profile, &mut state);
+    project_monitor(device, profile, &mut state);
     state
 }
 
@@ -915,6 +916,158 @@ pub fn materialize<D: RmeDevice>(
                 .or_insert_with(|| cell.clone());
         }
     }
+}
+
+/// The factory Main Out pair of a device, in internal pair order.
+///
+/// The factory value is a display channel.  Main Out is always assigned, so
+/// this is the fallback when a stored state carries no Main assignment.
+pub fn factory_main_pair<D: RmeDevice>(device: &D) -> Option<usize> {
+    let channel = device.factory_main_out_channel();
+    if channel < 0.0 {
+        return None;
+    }
+    let display = channel.round() as usize;
+    let order = device.output_display_order();
+    Some(order.get(display / 2).copied().unwrap_or(display / 2))
+}
+
+/// Project the Control Room paths and globals the model owns.
+///
+/// A path assignment is the internal output pair; the serializer converts it
+/// to the client's display channel.  The Phones assignments are stored in the
+/// device settings as display channels, so the projection converts them to
+/// internal pairs here.
+fn project_monitor<D: RmeDevice>(
+    device: &D,
+    profile: &DeviceProfile,
+    state: &mut MixerState,
+) {
+    let settings = device.settings();
+    let order = device.output_display_order();
+    let meta = ValueMeta::new(
+        Authority::Host,
+        Sync::Reported,
+        Storage::Primary,
+        Persistence::Device,
+    );
+    let phones_pair = |slot: usize| -> Option<usize> {
+        let channel = match slot {
+            0 => settings.phones_out,
+            1 => settings.phones_2_out,
+            2 => settings.phones_3_out,
+            3 => settings.phones_4_out,
+            _ => None,
+        }?;
+        Some(order.get(channel / 2).copied().unwrap_or(channel / 2))
+    };
+    let main = settings
+        .main_out
+        .or_else(|| factory_main_pair(device));
+    let assignment = |path: &PathId| -> Option<usize> {
+        match path.kind {
+            MonitorPath::Main => main,
+            MonitorPath::MainB => settings.main_b_out,
+            MonitorPath::Phones => phones_pair(path.index as usize),
+            MonitorPath::Other => None,
+        }
+    };
+
+    for spec in profile.monitor {
+        let pair = assignment(&spec.id);
+        let mut channel = ChannelState::default();
+        channel.fields.insert(
+            FieldId::MonitorAssignment,
+            FieldValue {
+                value: Value::Number(pair.map(|pair| pair as f32).unwrap_or(-1.0)),
+                meta,
+            },
+        );
+        state.monitor.paths.insert(spec.id, channel);
+    }
+
+    // CueToChannel is a switch 0..4 with 0 = Main Out.  An unset target is
+    // the factory default: Main Out.
+    let cue_to = settings
+        .cue_target
+        .or_else(|| {
+            let pair = settings.cue_target_pair?;
+            if Some(pair) == settings.main_out {
+                Some(0)
+            } else {
+                (0..4)
+                    .find(|&slot| phones_pair(slot) == Some(pair))
+                    .map(|slot| slot + 1)
+            }
+        })
+        .or(Some(0));
+    let mut insert = |field: FieldId, value: Value| {
+        state.monitor.global.fields.insert(
+            field,
+            FieldValue {
+                value,
+                meta,
+            },
+        );
+    };
+    insert(FieldId::DimEnabled, Value::Bool(settings.dim));
+    insert(FieldId::DimLevel, Value::Number(settings.dim_amount_db));
+    insert(FieldId::RecallLevel, Value::Number(settings.recall_db));
+    insert(
+        FieldId::TalkbackSource,
+        Value::Number(
+            settings
+                .talk_channel
+                .map(|channel| channel as f32)
+                .unwrap_or(-1.0),
+        ),
+    );
+    insert(FieldId::TalkbackDim, Value::Number(settings.talkback_dim_db));
+    insert(
+        FieldId::ListenbackSource,
+        Value::Number(
+            settings
+                .listen_channel
+                .map(|channel| channel as f32)
+                .unwrap_or(-1.0),
+        ),
+    );
+    insert(
+        FieldId::ListenbackDim,
+        Value::Number(settings.listenback_dim_db),
+    );
+    insert(
+        FieldId::ExternalInputEnabled,
+        Value::Bool(settings.external_input),
+    );
+    insert(
+        FieldId::ExternalInputSource,
+        Value::Number(
+            settings
+                .external_input_channel
+                .map(|channel| channel as f32)
+                .unwrap_or(-1.0),
+        ),
+    );
+    insert(
+        FieldId::ExternalInputGain,
+        Value::Number(settings.external_input_gain_db),
+    );
+    insert(
+        FieldId::SpeakerBLink,
+        Value::Bool(settings.speaker_b_linked),
+    );
+    insert(FieldId::SpeakerB, Value::Bool(settings.speaker_b));
+    insert(
+        FieldId::CueChannel,
+        Value::Number(device.cue().map(|channel| channel as f32).unwrap_or(-1.0)),
+    );
+    insert(
+        FieldId::CueTo,
+        Value::Number(cue_to.map(|code| code as f32).unwrap_or(-1.0)),
+    );
+    insert(FieldId::MuteFx, Value::Bool(settings.mute_fx));
+    insert(FieldId::Mono, Value::Bool(settings.mono));
 }
 
 fn project_settings<D: RmeDevice>(
@@ -1966,9 +2119,95 @@ mod tests {
     }
 
     #[test]
-    fn the_monitor_scope_stays_open() {
-        let state = project(&MockDevice::open_ucx().expect("mock opens"), &UCX);
-        assert!(state.monitor.paths.is_empty());
-        assert!(state.monitor.global.fields.is_empty());
+    fn main_out_falls_back_to_the_factory_pair() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        assert!(device.settings().main_out.is_none());
+        let state = project(&device, &UCX);
+        let assignment = state.monitor.paths[&PathId {
+            kind: MonitorPath::Main,
+            index: 0,
+        }]
+        .fields[&FieldId::MonitorAssignment]
+            .value
+            .clone();
+        // UCX display channel 6 is internal pair 0.
+        assert!(matches!(assignment, Value::Number(v) if close(v, 0.0)));
+    }
+
+    #[test]
+    fn an_unset_cue_target_serves_main_out() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        assert!(device.settings().cue_target.is_none());
+        let state = project(&device, &UCX);
+        assert!(matches!(
+            state.monitor.global.fields[&FieldId::CueTo].value,
+            Value::Number(value) if close(value, 0.0)
+        ));
+    }
+
+    #[test]
+    fn the_projection_reads_control_room_globals() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        let settings = device.settings_mut();
+        settings.dim = true;
+        settings.dim_amount_db = -18.0;
+        settings.recall_db = -12.0;
+        settings.talk_channel = Some(2);
+        settings.talkback_dim_db = -24.0;
+        settings.listen_channel = Some(1);
+        settings.listenback_dim_db = -22.0;
+        settings.external_input = true;
+        settings.external_input_channel = Some(3);
+        settings.external_input_gain_db = -6.0;
+        settings.main_out = Some(1);
+        settings.main_b_out = Some(4);
+        settings.phones_out = Some(6);
+        settings.phones_2_out = Some(8);
+        settings.speaker_b_linked = true;
+        settings.speaker_b = true;
+        settings.cue_target = Some(2);
+        settings.mute_fx = true;
+        settings.mono = true;
+        device.set_cue(4, true).expect("cue channel");
+
+        let state = project(&device, &UCX);
+        let assignment = |kind, index| {
+            state.monitor.paths[&PathId { kind, index }].fields
+                [&FieldId::MonitorAssignment]
+                .value
+                .clone()
+        };
+        // The path stores the internal pair.
+        assert!(matches!(assignment(MonitorPath::Main, 0), Value::Number(v) if close(v, 1.0)));
+        assert!(matches!(assignment(MonitorPath::MainB, 0), Value::Number(v) if close(v, 4.0)));
+        assert!(matches!(assignment(MonitorPath::Phones, 0), Value::Number(v) if close(v, 0.0)));
+        assert!(matches!(assignment(MonitorPath::Phones, 1), Value::Number(v) if close(v, 4.0)));
+        assert!(matches!(assignment(MonitorPath::Phones, 2), Value::Number(v) if close(v, -1.0)));
+        let global = &state.monitor.global.fields;
+        assert!(matches!(global[&FieldId::SpeakerBLink].value, Value::Bool(true)));
+        assert!(matches!(global[&FieldId::SpeakerB].value, Value::Bool(true)));
+        assert!(matches!(global[&FieldId::CueChannel].value, Value::Number(v) if close(v, 4.0)));
+        assert!(matches!(global[&FieldId::CueTo].value, Value::Number(v) if close(v, 2.0)));
+        assert!(matches!(global[&FieldId::MuteFx].value, Value::Bool(true)));
+        assert!(matches!(global[&FieldId::Mono].value, Value::Bool(true)));
+        assert!(matches!(global[&FieldId::DimEnabled].value, Value::Bool(true)));
+        assert!(matches!(global[&FieldId::DimLevel].value, Value::Number(v) if close(v, -18.0)));
+        assert!(matches!(global[&FieldId::RecallLevel].value, Value::Number(v) if close(v, -12.0)));
+        assert!(matches!(global[&FieldId::TalkbackSource].value, Value::Number(v) if close(v, 2.0)));
+        assert!(matches!(global[&FieldId::TalkbackDim].value, Value::Number(v) if close(v, -24.0)));
+        assert!(matches!(global[&FieldId::ListenbackSource].value, Value::Number(v) if close(v, 1.0)));
+        assert!(matches!(global[&FieldId::ListenbackDim].value, Value::Number(v) if close(v, -22.0)));
+        assert!(matches!(
+            global[&FieldId::ExternalInputEnabled].value,
+            Value::Bool(true)
+        ));
+        assert!(matches!(
+            global[&FieldId::ExternalInputSource].value,
+            Value::Number(v) if close(v, 3.0)
+        ));
+        assert!(matches!(
+            global[&FieldId::ExternalInputGain].value,
+            Value::Number(v) if close(v, -6.0)
+        ));
     }
 }

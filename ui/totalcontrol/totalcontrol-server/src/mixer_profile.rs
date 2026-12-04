@@ -505,7 +505,28 @@ static UCX_MONITOR: &[MonitorPathSpec] = &[
             kind: MonitorPath::Phones,
             index: 0,
         },
-        name: "Phones",
+        name: "Phones 1",
+    },
+    MonitorPathSpec {
+        id: PathId {
+            kind: MonitorPath::Phones,
+            index: 1,
+        },
+        name: "Phones 2",
+    },
+    MonitorPathSpec {
+        id: PathId {
+            kind: MonitorPath::Phones,
+            index: 2,
+        },
+        name: "Phones 3",
+    },
+    MonitorPathSpec {
+        id: PathId {
+            kind: MonitorPath::Phones,
+            index: 3,
+        },
+        name: "Phones 4",
     },
 ];
 
@@ -678,8 +699,8 @@ mod tests {
     }
 
     #[test]
-    fn the_monitor_paths_are_main_main_b_and_phones() {
-        assert_eq!(UCX.monitor.len(), 3);
+    fn the_monitor_paths_are_main_main_b_and_four_phones() {
+        assert_eq!(UCX.monitor.len(), 6);
         assert!(UCX
             .monitor
             .iter()
@@ -688,10 +709,13 @@ mod tests {
             .monitor
             .iter()
             .any(|path| path.id.kind == MonitorPath::MainB));
-        assert!(UCX
-            .monitor
-            .iter()
-            .any(|path| path.id.kind == MonitorPath::Phones));
+        for index in 0..4 {
+            assert!(UCX.monitor.iter().any(|path| path.id
+                == PathId {
+                    kind: MonitorPath::Phones,
+                    index,
+                }));
+        }
     }
 
     use totalcontrol_core::channel::ChannelType;
