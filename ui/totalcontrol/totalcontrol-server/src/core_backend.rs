@@ -815,6 +815,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 value: *value,
             })
             .collect();
+        let global_fader_members = self
+            .groups
+            .global_members()
+            .iter()
+            .map(|channel| crate::live_state::GroupMemberDocument {
+                family: match channel.family {
+                    Family::Input => 0,
+                    Family::Playback => 1,
+                    Family::Output => 2,
+                },
+                port: channel.port.0,
+                lane: channel.lane,
+            })
+            .collect();
         HostDocument {
             cells,
             host_fields,
@@ -830,6 +844,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 pfl_exclusive: self.pfl_exclusive,
             },
             groups: self.groups.to_documents(),
+            global_fader_members,
+            global_fader_enabled: self.groups.global_enabled(),
             free_fader: self.groups.free_fader,
             sequence: self.sequence,
             retained: if self.retained.channels.is_empty() && self.retained.cells.is_empty() {
@@ -4458,6 +4474,23 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.pfl_mode = host.runtime.pfl_mode;
         self.pfl_exclusive = host.runtime.pfl_exclusive;
         self.groups = crate::groups::Groups::from_documents(&host.groups);
+        let global_members = host
+            .global_fader_members
+            .iter()
+            .filter_map(|member| {
+                let family = match member.family {
+                    0 => Family::Input,
+                    1 => Family::Playback,
+                    2 => Family::Output,
+                    _ => return None,
+                };
+                Some(crate::mixer_model::ChannelId::new(
+                    family, member.port, member.lane,
+                ))
+            })
+            .collect();
+        self.groups.set_global_members(global_members);
+        self.groups.set_global_enabled(host.global_fader_enabled);
         self.groups.free_fader = host.free_fader;
         let scene_retained = host
             .retained
@@ -5510,13 +5543,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         {
             return;
         }
-        let members = self
+        let moved = self.model_channel_id(source_block, source);
+        let mut members = self
             .groups
             .enabled_members(crate::groups::GroupKind::Fader);
+        if let Some(moved) = moved {
+            members.extend(self.groups.global_peers(moved.family, moved));
+        }
         if members.is_empty() {
             return;
         }
-        let moved = self.model_channel_id(source_block, source);
         let profile = mixer_profile::for_device(&self.device);
         self.group_fanout = true;
         for id in members {
@@ -7496,6 +7532,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.apply_mute_group_override();
         }
         true
+    }
+
+    /// Add or remove one channel from the shift-click global fader group.
+    /// Returns true when the channel is now a member.
+    pub fn toggle_global_fader_member(
+        &mut self,
+        channel: crate::mixer_model::ChannelId,
+    ) -> bool {
+        self.groups.toggle_global_member(channel)
+    }
+
+    /// Turn the global fader master on or off.  An empty group stays off.
+    pub fn set_global_fader_enabled(&mut self, on: bool) -> bool {
+        self.groups.set_global_enabled(on);
+        self.groups.global_enabled()
     }
 
     /// The model channel identity for one device channel.
@@ -11161,6 +11212,10 @@ mod tests {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let members = group_members(&backend, Family::Playback, &[2, 3]);
         backend.set_group_members(GroupKind::Solo, 1, members);
+        let global = group_members(&backend, Family::Input, &[0, 2]);
+        for member in &global {
+            backend.toggle_global_fader_member(*member);
+        }
         backend.apply(&[(
             crate::serialize::block3_key(0x0008),
             crate::record::f32_value(1.0),
@@ -11179,6 +11234,8 @@ mod tests {
         assert!(members
             .iter()
             .all(|member| restored.groups.override_on(GroupKind::Solo, *member)));
+        assert!(restored.groups.global_enabled());
+        assert_eq!(restored.groups.global_members().len(), 2);
     }
 
     #[test]
@@ -11253,6 +11310,66 @@ mod tests {
         backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(0.0))]);
         backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-12.0))]);
         assert_eq!(backend.cell(0, 2, 2).level, -6.0);
+    }
+
+    #[test]
+    fn the_global_fader_group_gangs_shift_clicked_members_in_one_row() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let input0 = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let input2 = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
+        let output0 = mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+            backend
+                .device_mut()
+                .set_output_linked(pair, false)
+                .expect("split output pair");
+        }
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(2, 2, 0, 0), f32_value(-20.0)),
+        ]);
+        backend.set_output_number(0, FieldId::OutputFaderLevel, -10.0);
+
+        // Shift-click the first member: the global F master lights up.
+        assert!(backend.toggle_global_fader_member(input0));
+        assert!(backend.groups.global_enabled());
+        backend.toggle_global_fader_member(input2);
+        backend.toggle_global_fader_member(output0);
+
+        // Moving input 0 moves input 2 in the same row, not output 0.
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 2, 2).level, -6.0);
+        assert!(
+            (backend
+                .output_number(0, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 10.0)
+                .abs()
+                < 0.01
+        );
+
+        // F off keeps the membership but stops the gang.
+        assert!(!backend.set_global_fader_enabled(false));
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-12.0))]);
+        assert_eq!(backend.cell(0, 2, 2).level, -6.0);
+
+        // F on restores the gang; removing the last member turns it off.
+        assert!(backend.set_global_fader_enabled(true));
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-18.0))]);
+        assert_eq!(backend.cell(0, 2, 2).level, -12.0);
+        backend.toggle_global_fader_member(input0);
+        backend.toggle_global_fader_member(input2);
+        backend.toggle_global_fader_member(output0);
+        assert!(!backend.groups.global_enabled());
     }
 
     #[test]

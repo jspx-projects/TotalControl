@@ -696,6 +696,14 @@ An input or playback member moves its cell at the written destination; an
 output member moves its output fader level. The action is family-scoped, so a
 group spanning families moves only the family that moved.
 
+The shift-click global fader group is a host selection. Shift-click toggles a
+channel's membership. The first member turns the global `F` master on; `F`
+toggles ganging without losing the membership; removing the last member turns
+`F` off. It is level-only and per row: input faders gang with input faders,
+playback faders with playback faders and output faders with output faders. It
+is independent of the stored fader groups 1..4. The host store carries
+`global_fader_members` and `global_fader_enabled`.
+
 The Solo member action is open. The flags and memberships are stored and
 served. The current-submix solo rule needs a capture of the host action.
 

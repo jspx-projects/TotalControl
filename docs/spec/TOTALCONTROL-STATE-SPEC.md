@@ -244,8 +244,9 @@ state blob.
 Group membership and the group enable flags are host control state in the live
 state. The typed host store carries `groups` and `free_fader`. Each of the four
 mute, four solo and four fader groups stores its own set of stable channel
-identities and its enable flag. The block-3 group flags are served records; the
-membership is never served.
+identities and its enable flag. The shift-click global fader group is carried
+as `global_fader_members` and `global_fader_enabled`. The block-3 group flags
+are served records; the membership is never served.
 
 ## 6. Complete GUI state
 

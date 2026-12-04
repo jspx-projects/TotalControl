@@ -152,6 +152,11 @@ pub struct HostDocument {
     /// Host group memberships and enable flags.
     #[serde(default)]
     pub groups: Vec<GroupDocument>,
+    /// The shift-click global fader group.
+    #[serde(default)]
+    pub global_fader_members: Vec<GroupMemberDocument>,
+    #[serde(default)]
+    pub global_fader_enabled: bool,
     /// Block-3 0x000f, the Free FaderGroup flag.
     #[serde(default)]
     pub free_fader: bool,
