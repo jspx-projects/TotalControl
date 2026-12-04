@@ -605,11 +605,13 @@ where
     if family == Family::Input && device.settings().listen_channel == Some(index) {
         return None;
     }
-    // TMFX 2.1 on the UCX contributes every routed hardware output to the
-    // Main display, including the last ADAT pair (wire destinations 18/19).
-    // The measured send to wire destination 18 raises the Main level and
-    // enters the pan mean, so the scan covers every output pair.
-    let pairs = device.output_pair_count();
+    // `cell_helper_a` scans only the output pairs the model's presence
+    // predicate reports for the device-reported layout.  The UCX at layout 5
+    // reports pairs 0..6, so a routed send to the last pair (wire
+    // destinations 16..19) does not raise the Main display.
+    let pairs = profile
+        .main_display_pairs
+        .unwrap_or_else(|| device.main_display_pairs());
     let order = device.output_display_order();
     let source_linked = match family {
         Family::Input => device.input_pair_linked(index / 2),
