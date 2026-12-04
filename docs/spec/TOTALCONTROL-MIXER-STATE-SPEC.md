@@ -598,7 +598,9 @@ assigned output pair's fader level and the mute is that pair's output mute;
 the device has no distinct monitor level or mute register. A monitor path
 action resolves the assigned internal pair and writes both output sides.
 Dim, mono, mute FX, external input, talkback, listenback, cue/PFL and the
-assignments are monitor global fields.
+assignments are monitor global fields. A block-3 monitor action refreshes the
+`MonitorState` path and global fields from the device result, so the model
+owns the value between polls.
 
 Effect parameters are fields in the address space they belong to. There is no
 separate live processor store.
@@ -711,8 +713,10 @@ playback faders with playback faders and output faders with output faders. It
 is independent of the stored fader groups 1..4. The host store carries
 `global_fader_members` and `global_fader_enabled`.
 
-The Solo member action is open. The flags and memberships are stored and
-served. The current-submix solo rule needs a capture of the host action.
+A solo group fans the solo flag from a written cell to the other members of
+the same family at the same destination. The written cell supplies the
+current submix. The group flag enables the fan-out; a disabled group does not
+fan out.
 
 ### 7.6 Reset
 
