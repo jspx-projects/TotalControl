@@ -584,6 +584,11 @@ and not a page number.  A Remote with Follow Submix of Host reads it.  The
 server updates it from the destination byte of an output fader property-2
 set and leaves it unchanged for an input or playback cell set.
 
+A Remote's own output-fader or channel click selects the submix in that
+client's view and sends no record of its own.  The selection is client-local:
+a bare click changes no host state, and several clients keep independent
+views.  Follow Submix of Host makes a client follow the host selection.
+
 A plain click changes only the selection.  It does not add or remove a group
 member.  A member click leaves the mask at its current value; a non-member
 click leaves it at zero.  Membership changes in a host Groups card edit, and the
@@ -618,6 +623,11 @@ manual states that groups can only be stored by TotalMix FX in a Workspace on
 the host computer.  The host writes the mask; the server stores the membership,
 serves the mask and moves the members.  The Remote colours the member faders
 from the served mask and the block-3 flags.
+
+The Remote's Groups card writes only the block-3 enable flag and sends no
+membership record.  The client writes a fader record only when the fader value
+changes; a bare touch or click writes no record.  Group membership is
+therefore host state that the host supplies.
 
 ### 4.8 Verified state keys
 
@@ -1625,6 +1635,13 @@ The model is shared; the connection state is per session.
 | UDP session entry | device, nonce, client IPv4, last set sequence, delta sequence, reply socket |
 | delta sequence | The next `0b` sequence for this session |
 | outbox | Records waiting for this session's next heartbeat |
+
+Each client owns its own view: the selected submix, the window layout and the
+meter display. A client's output-fader or channel click selects a submix in
+that view and sends no record, so the click does not move another client or
+the host. The host selection is host state served as block-5 property
+`0x0032`; a client follows it with Follow Submix of Host. The shared model
+carries the mixer, routing and host configuration.
 
 A record applied by a set carries the origin session index. A delta sent to
 another session carries that record. A delta sent to the origin session does

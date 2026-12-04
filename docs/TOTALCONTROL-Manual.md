@@ -373,7 +373,8 @@ The `groups` card on the Remote displays and uses the host groups, but it
 does not add or remove members. Groups are stored on the host, in TotalMix FX
 or the TotalControl groups card; the Remote colours the member faders from the
 served state and gangs their fader moves.  **Follow Submix of Host** shows the
-submix selected by the last output-fader click.
+submix selected by the last output-fader click.  A click in a Remote selects
+that client's own submix view and does not move the host or another client.
 
 #### If the Remote does not connect
 
