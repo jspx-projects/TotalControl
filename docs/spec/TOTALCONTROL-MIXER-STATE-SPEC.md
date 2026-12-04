@@ -540,9 +540,12 @@ a linked source pair. A split source into a split destination contributes to
 the level but not to the pan. Device cell-array row 1 has no wire record and is
 not modelled.
 
-On the UCX the scan covers every output pair. A send to each even wire
-destination from 6 through 18 raises the display when it is louder than the
-existing routed send. The profile presence row is not a seven-pair limit.
+The scan set is the profile's present output pairs for the device-reported
+layout. The UCX at layout 5 reports output pairs 0..6, which are wire
+destinations 2..15. A routed send to the last output pair (wire destinations
+16..19) does not raise the display, because the presence predicate rejects
+those pairs (`cell_main_law_ucx.c` §5.2-§5.4). After Reset 2000 the last pair
+carries 0 dB cells and its sources keep the -65 dB Main display.
 
 Every level or pan cell write rebuilds the display. A level write that is the
 first routing of an unrouted source, or that targets the reference submix

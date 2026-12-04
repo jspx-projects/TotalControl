@@ -9085,22 +9085,25 @@ mod tests {
     }
 
     #[test]
-    fn the_main_display_scans_the_last_output_pair() {
+    fn the_main_display_stops_at_the_last_present_output_pair() {
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend
             .device_mut()
             .set_input_pair_linked(4, false)
             .expect("split input pair 4");
+        // The UCX layout-5 presence row reports output pairs 0..6.  A send to
+        // wire destinations 16..19 is routed but never scanned by
+        // `cell_helper_a` (`cell_main_law_ucx.c` §5.2-§5.4).
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 18, -9.0, -1.0, 0.0);
         backend.recompute_main_source(serialize::BLOCK_SOURCE_INPUT, 8);
         assert!(
-            (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 8, 0) + 9.0).abs() < 0.001,
-            "wire destination 18 contributes to the Main level"
+            (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 8, 0) + 65.0).abs() < 0.001,
+            "wire destination 18 stays out of the Main level scan"
         );
         assert!(
-            (backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 8, 1) + 1.0).abs() < 0.001,
-            "wire destination 18 contributes to the Main pan"
+            backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 8, 1).abs() < 0.001,
+            "wire destination 18 stays out of the Main pan scan"
         );
     }
 
@@ -10040,6 +10043,49 @@ mod tests {
         );
     }
 
+
+    /// Reset 2000 routes playback to the matching output.  The captured UCX
+    /// state leaves output pairs 7 and 8 split, so the last pair is routed at
+    /// 0 dB, but the layout-5 presence row keeps it out of the Main display.
+    #[test]
+    fn reset_2000_routes_the_last_output_pair_without_scanning_it() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The capture has playback pair 7 linked, playback pair 8 split, and
+        // output pairs 7 and 8 split.
+        backend
+            .device_mut()
+            .set_playback_linked(7, true)
+            .expect("link playback 14/15");
+        backend
+            .device_mut()
+            .set_playback_linked(8, false)
+            .expect("split playback 16/17");
+        backend
+            .device_mut()
+            .set_output_linked(7, false)
+            .expect("split output 16/17");
+        backend
+            .device_mut()
+            .set_output_linked(8, false)
+            .expect("split output 18/19");
+        backend.apply(&[(reset, f32_value(2000.0))]);
+
+        let block = serialize::BLOCK_SOURCE_PLAYBACK;
+        assert_eq!(backend.cell(block, 14, 16).level, 0.0);
+        assert_eq!(backend.cell(block, 14, 17).level, 0.0);
+        assert_eq!(backend.cell(block, 16, 18).level, 0.0);
+        assert_eq!(backend.cell(block, 17, 19).level, 0.0);
+        for source in [14, 16, 17] {
+            assert_eq!(
+                backend.main_cell(block, source, 0),
+                -65.0,
+                "playback {source} Main display must stay at the floor"
+            );
+        }
+    }
 
     #[test]
     fn disjoint_reset_opcodes_commute() {
