@@ -918,6 +918,20 @@ pub fn materialize<D: RmeDevice>(
     }
 }
 
+/// The factory Main Out pair of a device, in internal pair order.
+///
+/// The factory value is a display channel.  Main Out is always assigned, so
+/// this is the fallback when a stored state carries no Main assignment.
+pub fn factory_main_pair<D: RmeDevice>(device: &D) -> Option<usize> {
+    let channel = device.factory_main_out_channel();
+    if channel < 0.0 {
+        return None;
+    }
+    let display = channel.round() as usize;
+    let order = device.output_display_order();
+    Some(order.get(display / 2).copied().unwrap_or(display / 2))
+}
+
 /// Project the Control Room paths and globals the model owns.
 ///
 /// A path assignment is the internal output pair; the serializer converts it
@@ -947,9 +961,12 @@ fn project_monitor<D: RmeDevice>(
         }?;
         Some(order.get(channel / 2).copied().unwrap_or(channel / 2))
     };
+    let main = settings
+        .main_out
+        .or_else(|| factory_main_pair(device));
     let assignment = |path: &PathId| -> Option<usize> {
         match path.kind {
-            MonitorPath::Main => settings.main_out,
+            MonitorPath::Main => main,
             MonitorPath::MainB => settings.main_b_out,
             MonitorPath::Phones => phones_pair(path.index as usize),
             MonitorPath::Other => None,
@@ -969,16 +986,21 @@ fn project_monitor<D: RmeDevice>(
         state.monitor.paths.insert(spec.id, channel);
     }
 
-    let cue_to = settings.cue_target.or_else(|| {
-        let pair = settings.cue_target_pair?;
-        if Some(pair) == settings.main_out {
-            Some(0)
-        } else {
-            (0..4)
-                .find(|&slot| phones_pair(slot) == Some(pair))
-                .map(|slot| slot + 1)
-        }
-    });
+    // CueToChannel is a switch 0..4 with 0 = Main Out.  An unset target is
+    // the factory default: Main Out.
+    let cue_to = settings
+        .cue_target
+        .or_else(|| {
+            let pair = settings.cue_target_pair?;
+            if Some(pair) == settings.main_out {
+                Some(0)
+            } else {
+                (0..4)
+                    .find(|&slot| phones_pair(slot) == Some(pair))
+                    .map(|slot| slot + 1)
+            }
+        })
+        .or(Some(0));
     let mut insert = |field: FieldId, value: Value| {
         state.monitor.global.fields.insert(
             field,
@@ -1038,7 +1060,7 @@ fn project_monitor<D: RmeDevice>(
     insert(FieldId::SpeakerB, Value::Bool(settings.speaker_b));
     insert(
         FieldId::CueChannel,
-        Value::Number(device.cue().map(|pair| pair as f32).unwrap_or(-1.0)),
+        Value::Number(device.cue().map(|channel| channel as f32).unwrap_or(-1.0)),
     );
     insert(
         FieldId::CueTo,
@@ -2097,6 +2119,33 @@ mod tests {
     }
 
     #[test]
+    fn main_out_falls_back_to_the_factory_pair() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        assert!(device.settings().main_out.is_none());
+        let state = project(&device, &UCX);
+        let assignment = state.monitor.paths[&PathId {
+            kind: MonitorPath::Main,
+            index: 0,
+        }]
+        .fields[&FieldId::MonitorAssignment]
+            .value
+            .clone();
+        // UCX display channel 6 is internal pair 0.
+        assert!(matches!(assignment, Value::Number(v) if close(v, 0.0)));
+    }
+
+    #[test]
+    fn an_unset_cue_target_serves_main_out() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        assert!(device.settings().cue_target.is_none());
+        let state = project(&device, &UCX);
+        assert!(matches!(
+            state.monitor.global.fields[&FieldId::CueTo].value,
+            Value::Number(value) if close(value, 0.0)
+        ));
+    }
+
+    #[test]
     fn the_projection_reads_control_room_globals() {
         let mut device = MockDevice::open_ucx().expect("mock opens");
         let settings = device.settings_mut();
@@ -2119,7 +2168,7 @@ mod tests {
         settings.cue_target = Some(2);
         settings.mute_fx = true;
         settings.mono = true;
-        device.set_cue(4, true).expect("cue pair");
+        device.set_cue(4, true).expect("cue channel");
 
         let state = project(&device, &UCX);
         let assignment = |kind, index| {

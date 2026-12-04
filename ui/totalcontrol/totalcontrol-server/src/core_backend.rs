@@ -513,6 +513,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         backend.seed_cells();
         backend.seed_host_fields();
         backend.refresh_state();
+        // CueToChannel defaults to Main Out.  A scene without a valid target
+        // keeps this default, so Cue has a target from the first session.
+        if backend.device.settings().cue_target.is_none() {
+            backend.device.settings_mut().cue_target = Some(0);
+            backend.refresh_cue_target(0);
+        }
         backend
     }
 
@@ -704,6 +710,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let opaque = self
             .extra
             .iter()
+            // The sample rate is live device state, not a saved record.
+            .filter(|(key, _)| *key != serialize::block5_key(0x0004))
             .map(|(key, value)| RecordDocument {
                 key: *key,
                 value: *value,
@@ -1599,28 +1607,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Run the shared Cue action for one output pair.
+    /// Run the shared Cue action for one output channel.
     ///
     /// Cue copies the output's submix into the Cue/PFL target and restores it
     /// on release.  The device owns the matrix transition; the served cue flag
-    /// and the block-3 cue channel are host state.
+    /// and the block-3 cue channel are host state.  A linked pair carries one
+    /// cue on both sides; a split pair carries it on the selected side.
     fn set_output_cue(&mut self, index: usize, on: bool) -> WriteOutcome {
         let pair = index / 2;
-        if self.device.set_cue(pair, on).is_err() {
+        if self.device.set_cue(index, on).is_err() {
             return WriteOutcome::TimedOut;
         }
-        let active_pair = self.device.cue();
+        let active = self.device.cue();
         // Cueing the target itself is refused; the host serves no cue flag.
-        if on && active_pair != Some(pair) {
+        if on && active != Some(index) {
             return WriteOutcome::Rejected;
         }
-        let cued = active_pair == Some(pair);
+        let cued = active == Some(index);
         let profile = mixer_profile::for_device(&self.device);
         for output in self.device.outputs_mut() {
             output.pfl = false;
         }
-        for side in 0..2 {
-            let channel = pair * 2 + side;
+        let linked = self.device.output_linked(pair);
+        let flagged: Vec<usize> = if linked {
+            vec![pair * 2, pair * 2 + 1]
+        } else {
+            vec![index]
+        };
+        for channel in flagged {
             if let Some(output) = self.device.outputs_mut().get_mut(channel) {
                 output.pfl = cued;
             }
@@ -1639,7 +1653,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 );
             }
         }
-        let active = active_pair.map(|pair| pair as f32).unwrap_or(-1.0);
+        let active = active.map(|channel| channel as f32).unwrap_or(-1.0);
         self.state.monitor.global.fields.insert(
             FieldId::CueChannel,
             FieldValue {
@@ -3908,12 +3922,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.overlay_labels(&mut records);
         let mut present: std::collections::HashSet<[u8; 4]> =
             records.iter().map(|(key, _)| *key).collect();
+        // The sample rate is live device state, not a saved record.  A seed
+        // can carry a stale rate from another session, so serve the current
+        // model rate instead.
+        let rate_key = serialize::block5_key(0x0004);
         // The seed and the client's own records win over the factory
         // defaults; the defaults fill only what neither supplies.  A channel
         // record on the hidden side of a linked pair is not part of the served
         // state: the host keeps only the three mono fields there (S1).
         for (key, value) in &self.extra {
-            if self.extra_is_hidden_channel_field(key)
+            if *key == rate_key
+                || self.extra_is_hidden_channel_field(key)
                 || self.extra_is_hidden_output_fader(key)
             {
                 continue;
@@ -3921,6 +3940,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             if present.insert(*key) {
                 records.push((*key, *value));
             }
+        }
+        if present.insert(rate_key) {
+            records.push((
+                rate_key,
+                f32_value(sample_rate_index(self.device.settings().sample_rate)),
+            ));
         }
         for (key, value) in serialize::default_channel_status(&self.device) {
             if present.insert(key) {
@@ -4051,7 +4076,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     .collect();
                 records.sort_by_key(|(key, _)| rank.get(key).copied().unwrap_or(usize::MAX));
             }
-            return Ok(self.load_state(&records));
+            let changed = self.load_state(&records);
+            self.reconcile_links();
+            self.repair_linked_output_cells();
+            return Ok(changed);
         }
 
         let mut mixer = parsed
@@ -4208,6 +4236,38 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // Derive it from the restored primary cells, then let the model follow.
         self.recompute_main_display();
         self.sync_main_cells();
+        // The saved link leaves can outlive a refusal or a device-side change.
+        // The device read-back is the postcondition for every link.  Run the
+        // link law only for a pair whose saved leaf and the device disagree:
+        // that is the transition the load performed, and the saved cells are
+        // its input.
+        self.reconcile_links();
+        let mut repaired = false;
+        for leaf in &host.link_leaves {
+            if leaf.channel % 2 != 0 {
+                continue;
+            }
+            let actual = self.source_linked(leaf.block, leaf.channel as usize);
+            if actual == leaf.joined {
+                continue;
+            }
+            match leaf.block {
+                serialize::BLOCK_SOURCE_OUTPUT => {
+                    self.normalise_output_pair(leaf.channel as usize, actual)
+                }
+                serialize::BLOCK_SOURCE_INPUT | serialize::BLOCK_SOURCE_PLAYBACK => {
+                    self.normalise_source_pair(leaf.block, leaf.channel as usize, actual)
+                }
+                _ => continue,
+            }
+            repaired = true;
+        }
+        if repaired {
+            self.mirror_linked_source_cells();
+            self.recompute_main_display();
+            self.sync_main_cells();
+        }
+        self.repair_linked_output_cells();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         Ok(changed)
     }
@@ -4241,6 +4301,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 self.remember_extra(*key, *value);
             }
         }
+        // The device is the ground truth for every link.  Reconcile after the
+        // action so a cache that went stale (a load, a refused write, a
+        // device-side change) cannot keep serving a link the device does not
+        // have.
+        self.reconcile_links();
         let mut current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         current.remove(&SEQUENCE_KEY);
@@ -4308,6 +4373,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.reconcile_output_bools();
         self.reconcile_output_numbers();
         self.reconcile_cells();
+        self.reconcile_links();
         let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let changed = match &self.last_state {
@@ -5947,6 +6013,48 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
+        if joined {
+            // The odd destination row is no longer a served mono row.  Its
+            // absence marks that the fold already ran, so the repair below is
+            // idempotent.
+            let odd = dest + 1;
+            self.cells
+                .retain(|(_, _, destination), _| *destination as usize != odd);
+        }
+    }
+
+    /// Fold a linked output pair whose saved cells are still the two split
+    /// mono rows.
+    ///
+    /// The split shape is a different pan on the two destination rows; the
+    /// default linked shape mirrors the even row.  The join removes the odd
+    /// row, so a later pass is a no-op.
+    fn repair_linked_output_cells(&mut self) {
+        let outputs = self.device.outputs().len();
+        let order = self.device.output_display_order();
+        let sources = self.all_sources();
+        let mut repaired = false;
+        for pair in 0..(outputs + 1) / 2 {
+            if !self.device.output_linked(pair) {
+                continue;
+            }
+            let display_pair = internal_to_display(&order, pair);
+            let even_dest = HARDWARE_DESTINATION_BASE + display_pair * 2;
+            let odd_dest = even_dest + 1;
+            let split_shaped = sources.iter().any(|(block, source)| {
+                let even = self.cell(*block, *source, even_dest);
+                let odd = self.cell(*block, *source, odd_dest);
+                (even.pan - odd.pan).abs() > 0.01
+            });
+            if split_shaped {
+                self.normalise_output_pair(pair * 2, true);
+                repaired = true;
+            }
+        }
+        if repaired {
+            self.mirror_linked_source_cells();
+            self.recompute_main_display();
+        }
     }
 
     /// The group-0/1 normalisation: a link write on an input or playback
@@ -6605,6 +6713,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match property {
             0x0010 => self.device.set_speaker_b_linked(on).is_ok(),
             0x0011 => {
+                // Main Out is always assigned.  A request to clear it leaves
+                // the current assignment in place.
+                if value < 0.0 {
+                    return true;
+                }
                 let pair = monitor_pair(&self.device, value);
                 let ok = self.device.set_main_out(pair).is_ok();
                 if ok {
@@ -6974,6 +7087,28 @@ fn is_static_status_record(key: &[u8; 4]) -> bool {
     let element = key[2] as u16 | (key[3] as u16) << 8;
     let block = (element >> 12) & 0x7;
     matches!(block, 0..=2) && matches!(property, 0x0032 | 0x0033)
+}
+
+/// The block-5 status index of a sample rate.
+///
+/// The client's rate table is 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
+/// 5=96k, 6=128k, 7=176.4k, 8=192k.  A rate outside the table uses the
+/// nearest entry.
+fn sample_rate_index(rate: u32) -> f32 {
+    const RATES: [u32; 9] = [
+        32_000, 44_100, 48_000, 64_000, 88_200, 96_000, 128_000, 176_400, 192_000,
+    ];
+    RATES
+        .iter()
+        .position(|&entry| entry == rate)
+        .or_else(|| {
+            RATES
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, &entry)| entry.abs_diff(rate))
+                .map(|(index, _)| index)
+        })
+        .unwrap_or(2) as f32
 }
 
 /// Whether a state record is a channel-pair link.
@@ -9123,6 +9258,110 @@ mod tests {
     }
 
     #[test]
+    fn the_served_sample_rate_follows_the_model() {
+        use crate::record::{f32_value, value_f32};
+        use crate::serialize::block5_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // A seed can carry a stale 96k status record.  The live model rate
+        // (48k) is what the client must see.
+        backend.load_state(&[(block5_key(0x0004), f32_value(5.0))]);
+        backend.device_mut().settings_mut().sample_rate = 48_000;
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&block5_key(0x0004)]), 2.0);
+    }
+
+    #[test]
+    fn clearing_the_cue_target_serves_main_out() {
+        use crate::record::{f32_value, value_f32};
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0019),
+            f32_value(-1.0),
+        )]);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0019)]),
+            0.0
+        );
+    }
+
+    #[test]
+    fn a_stale_link_leaf_is_reconciled_from_the_device() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::{channel_key, BLOCK_OUTPUT};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split PH 7/8");
+        // A stale cache says the pair is linked although the device is split.
+        backend.sync_link_with(Family::Output, 6, true, Sync::InSync);
+
+        // Any apply reconciles the whole link set from the device.
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0022),
+            f32_value(0.0),
+        )]);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&channel_key(BLOCK_OUTPUT, 6, 0, 0)]),
+            0.0,
+            "the base link must follow the device"
+        );
+        assert_eq!(
+            value_f32(&records[&channel_key(BLOCK_OUTPUT, 7, 0, 0)]),
+            0.0,
+            "a split pair serves both link records"
+        );
+    }
+
+    #[test]
+    fn linking_the_split_phones_folds_the_source_pans_and_hides_the_odd_row() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::{channel_key, BLOCK_OUTPUT};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // PH 7/8 is internal output pair 0, display pair 3: destinations 8/9.
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split PH 7/8");
+        // A linked playback pair sends through the two mono rows with hard
+        // pans, as a split submix does.
+        backend.set_cell(1, 0, 8, 0.0, -1.0, 0.0);
+        backend.set_cell(1, 0, 9, 0.0, 1.0, 0.0);
+
+        // Link PH 7/8 before it is assigned to the Control Room.
+        backend.apply(&[(channel_key(BLOCK_OUTPUT, 6, 0, 0), f32_value(1.0))]);
+        assert!(backend.device().output_linked(0));
+
+        let pan = backend.cell(1, 0, 8).pan;
+        assert!(
+            pan.abs() < 0.01,
+            "the two mono pans must fold to the pair balance, got {pan}"
+        );
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&channel_key(BLOCK_OUTPUT, 6, 0, 0)]),
+            1.0
+        );
+        assert!(
+            !records.contains_key(&channel_key(BLOCK_OUTPUT, 7, 0, 0)),
+            "a linked pair serves only the base link record"
+        );
+    }
+
+    #[test]
     fn assigning_main_relinks_the_chosen_mono_pair() {
         use crate::record::{f32_value, value_f32};
         use crate::state_map::channel_key;
@@ -9149,6 +9388,25 @@ mod tests {
             1.0,
             "the served PH7/8 link must be linked"
         );
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0011)]),
+            6.0
+        );
+    }
+
+    #[test]
+    fn clearing_main_out_is_ignored() {
+        use crate::record::{f32_value, value_f32};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0011),
+            f32_value(-1.0),
+        )]);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // Main Out is always assigned; the served value is the factory pair.
         assert_eq!(
             value_f32(&records[&crate::serialize::block3_key(0x0011)]),
             6.0
@@ -9198,7 +9456,7 @@ mod tests {
         // Display channel 8 is display pair 4.
         let key = channel_key(BLOCK_OUTPUT, 8, 0x000a, 0);
         backend.apply(&[(key, f32_value(1.0))]);
-        assert_eq!(backend.device().cue(), Some(4));
+        assert_eq!(backend.device().cue(), Some(8));
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(value_f32(&records[&key]), 1.0);
@@ -9212,6 +9470,40 @@ mod tests {
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(value_f32(&records[&crate::serialize::block3_key(0x0018)]), -1.0);
+    }
+
+    #[test]
+    fn an_odd_cue_reaches_the_blob_as_the_display_channel() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::{channel_key, BLOCK_OUTPUT};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // AN 5/6 is internal output pair 3.  Cue its odd side, display 5.
+        backend
+            .device_mut()
+            .set_output_linked(3, false)
+            .expect("split AN 5/6");
+        let key = channel_key(BLOCK_OUTPUT, 5, 0x000a, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+        // The device stores the internal channel; AN 5/6's odd side is 7.
+        assert_eq!(backend.device().cue(), Some(7));
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0018)]),
+            5.0,
+            "CueChannel must be the cued display channel, not the pair base"
+        );
+
+        backend.apply(&[(key, f32_value(0.0))]);
+        assert_eq!(backend.device().cue(), None);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0018)]),
+            -1.0
+        );
     }
 
     #[test]

@@ -499,6 +499,7 @@ fn spawn_state_saver(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     path: Arc<Mutex<Option<PathBuf>>>,
     save_now: Arc<AtomicBool>,
+    udp_stop: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
         let interval = std::env::var("TOTALCONTROL_STATE_SAVE_SECS")
@@ -559,6 +560,10 @@ fn spawn_state_saver(
                 }
             }
             if SHUTDOWN.load(Ordering::SeqCst) {
+                // Stop the UDP loop first and give it one read timeout to
+                // close every live session with 0x11.  Then save and exit.
+                udp_stop.store(true, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(650));
                 if let Ok(backend) = backend.lock() {
                     let blob =
                         live_state::encode_snapshot(backend.live_state_snapshot());
@@ -643,6 +648,7 @@ fn main() {
     }));
     let state_path = Arc::new(Mutex::new(opened.state_path));
     let save_now = Arc::new(AtomicBool::new(false));
+    let udp_stop = Arc::new(AtomicBool::new(false));
     let session_epoch = Arc::new(AtomicU64::new(0));
     let state_fetch_waiting = Arc::new(AtomicUsize::new(0));
     let apply_barrier = Arc::new(remote_session::ApplyBarrier::new());
@@ -661,6 +667,7 @@ fn main() {
             Arc::clone(&backend),
             Arc::clone(&state_path),
             Arc::clone(&save_now),
+            Arc::clone(&udp_stop),
         );
     }
     totalcontrol_server::settings::serve(
@@ -720,6 +727,7 @@ fn main() {
     let udp_remote = Arc::clone(&remote);
     let udp_fetch_gate = Arc::clone(&state_fetch_waiting);
     let udp_barrier = Arc::clone(&apply_barrier);
+    let udp_stop_thread = Arc::clone(&udp_stop);
     let udp_thread = thread::spawn(move || {
         if let Err(error) = udp::serve(
             socket,
@@ -731,6 +739,7 @@ fn main() {
             session_epoch,
             udp_fetch_gate,
             udp_barrier,
+            udp_stop_thread,
         ) {
             eprintln!("udp: {error}");
         }

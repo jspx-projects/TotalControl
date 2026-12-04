@@ -209,19 +209,20 @@ fn push_monitor<D: RmeDevice>(records: &mut Vec<Record>, device: &D, state: &Mix
         };
         records.push((block3_key(property), f32_value(display)));
     }
-    // The cue channel is an internal output pair in the model; the client
+    // The cue channel is an internal output channel in the model; the client
     // addresses it as a display channel.
-    if let Some(pair) = state
+    if let Some(channel) = state
         .monitor
         .global
         .fields
         .get(&FieldId::CueChannel)
         .and_then(|entry| value_number(&entry.value))
     {
-        let display = if pair < 0.0 {
+        let display = if channel < 0.0 {
             -1.0
         } else {
-            (internal_to_display(&order, pair as usize) * 2) as f32
+            let channel = channel as usize;
+            (internal_to_display(&order, channel / 2) * 2 + channel % 2) as f32
         };
         records.push((block3_key(0x0018), f32_value(display)));
     }
@@ -1178,7 +1179,7 @@ mod tests {
             settings.mute_fx = true;
             settings.mono = true;
         }
-        device.set_cue(4, true).expect("cue pair");
+        device.set_cue(8, true).expect("cue channel");
         let records = records_of(&serialize(&device));
         let value = |property| {
             crate::record::value_f32(&records[&block3_key(property)])

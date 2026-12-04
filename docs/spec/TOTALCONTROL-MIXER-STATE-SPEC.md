@@ -276,7 +276,9 @@ model-specific paths), per-path fields, control-room assignments, the Phones
 mirror rule, Dim, Mono, Talkback, Listenback, Solo scope and global monitor
 fields. Each path carries a `MonitorAssignment` field whose value is the
 internal output pair, or `-1` when unassigned. The served block-3 assignment
-is the base display channel of that pair.
+is the base display channel of that pair. Main Out is always assigned: the
+projection substitutes the profile factory pair when the device carries no
+Main assignment, and a clear request is refused.
 
 Monitor is defined by its function, not by the Remote block 3 encoding.
 A monitor path is stereo. Assigning a path to an output pair relinks the pair
@@ -614,6 +616,13 @@ presentation state, not a mixer-state scope.
 An action changes mixer state. An action defines a precondition, an ordered
 transition, a write plan and a postcondition. Every client and restore path
 uses the same actions.
+
+Every action ends by applying the laws of the transition it performed and
+confirming the postcondition from the device. A link write runs the join or
+split law only when the device link changes. After a set, a device poll or a
+load, every link leaf is reconciled from the device read-back, so a cache
+cannot keep a link the device does not have. A repeated write at the stored
+value changes no derived state.
 
 ### 7.1 Set
 

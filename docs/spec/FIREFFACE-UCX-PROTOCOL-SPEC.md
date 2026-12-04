@@ -823,19 +823,26 @@ changes a loopback state.
 
 ### 7.4 Cue
 
-Cue copies the selected hardware output's submix to the Cue/PFL target. The
-target is chosen in the application; it is not encoded by the Cue button.
-The target selector `CueToChannel` value 0 is the current Main Out assignment
-and values 1..4 are the Phones 1..4 assignments. The host replaces the
-target's input and playback fader records and matrix crosspoints, sets both
-target FX returns to `0xFD76` (`-65.0 dB`), and writes the monitor mask.
+Cue copies the selected hardware output channel's submix to the Cue/PFL
+target. The target is chosen in the application; it is not encoded by the Cue
+button. The target selector `CueToChannel` value 0 is the current Main Out
+assignment and values 1..4 are the Phones 1..4 assignments. The host replaces
+the target's input and playback fader records and matrix crosspoints, sets
+both target FX returns to `0xFD76` (`-65.0 dB`), and writes the monitor mask.
 Releasing Cue restores the target from the channel model, restores the saved
 FX-return levels, and returns `0x3f98` to idle.
+
+The source is one output channel. A linked pair carries one stereo submix:
+its left and right cells feed the target's left and right sides. A split pair
+carries one mono submix on the selected side: that side's cells feed both
+target sides. The cue latch is set on the selected side; a linked pair sets
+both DSP sides because it is one output.
 
 The monitor mask is `0xfc40`, plus `0x80` when the target is not Main, plus
 the zero-based DSP output channel being cued. Examples: Cue on AN1/2
 (DSP 0) to Main is `0xfc40`; the same source to Phones is `0xfcc0`; Cue on
-AN5/6 (DSP 4) to Phones is `0xfcc4`.
+AN5/6 (DSP 4) to Phones is `0xfcc4`; Cue on the odd side of a split AN5/6
+(DSP 5) to Phones is `0xfcc5`.
 
 The ALSA simple-mixer backend exposes the matrix but not the monitor mask or
 FX returns, so its Cue implementation is limited to the target matrix copy.

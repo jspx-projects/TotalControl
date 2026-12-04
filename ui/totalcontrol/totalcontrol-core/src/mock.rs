@@ -1140,29 +1140,30 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
-    fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        if idx >= self.output_pair_count() {
-            return Err(Error::InvalidChannel(format!("Output {idx}")));
+    fn set_cue(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        if channel >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("Output {channel}")));
         }
         for out in self.outputs.iter_mut() {
             out.cue = false;
         }
         if on {
-            if let Some(l) = self.outputs.get_mut(idx * 2) {
-                l.cue = true;
-            }
-            if let Some(r) = self.outputs.get_mut(idx * 2 + 1) {
-                r.cue = true;
+            if self.output_linked(channel / 2) {
+                // A linked pair is one output and cues both DSP sides.
+                for side in 0..2 {
+                    if let Some(output) = self.outputs.get_mut(channel / 2 * 2 + side) {
+                        output.cue = true;
+                    }
+                }
+            } else if let Some(output) = self.outputs.get_mut(channel) {
+                output.cue = true;
             }
         }
         Ok(())
     }
 
     fn cue(&self) -> Option<usize> {
-        self.outputs
-            .iter()
-            .position(|output| output.cue)
-            .map(|index| index / 2)
+        self.outputs.iter().position(|output| output.cue)
     }
 
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {

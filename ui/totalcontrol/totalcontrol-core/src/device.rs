@@ -1346,19 +1346,20 @@ pub trait RmeDevice {
         ))
     }
 
-    /// CUE: exclusively monitors output `idx`'s own dedicated playback
-    /// pair through the AN1/2 bus, muting every other playback pair
-    /// there (`on = true`); `false` restores the normal monitor mix.
-    /// Exclusive across every output, same as solo — engaging CUE on
-    /// one output silently disengages whichever other output had it.
-    fn set_cue(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let _ = (idx, on);
+    /// Cue the mono output `channel` into the Cue/PFL target.
+    ///
+    /// `channel` is the device output channel, not the pair.  A linked pair
+    /// cues its base channel; a split pair cues the selected side.  `false`
+    /// releases the cue.  Exclusive across every output, same as solo:
+    /// engaging Cue on one output releases the previous cue.
+    fn set_cue(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        let _ = (channel, on);
         Err(Error::InvalidChannel(
             "CUE is not supported on this backend".into(),
         ))
     }
 
-    /// The output pair whose submix is being listened to through Cue/PFL.
+    /// The mono output channel whose submix is listened to through Cue/PFL.
     fn cue(&self) -> Option<usize> {
         None
     }

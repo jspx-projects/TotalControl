@@ -1136,7 +1136,7 @@ assignments `0x0013` and `0x0014`, which carry the workspace assignment.
 current Main Out assignment; values 1..4 select the Phones 1..4 assignments.
 The host resolves the selected assignment to an output pair when Cue or PFL
 engages. Reassigning Main Out moves target 0; reassigning a Phones channel
-moves its target.
+moves its target. An unset target serves 0, the factory default.
 
 The Control Room Main is always a stereo path. Assigning a display pair to
 `0x0011` selects its base channel and writes the base output link record as
@@ -1153,6 +1153,11 @@ linked; the client rebuilds the pair from the base link record. The value of
 `0x0011` is the base display channel, not the odd channel and not an internal
 DSP block.
 
+Main Out is always assigned. A clear request (`0x0011 = -1`) leaves the
+current assignment in place, and a stored state without a Main assignment
+serves the profile factory pair. The Remote derives the Control Room section
+from this assignment, so an unassigned Main would leave it empty.
+
 The same rule governs `0x0012` and `0x0013`..`0x0016` (Main B, Phones 1..4).
 For each of these properties the host reads the base channel's output link
 leaf and, when it is split, writes it as linked before storing the assignment.
@@ -1162,7 +1167,8 @@ served value of a Phones assignment is the base display channel, even when a
 client writes the odd channel.
 
 `0x0018` follows the output whose submix Cue is listening to: the display
-channel of the cued output, or `-1` when no output is cued. The output strip's
+channel of the cued output, or `-1` when no output is cued. A linked pair
+serves its base channel; a split pair serves the cued side. The output strip's
 Cue record (`0x000a`) runs the shared Cue action: the device copies the
 output's submix into the Cue/PFL target and restores it on release. Cueing the
 target itself is refused.
@@ -1177,8 +1183,12 @@ and `02 00 00 30` to 1 changed the state.
 Open items: the non-snapshot bit pattern of `0x0000` and any client rendering;
 the Talkback and External In control keys.
 
-USB driver settings are not in the Remote state. Clock source and sample rate
-belong to the driver and are not records of this protocol.
+The sample rate is the block-5 status record `04 00 00 50`. Its value is an
+index into the nine-rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
+5=96k, 6=128k, 7=176.4k, 8=192k. The server writes it from the current model
+rate; a rate change is an ordinary state delta. A saved status record is not
+reused. Clock source and pitch belong to the driver and are not records of
+this protocol.
 
 ## 5. Set frames
 
@@ -1242,10 +1252,13 @@ adjacent sources because the parity bit changes with the source index. The
 pan is the property-1 record in the other group.
 
 A `09` acknowledgement confirms that the server accepted the frame. The
-server does not echo the origin session's own parameter records; a client that
-needs the applied value reads the full state. Other sessions receive the
-changed records in their `0b` deltas. The server may apply the frame after it
-acknowledges it; §5.5 defines the apply order.
+server withholds the origin session's own written parameter records; a client
+that needs the applied value reads the full state. Records the transition
+derives from the write (a relinked pair, the Main row, a cue target, cells and
+balances) are not the client's own records and are sent to every session,
+including the origin. Other sessions receive all changed records in their
+`0b` deltas. The server may apply the frame after it acknowledges it; §5.5
+defines the apply order.
 
 An acknowledged set whose written values the server keeps is a result, not a
 lost frame. The server sends no delta for a value it already holds. The client
@@ -1356,9 +1369,14 @@ The server separates accepting a set from applying it.
   fetch then allocates its state session at the end of the log. The returned
   state holds those sets, and the session receives only later changes as
   deltas.
-- After a set applies, its parameter records are queued to every other live
-  session. The origin session receives no echo of its own parameter records.
-  The registration record is echoed to the origin session only.
+- After a set applies, the records it wrote are queued to every other live
+  session. The origin session receives no echo of its own written records.
+  Records the transition derives from the write are queued to every live
+  session, including the origin. The registration record is echoed to the
+  origin session only.
+- Every set, device poll and load reconciles each link leaf from the device.
+  A join or split law runs only for a pair whose link actually changed; a
+  stale cache cannot keep serving a link the device does not have.
 - A device-originated record is queued to every live session.
 - A session's queued records are sent as one `0b` delta on its next heartbeat,
   in apply order.
@@ -1541,6 +1559,13 @@ new unit.
 A session that stays open across a device change keeps receiving meter frames
 and state deltas. Those frames keep the client live, so it does not refetch
 the state and does not register again.
+
+### 6.1.5 Shutdown
+
+A server that stops closes every live session with `11` carrying the session
+nonce before it exits. The client returns to the state-fetch state. The next
+server start supplies a new state session and nonce, so the client registers
+against the new process.
 
 ### 6.2 State delta
 

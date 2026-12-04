@@ -2090,10 +2090,11 @@ destinations in this order, using the same names as the Control Room channels:
 The Speaker B row needs an assigned Main. Without one it stays in the list
 but is grayed and inert: clicking or hovering it opens no second level.
 
-The Cue button on a hardware output copies that output's submix into the
-selected Cue/PFL target, replacing the target's sources. It is exclusive
-across outputs. Releasing Cue, moving it to another output, or changing the
-target restores the previous target submix and FX returns.
+The Cue button on a hardware output copies that output channel's submix into
+the selected Cue/PFL target, replacing the target's sources. A linked pair is
+one output and carries one cue; a split pair carries one cue per channel.
+It is exclusive across outputs. Releasing Cue, moving it to another output,
+or changing the target restores the previous target submix and FX returns.
 
 The second level for an output destination lists the predetermined hardware
 channel names—`None` first, then every hardware output in display order, the

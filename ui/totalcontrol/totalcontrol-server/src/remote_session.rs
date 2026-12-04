@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use log::warn;
 
-use crate::record::{Record, Value};
+use crate::record::{Key, Record, Value};
 
 /// State sessions per device.
 pub const STATE_SESSION_MAX: usize = 10;
@@ -317,6 +317,23 @@ impl RemoteSessions {
         }
     }
 
+    /// Append the records one set produced.
+    ///
+    /// `direct` is the set's own parameter keys.  A direct record is withheld
+    /// from the session that wrote it, exactly like [`Self::record`] with an
+    /// origin.  Every other record in the delta is derived by the transition
+    /// (a relink, a cue target, a Main row) and reaches every session,
+    /// including the origin: the writer never saw it and cannot invent it.
+    pub fn record_apply(&mut self, records: &[Record], origin: u16, direct: &[Key]) {
+        for record in records {
+            let origin = direct
+                .iter()
+                .any(|key| *key == record.0)
+                .then_some(origin);
+            self.record(std::slice::from_ref(record), origin);
+        }
+    }
+
     /// The records this session has not received, in apply order, with its
     /// own origin records omitted.
     ///
@@ -576,6 +593,25 @@ mod tests {
         assert!(sessions.take_changes(first).unwrap().is_empty());
         assert_eq!(sessions.take_changes(second).unwrap(), vec![record]);
         assert!(sessions.take_changes(second).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_derived_record_reaches_the_session_that_wrote_the_set() {
+        let mut sessions = RemoteSessions::new();
+        let first = sessions.allocate_state("127.0.0.2".parse().unwrap()).unwrap();
+        let second = sessions.allocate_state("127.0.0.3".parse().unwrap()).unwrap();
+        let first = key("127.0.0.2", first.id);
+        let second = key("127.0.0.3", second.id);
+        // The set writes MainChannel; the transition derives the pair link.
+        let written = ([0x11, 0, 0, 0xb0], 4.0f32.to_le_bytes());
+        let derived = ([0x00, 0, 0x40, 0x20], 1.0f32.to_le_bytes());
+        sessions.record_apply(&[written, derived], first.nonce, &[written.0]);
+        // The writer's own record is withheld; the derived link is not.
+        assert_eq!(sessions.take_changes(first).unwrap(), vec![derived]);
+        assert_eq!(
+            sessions.take_changes(second).unwrap(),
+            vec![written, derived]
+        );
     }
 
     #[test]

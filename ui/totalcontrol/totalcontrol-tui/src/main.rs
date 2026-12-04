@@ -1103,13 +1103,13 @@ fn run(
                         KeyCode::Char('c') => {
                             if section == 2 {
                                 if let Some(item) = output_items(dev).get(channel).copied() {
-                                    let (pair, ch) = match item {
-                                        PairItem::Linked(p) => (p, p * 2),
-                                        PairItem::Single(c) => (c / 2, c),
+                                    let ch = match item {
+                                        PairItem::Linked(p) => p * 2,
+                                        PairItem::Single(c) => c,
                                     };
                                     if let Some(oc) = dev.outputs().get(ch) {
                                         let new_state = !oc.cue;
-                                        let _ = dev.set_cue(pair, new_state);
+                                        let _ = dev.set_cue(ch, new_state);
                                     }
                                 }
                             }
