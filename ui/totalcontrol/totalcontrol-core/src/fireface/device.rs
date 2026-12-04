@@ -6903,6 +6903,9 @@ impl RmeDevice for Fireface {
             if pair >= BLOCKS / 2 {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            // The Control Room Main is always a stereo path.  TotalMix
+            // relinks the assigned pair when it is selected while mono.
+            self.set_output_linked(pair, true)?;
         }
         let previous = self.settings.main_out;
         if previous == pair {
@@ -6973,6 +6976,8 @@ impl RmeDevice for Fireface {
             if pair >= BLOCKS / 2 {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            // Speaker B is a stereo monitor path as well.
+            self.set_output_linked(pair, true)?;
         }
         let previous = self.settings.main_b_out;
         if previous == pair {
@@ -7347,6 +7352,10 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn cue(&self) -> Option<usize> {
+        self.cue_state.as_ref().map(|(idx, _, _)| *idx)
+    }
+
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
         self.settings.input_link = linked;
         Ok(())
@@ -7457,6 +7466,14 @@ impl RmeDevice for Fireface {
 
     fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
         Fireface::set_talkback(self, on)
+    }
+
+    fn set_talkback_with(
+        &mut self,
+        on: bool,
+        config: &TalkbackConfig,
+    ) -> Result<(), Error> {
+        Fireface::set_talkback_with(self, on, config)
     }
 
     fn set_output_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {

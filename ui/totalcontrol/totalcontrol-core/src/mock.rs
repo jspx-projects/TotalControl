@@ -219,6 +219,8 @@ impl MockDevice {
                 cue_target_pair: None,
                 talk_channel: None,
                 listen_channel: None,
+                talkback_dim_db: -20.0,
+                listenback_dim_db: -20.0,
                 reset_balance_pan: false,
                 phones_out: None,
                 phones_2_out: None,
@@ -1036,6 +1038,11 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_dim_with(&mut self, on: bool, amount_db: f32) -> Result<(), Error> {
+        self.settings.dim_amount_db = amount_db.clamp(-65.0, 0.0);
+        self.set_dim(on)
+    }
+
     fn set_main_recall(&mut self, db: f32) -> Result<(), Error> {
         let pair = self
             .settings
@@ -1053,6 +1060,7 @@ impl RmeDevice for MockDevice {
             if pair >= self.output_pair_count() {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            self.set_output_linked(pair, true)?;
         }
         if self.settings.main_out != pair {
             self.settings.speaker_b = false;
@@ -1066,6 +1074,7 @@ impl RmeDevice for MockDevice {
             if pair >= self.output_pair_count() {
                 return Err(Error::InvalidChannel(format!("output pair {pair}")));
             }
+            self.set_output_linked(pair, true)?;
         }
         if self.settings.main_b_out != pair {
             self.settings.speaker_b = false;
@@ -1147,6 +1156,13 @@ impl RmeDevice for MockDevice {
             }
         }
         Ok(())
+    }
+
+    fn cue(&self) -> Option<usize> {
+        self.outputs
+            .iter()
+            .position(|output| output.cue)
+            .map(|index| index / 2)
     }
 
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {

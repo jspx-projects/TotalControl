@@ -271,12 +271,17 @@ display row is a derived mirrored cache. The Main bus is a destination.
 The monitor path rows are profile data. The mixer model consumes the path
 identity and field set.
 
-The profile declares path count, path kinds (Main, Main B, Phones and
+The profile declares path count, path kinds (Main, Main B, Phones 1..4 and
 model-specific paths), per-path fields, control-room assignments, the Phones
 mirror rule, Dim, Mono, Talkback, Listenback, Solo scope and global monitor
-fields.
+fields. Each path carries a `MonitorAssignment` field whose value is the
+internal output pair, or `-1` when unassigned. The served block-3 assignment
+is the base display channel of that pair.
 
 Monitor is defined by its function, not by the Remote block 3 encoding.
+A monitor path is stereo. Assigning a path to an output pair relinks the pair
+when it is split, so the path identity never depends on the output pair's
+mono/stereo link state. The link write and the assignment are one transition.
 
 ### 5.6 Effects and presets
 

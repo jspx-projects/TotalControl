@@ -281,6 +281,12 @@ pub struct DeviceSettings {
     /// Control-room listen channel, as the Remote channel value.
     #[serde(default)]
     pub listen_channel: Option<usize>,
+    /// Control-room Talkback dim attenuation in dB.
+    #[serde(default = "default_talkback_dim_db")]
+    pub talkback_dim_db: f32,
+    /// Control-room Listenback dim attenuation in dB.
+    #[serde(default = "default_listenback_dim_db")]
+    pub listenback_dim_db: f32,
     /// TotalMix preference `ResetBalPan`: a link reset centres the pans
     /// instead of writing hard left/right.  Host-side; no Remote record.
     #[serde(default)]
@@ -371,6 +377,16 @@ fn default_sample_rate() -> u32 {
 
 /// Serde default for [`DeviceSettings::dim_amount_db`].
 fn default_dim_amount_db() -> f32 {
+    -20.0
+}
+
+/// Serde default for [`DeviceSettings::talkback_dim_db`].
+fn default_talkback_dim_db() -> f32 {
+    -20.0
+}
+
+/// Serde default for [`DeviceSettings::listenback_dim_db`].
+fn default_listenback_dim_db() -> f32 {
     -20.0
 }
 
@@ -1277,6 +1293,18 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Control-room Talkback switch with the source and dim values.
+    ///
+    /// Backends without a level-controlled Talkback path use the plain switch.
+    fn set_talkback_with(
+        &mut self,
+        on: bool,
+        config: &TalkbackConfig,
+    ) -> Result<(), Error> {
+        let _ = config;
+        self.set_talkback(on)
+    }
+
     /// Control-room Speaker B switch.
     fn set_speaker_b(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;
@@ -1328,6 +1356,11 @@ pub trait RmeDevice {
         Err(Error::InvalidChannel(
             "CUE is not supported on this backend".into(),
         ))
+    }
+
+    /// The output pair whose submix is being listened to through Cue/PFL.
+    fn cue(&self) -> Option<usize> {
+        None
     }
 
     /// Input-strip stereo link (the AN1/2 pair): `true` = linked (the

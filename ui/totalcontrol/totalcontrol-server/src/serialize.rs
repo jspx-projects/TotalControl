@@ -16,7 +16,8 @@ use totalcontrol_core::{ChannelId, RmeDevice};
 use totalcontrol_core::Dynamics;
 
 use crate::mixer_model::{
-    ChannelId as StateChannelId, Destination, Family, FieldId, MixerState, Source, Value,
+    ChannelId as StateChannelId, Destination, Family, FieldId, MixerState, MonitorPath, PathId,
+    Source, Value,
 };
 use crate::mixer_profile::{self, DeviceProfile};
 use crate::mixer_projection::{self, family_id, output_id};
@@ -155,6 +156,86 @@ fn state_text(state: &MixerState, channel: StateChannelId, field: FieldId) -> Op
     match &state.channels.get(&channel)?.fields.get(&field)?.value {
         Value::Text(text) => Some(text.clone()),
         _ => None,
+    }
+}
+
+/// The block-3 global Control Room fields the monitor projection carries.
+const MONITOR_FIELDS: &[(u16, FieldId)] = &[
+    (0x0010, FieldId::SpeakerBLink),
+    (0x0017, FieldId::SpeakerB),
+    (0x0019, FieldId::CueTo),
+    (0x001a, FieldId::DimEnabled),
+    (0x001b, FieldId::DimLevel),
+    (0x001f, FieldId::RecallLevel),
+    (0x0024, FieldId::ExternalInputEnabled),
+    (0x0025, FieldId::ExternalInputSource),
+    (0x0026, FieldId::ExternalInputGain),
+    (0x0028, FieldId::TalkbackSource),
+    (0x0029, FieldId::ListenbackSource),
+    (0x002a, FieldId::TalkbackDim),
+    (0x002b, FieldId::ListenbackDim),
+    (0x0020, FieldId::MuteFx),
+    (0x0022, FieldId::Mono),
+];
+
+/// One served monitor-assignment property and the path it belongs to.
+const MONITOR_PATH_PROPERTIES: &[(u16, MonitorPath, u16)] = &[
+    (0x0011, MonitorPath::Main, 0),
+    (0x0012, MonitorPath::MainB, 0),
+    (0x0013, MonitorPath::Phones, 0),
+    (0x0014, MonitorPath::Phones, 1),
+    (0x0015, MonitorPath::Phones, 2),
+    (0x0016, MonitorPath::Phones, 3),
+];
+
+/// Emit the projected block-3 Control Room paths and globals.
+fn push_monitor<D: RmeDevice>(records: &mut Vec<Record>, device: &D, state: &MixerState) {
+    let order = device.output_display_order();
+    for &(property, kind, index) in MONITOR_PATH_PROPERTIES {
+        let path = PathId { kind, index };
+        let Some(pair) = state
+            .monitor
+            .paths
+            .get(&path)
+            .and_then(|channel| channel.fields.get(&FieldId::MonitorAssignment))
+            .and_then(|entry| value_number(&entry.value))
+        else {
+            continue;
+        };
+        let display = if pair < 0.0 {
+            -1.0
+        } else {
+            (internal_to_display(&order, pair as usize) * 2) as f32
+        };
+        records.push((block3_key(property), f32_value(display)));
+    }
+    // The cue channel is an internal output pair in the model; the client
+    // addresses it as a display channel.
+    if let Some(pair) = state
+        .monitor
+        .global
+        .fields
+        .get(&FieldId::CueChannel)
+        .and_then(|entry| value_number(&entry.value))
+    {
+        let display = if pair < 0.0 {
+            -1.0
+        } else {
+            (internal_to_display(&order, pair as usize) * 2) as f32
+        };
+        records.push((block3_key(0x0018), f32_value(display)));
+    }
+    for &(property, field) in MONITOR_FIELDS {
+        let Some(value) = state
+            .monitor
+            .global
+            .fields
+            .get(&field)
+            .and_then(|entry| value_number(&entry.value))
+        else {
+            continue;
+        };
+        records.push((block3_key(property), f32_value(value)));
     }
 }
 
@@ -434,6 +515,7 @@ pub(crate) fn serialize_state<D: RmeDevice>(
     }
 
     push_state_cells(&mut records, device, profile, state);
+    push_monitor(&mut records, device, state);
 
     records.sort_by(|a, b| a.0.cmp(&b.0));
     records.dedup_by(|a, b| a.0 == b.0);
@@ -1072,6 +1154,61 @@ mod tests {
     }
 
     #[test]
+    fn the_serializer_serves_control_room_globals() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        {
+            let settings = device.settings_mut();
+            settings.dim = true;
+            settings.dim_amount_db = -18.0;
+            settings.recall_db = -12.0;
+            settings.talk_channel = Some(2);
+            settings.talkback_dim_db = -24.0;
+            settings.listen_channel = Some(1);
+            settings.listenback_dim_db = -22.0;
+            settings.external_input = true;
+            settings.external_input_channel = Some(3);
+            settings.external_input_gain_db = -6.0;
+            settings.main_out = Some(1);
+            settings.main_b_out = Some(4);
+            settings.phones_out = Some(6);
+            settings.phones_2_out = Some(8);
+            settings.speaker_b_linked = true;
+            settings.speaker_b = true;
+            settings.cue_target = Some(2);
+            settings.mute_fx = true;
+            settings.mono = true;
+        }
+        device.set_cue(4, true).expect("cue pair");
+        let records = records_of(&serialize(&device));
+        let value = |property| {
+            crate::record::value_f32(&records[&block3_key(property)])
+        };
+        // Path assignments serve the display base channel.
+        assert_eq!(value(0x0010), 1.0);
+        assert_eq!(value(0x0011), 0.0);
+        assert_eq!(value(0x0012), 8.0);
+        assert_eq!(value(0x0013), 6.0);
+        assert_eq!(value(0x0014), 8.0);
+        assert_eq!(value(0x0015), -1.0);
+        assert_eq!(value(0x0016), -1.0);
+        assert_eq!(value(0x0017), 1.0);
+        assert_eq!(value(0x0018), 8.0);
+        assert_eq!(value(0x0019), 2.0);
+        assert_eq!(value(0x0020), 1.0);
+        assert_eq!(value(0x0022), 1.0);
+        assert_eq!(value(0x001a), 1.0);
+        assert_eq!(value(0x001b), -18.0);
+        assert_eq!(value(0x001f), -12.0);
+        assert_eq!(value(0x0024), 1.0);
+        assert_eq!(value(0x0025), 3.0);
+        assert_eq!(value(0x0026), -6.0);
+        assert_eq!(value(0x0028), 2.0);
+        assert_eq!(value(0x0029), 1.0);
+        assert_eq!(value(0x002a), -24.0);
+        assert_eq!(value(0x002b), -22.0);
+    }
+
+    #[test]
     fn a_linked_pair_keeps_its_strip_on_the_base_channel() {
         let mut device = MockDevice::open_ucx().expect("mock opens");
         device.set_input_pair_linked(0, true).expect("link input pair 0");
@@ -1453,6 +1590,20 @@ mod tests {
         crate::state_map::cell_source_block(key).is_some() && key[1] == 0
     }
 
+    /// The Control Room block-3 records the projection now serves.  The
+    /// legacy serializer predates the monitor projection.
+    fn is_projected_monitor(key: &[u8; 4]) -> bool {
+        let element = key[2] as u16 | (key[3] as u16) << 8;
+        let block = (element >> 12) & 0x7;
+        let property = key[0] as u16 | (key[1] as u16) << 8;
+        block == 3
+            && (property == 0x0018
+                || MONITOR_FIELDS.iter().any(|(p, _)| *p == property)
+                || MONITOR_PATH_PROPERTIES
+                    .iter()
+                    .any(|(p, _, _)| *p == property))
+    }
+
     #[test]
     fn the_projection_serializer_matches_the_legacy_blob_apart_from_main() {
         use totalcontrol_core::RmeDevice as _;
@@ -1544,6 +1695,9 @@ mod tests {
             for key in legacy.keys().chain(projected.keys()) {
                 if is_main_cell(key) {
                     main_rows += 1;
+                    continue;
+                }
+                if is_projected_monitor(key) {
                     continue;
                 }
                 assert_eq!(

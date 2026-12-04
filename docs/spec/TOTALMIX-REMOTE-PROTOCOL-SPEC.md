@@ -1138,6 +1138,35 @@ The host resolves the selected assignment to an output pair when Cue or PFL
 engages. Reassigning Main Out moves target 0; reassigning a Phones channel
 moves its target.
 
+The Control Room Main is always a stereo path. Assigning a display pair to
+`0x0011` selects its base channel and writes the base output link record as
+linked in the same delta. A pair that was split is relinked by the
+assignment:
+
+```text
+00 00 <base> 20 = 1.0      output link, base channel
+11 00 00 b0    = <base>    MainChannel
+```
+
+The odd channel's strip and cells leave the served state while the pair is
+linked; the client rebuilds the pair from the base link record. The value of
+`0x0011` is the base display channel, not the odd channel and not an internal
+DSP block.
+
+The same rule governs `0x0012` and `0x0013`..`0x0016` (Main B, Phones 1..4).
+For each of these properties the host reads the base channel's output link
+leaf and, when it is split, writes it as linked before storing the assignment.
+A monitor pair cannot be split while it is assigned: a split write on that
+pair is refused. The host applies the rule in the shared block-3 setter. The
+served value of a Phones assignment is the base display channel, even when a
+client writes the odd channel.
+
+`0x0018` follows the output whose submix Cue is listening to: the display
+channel of the cued output, or `-1` when no output is cued. The output strip's
+Cue record (`0x000a`) runs the shared Cue action: the device copies the
+output's submix into the Cue/PFL target and restores it on release. Cueing the
+target itself is refused.
+
 Group actions set the MuteGroup, SoloGroup and FaderGroup flags. The Reverb
 and Echo properties carry the values of the current page. Both are live
 state.
