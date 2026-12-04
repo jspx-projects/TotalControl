@@ -1171,7 +1171,8 @@ channel of the cued output, or `-1` when no output is cued. A linked pair
 serves its base channel; a split pair serves the cued side. The output strip's
 Cue record (`0x000a`) runs the shared Cue action: the device copies the
 output's submix into the Cue/PFL target and restores it on release. Cueing the
-target itself is refused.
+target itself is refused. A settings pass that resets the block-3 table writes
+`0x0018 = -1`; it releases the active cue and clears the served channel.
 
 Group actions set the MuteGroup, SoloGroup and FaderGroup flags. The Reverb
 and Echo properties carry the values of the current page. Both are live

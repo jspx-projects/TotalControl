@@ -728,6 +728,12 @@ solo clear, Main send and reconcile. The postcondition is read from the
 device: link state, the routing diagonal, output levels and solo flags. A
 failed postcondition is retried once and reported; the steps are idempotent.
 
+The solo step clears the raw cell flag word in the working store and in the
+model. The Main display row is included, because it has no hardware
+destination cell for the destination reconcile to cover. The settings step
+writes block-3 `0x0018 = -1`; it releases the active cue and clears the served
+cue channel.
+
 Remote selector codes live in the Remote map. The action table uses semantic
 scopes.
 
