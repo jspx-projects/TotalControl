@@ -301,6 +301,8 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     scene_apply: bool,
     /// A group fader fan-out is running; do not recurse.
     group_fanout: bool,
+    /// A solo group fan-out is running; do not recurse.
+    solo_group_fanout: bool,
     /// The configuration the model was last reconciled against.
     present_signature: std::collections::BTreeSet<crate::mixer_model::ChannelId>,
 }
@@ -569,6 +571,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             last_load_failure: None,
             scene_apply: false,
             group_fanout: false,
+            solo_group_fanout: false,
             present_signature: std::collections::BTreeSet::new(),
         };
         let profile = mixer_profile::for_device(&backend.device);
@@ -5699,6 +5702,68 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.group_fanout = false;
     }
 
+    /// Apply a solo flag to the other members of an enabled solo group at the
+    /// same destination.  The written cell supplies the current submix.
+    fn fan_out_solo_group(
+        &mut self,
+        source_block: u8,
+        source: usize,
+        dest: usize,
+        flags: f32,
+    ) {
+        if self.solo_group_fanout || self.loading || self.scene_apply {
+            return;
+        }
+        let Some(moved) = self.model_channel_id(source_block, source) else {
+            return;
+        };
+        let members = self
+            .groups
+            .enabled_members(crate::groups::GroupKind::Solo);
+        if members.is_empty() {
+            return;
+        }
+        let profile = mixer_profile::for_device(&self.device);
+        let block = if moved.family == Family::Input {
+            serialize::BLOCK_SOURCE_INPUT
+        } else {
+            serialize::BLOCK_SOURCE_PLAYBACK
+        };
+        let count = if moved.family == Family::Input {
+            self.device.inputs().len()
+        } else {
+            self.device.playbacks().len()
+        };
+        let solo = flags.round() as i64 & 0x40;
+        self.solo_group_fanout = true;
+        for id in members {
+            if id == moved || id.family != moved.family {
+                continue;
+            }
+            let Some(index) = (0..count).find(|&index| {
+                mixer_projection::family_id(profile, moved.family, index) == Some(id)
+            }) else {
+                continue;
+            };
+            if self.source_linked(block, index) && index % 2 == 1 {
+                continue;
+            }
+            let current = self.cell(block, index, dest).flags;
+            let next = ((current.round() as i64 & !0x40) | solo) as f32;
+            if next == current {
+                continue;
+            }
+            let key = crate::state_map::cell_key(
+                index as u8,
+                dest as u8,
+                2,
+                block,
+            );
+            self.write_record(key, f32_value(next));
+        }
+        self.solo_group_fanout = false;
+    }
+
     /// The body of [`Self::write`], without the linked-pair mirror.
     fn write_record(&mut self, key: crate::record::Key, value: crate::record::Value) -> bool {
         use crate::record::value_f32;
@@ -6038,6 +6103,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         cell.flags = number;
                         cell.materialised = materialised;
                     }
+                    self.fan_out_solo_group(source_block, source, dest, number);
                     true
                 }
                 _ => false,
@@ -7440,7 +7506,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Apply one block-3 monitor record and refresh the monitor model from the
+    /// device result.
     fn write_monitor(&mut self, property: u16, value: f32) -> bool {
+        let handled = self.write_monitor_inner(property, value);
+        if handled {
+            self.sync_monitor_state();
+        }
+        handled
+    }
+
+    /// Refresh the monitor paths and globals from the device settings.
+    fn sync_monitor_state(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        mixer_projection::project_monitor(&self.device, profile, &mut self.state);
+    }
+
+    fn write_monitor_inner(&mut self, property: u16, value: f32) -> bool {
         let on = value >= 0.5;
         // Reverb and Echo are block-3 properties 0x2c..0x40.  They are
         // served as ordinary settings records and also drive the device DSP.
@@ -11525,6 +11607,82 @@ mod tests {
         assert!(monitor_mute(&backend));
         assert!(backend.output_bool(0, FieldId::Mute).unwrap_or(false));
         assert!(backend.output_bool(1, FieldId::Mute).unwrap_or(false));
+    }
+
+    #[test]
+    fn a_block3_monitor_write_updates_the_model_immediately() {
+        use crate::mixer_model::{MonitorPath, PathId};
+        use crate::record::f32_value;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = crate::serialize::block3_key;
+        backend.apply(&[(key(0x0010), f32_value(1.0))]);
+        assert!(matches!(
+            backend.state.monitor.global.fields[&FieldId::SpeakerBLink].value,
+            Value::Bool(true)
+        ));
+        backend.apply(&[(key(0x001a), f32_value(1.0))]);
+        assert!(matches!(
+            backend.state.monitor.global.fields[&FieldId::DimEnabled].value,
+            Value::Bool(true)
+        ));
+        backend.apply(&[(key(0x0022), f32_value(1.0))]);
+        assert!(matches!(
+            backend.state.monitor.global.fields[&FieldId::Mono].value,
+            Value::Bool(true)
+        ));
+        backend.apply(&[(key(0x0020), f32_value(1.0))]);
+        assert!(matches!(
+            backend.state.monitor.global.fields[&FieldId::MuteFx].value,
+            Value::Bool(true)
+        ));
+        backend.apply(&[(key(0x0019), f32_value(1.0))]);
+        assert!(matches!(
+            backend.state.monitor.global.fields[&FieldId::CueTo].value,
+            Value::Number(value) if value == 1.0
+        ));
+
+        backend.apply(&[(key(0x0011), f32_value(0.0))]);
+        let main_pair = backend.device().settings().main_out.unwrap_or(0);
+        let path = PathId {
+            kind: MonitorPath::Main,
+            index: 0,
+        };
+        assert!(matches!(
+            backend.state.monitor.paths[&path].fields[&FieldId::MonitorAssignment].value,
+            Value::Number(value) if value == main_pair as f32
+        ));
+    }
+
+    #[test]
+    fn a_solo_group_fans_the_solo_flag_to_its_members() {
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let members = group_members(&backend, Family::Input, &[0, 2]);
+        backend.set_group_members(GroupKind::Solo, 0, members);
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0007),
+            f32_value(1.0),
+        )]);
+
+        backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(64.0))]);
+        assert_eq!(backend.cell(0, 0, 2).flags, 64.0);
+        assert_eq!(backend.cell(0, 2, 2).flags, 64.0);
+
+        backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(0.0))]);
+        assert_eq!(backend.cell(0, 0, 2).flags, 0.0);
+        assert_eq!(backend.cell(0, 2, 2).flags, 0.0);
+
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0007),
+            f32_value(0.0),
+        )]);
+        backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(64.0))]);
+        assert_eq!(backend.cell(0, 0, 2).flags, 64.0);
+        assert_eq!(backend.cell(0, 2, 2).flags, 0.0);
     }
 
     #[test]

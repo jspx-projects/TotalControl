@@ -941,7 +941,7 @@ pub fn factory_main_pair<D: RmeDevice>(device: &D) -> Option<usize> {
 /// to the client's display channel.  The Phones assignments are stored in the
 /// device settings as display channels, so the projection converts them to
 /// internal pairs here.
-fn project_monitor<D: RmeDevice>(
+pub(crate) fn project_monitor<D: RmeDevice>(
     device: &D,
     profile: &DeviceProfile,
     state: &mut MixerState,
