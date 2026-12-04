@@ -1,0 +1,252 @@
+//! Host control state for the channel groups.
+//!
+//! A group is host control state outside `MixerState`.  It stores membership
+//! per kind and group, and the block-3 enable flags.  The mixer fields stay
+//! the per-channel individual values; a group adds an override layer that the
+//! device write path applies.  The served channel records carry the individual
+//! values, and the protocol map carries the group flags.
+
+use std::collections::BTreeSet;
+
+use crate::live_state::{GroupDocument, GroupMemberDocument};
+use crate::mixer_model::ChannelId;
+
+/// Number of groups per kind.
+pub const GROUP_COUNT: usize = 4;
+
+/// One group kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GroupKind {
+    Mute,
+    Solo,
+    Fader,
+}
+
+impl GroupKind {
+    pub const ALL: [Self; 3] = [Self::Mute, Self::Solo, Self::Fader];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Mute => 0,
+            Self::Solo => 1,
+            Self::Fader => 2,
+        }
+    }
+
+    pub const fn from_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::Mute),
+            1 => Some(Self::Solo),
+            2 => Some(Self::Fader),
+            _ => None,
+        }
+    }
+
+    /// The block-3 property that carries the group enable flag.
+    pub const fn flag_property(self, group: usize) -> Option<u16> {
+        if group >= GROUP_COUNT {
+            return None;
+        }
+        match self {
+            Self::Mute => Some(0x0003 + group as u16),
+            Self::Solo => Some(0x0007 + group as u16),
+            Self::Fader => Some(0x000b + group as u16),
+        }
+    }
+
+    /// The group kind and zero-based group index of a block-3 flag property.
+    pub fn from_flag_property(property: u16) -> Option<(Self, usize)> {
+        match property {
+            0x0003..=0x0006 => Some((Self::Mute, (property - 0x0003) as usize)),
+            0x0007..=0x000a => Some((Self::Solo, (property - 0x0007) as usize)),
+            0x000b..=0x000e => Some((Self::Fader, (property - 0x000b) as usize)),
+            _ => None,
+        }
+    }
+}
+
+/// The group memberships and enable flags.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Groups {
+    members: [[BTreeSet<ChannelId>; GROUP_COUNT]; 3],
+    flags: [[bool; GROUP_COUNT]; 3],
+    /// Block-3 0x000f, the Free FaderGroup flag.
+    pub free_fader: bool,
+}
+
+impl Groups {
+    pub fn members(&self, kind: GroupKind, group: usize) -> &BTreeSet<ChannelId> {
+        &self.members[kind.index()][group]
+    }
+
+    /// Replace one group's membership.  The caller refreshes the device if
+    /// the group is enabled.
+    pub fn set_members(
+        &mut self,
+        kind: GroupKind,
+        group: usize,
+        members: BTreeSet<ChannelId>,
+    ) {
+        if group < GROUP_COUNT {
+            self.members[kind.index()][group] = members;
+        }
+    }
+
+    pub fn flag(&self, kind: GroupKind, group: usize) -> bool {
+        group < GROUP_COUNT && self.flags[kind.index()][group]
+    }
+
+    pub fn set_flag(&mut self, kind: GroupKind, group: usize, on: bool) {
+        if group < GROUP_COUNT {
+            self.flags[kind.index()][group] = on;
+        }
+    }
+
+    /// Whether an enabled group of `kind` contains the channel.
+    pub fn override_on(&self, kind: GroupKind, channel: ChannelId) -> bool {
+        let index = kind.index();
+        (0..GROUP_COUNT).any(|group| {
+            self.flags[index][group] && self.members[index][group].contains(&channel)
+        })
+    }
+
+    pub fn mute_override(&self, channel: ChannelId) -> bool {
+        self.override_on(GroupKind::Mute, channel)
+    }
+
+    pub fn solo_override(&self, channel: ChannelId) -> bool {
+        self.override_on(GroupKind::Solo, channel)
+    }
+
+    /// Every channel that is a member of an enabled group of `kind`.
+    pub fn enabled_members(&self, kind: GroupKind) -> BTreeSet<ChannelId> {
+        let index = kind.index();
+        let mut out = BTreeSet::new();
+        for group in 0..GROUP_COUNT {
+            if self.flags[index][group] {
+                out.extend(self.members[index][group].iter().copied());
+            }
+        }
+        out
+    }
+
+    /// The block-3 group flag records.  A disabled group serves 0.
+    pub fn block3_records(&self) -> Vec<(u16, f32)> {
+        let mut records = Vec::with_capacity(13);
+        for kind in GroupKind::ALL {
+            for group in 0..GROUP_COUNT {
+                if let Some(property) = kind.flag_property(group) {
+                    records.push((property, if self.flag(kind, group) { 1.0 } else { 0.0 }));
+                }
+            }
+        }
+        records.push((0x000f, if self.free_fader { 1.0 } else { 0.0 }));
+        records
+    }
+
+    pub fn to_documents(&self) -> Vec<GroupDocument> {
+        let mut documents = Vec::new();
+        for kind in GroupKind::ALL {
+            for group in 0..GROUP_COUNT {
+                let members = self.members[kind.index()][group]
+                    .iter()
+                    .map(|channel| GroupMemberDocument {
+                        family: match channel.family {
+                            crate::mixer_model::Family::Input => 0,
+                            crate::mixer_model::Family::Playback => 1,
+                            crate::mixer_model::Family::Output => 2,
+                        },
+                        port: channel.port.0,
+                        lane: channel.lane,
+                    })
+                    .collect();
+                documents.push(GroupDocument {
+                    kind: kind.index() as u8,
+                    group: group as u8,
+                    enabled: self.flag(kind, group),
+                    members,
+                });
+            }
+        }
+        documents
+    }
+
+    pub fn from_documents(documents: &[GroupDocument]) -> Self {
+        let mut groups = Self::default();
+        for document in documents {
+            let Some(kind) = GroupKind::from_index(document.kind as usize) else {
+                continue;
+            };
+            let group = document.group as usize;
+            if group >= GROUP_COUNT {
+                continue;
+            }
+            groups.set_flag(kind, group, document.enabled);
+            let members = document
+                .members
+                .iter()
+                .filter_map(|member| {
+                    let family = match member.family {
+                        0 => crate::mixer_model::Family::Input,
+                        1 => crate::mixer_model::Family::Playback,
+                        2 => crate::mixer_model::Family::Output,
+                        _ => return None,
+                    };
+                    Some(ChannelId::new(family, member.port, member.lane))
+                })
+                .collect();
+            groups.set_members(kind, group, members);
+        }
+        groups
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer_model::Family;
+
+    #[test]
+    fn flag_properties_map_to_the_three_group_kinds() {
+        assert_eq!(
+            GroupKind::from_flag_property(0x0003),
+            Some((GroupKind::Mute, 0))
+        );
+        assert_eq!(
+            GroupKind::from_flag_property(0x0007),
+            Some((GroupKind::Solo, 0))
+        );
+        assert_eq!(
+            GroupKind::from_flag_property(0x000b),
+            Some((GroupKind::Fader, 0))
+        );
+        assert_eq!(
+            GroupKind::from_flag_property(0x000e),
+            Some((GroupKind::Fader, 3))
+        );
+        assert_eq!(GroupKind::from_flag_property(0x000f), None);
+    }
+
+    #[test]
+    fn an_enabled_group_overrides_only_its_members() {
+        let a = ChannelId::new(Family::Input, 0, 0);
+        let b = ChannelId::new(Family::Input, 0, 1);
+        let mut groups = Groups::default();
+        groups.set_members(GroupKind::Mute, 0, BTreeSet::from([a]));
+        assert!(!groups.mute_override(a));
+        groups.set_flag(GroupKind::Mute, 0, true);
+        assert!(groups.mute_override(a));
+        assert!(!groups.mute_override(b));
+        assert!(!groups.solo_override(a));
+    }
+
+    #[test]
+    fn the_documents_round_trip() {
+        let a = ChannelId::new(Family::Playback, 3, 1);
+        let mut groups = Groups::default();
+        groups.set_members(GroupKind::Solo, 2, BTreeSet::from([a]));
+        groups.set_flag(GroupKind::Solo, 2, true);
+        let restored = Groups::from_documents(&groups.to_documents());
+        assert_eq!(restored, groups);
+    }
+}

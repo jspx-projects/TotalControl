@@ -676,11 +676,23 @@ They are not one field.
 
 ### 7.5 Group
 
-Group actions set mute, solo and fader group flags. They define their scope and
-their interaction with per-channel flags. Group membership and masters are host
-control state outside `MixerState`; the resulting channel flags are mixer
-state. The exact store and persistence of group membership and masters are
-under review; see §14.
+Group membership and enable flags are host control state outside `MixerState`.
+The store carries four independent memberships for each kind: Mute, Solo and
+Fader. A member is a stable `ChannelId`. The block-3 flags `0x0003..0x000e`
+enable a group; `0x000f` is the Free FaderGroup flag. The flags are served
+records; the membership is not served.
+
+A mute group is a host override. The channel's stored and served Mute field is
+the individual value. The device holds the OR of the individual value and
+every enabled mute group that contains the channel. Turning a group on or off
+rewrites the device mute of the members; the served individual records stay
+unchanged. An individual mute write while the group is enabled stores the
+individual value and writes the OR. A device read-back that contradicts the OR
+is `Divergent`; the individual value is retained.
+
+The Solo and Fader member actions are open. The flags and memberships are
+stored and served. The current-submix solo and the relative fader delta need a
+capture of the host action.
 
 ### 7.6 Reset
 

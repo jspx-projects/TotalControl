@@ -213,6 +213,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// configuration.  It is retained, not served, and restored when the
     /// configuration makes the address present again.
     retained: MixerState,
+    /// Host group memberships and enable flags.  The group override is a host
+    /// layer over the per-channel individual values.
+    groups: crate::groups::Groups,
     /// Records the serializer does not produce yet, taken from a profile of
     /// the same unit.  They are static per device.
     extra: Vec<Record>,
@@ -418,6 +421,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         FieldId::AutoLevelEnabled,
         FieldId::DynamicsEnabled,
     ];
+    /// The playback boolean fields the authoritative model owns.
+    const PLAYBACK_BOOL_FIELDS: &'static [FieldId] = &[
+        FieldId::Phase,
+        FieldId::Mute,
+        FieldId::Record,
+        FieldId::MsCoding,
+    ];
+    /// The output boolean fields the authoritative model owns.
+    const OUTPUT_BOOL_FIELDS: &'static [FieldId] = &[
+        FieldId::Phase,
+        FieldId::Mute,
+        FieldId::Record,
+    ];
     /// The input numeric fields the authoritative model owns.
     const INPUT_NUMBER_FIELDS: &'static [FieldId] = &[
         FieldId::Width,
@@ -489,6 +505,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             device,
             state: MixerState::default(),
             retained: MixerState::default(),
+            groups: crate::groups::Groups::default(),
             extra: Vec::new(),
             sequence: 1,
             generation: 0,
@@ -731,6 +748,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 pfl_mode: self.pfl_mode,
                 pfl_exclusive: self.pfl_exclusive,
             },
+            groups: self.groups.to_documents(),
+            free_fader: self.groups.free_fader,
             sequence: self.sequence,
             retained: if self.retained.channels.is_empty() && self.retained.cells.is_empty() {
                 None
@@ -898,10 +917,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.reconcile_channel_bool(id, field_id, on, WriteOutcome::Acked, Some(on));
             return WriteOutcome::Acked;
         }
+        // A mute group adds a host override; the device holds the OR of the
+        // individual value and the override.
+        let expected = if field_id == FieldId::Mute {
+            on || self.groups.mute_override(id)
+        } else {
+            on
+        };
         // A write to the value the device already holds writes nothing.  The
         // read-back still confirms the model.
-        if self.input_bool(index, field_id) == Some(on) {
-            self.reconcile_channel_bool(id, field_id, on, WriteOutcome::Acked, Some(on));
+        if self.input_bool(index, field_id) == Some(expected) {
+            self.reconcile_channel_bool_with(
+                id,
+                field_id,
+                on,
+                expected,
+                WriteOutcome::Acked,
+                Some(expected),
+            );
             return WriteOutcome::Acked;
         }
         self.state
@@ -925,12 +958,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             Family::Input,
             field_id,
             device_channel,
-            Value::Bool(on),
+            Value::Bool(expected),
             row,
         );
         let outcome = plan.execute(&mut self.device);
         let actual = self.input_bool(index, field_id);
-        self.reconcile_channel_bool(id, field_id, on, outcome, actual);
+        self.reconcile_channel_bool_with(id, field_id, on, expected, outcome, actual);
         outcome
     }
 
@@ -1060,6 +1093,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         outcome: WriteOutcome,
         actual: Option<bool>,
     ) {
+        self.reconcile_channel_bool_with(id, field_id, requested, requested, outcome, actual);
+    }
+
+    /// Confirm one channel boolean with the stored individual value separate
+    /// from the value the device must hold.  A mute group adds an override, so
+    /// the device can be muted while the served individual value stays 0.
+    fn reconcile_channel_bool_with(
+        &mut self,
+        id: crate::mixer_model::ChannelId,
+        field_id: FieldId,
+        stored: bool,
+        expected: bool,
+        outcome: WriteOutcome,
+        actual: Option<bool>,
+    ) {
         let Some(field) = self
             .state
             .channels
@@ -1069,8 +1117,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return;
         };
         match outcome {
-            WriteOutcome::Acked if actual == Some(requested) => {
-                field.value = Value::Bool(requested);
+            WriteOutcome::Acked if actual == Some(expected) => {
+                field.value = Value::Bool(stored);
                 field.meta.sync = Sync::InSync;
             }
             _ => {
@@ -1084,6 +1132,42 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     field.meta.sync = Sync::Unverifiable;
                 }
             }
+        }
+    }
+
+    /// Confirm one boolean from the device read-back.  A mute group override
+    /// keeps the stored individual value; the device holds the OR.
+    fn reconcile_bool_from_device(
+        &mut self,
+        id: crate::mixer_model::ChannelId,
+        field_id: FieldId,
+        actual: bool,
+    ) {
+        let override_on = field_id == FieldId::Mute && self.groups.mute_override(id);
+        let Some(field) = self
+            .state
+            .channels
+            .get_mut(&id)
+            .and_then(|channel| channel.fields.get_mut(&field_id))
+        else {
+            return;
+        };
+        if field.meta.sync == Sync::Pending {
+            return;
+        }
+        if override_on {
+            let stored = match field.value {
+                Value::Bool(value) => value,
+                _ => actual,
+            };
+            if actual == (stored || override_on) {
+                field.meta.sync = Sync::InSync;
+            } else {
+                field.meta.sync = Sync::Divergent;
+            }
+        } else {
+            field.value = Value::Bool(actual);
+            field.meta.sync = Sync::InSync;
         }
     }
 
@@ -1101,19 +1185,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let Some(actual) = self.input_bool(index, field_id) else {
                     continue;
                 };
-                let Some(field) = self
-                    .state
-                    .channels
-                    .get_mut(&id)
-                    .and_then(|channel| channel.fields.get_mut(&field_id))
-                else {
-                    continue;
-                };
-                if field.meta.sync == Sync::Pending {
-                    continue;
-                }
-                field.value = Value::Bool(actual);
-                field.meta.sync = Sync::InSync;
+                self.reconcile_bool_from_device(id, field_id, actual);
             }
         }
     }
@@ -1149,7 +1221,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let Value::Bool(on) = field.value else {
                     continue;
                 };
-                if self.input_bool(index, field_id) != Some(on) {
+                let override_on =
+                    field_id == FieldId::Mute && self.groups.mute_override(id);
+                if self.input_bool(index, field_id) != Some(on || override_on) {
                     continue;
                 }
                 // The hidden side of a linked pair serves only the mono
@@ -1161,6 +1235,116 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     continue;
                 }
                 let key = crate::state_map::channel_key(0, index as u8, property, 0);
+                let value = f32_value(if on { 1.0 } else { 0.0 });
+                if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                    record.1 = value;
+                } else {
+                    records.push((key, value));
+                }
+            }
+        }
+    }
+
+    /// Serve the authoritative playback booleans.  A mute group keeps the
+    /// served individual value even though the device carries the override.
+    fn overlay_playback_bools(&self, records: &mut Vec<Record>) {
+        let profile = mixer_profile::for_device(&self.device);
+        for index in 0..self.device.playbacks().len() {
+            let Some(id) = mixer_projection::family_id(profile, Family::Playback, index) else {
+                continue;
+            };
+            for &field_id in Self::PLAYBACK_BOOL_FIELDS {
+                let Some(property) =
+                    crate::remote_map::channel_property(Family::Playback, field_id)
+                else {
+                    continue;
+                };
+                let Some(field) = self
+                    .state
+                    .channels
+                    .get(&id)
+                    .and_then(|channel| channel.fields.get(&field_id))
+                else {
+                    continue;
+                };
+                if field.meta.sync != Sync::InSync {
+                    continue;
+                }
+                let Value::Bool(on) = field.value else {
+                    continue;
+                };
+                let override_on =
+                    field_id == FieldId::Mute && self.groups.mute_override(id);
+                if self.playback_bool(index, field_id) != Some(on || override_on) {
+                    continue;
+                }
+                if self.displayed_channel(serialize::BLOCK_SOURCE_PLAYBACK, index).is_none()
+                    && !crate::reset_defaults::HIDDEN_FIELDS.contains(&property)
+                {
+                    continue;
+                }
+                let key = crate::state_map::channel_key(
+                    serialize::BLOCK_SOURCE_PLAYBACK,
+                    index as u8,
+                    property,
+                    0,
+                );
+                let value = f32_value(if on { 1.0 } else { 0.0 });
+                if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                    record.1 = value;
+                } else {
+                    records.push((key, value));
+                }
+            }
+        }
+    }
+
+    /// Serve the authoritative output booleans, including the individual
+    /// mute under a group override.
+    fn overlay_output_bools(&self, records: &mut Vec<Record>) {
+        let profile = mixer_profile::for_device(&self.device);
+        let order = self.device.output_display_order();
+        for index in 0..self.device.outputs().len() {
+            let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+                continue;
+            };
+            for &field_id in Self::OUTPUT_BOOL_FIELDS {
+                let Some(property) =
+                    crate::remote_map::channel_property(Family::Output, field_id)
+                else {
+                    continue;
+                };
+                let Some(field) = self
+                    .state
+                    .channels
+                    .get(&id)
+                    .and_then(|channel| channel.fields.get(&field_id))
+                else {
+                    continue;
+                };
+                if field.meta.sync != Sync::InSync {
+                    continue;
+                }
+                let Value::Bool(on) = field.value else {
+                    continue;
+                };
+                let override_on =
+                    field_id == FieldId::Mute && self.groups.mute_override(id);
+                if self.output_bool(index, field_id) != Some(on || override_on) {
+                    continue;
+                }
+                if self.displayed_channel(serialize::BLOCK_SOURCE_OUTPUT, index).is_none()
+                    && !crate::reset_defaults::HIDDEN_FIELDS.contains(&property)
+                {
+                    continue;
+                }
+                let wire = (internal_to_display(&order, index / 2) * 2 + index % 2) as u8;
+                let key = crate::state_map::channel_key(
+                    serialize::BLOCK_SOURCE_OUTPUT,
+                    wire,
+                    property,
+                    0,
+                );
                 let value = f32_value(if on { 1.0 } else { 0.0 });
                 if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
                     record.1 = value;
@@ -1217,6 +1401,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::MsCoding && !self.device.playback_linked(index / 2) {
             return WriteOutcome::Rejected;
         }
+        let expected = if field_id == FieldId::Mute {
+            on || self.groups.mute_override(id)
+        } else {
+            on
+        };
         // A linked playback pair mutes both sides.
         let targets = if field_id == FieldId::Mute
             && self.device.playback_linked(index / 2)
@@ -1227,9 +1416,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         if targets
             .iter()
-            .all(|&target| self.playback_bool(target, field_id) == Some(on))
+            .all(|&target| self.playback_bool(target, field_id) == Some(expected))
         {
-            self.reconcile_channel_bool(id, field_id, on, WriteOutcome::Acked, Some(on));
+            self.reconcile_channel_bool_with(
+                id,
+                field_id,
+                on,
+                expected,
+                WriteOutcome::Acked,
+                Some(expected),
+            );
             return WriteOutcome::Acked;
         }
         if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly)
@@ -1286,14 +1482,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     family: Family::Playback,
                     field: field_id,
                     channel: ChannelId::Playback(target),
-                    value: Value::Bool(on),
+                    value: Value::Bool(expected),
                     row,
                 })
                 .collect(),
         );
         let outcome = plan.execute(&mut self.device);
         let actual = self.playback_bool(index, field_id);
-        self.reconcile_channel_bool(id, field_id, on, outcome, actual);
+        self.reconcile_channel_bool_with(id, field_id, on, expected, outcome, actual);
         if outcome == WriteOutcome::Acked {
             self.refresh_cells_from_device();
             self.reconcile_playback_bools();
@@ -1407,19 +1603,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let Some(actual) = self.playback_bool(index, field_id) else {
                     continue;
                 };
-                let Some(field) = self
-                    .state
-                    .channels
-                    .get_mut(&id)
-                    .and_then(|channel| channel.fields.get_mut(&field_id))
-                else {
-                    continue;
-                };
-                if field.meta.sync == Sync::Pending {
-                    continue;
-                }
-                field.value = Value::Bool(actual);
-                field.meta.sync = Sync::InSync;
+                self.reconcile_bool_from_device(id, field_id, actual);
             }
         }
     }
@@ -1494,6 +1678,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
+        let expected = if field_id == FieldId::Mute {
+            on || self.groups.mute_override(id)
+        } else {
+            on
+        };
         // A linked output pair has one mute or record: the action writes both
         // sides.
         let targets = if matches!(field_id, FieldId::Mute | FieldId::Record)
@@ -1507,9 +1696,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // read-back still confirms the model.
         if targets
             .iter()
-            .all(|&target| self.output_bool(target, field_id) == Some(on))
+            .all(|&target| self.output_bool(target, field_id) == Some(expected))
         {
-            self.reconcile_channel_bool(id, field_id, on, WriteOutcome::Acked, Some(on));
+            self.reconcile_channel_bool_with(
+                id,
+                field_id,
+                on,
+                expected,
+                WriteOutcome::Acked,
+                Some(expected),
+            );
             return WriteOutcome::Acked;
         }
         if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly) {
@@ -1565,14 +1761,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     family: Family::Output,
                     field: field_id,
                     channel: ChannelId::Output(target),
-                    value: Value::Bool(on),
+                    value: Value::Bool(expected),
                     row,
                 })
                 .collect(),
         );
         let outcome = plan.execute(&mut self.device);
         let actual = self.output_bool(index, field_id);
-        self.reconcile_channel_bool(id, field_id, on, outcome, actual);
+        self.reconcile_channel_bool_with(id, field_id, on, expected, outcome, actual);
         // The partner of a linked pair follows the same device value.
         self.reconcile_output_bools();
         outcome
@@ -1590,19 +1786,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let Some(actual) = self.output_bool(index, field_id) else {
                     continue;
                 };
-                let Some(field) = self
-                    .state
-                    .channels
-                    .get_mut(&id)
-                    .and_then(|channel| channel.fields.get_mut(&field_id))
-                else {
-                    continue;
-                };
-                if field.meta.sync == Sync::Pending {
-                    continue;
-                }
-                field.value = Value::Bool(actual);
-                field.meta.sync = Sync::InSync;
+                self.reconcile_bool_from_device(id, field_id, actual);
             }
         }
     }
@@ -3237,6 +3421,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Serve the group enable flags from the host group store.
+    fn overlay_group_flags(&self, records: &mut Vec<Record>) {
+        for (property, value) in self.groups.block3_records() {
+            let key = serialize::block3_key(property);
+            let value = f32_value(value);
+            if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                record.1 = value;
+            } else {
+                records.push((key, value));
+            }
+        }
+    }
+
     /// Copy every matrix cell from the leaf store into the model.  Called
     /// after a device poll so a reset, a load or a client write is reflected.
     fn reconcile_cells(&mut self) {
@@ -3918,6 +4115,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // confirmed.  The rest of the state is still projected from the
         // device until the action path owns those fields too.
         self.overlay_input_bools(&mut records);
+        self.overlay_playback_bools(&mut records);
+        self.overlay_output_bools(&mut records);
         self.overlay_input_numbers(&mut records);
         self.overlay_labels(&mut records);
         let mut present: std::collections::HashSet<[u8; 4]> =
@@ -3962,6 +4161,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 records.push((key, value));
             }
         }
+        self.overlay_group_flags(&mut records);
         // The registration key is a session command, not a device parameter.
         // TMFX omits it from `?t=all`; a saved state must never carry it.
         records.retain(|(key, _)| !crate::udp::is_session_record(key));
@@ -4106,6 +4306,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         );
         self.pfl_mode = host.runtime.pfl_mode;
         self.pfl_exclusive = host.runtime.pfl_exclusive;
+        self.groups = crate::groups::Groups::from_documents(&host.groups);
+        self.groups.free_fader = host.free_fader;
         self.retained = host
             .retained
             .clone()
@@ -6740,6 +6942,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             return updated;
         }
+        if let Some((kind, group)) = crate::groups::GroupKind::from_flag_property(property) {
+            return self.set_group_flag(kind, group, on);
+        }
+        if property == 0x000f {
+            self.groups.free_fader = on;
+            return true;
+        }
         match property {
             0x0010 => self.device.set_speaker_b_linked(on).is_ok(),
             0x0011 => {
@@ -6857,6 +7066,158 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .is_ok()
             }
             _ => false,
+        }
+    }
+
+    /// Store one group enable flag and apply its host override.
+    fn set_group_flag(
+        &mut self,
+        kind: crate::groups::GroupKind,
+        group: usize,
+        on: bool,
+    ) -> bool {
+        if self.groups.flag(kind, group) == on {
+            return true;
+        }
+        self.groups.set_flag(kind, group, on);
+        if kind == crate::groups::GroupKind::Mute {
+            self.apply_mute_group_override();
+        }
+        true
+    }
+
+    /// Replace one group's membership.  A membership change in an enabled
+    /// mute group re-applies the override.
+    pub fn set_group_members(
+        &mut self,
+        kind: crate::groups::GroupKind,
+        group: usize,
+        members: std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+    ) -> bool {
+        if group >= crate::groups::GROUP_COUNT {
+            return false;
+        }
+        self.groups.set_members(kind, group, members);
+        if kind == crate::groups::GroupKind::Mute && self.groups.flag(kind, group) {
+            self.apply_mute_group_override();
+        }
+        true
+    }
+
+    /// The model channel identity for one device channel.
+    fn model_channel_id(
+        &self,
+        block: u8,
+        index: usize,
+    ) -> Option<crate::mixer_model::ChannelId> {
+        let profile = mixer_profile::for_device(&self.device);
+        match block {
+            serialize::BLOCK_SOURCE_INPUT => {
+                mixer_projection::family_id(profile, Family::Input, index)
+            }
+            serialize::BLOCK_SOURCE_PLAYBACK => {
+                mixer_projection::family_id(profile, Family::Playback, index)
+            }
+            serialize::BLOCK_SOURCE_OUTPUT => {
+                mixer_projection::output_id(&self.device, profile, index)
+            }
+            _ => None,
+        }
+    }
+
+    fn family_bool(&self, family: Family, index: usize, field: FieldId) -> Option<bool> {
+        match family {
+            Family::Input => self.input_bool(index, field),
+            Family::Playback => self.playback_bool(index, field),
+            Family::Output => self.output_bool(index, field),
+        }
+    }
+
+    fn model_bool(
+        &self,
+        id: crate::mixer_model::ChannelId,
+        field: FieldId,
+    ) -> Option<bool> {
+        self.state
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&field))
+            .and_then(|entry| match entry.value {
+                Value::Bool(value) => Some(value),
+                _ => None,
+            })
+    }
+
+    /// Write the effective mute of every channel.  The served individual
+    /// value stays in the model; the device holds the OR with the enabled
+    /// mute groups.
+    fn apply_mute_group_override(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        for (family, block, count) in [
+            (
+                Family::Input,
+                serialize::BLOCK_SOURCE_INPUT,
+                self.device.inputs().len(),
+            ),
+            (
+                Family::Playback,
+                serialize::BLOCK_SOURCE_PLAYBACK,
+                self.device.playbacks().len(),
+            ),
+            (
+                Family::Output,
+                serialize::BLOCK_SOURCE_OUTPUT,
+                self.device.outputs().len(),
+            ),
+        ] {
+            for index in 0..count {
+                let Some(id) = self.model_channel_id(block, index) else {
+                    continue;
+                };
+                let Some(individual) = self
+                    .model_bool(id, FieldId::Mute)
+                    .or_else(|| self.family_bool(family, index, FieldId::Mute))
+                else {
+                    continue;
+                };
+                let expected = individual || self.groups.mute_override(id);
+                if self.family_bool(family, index, FieldId::Mute) == Some(expected) {
+                    continue;
+                }
+                let Some(row) = crate::driver_map::for_profile(profile)
+                    .row(family, FieldId::Mute)
+                    .copied()
+                else {
+                    continue;
+                };
+                if matches!(
+                    row.write,
+                    crate::driver_map::DeviceWrite::Unsupported
+                        | crate::driver_map::DeviceWrite::Open
+                ) {
+                    continue;
+                }
+                let Some(channel) = self.channel(block, index) else {
+                    continue;
+                };
+                let plan = WritePlan::set_channel(
+                    family,
+                    FieldId::Mute,
+                    channel,
+                    Value::Bool(expected),
+                    row,
+                );
+                let outcome = plan.execute(&mut self.device);
+                let actual = self.family_bool(family, index, FieldId::Mute);
+                self.reconcile_channel_bool_with(
+                    id,
+                    FieldId::Mute,
+                    individual,
+                    expected,
+                    outcome,
+                    actual,
+                );
+            }
         }
     }
 
@@ -10164,6 +10525,140 @@ mod tests {
                 "opcode {code} must clear the hardware-cell solo flag"
             );
         }
+    }
+
+    fn group_members(
+        backend: &CoreBackend<MockDevice>,
+        family: Family,
+        indexes: &[usize],
+    ) -> std::collections::BTreeSet<crate::mixer_model::ChannelId> {
+        let profile = mixer_profile::for_device(backend.device());
+        indexes
+            .iter()
+            .filter_map(|&index| mixer_projection::family_id(profile, family, index))
+            .collect()
+    }
+
+    #[test]
+    fn a_mute_group_mutes_members_without_changing_their_individual_record() {
+        use crate::groups::GroupKind;
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let members = group_members(&backend, Family::Input, &[0, 2, 4]);
+        assert!(backend.set_group_members(GroupKind::Mute, 0, members.clone()));
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0003),
+            f32_value(1.0),
+        )]);
+        assert!(backend.groups.flag(GroupKind::Mute, 0));
+        assert!(members
+            .iter()
+            .all(|member| backend.groups.mute_override(*member)));
+        for member in &members {
+            assert_eq!(backend.model_bool(*member, FieldId::Mute), Some(false));
+        }
+
+        for index in [0, 2, 4] {
+            assert!(backend.device().inputs()[index].mute, "input {index}");
+        }
+        assert!(!backend.device().inputs()[1].mute);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        for index in [0, 2, 4] {
+            assert_eq!(
+                value_f32(&records[&channel_key(0, index as u8, 0x0002, 0)]),
+                0.0,
+                "the served individual mute of input {index} stays 0"
+            );
+        }
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0003)]),
+            1.0
+        );
+
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0003),
+            f32_value(0.0),
+        )]);
+        for index in [0, 2, 4] {
+            assert!(!backend.device().inputs()[index].mute, "input {index}");
+        }
+    }
+
+    #[test]
+    fn a_group_override_survives_an_individual_unmute() {
+        use crate::groups::GroupKind;
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let members = group_members(&backend, Family::Input, &[0, 2]);
+        backend.set_group_members(GroupKind::Mute, 0, members);
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0003),
+            f32_value(1.0),
+        )]);
+
+        let an1 = channel_key(0, 0, 0x0002, 0);
+        backend.apply(&[(an1, f32_value(0.0))]);
+        assert!(
+            backend.device().inputs()[0].mute,
+            "the group still mutes input 0"
+        );
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&an1]), 0.0);
+
+        backend.apply(&[(an1, f32_value(1.0))]);
+        assert_eq!(
+            value_f32(
+                &decode_records(&backend.blob())
+                    .into_iter()
+                    .collect::<std::collections::BTreeMap<_, _>>()[&an1]
+            ),
+            1.0
+        );
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0003),
+            f32_value(0.0),
+        )]);
+        assert!(
+            backend.device().inputs()[0].mute,
+            "the individual mute survives the group"
+        );
+    }
+
+    #[test]
+    fn group_membership_and_flags_round_trip_through_the_typed_state() {
+        use crate::groups::GroupKind;
+        use crate::record::value_f32;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let members = group_members(&backend, Family::Playback, &[2, 3]);
+        backend.set_group_members(GroupKind::Solo, 1, members);
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0008),
+            crate::record::f32_value(1.0),
+        )]);
+        let typed = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&restored.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0008)]),
+            1.0
+        );
+        let members = group_members(&restored, Family::Playback, &[2, 3]);
+        assert!(members
+            .iter()
+            .all(|member| restored.groups.override_on(GroupKind::Solo, *member)));
     }
 
     #[test]
