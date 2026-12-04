@@ -7317,6 +7317,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .any(|step| matches!(step, crate::reset_action::ResetStep::ResetSettings))
         {
             self.groups.clear_stored();
+            // The served fader property carries the stored-group mask.  A
+            // Total Reset clears the Groups card, so clear bits 12..15 and
+            // keep the free-group bit 16.
+            for channel in self.state.channels.values_mut() {
+                let Some(field) = channel.fields.get_mut(&FieldId::OutputFaderProperty)
+                else {
+                    continue;
+                };
+                if let Value::Number(number) = field.value {
+                    field.value =
+                        Value::Number(((number.round() as i64) & !0xF000) as f32);
+                }
+            }
         }
         let _ = outcome;
         true
@@ -11934,14 +11947,26 @@ mod tests {
         backend.set_group_flag(GroupKind::Fader, 0, true);
         assert!(backend.groups.flag(GroupKind::Fader, 0));
 
-        backend.apply(&[(fader_key(0, 2), f32_value(65536.0))]);
+        backend.apply(&[(fader_key(0, 2), f32_value(0x11000 as f32))]);
         assert!(backend.groups.global_members().contains(&a));
+        assert!(backend.groups.members(GroupKind::Fader, 0).contains(&a));
 
         backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
         assert!(backend.groups.members(GroupKind::Fader, 0).is_empty());
         assert!(!backend.groups.flag(GroupKind::Fader, 0));
         assert!(backend.groups.global_members().contains(&a));
         assert!(backend.groups.global_enabled());
+        let mask = backend
+            .state
+            .channels
+            .get(&a)
+            .and_then(|channel| channel.fields.get(&FieldId::OutputFaderProperty))
+            .map(|field| &field.value);
+        assert_eq!(
+            mask,
+            Some(&Value::Number(65536.0)),
+            "the served stored-group mask survived Total Reset"
+        );
     }
 
     #[test]
