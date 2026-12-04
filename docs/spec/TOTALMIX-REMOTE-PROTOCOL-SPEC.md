@@ -49,11 +49,16 @@ addresses. The server binds `127.0.0.2:<port>`, the client binds
 `127.0.0.1:<port>`, and the client sends to `127.0.0.2`. The server's reply
 to the port reaches the socket the client reads.
 
+The server creates one connected UDP socket per client session, connected to
+`<client address>:<server port>`. Every ack, meter, delta and `0x11` close
+leaves on that socket. The source address is the server's own address and the
+source port is ephemeral. The server does not send a second copy to the
+client's source port.
+
 The UDP frame header carries the byte `5a` after the command byte, then a
-two-byte nonce (§6). The nonce is the low 16 bits of the state sequence
-number, little-endian. The client reads the sequence record from the state
-blob it fetched and uses that value. The server echoes the nonce in its
-replies.
+two-byte nonce (§6). The nonce is the low 16 bits of the state-session id,
+little-endian. The client reads the id from the state blob it fetched and
+uses that value. The server echoes the nonce in its replies.
 
 ## 3. Requests
 
@@ -127,7 +132,10 @@ host id:
 | `["Fireface UCX (1)","Fireface UC (1)",492457910]` | 48 |
 
 The id is one host id, shared by every name in the list. The client fetches
-`?t=all<id>` when the id changes.
+`?t=all<id>` when the id changes. A server process start generates a fresh
+id; `--id` fixes it for a development run. A restart therefore makes the
+client reload the state and take the new session nonce, even when two starts
+fall in the same second.
 
 The `?t=all` body is the state blob of one device, for example 24648 bytes
 for 3081 records.
@@ -527,7 +535,12 @@ channel is the low byte of the element.
 |---|---|---|
 | 0 | Output volume | dB |
 | 1 | Output pan | -1 … 1 |
-| 2 | Fader property | 0 in the captured states |
+| 2 | Fader group mask | bits 12–15 Fader Groups 1–4; bit 16 Free FaderGroup; 0 = no group |
+
+Verified by a TMFX state diff after editing Fader Group 1: the member
+channels moved from `0` to `4096` (`0x1000`), and the previous members moved
+back to `0`. A client click on a fader also moved block-5 `0x0032` (the page
+scalar), see §6.8.
 
 The volume and the pan are in opposite record groups, as in a mixer cell.
 
@@ -1554,6 +1567,10 @@ The ten state sessions are per device. When all ten are occupied, `?t=all`
 returns `200 OK` with a zero-length body. A state session lives 15 s from its
 allocation; a client can therefore hold more than one while it refetches.
 
+A state session whose UDP entry has expired is abandoned: the client never
+registered it. The next fetch reuses an abandoned slot before it returns the
+empty body, so a reconnecting client cannot fill the pool with dead fetches.
+
 ### 6.1.4 Device change
 
 A server that changes the unit it serves closes every live session with `11`
@@ -1798,6 +1815,8 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 |---|---|
 | The state-session 750-tick countdown and the live UDP delta path share the ten-session table. The reset or refresh rule for a session that stays live for more than 15 s is not decoded. | One session held for 30 s with periodic deltas, recording whether the state session is reallocated. |
 | The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | A state capture with the host device connected and disconnected. |
+| A fader click in TotalMix FX moves block-5 `0x0032` (the page scalar): inputs 0–17, playbacks 18–35. TotalMix Remote 2.0 did not send it on a tested click, and did not send the stored-group mask (`0x1000`) or enable flag on a tested group edit. | A client trace of the commit/Store gesture, or the same gesture against a 2.x host. |
+| The fader group mask (`0x1000`..`0x8000`) is verified in the TotalMix FX host state. A client-to-host write of the mask is not yet observed. | A Remote client trace while a stored group is committed. |
 
 ## 7. Decode status
 
@@ -1871,7 +1890,8 @@ remaining records from its seed.
 | Status properties of §4.5.3 | Seed or opaque client store |
 | Block 3 fields | Model, factory default, seed or opaque client store |
 | Block 5 names and their opaque tails | Seed, profile or opaque client store |
-| Fader property 2 and cells at destination 18 and above | Seed |
+| Fader property 2 group bits (bits 12–16) | Model |
+| Fader property 2 remaining bits and cells at destination 18 and above | Seed |
 
 A client set to a block 3 or block 5 record the model does not interpret is
 kept opaquely, autosaved and served back in the state blob. The factory block

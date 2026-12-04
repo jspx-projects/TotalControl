@@ -27,7 +27,80 @@ const MAX_CONTROL: usize = 65535;
 /// How long the server waits for the rest of an HTTP request or control
 /// frame.  A client that opens a connection and sends no request must not
 /// hold the thread, and a controls write must not wait for an HTTP header.
-const READ_TIMEOUT: Duration = Duration::from_millis(1000);
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The most TCP connections the server holds at once.
+const MAX_CONNECTIONS: usize = 100;
+
+/// One live TCP control session.
+struct ControlSession {
+    magic: [u8; 3],
+    stream: TcpStream,
+}
+
+/// The live TCP control sessions.
+///
+/// The Remote client keeps its registration on a TCP control connection.
+/// The UDP channel closes with `0x11`; the TCP channel must close with the
+/// same frame before the process exits, or the client keeps the dead
+/// connection and never registers against the next server start.
+pub struct ControlRegistry {
+    sessions: std::collections::HashMap<u64, ControlSession>,
+    next: u64,
+}
+
+impl Default for ControlRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ControlRegistry {
+    pub fn new() -> Self {
+        Self {
+            sessions: std::collections::HashMap::new(),
+            next: 0,
+        }
+    }
+
+    /// Remember a control connection once its first frame supplies the nonce.
+    fn register(&mut self, stream: &TcpStream, magic: [u8; 3]) -> Option<u64> {
+        let stream = stream.try_clone().ok()?;
+        let id = self.next;
+        self.next = self.next.wrapping_add(1);
+        self.sessions.insert(id, ControlSession { magic, stream });
+        Some(id)
+    }
+
+    fn update(&mut self, id: u64, magic: [u8; 3]) {
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.magic = magic;
+        }
+    }
+
+    /// Remove one session and close it with `0x11`.
+    fn remove(&mut self, id: u64) {
+        if let Some(session) = self.sessions.remove(&id) {
+            let close = udp::frame(udp::CMD_SESSION_CLOSE, session.magic, 0, &[]);
+            let mut stream = &session.stream;
+            let _ = stream.write_all(&close);
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+    }
+
+    /// Close every live control session with `0x11`, then close its write
+    /// side so the client reads end-of-stream after the frame.
+    pub fn close_all(&mut self) {
+        for (_, session) in self.sessions.drain() {
+            let close = udp::frame(udp::CMD_SESSION_CLOSE, session.magic, 0, &[]);
+            let mut stream = &session.stream;
+            let _ = stream.write_all(&close);
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+        }
+    }
+}
 
 /// The device the server offers.
 #[derive(Clone, Debug)]
@@ -152,11 +225,13 @@ fn handle_control(
     head: &mut Vec<u8>,
     peer: &str,
     opened: Instant,
+    control: &Arc<Mutex<ControlRegistry>>,
 ) {
     let _ = stream.set_read_timeout(Some(CONTROL_TIMEOUT));
     let mut chunk = [0u8; 2048];
     let mut frames = 0u32;
     let mut delta_sequence = 0u16;
+    let mut session = None;
     loop {
         if !read_more(stream, head, udp::HEADER_LEN, &mut chunk) {
             break;
@@ -171,6 +246,12 @@ fn handle_control(
         }
         if !read_more(stream, head, length, &mut chunk) {
             break;
+        }
+        if let Ok(mut registry) = control.lock() {
+            match session {
+                Some(id) => registry.update(id, parsed.magic),
+                None => session = registry.register(stream, parsed.magic),
+            }
         }
         frames = frames.wrapping_add(1);
         if parsed.command == udp::CMD_SET {
@@ -210,6 +291,11 @@ fn handle_control(
         }
         head.drain(..length);
     }
+    if let Some(id) = session {
+        if let Ok(mut registry) = control.lock() {
+            registry.remove(id);
+        }
+    }
     debug!(
         "conn {peer} control closed after {frames} frame(s), {:.3}s",
         opened.elapsed().as_secs_f32()
@@ -244,6 +330,7 @@ fn handle(
     remote: Arc<Mutex<RemoteSessions>>,
     state_fetch_waiting: Arc<AtomicUsize>,
     barrier: Arc<ApplyBarrier>,
+    control: Arc<Mutex<ControlRegistry>>,
 ) {
     let peer_addr = stream.peer_addr().ok();
     let peer = peer_addr
@@ -254,11 +341,12 @@ fn handle(
         .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
     let opened = Instant::now();
     debug!("conn {peer} open");
-    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let mut head = Vec::with_capacity(128);
     let mut chunk = [0u8; 256];
+    loop {
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     if !read_more(&mut stream, &mut head, 4, &mut chunk) {
-        debug!("conn {peer} closed before a request after {:.3}s", opened.elapsed().as_secs_f32());
+        debug!("conn {peer} idle after {:.3}s", opened.elapsed().as_secs_f32());
         return;
     }
     debug!(
@@ -266,10 +354,16 @@ fn handle(
         &head[..head.len().min(8)]
     );
     if is_control_frame(&head) {
-        handle_control(&mut stream, &backend, &mut head, &peer, opened);
+        handle_control(&mut stream, &backend, &mut head, &peer, opened, &control);
         // The client may follow the control frames with an HTTP state
         // request on the same connection.  Serve what remains; an empty
-        // remainder just closes the control connection.
+        // remainder continues to the next request on this connection.
+        if head.is_empty() {
+            continue;
+        }
+        if head.len() < 4 && !read_more(&mut stream, &mut head, 4, &mut chunk) {
+            return;
+        }
     }
     while !head.windows(4).any(|window| window == b"\r\n\r\n") && head.len() < MAX_HEAD {
         match stream.read(&mut chunk) {
@@ -358,12 +452,20 @@ fn handle(
     };
     let _ = stream.write_all(&response(&body));
     let _ = stream.flush();
-    // The server closes the connection right after the response, as the
-    // Remote server does; the client reads the body by Content-length.
+    // Keep the HTTP/1.1 connection open.  The client fetches the device list
+    // once a second and the state on connect; closing after one response
+    // leaves a restarted client retrying instead of registering.
+    let end = head
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .map(|index| index + 4)
+        .unwrap_or(head.len());
+    head.drain(..end);
     debug!(
-        "conn {peer} done after {:.3}s",
+        "conn {peer} served after {:.3}s",
         opened.elapsed().as_secs_f32()
     );
+    }
 }
 
 /// Serve HTTP requests until the process ends.
@@ -378,16 +480,32 @@ pub fn serve(
     remote: Arc<Mutex<RemoteSessions>>,
     state_fetch_waiting: Arc<AtomicUsize>,
     barrier: Arc<ApplyBarrier>,
+    control: Arc<Mutex<ControlRegistry>>,
 ) {
+    let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    drop(stream);
+                    continue;
+                }
                 let backend = Arc::clone(&backend);
                 let device = Arc::clone(&device);
                 let remote = Arc::clone(&remote);
                 let state_fetch_waiting = Arc::clone(&state_fetch_waiting);
                 let barrier = Arc::clone(&barrier);
+                let control = Arc::clone(&control);
+                let active = Arc::clone(&active);
                 thread::spawn(move || {
+                    struct Active(Arc<AtomicUsize>);
+                    impl Drop for Active {
+                        fn drop(&mut self) {
+                            self.0.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }
+                    let _active = Active(active);
                     handle(
                         stream,
                         backend,
@@ -395,6 +513,7 @@ pub fn serve(
                         remote,
                         state_fetch_waiting,
                         barrier,
+                        control,
                     )
                 });
             }
@@ -593,6 +712,7 @@ mod tests {
             Arc::clone(&remote),
             gate,
             Arc::clone(&barrier),
+            Arc::new(Mutex::new(ControlRegistry::new())),
         );
 
         let response = client.join().unwrap();
@@ -635,6 +755,83 @@ mod tests {
             Ok(Vec::new()),
             "the client would receive the backlog a second time"
         );
+    }
+
+    #[test]
+    fn a_persistent_connection_serves_a_second_request() {
+        let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(
+            crate::backend::BlobBackend::empty(),
+        )));
+        let device = Arc::new(RwLock::new(Device {
+            name: "Fireface UCX (1)".into(),
+            id: 1,
+        }));
+        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let barrier = Arc::new(ApplyBarrier::new());
+        let gate = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("listener address");
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).expect("connect");
+            let mut bodies = Vec::new();
+            for _ in 0..2 {
+                stream
+                    .write_all(b"GET ?t=deviceList HTTP/1.1\r\n\r\n")
+                    .expect("request");
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).expect("header");
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head);
+                let length: usize = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Content-length: "))
+                    .expect("length")
+                    .trim()
+                    .parse()
+                    .expect("length value");
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).expect("body");
+                bodies.push(body);
+            }
+            bodies
+        });
+        let (stream, _) = listener.accept().expect("accept");
+        handle(
+            stream,
+            backend,
+            device,
+            Arc::clone(&remote),
+            gate,
+            Arc::clone(&barrier),
+            Arc::new(Mutex::new(ControlRegistry::new())),
+        );
+        let bodies = client.join().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0], bodies[1]);
+        assert!(!bodies[0].is_empty());
+    }
+
+    #[test]
+    fn closing_the_control_registry_sends_eleven() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("listener address");
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).expect("connect");
+            let mut frame = [0u8; 8];
+            stream.read_exact(&mut frame).expect("close frame");
+            frame
+        });
+        let (stream, _) = listener.accept().expect("accept");
+        let mut registry = ControlRegistry::new();
+        let magic = [0x5a, 0x12, 0x34];
+        assert!(registry.register(&stream, magic).is_some());
+        registry.close_all();
+        let frame = client.join().unwrap();
+        assert_eq!(frame[0], udp::CMD_SESSION_CLOSE);
+        assert_eq!(frame[1..4], magic);
     }
 }
 

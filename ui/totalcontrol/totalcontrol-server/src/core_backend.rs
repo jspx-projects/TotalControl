@@ -4844,7 +4844,15 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // rebuilds it from the link record, as TotalMix Remote does.
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
+        let log_sets = std::env::var_os("TOTALCONTROL_LOG_SETS").is_some();
         for (key, value) in records {
+            if log_sets {
+                log::info!(
+                    "set {:02x?} = {}",
+                    key,
+                    crate::record::value_f32(value)
+                );
+            }
             // The host accepts only a key with odd parity; an even-parity
             // key is ignored before it reaches the model.
             if !key_has_odd_parity(key) {
@@ -5899,6 +5907,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     else {
                         return false;
                     };
+                    // Fader property 2 is the group mask: bits 12..15 are
+                    // Fader Groups 1..4 and bit 16 is the free/quick group.
+                    // The client sends the full mask for the clicked channel.
+                    // A state load and a scene apply replay the stored leaf
+                    // and do not change the group.
+                    if !self.loading && !self.scene_apply {
+                        let bits = number.round() as i64;
+                        for group in 0..crate::groups::GROUP_COUNT {
+                            let member = (bits & (0x1000 << group)) != 0;
+                            self.groups.set_fader_member(group, id, member);
+                        }
+                        self.groups
+                            .set_global_member(id, (bits & 0x10000) != 0);
+                    }
                     self.state.channels.entry(id).or_default().fields.insert(
                         FieldId::OutputFaderProperty,
                         FieldValue {
@@ -7286,6 +7308,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 "reset {command} postcondition not met: {outcome:?} (attempt {})",
                 attempt + 1
             );
+        }
+        // The settings reset clears the four stored groups of each kind.
+        // The shift-click quick group is not a stored group and stays.
+        if action
+            .steps
+            .iter()
+            .any(|step| matches!(step, crate::reset_action::ResetStep::ResetSettings))
+        {
+            self.groups.clear_stored();
+            // The served fader property carries the stored-group mask.  A
+            // Total Reset clears the Groups card, so clear bits 12..15 and
+            // keep the free-group bit 16.
+            for channel in self.state.channels.values_mut() {
+                let Some(field) = channel.fields.get_mut(&FieldId::OutputFaderProperty)
+                else {
+                    continue;
+                };
+                if let Value::Number(number) = field.value {
+                    field.value =
+                        Value::Number(((number.round() as i64) & !0xF000) as f32);
+                }
+            }
         }
         let _ = outcome;
         true
@@ -11749,6 +11793,180 @@ mod tests {
         backend.toggle_global_fader_member(input2);
         backend.toggle_global_fader_member(output0);
         assert!(!backend.groups.global_enabled());
+    }
+
+    #[test]
+    fn a_client_fader_property_sets_the_quick_group() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        // Display channel 0 is AN 1/2, display channel 2 is AN 3/4.
+        let a = 2;
+        let b = 4;
+        for pair in [1, 2] {
+            backend
+                .device_mut()
+                .set_output_linked(pair, false)
+                .expect("split output pair");
+        }
+        backend.set_output_number(a, FieldId::OutputFaderLevel, -20.0);
+        backend.set_output_number(b, FieldId::OutputFaderLevel, -30.0);
+        let id_a = mixer_projection::output_id(backend.device(), profile, a).expect("output a");
+        let id_b = mixer_projection::output_id(backend.device(), profile, b).expect("output b");
+
+        // A client that is not in the group clears the bit; that must not
+        // add the channel.
+        backend.apply(&[(fader_key(0, 2), f32_value(0.0))]);
+        assert!(!backend.groups.global_members().contains(&id_a));
+
+        // One Shift+click per channel: fader property 2 bit 16 set.
+        backend.apply(&[(fader_key(0, 2), f32_value(65536.0))]);
+        backend.apply(&[(fader_key(2, 2), f32_value(65536.0))]);
+        assert!(backend.groups.global_members().contains(&id_a));
+        assert!(backend.groups.global_members().contains(&id_b));
+        assert!(backend.groups.global_enabled());
+
+        // Moving display channel 0 by +10 dB moves display channel 2.
+        backend.apply(&[(fader_key(0, 0), f32_value(-10.0))]);
+        assert!(
+            (backend
+                .output_number(b, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 20.0)
+                .abs()
+                < 0.01
+        );
+
+        // A second Shift+click removes the channel from the quick group.
+        backend.apply(&[(fader_key(0, 2), f32_value(0.0))]);
+        assert!(!backend.groups.global_members().contains(&id_a));
+        backend.apply(&[(fader_key(0, 0), f32_value(-15.0))]);
+        assert!(
+            (backend
+                .output_number(b, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 20.0)
+                .abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn a_client_page_scalar_is_served_back() {
+        use crate::record::{f32_value, value_f32};
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = [0x32, 0x00, 0x00, 0x50];
+        backend.apply(&[(key, f32_value(18.0))]);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&key]),
+            18.0,
+            "the page scalar was not served back"
+        );
+    }
+
+    #[test]
+    fn a_client_fader_mask_sets_the_stored_fader_groups() {
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let a = mixer_projection::output_id(backend.device(), profile, 2).expect("output a");
+        let b = mixer_projection::output_id(backend.device(), profile, 4).expect("output b");
+
+        // Display channel 0 joins Fader Group 1; display channel 2 joins
+        // Group 2.  The property value is the full mask.
+        backend.apply(&[(fader_key(0, 2), f32_value(0x1000 as f32))]);
+        backend.apply(&[(fader_key(2, 2), f32_value(0x2000 as f32))]);
+        assert!(backend.groups.members(GroupKind::Fader, 0).contains(&a));
+        assert!(backend.groups.members(GroupKind::Fader, 1).contains(&b));
+
+        // Clearing the mask removes only that membership.
+        backend.apply(&[(fader_key(0, 2), f32_value(0.0))]);
+        assert!(!backend.groups.members(GroupKind::Fader, 0).contains(&a));
+        assert!(backend.groups.members(GroupKind::Fader, 1).contains(&b));
+    }
+
+    #[test]
+    fn an_enabled_stored_fader_group_gangs_its_members() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use crate::state_map::fader_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let a = 2;
+        let b = 4;
+        for pair in [1, 2] {
+            backend
+                .device_mut()
+                .set_output_linked(pair, false)
+                .expect("split output pair");
+        }
+        backend.set_output_number(a, FieldId::OutputFaderLevel, -20.0);
+        backend.set_output_number(b, FieldId::OutputFaderLevel, -30.0);
+
+        // Both display channels join Group 1, then the client enables it.
+        backend.apply(&[
+            (fader_key(0, 2), f32_value(0x1000 as f32)),
+            (fader_key(2, 2), f32_value(0x1000 as f32)),
+            (block3_key(0x000b), f32_value(1.0)),
+        ]);
+
+        // Moving display channel 0 by +10 dB moves display channel 2.
+        backend.apply(&[(fader_key(0, 0), f32_value(-10.0))]);
+        assert!(
+            (backend
+                .output_number(b, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 20.0)
+                .abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn total_reset_keeps_the_quick_group_and_clears_the_stored_groups() {
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        let a = mixer_projection::output_id(backend.device(), profile, 2).expect("output a");
+        let stored: std::collections::BTreeSet<_> = [a].into_iter().collect();
+        backend.set_group_members(GroupKind::Fader, 0, stored);
+        backend.set_group_flag(GroupKind::Fader, 0, true);
+        assert!(backend.groups.flag(GroupKind::Fader, 0));
+
+        backend.apply(&[(fader_key(0, 2), f32_value(0x11000 as f32))]);
+        assert!(backend.groups.global_members().contains(&a));
+        assert!(backend.groups.members(GroupKind::Fader, 0).contains(&a));
+
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+        assert!(backend.groups.members(GroupKind::Fader, 0).is_empty());
+        assert!(!backend.groups.flag(GroupKind::Fader, 0));
+        assert!(backend.groups.global_members().contains(&a));
+        assert!(backend.groups.global_enabled());
+        let mask = backend
+            .state
+            .channels
+            .get(&a)
+            .and_then(|channel| channel.fields.get(&FieldId::OutputFaderProperty))
+            .map(|field| &field.value);
+        assert_eq!(
+            mask,
+            Some(&Value::Number(65536.0)),
+            "the served stored-group mask survived Total Reset"
+        );
     }
 
     #[test]

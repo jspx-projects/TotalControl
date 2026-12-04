@@ -134,6 +134,15 @@ impl Groups {
         out
     }
 
+    /// Clear the four stored groups per kind.
+    ///
+    /// Total Reset clears the Groups card, including its memberships.  The
+    /// shift-click quick group is not a stored group and keeps its members.
+    pub fn clear_stored(&mut self) {
+        self.members = Default::default();
+        self.flags = Default::default();
+    }
+
     pub fn global_members(&self) -> &BTreeSet<ChannelId> {
         &self.global_members
     }
@@ -169,6 +178,37 @@ impl Groups {
             self.global_members.insert(channel);
             self.global_enabled = true;
             true
+        }
+    }
+
+    /// Set one channel's membership in a stored fader group.
+    ///
+    /// The Remote client sends fader property 2 for every member: bits 12..15
+    /// are Fader Groups 1..4.  The enable flag (`0x000b`..`0x000e`) decides
+    /// whether the stored group acts on the device.
+    pub fn set_fader_member(&mut self, group: usize, channel: ChannelId, member: bool) {
+        if group >= GROUP_COUNT {
+            return;
+        }
+        let set = &mut self.members[GroupKind::Fader.index()][group];
+        if member {
+            set.insert(channel);
+        } else {
+            set.remove(&channel);
+        }
+    }
+
+    /// Set one channel's quick-group membership from the client's group bit.
+    ///
+    /// The Remote client sends fader property 2 for every member: bit 16 is
+    /// the free fader group.  The first member turns the global master on;
+    /// removing the last member turns it off.
+    pub fn set_global_member(&mut self, channel: ChannelId, member: bool) {
+        if member {
+            self.global_members.insert(channel);
+            self.global_enabled = true;
+        } else if self.global_members.remove(&channel) && self.global_members.is_empty() {
+            self.global_enabled = false;
         }
     }
 

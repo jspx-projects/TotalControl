@@ -476,12 +476,13 @@ fn switch_callback(
     state_path: Arc<Mutex<Option<PathBuf>>>,
     session_epoch: Arc<AtomicU64>,
     remote: Arc<Mutex<RemoteSessions>>,
+    control: Arc<Mutex<http::ControlRegistry>>,
 ) -> totalcontrol_server::settings::SwitchFn {
     Arc::new(move |model: &str, serial: Option<&str>| {
         let Some(kind) = kind.as_deref() else {
             return Err("this daemon serves a captured state, not a device".into());
         };
-        switch_unit(
+        let result = switch_unit(
             &backend,
             &served,
             &state_path,
@@ -491,7 +492,15 @@ fn switch_callback(
             extra.as_deref(),
             model,
             serial,
-        )
+        );
+        if result.is_ok() {
+            // A control session belongs to the old unit.  The UDP loop
+            // closes its own sessions when it sees the epoch.
+            if let Ok(mut control) = control.lock() {
+                control.close_all();
+            }
+        }
+        result
     })
 }
 
@@ -500,6 +509,8 @@ fn spawn_state_saver(
     path: Arc<Mutex<Option<PathBuf>>>,
     save_now: Arc<AtomicBool>,
     udp_stop: Arc<AtomicBool>,
+    udp_done: Arc<AtomicBool>,
+    control: Arc<Mutex<http::ControlRegistry>>,
 ) {
     thread::spawn(move || {
         let interval = std::env::var("TOTALCONTROL_STATE_SAVE_SECS")
@@ -560,10 +571,20 @@ fn spawn_state_saver(
                 }
             }
             if SHUTDOWN.load(Ordering::SeqCst) {
-                // Stop the UDP loop first and give it one read timeout to
-                // close every live session with 0x11.  Then save and exit.
+                // Close every live session with 0x11 on both channels before
+                // the process exits.  The UDP loop closes its sessions on
+                // the next read timeout; the TCP control connections are
+                // closed here, synchronously.  Then save and exit.
                 udp_stop.store(true, Ordering::SeqCst);
-                thread::sleep(Duration::from_millis(650));
+                if let Ok(mut control) = control.lock() {
+                    control.close_all();
+                }
+                // Wait for the UDP loop to send every 0x11, rather than
+                // exiting on a fixed sleep that can cut the close off.
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !udp_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 if let Ok(backend) = backend.lock() {
                     let blob =
                         live_state::encode_snapshot(backend.live_state_snapshot());
@@ -649,9 +670,11 @@ fn main() {
     let state_path = Arc::new(Mutex::new(opened.state_path));
     let save_now = Arc::new(AtomicBool::new(false));
     let udp_stop = Arc::new(AtomicBool::new(false));
+    let udp_done = Arc::new(AtomicBool::new(false));
     let session_epoch = Arc::new(AtomicU64::new(0));
     let state_fetch_waiting = Arc::new(AtomicUsize::new(0));
     let apply_barrier = Arc::new(remote_session::ApplyBarrier::new());
+    let control = Arc::new(Mutex::new(http::ControlRegistry::new()));
     let remote = Arc::new(Mutex::new(RemoteSessions::new()));
     let _session_ticker = remote_session::spawn_ticker(
         Arc::clone(&remote),
@@ -668,6 +691,8 @@ fn main() {
             Arc::clone(&state_path),
             Arc::clone(&save_now),
             Arc::clone(&udp_stop),
+            Arc::clone(&udp_done),
+            Arc::clone(&control),
         );
     }
     totalcontrol_server::settings::serve(
@@ -680,6 +705,7 @@ fn main() {
             Arc::clone(&state_path),
             Arc::clone(&session_epoch),
             Arc::clone(&remote),
+            Arc::clone(&control),
         ),
     );
 
@@ -728,6 +754,7 @@ fn main() {
     let udp_fetch_gate = Arc::clone(&state_fetch_waiting);
     let udp_barrier = Arc::clone(&apply_barrier);
     let udp_stop_thread = Arc::clone(&udp_stop);
+    let udp_done_thread = Arc::clone(&udp_done);
     let udp_thread = thread::spawn(move || {
         if let Err(error) = udp::serve(
             socket,
@@ -740,6 +767,7 @@ fn main() {
             udp_fetch_gate,
             udp_barrier,
             udp_stop_thread,
+            udp_done_thread,
         ) {
             eprintln!("udp: {error}");
         }
@@ -752,6 +780,7 @@ fn main() {
         remote,
         state_fetch_waiting,
         apply_barrier,
+        control,
     );
     let _ = udp_thread.join();
 }
