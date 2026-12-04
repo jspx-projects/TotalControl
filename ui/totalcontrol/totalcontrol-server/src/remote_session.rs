@@ -201,9 +201,27 @@ impl RemoteSessions {
         }
     }
 
+    /// The first state session whose UDP entry is gone.
+    ///
+    /// A fetch that never registers loses its UDP entry after the entry
+    /// countdown.  Its state session is then dead weight: reusing it keeps a
+    /// reconnecting client from filling all ten slots with abandoned
+    /// fetches.
+    fn abandoned_state(&self) -> Option<usize> {
+        self.state.iter().position(|slot| {
+            slot.as_ref().is_some_and(|state| {
+                !self
+                    .udp
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.key.nonce == state.id)
+            })
+        })
+    }
+
     /// Whether a state fetch can allocate a state session.
     pub fn has_state_room(&self) -> bool {
-        self.state.iter().any(Option::is_none)
+        self.state.iter().any(Option::is_none) || self.abandoned_state().is_some()
     }
 
     /// Allocate the state session for one `?t=all` fetch and, when the table
@@ -212,7 +230,14 @@ impl RemoteSessions {
     /// `None` means all ten state sessions are occupied; the caller returns
     /// the empty `?t=all` body.
     pub fn allocate_state(&mut self, ip: IpAddr) -> Option<Allocation> {
-        let slot = self.state.iter().position(Option::is_none)?;
+        let slot = match self.state.iter().position(Option::is_none) {
+            Some(slot) => slot,
+            None => {
+                let slot = self.abandoned_state()?;
+                self.state[slot] = None;
+                slot
+            }
+        };
         self.next_id = self.next_id.wrapping_add(1);
         if self.next_id == 0 {
             self.next_id = 2;
@@ -505,6 +530,27 @@ mod tests {
         }
         assert!(sessions.allocate_state("127.0.0.2".parse().unwrap()).is_none());
         assert_eq!(sessions.state_count(), STATE_SESSION_MAX);
+    }
+
+    #[test]
+    fn an_abandoned_state_session_is_reused() {
+        let mut sessions = RemoteSessions::new();
+        let ip = "127.0.0.2".parse().unwrap();
+        for _ in 0..STATE_SESSION_MAX {
+            assert!(sessions.allocate_state(ip).is_some());
+        }
+        assert!(sessions.allocate_state(ip).is_none());
+        // A fetch that never registers loses its UDP entry.  The state
+        // session it held is then abandoned and may be reused.
+        for _ in 0..((UDP_ENTRY_TICKS + 1) * 5) {
+            sessions.tick();
+        }
+        assert_eq!(sessions.udp_count(), 0);
+        assert!(sessions.has_state_room());
+        let reused = sessions.allocate_state(ip).expect("reuse an abandoned slot");
+        assert_eq!(sessions.state_count(), STATE_SESSION_MAX);
+        assert_eq!(sessions.udp_count(), 1);
+        assert!(sessions.contains(key("127.0.0.2", reused.id)));
     }
 
     #[test]

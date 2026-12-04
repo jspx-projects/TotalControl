@@ -42,6 +42,8 @@ fi
 MODEL="${TOTALCONTROL_MODEL:-auto}"
 HOST_IP="${TOTALCONTROL_HOST_IP:-127.0.0.2}"
 PORT="${TOTALCONTROL_PORT:-7010}"
-ID="${TOTALCONTROL_DEVICE_ID:-$(date +%s)}"
+# A fresh id on every start makes the client reload the state and take the
+# new session nonce, even when a bail-out and restart share one second.
+ID="${TOTALCONTROL_DEVICE_ID:-$(( ( $(date +%s%N) / 1000 ^ $$ ) & 0x7fffffff ))}"
 exec "$BIN" --core fireface --model "$MODEL" \
     --id "$ID" --http "$HOST_IP:$PORT" --udp "$HOST_IP:$PORT" "$@"

@@ -7,14 +7,14 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-use log::{debug, warn};
+use log::{debug, info, warn};
 
 use crate::backend::Backend;
 use crate::meter;
@@ -185,6 +185,10 @@ struct Session {
     /// client IPv4 address and nonce; the source port supplies the reply
     /// address when no host port is configured.
     peer: SocketAddr,
+    /// The server's connected socket for this client.  Every reply leaves on
+    /// this socket, as the host's Remote server does.  The client reads its
+    /// bound host port, not a duplicate on its source port.
+    socket: UdpSocket,
     /// The server's own delta counter.
     sequence: u16,
     /// Last datagram from this peer; a timeout is a client disconnect.
@@ -241,37 +245,29 @@ fn reply_target(peer: SocketAddr, reply_port: Option<u16>) -> SocketAddr {
     }
 }
 
-/// Send a frame to the client's reply address.
+/// Open the connected socket for one client session.
 ///
-/// The client may read either the socket bound to the host port or the socket
-/// it sent from, depending on the build.  When the two differ the frame goes
-/// to both; the duplicate is harmless because every frame is idempotent.
-fn send_reply(socket: &UdpSocket, frame: &[u8], target: SocketAddr) -> io::Result<usize> {
-    socket.send_to(frame, target)
+/// The host's Remote server creates one socket per client, connects it to
+/// `<client IPv4>:<server port>` and sends every reply on it.  The source is
+/// the server's own address and an ephemeral port, so the client's connected
+/// send socket never receives a duplicate and keeps one socket to read.
+fn open_session_socket(
+    server: &UdpSocket,
+    target: SocketAddr,
+) -> io::Result<UdpSocket> {
+    let local = server
+        .local_addr()
+        .map(|address| address.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let socket = UdpSocket::bind(SocketAddr::new(local, 0))?;
+    socket.connect(target)?;
+    Ok(socket)
 }
 
-/// Send to the reply address and, when different, to the datagram's source.
-///
-/// The server must never send a frame to its own bound address: it would
-/// receive that frame on the next loop iteration, open a session against
-/// itself, and spend the receive budget parsing its own deltas.  That happens
-/// when the host port and the server's UDP port are the same and the client
-/// sends from a different port, which is exactly the normal Remote client.
-fn send_reply_both(
-    socket: &UdpSocket,
-    frame: &[u8],
-    target: SocketAddr,
-    peer: SocketAddr,
-) -> io::Result<usize> {
-    let local = socket.local_addr().ok();
-    let mut sent = 0;
-    if Some(target) != local {
-        sent = send_reply(socket, frame, target)?;
+impl Session {
+    fn send(&self, frame: &[u8]) -> io::Result<usize> {
+        self.socket.send(frame)
     }
-    if target != peer && Some(peer) != local {
-        let _ = socket.send_to(frame, peer);
-    }
-    Ok(sent)
 }
 
 /// Retransmit the oldest unacknowledged delta of every session.
@@ -280,9 +276,7 @@ fn send_reply_both(
 /// with the same sequence.  After fifteen retries the session is closed with
 /// `0x11` and dropped.
 fn retransmit_all(
-    socket: &UdpSocket,
     sessions: &mut HashMap<ClientKey, Session>,
-    reply_port: Option<u16>,
     remote: &Arc<Mutex<RemoteSessions>>,
 ) {
     let now = Instant::now();
@@ -299,14 +293,13 @@ fn retransmit_all(
         }
         pending.retries += 1;
         pending.sent_at = now;
-        let target = reply_target(session.peer, reply_port);
         let frame = frame(
             CMD_DELTA_RETRY,
             session.magic,
             pending.sequence,
             &pending.body,
         );
-        let _ = send_reply_both(socket, &frame, target, session.peer);
+        let _ = session.send(&frame);
     }
     let closed: Vec<ClientKey> = sessions
         .iter()
@@ -318,24 +311,17 @@ fn retransmit_all(
             if let Ok(mut remote) = remote.lock() {
                 remote.remove_udp(key);
             }
-            let target = reply_target(session.peer, reply_port);
             let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
-            let _ = send_reply_both(socket, &close, target, session.peer);
+            let _ = session.send(&close);
         }
     }
 }
 
 /// Send one delta and keep it for acknowledgement.
-fn send_delta(
-    socket: &UdpSocket,
-    session: &mut Session,
-    target: SocketAddr,
-    peer: SocketAddr,
-    body: Vec<u8>,
-) {
+fn send_delta(session: &mut Session, body: Vec<u8>) {
     let sequence = session.next_sequence();
     let frame = frame(CMD_DELTA, session.magic, sequence, &body);
-    let _ = send_reply_both(socket, &frame, target, peer);
+    let _ = session.send(&frame);
     session.queue_delta(sequence, body);
 }
 
@@ -347,13 +333,10 @@ fn send_delta(
 /// as one `0b` delta when it fits in one frame.  When the complete state does
 /// not fit, the session is closed so the client refetches the full state.
 fn flush_outbox(
-    socket: &UdpSocket,
     session: &mut Session,
     key: ClientKey,
     remote: &Arc<Mutex<RemoteSessions>>,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
-    target: SocketAddr,
-    peer: SocketAddr,
 ) {
     if !session.pending.is_empty() {
         return;
@@ -417,7 +400,7 @@ fn flush_outbox(
         session.closed = true;
         return;
     }
-    send_delta(socket, session, target, peer, body);
+    send_delta(session, body);
 }
 
 /// One set waiting for the serialized apply worker.
@@ -624,15 +607,14 @@ fn drain_results(
 /// client must fetch the state and register again, and `0x11` is the frame
 /// that returns it to that state.  Continuing the old session would keep a
 /// meter stream alive against a device the client did not register for.
-fn close_sessions(
-    socket: &UdpSocket,
-    sessions: &mut HashMap<ClientKey, Session>,
-    reply_port: Option<u16>,
-) {
+fn close_sessions(sessions: &mut HashMap<ClientKey, Session>) {
+    let count = sessions.len();
     for (_, session) in sessions.drain() {
-        let target = reply_target(session.peer, reply_port);
         let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
-        let _ = send_reply_both(socket, &close, target, session.peer);
+        let _ = session.send(&close);
+    }
+    if count > 0 {
+        info!("closed {count} UDP session(s) with 0x11");
     }
 }
 
@@ -644,9 +626,7 @@ fn close_sessions(
 fn apply_device_switch(
     epoch: &Option<Arc<AtomicU64>>,
     last_epoch: &mut u64,
-    socket: &UdpSocket,
     sessions: &mut HashMap<ClientKey, Session>,
-    reply_port: Option<u16>,
     remote: &Arc<Mutex<RemoteSessions>>,
 ) -> bool {
     let Some(epoch) = epoch else {
@@ -663,7 +643,7 @@ fn apply_device_switch(
     if let Ok(mut remote) = remote.lock() {
         remote.reset_for(current);
     }
-    close_sessions(socket, sessions, reply_port);
+    close_sessions(sessions);
     true
 }
 
@@ -679,6 +659,7 @@ pub fn serve(
     state_fetch_waiting: Arc<AtomicUsize>,
     barrier: Arc<ApplyBarrier>,
     stop: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
 ) -> io::Result<()> {
     serve_with_stop(
         socket,
@@ -691,6 +672,7 @@ pub fn serve(
         Some(session_epoch),
         state_fetch_waiting,
         barrier,
+        Some(done),
     )
 }
 
@@ -706,6 +688,7 @@ fn serve_with_stop(
     session_epoch: Option<Arc<AtomicU64>>,
     state_fetch_waiting: Arc<AtomicUsize>,
     barrier: Arc<ApplyBarrier>,
+    done: Option<Arc<AtomicBool>>,
 ) -> io::Result<()> {
     let (job_tx, job_rx) = mpsc::channel::<ApplyRequest>();
     let (result_tx, result_rx) = mpsc::channel::<ApplyOutcome>();
@@ -754,15 +737,16 @@ fn serve_with_stop(
             // A server that stops must return every client to the fetch
             // state; a live client would otherwise keep the old session and
             // its stale Control Room.
-            close_sessions(&socket, &mut sessions, reply_port);
+            close_sessions(&mut sessions);
+            if let Some(done) = &done {
+                done.store(true, Ordering::SeqCst);
+            }
             return Ok(());
         }
         if apply_device_switch(
             &session_epoch,
             &mut last_epoch,
-            &socket,
             &mut sessions,
-            reply_port,
             &remote,
         ) {
             save_now.store(true, Ordering::Relaxed);
@@ -794,12 +778,11 @@ fn serve_with_stop(
                         if let Ok(mut remote) = remote.lock() {
                             remote.remove_udp(key);
                         }
-                        let target = reply_target(session.peer, reply_port);
                         let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
-                        let _ = send_reply_both(&socket, &close, target, session.peer);
+                        let _ = session.send(&close);
                     }
                 }
-                retransmit_all(&socket, &mut sessions, reply_port, &remote);
+                retransmit_all(&mut sessions, &remote);
                 continue;
             }
             Err(error) => return Err(error),
@@ -812,9 +795,7 @@ fn serve_with_stop(
         if apply_device_switch(
             &session_epoch,
             &mut last_epoch,
-            &socket,
             &mut sessions,
-            reply_port,
             &remote,
         ) {
             save_now.store(true, Ordering::Relaxed);
@@ -874,16 +855,27 @@ fn serve_with_stop(
         }
         let session = match sessions.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(Session {
-                magic: parsed.magic,
-                peer,
-                sequence: 0,
-                last_seen: Instant::now(),
-                pending: VecDeque::new(),
-                registration: Vec::new(),
-                last_set_sequence: None,
-                closed: false,
-            }),
+            Entry::Vacant(entry) => {
+                let target = reply_target(peer, reply_port);
+                let client = match open_session_socket(&socket, target) {
+                    Ok(socket) => socket,
+                    Err(error) => {
+                        warn!("cannot open session socket for {peer}: {error}");
+                        continue;
+                    }
+                };
+                entry.insert(Session {
+                    magic: parsed.magic,
+                    peer,
+                    socket: client,
+                    sequence: 0,
+                    last_seen: Instant::now(),
+                    pending: VecDeque::new(),
+                    registration: Vec::new(),
+                    last_set_sequence: None,
+                    closed: false,
+                })
+            }
         };
         session.magic = parsed.magic;
         session.peer = peer;
@@ -910,7 +902,7 @@ fn serve_with_stop(
                     );
                 }
                 let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
-                let sent = send_reply_both(&socket, &ack, target, peer)?;
+                let sent = session.send(&ack)?;
                 debug!("ack {sent} bytes -> {target}");
                 // A repeated sequence is the client's retransmit.  The host
                 // acknowledges it and does not apply the parameter records
@@ -989,7 +981,7 @@ fn serve_with_stop(
                 // The records were applied on the first frame, so only the
                 // acknowledgement and the pending delta are repeated.
                 let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
-                let _ = send_reply_both(&socket, &ack, target, peer);
+                let _ = session.send(&ack);
                 if let Some(pending) = session.pending.front() {
                     let retry = frame(
                         CMD_DELTA_RETRY,
@@ -997,7 +989,7 @@ fn serve_with_stop(
                         pending.sequence,
                         &pending.body,
                     );
-                    let _ = send_reply_both(&socket, &retry, target, peer);
+                    let _ = session.send(&retry);
                 }
             }
             CMD_HEARTBEAT => {
@@ -1038,12 +1030,12 @@ fn serve_with_stop(
                 }
                 match frame {
                     Some(frame) => {
-                        let sent = send_reply_both(&socket, &frame, target, peer)?;
+                        let sent = session.send(&frame)?;
                         debug!("meters {sent} bytes -> {target}");
                     }
                     None => debug!("meters skipped: no real reading yet"),
                 }
-                flush_outbox(&socket, session, key, &remote, &backend, target, peer);
+                flush_outbox(session, key, &remote, &backend);
             }
             CMD_DELTA_ACK => {
                 session.acknowledge(parsed.sequence);
@@ -1057,13 +1049,12 @@ fn serve_with_stop(
                 if let Ok(mut remote) = remote.lock() {
                     remote.remove_udp(key);
                 }
-                let target = reply_target(session.peer, reply_port);
                 let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
-                let _ = send_reply_both(&socket, &close, target, session.peer);
+                let _ = session.send(&close);
             }
             save_now.store(true, Ordering::Relaxed);
         }
-        retransmit_all(&socket, &mut sessions, reply_port, &remote);
+        retransmit_all(&mut sessions, &remote);
     }
 }
 
@@ -1166,6 +1157,7 @@ mod tests {
                 None,
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(ApplyBarrier::new()),
+                None,
             )
             .expect("server");
         });
@@ -1319,6 +1311,7 @@ mod tests {
         Session {
             magic,
             peer: "127.0.0.1:50000".parse().unwrap(),
+            socket: UdpSocket::bind(("127.0.0.1", 0)).expect("session socket"),
             sequence,
             last_seen: Instant::now(),
             pending: VecDeque::new(),
@@ -1326,6 +1319,12 @@ mod tests {
             last_set_sequence: None,
             closed: false,
         }
+    }
+
+    fn attach(session: &mut Session, target: SocketAddr) {
+        let socket = UdpSocket::bind(("127.0.0.1", 0)).expect("session socket");
+        socket.connect(target).expect("connect session socket");
+        session.socket = socket;
     }
 
     fn wait_for(mut condition: impl FnMut() -> bool) {
@@ -1411,6 +1410,7 @@ mod tests {
                 None,
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(ApplyBarrier::new()),
+                None,
             )
             .expect("server");
         });
@@ -1565,6 +1565,7 @@ mod tests {
                 None,
                 Arc::new(AtomicUsize::new(0)),
                 server_barrier,
+                None,
             )
             .expect("server");
         });
@@ -1646,6 +1647,7 @@ mod tests {
                 None,
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(ApplyBarrier::new()),
+                None,
             )
             .expect("server");
         });
@@ -1731,6 +1733,7 @@ mod tests {
                 None,
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(ApplyBarrier::new()),
+                None,
             )
             .expect("server");
         });
@@ -1818,6 +1821,7 @@ mod tests {
                 None,
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(ApplyBarrier::new()),
+                None,
             )
             .expect("server");
         });
@@ -1871,6 +1875,7 @@ mod tests {
                 Some(server_epoch),
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(ApplyBarrier::new()),
+                None,
             )
             .expect("server");
         });
@@ -1928,6 +1933,7 @@ mod tests {
                 None,
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(ApplyBarrier::new()),
+                None,
             )
             .expect("server");
         });
@@ -1986,6 +1992,7 @@ mod tests {
                 Some(server_epoch),
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(ApplyBarrier::new()),
+                None,
             )
             .expect("server");
         });
@@ -2054,7 +2061,7 @@ mod tests {
             remote.lock().expect("remote sessions").record(&[old], None);
         }
         let mut session = blank_session(magic, 0);
-        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
+        flush_outbox(&mut session, key, &remote, &backend);
         assert!(session.closed);
         assert!(session.pending.is_empty());
     }
@@ -2097,7 +2104,8 @@ mod tests {
         }
 
         let mut session = blank_session(magic, 0);
-        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
+        attach(&mut session, client.local_addr().unwrap());
+        flush_outbox(&mut session, key, &remote, &backend);
         assert!(!session.closed);
         let (len, _) = client.recv_from(&mut buf).expect("resync delta");
         let records = decode_records(&buf[HEADER_LEN..len]);
@@ -2131,6 +2139,7 @@ mod tests {
         let magic = [0x5a, 1, 2];
         let key = register(&remote, magic);
         let mut session = blank_session(magic, 0);
+        attach(&mut session, client.local_addr().unwrap());
         let key_a = channel_key(0, 0, 0x0002, 0);
         let key_b = channel_key(0, 1, 0x0002, 0);
         let mut buf = [0u8; 256];
@@ -2139,7 +2148,7 @@ mod tests {
             .lock()
             .expect("remote sessions")
             .record(&[(key_a, f32_value(1.0))], None);
-        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
+        flush_outbox(&mut session, key, &remote, &backend);
         let (len, _) = client.recv_from(&mut buf).expect("first delta");
         assert_eq!(session.pending.len(), 1);
         assert!(len >= HEADER_LEN);
@@ -2150,12 +2159,12 @@ mod tests {
             .lock()
             .expect("remote sessions")
             .record(&[(key_b, f32_value(0.0))], None);
-        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
+        flush_outbox(&mut session, key, &remote, &backend);
         assert!(client.recv_from(&mut buf).is_err(), "one delta in flight");
 
         let sequence = session.pending.front().expect("pending").sequence;
         session.acknowledge(sequence);
-        flush_outbox(&server, &mut session, key, &remote, &backend, target, target);
+        flush_outbox(&mut session, key, &remote, &backend);
         let (len, _) = client.recv_from(&mut buf).expect("second delta");
         let records = decode_records(&buf[HEADER_LEN..len]);
         assert_eq!(records, vec![(key_b, f32_value(0.0))]);
@@ -2222,11 +2231,12 @@ mod tests {
         let key = register(&remote, magic);
         let mut session = blank_session(magic, 0);
         session.peer = peer;
+        attach(&mut session, peer);
         session.queue_delta(7, vec![0]);
         session.pending.front_mut().unwrap().sent_at = Instant::now() - Duration::from_millis(200);
         let mut sessions = HashMap::new();
         sessions.insert(key, session);
-        retransmit_all(&sender, &mut sessions, Some(peer.port()), &remote);
+        retransmit_all(&mut sessions, &remote);
         let mut buf = [0u8; 64];
         let (len, _) = receiver.recv_from(&mut buf).unwrap();
         let parsed = header(&buf[..len]).unwrap();
@@ -2247,6 +2257,7 @@ mod tests {
         let key = register(&remote, magic);
         let mut session = blank_session(magic, 0);
         session.peer = peer;
+        attach(&mut session, peer);
         session.queue_delta(9, vec![0]);
         {
             let pending = session.pending.front_mut().unwrap();
@@ -2255,7 +2266,7 @@ mod tests {
         }
         let mut sessions = HashMap::new();
         sessions.insert(key, session);
-        retransmit_all(&sender, &mut sessions, Some(peer.port()), &remote);
+        retransmit_all(&mut sessions, &remote);
         let mut buf = [0u8; 64];
         let (len, _) = receiver.recv_from(&mut buf).unwrap();
         assert_eq!(header(&buf[..len]).unwrap().command, CMD_SESSION_CLOSE);
@@ -2268,16 +2279,16 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_is_not_sent_to_the_server_own_address() {
+    fn a_session_reply_goes_only_to_the_client() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client
             .set_read_timeout(Some(Duration::from_millis(500)))
             .unwrap();
-        let local = server.local_addr().unwrap();
         let peer = client.local_addr().unwrap();
 
-        send_reply_both(&server, b"reply", local, peer).unwrap();
+        let session = open_session_socket(&server, peer).expect("session socket");
+        session.send(b"reply").unwrap();
 
         let mut buf = [0u8; 16];
         let (len, _) = client.recv_from(&mut buf).unwrap();
@@ -2285,6 +2296,9 @@ mod tests {
         server
             .set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
-        assert!(server.recv_from(&mut buf).is_err(), "the server read its own reply");
+        assert!(
+            server.recv_from(&mut buf).is_err(),
+            "the server read its own reply"
+        );
     }
 }

@@ -726,6 +726,12 @@ playback faders with playback faders and output faders with output faders. It
 is independent of the stored fader groups 1..4. The host store carries
 `global_fader_members` and `global_fader_enabled`.
 
+A client sends the fader group mask in fader property 2. Bits 12..15 are
+Fader Groups 1..4; bit 16 is the free (quick) group. The server stores the
+membership, serves the full mask back and gangs an enabled stored group. A
+fader click also updates block-5 `0x0032`, the page scalar; the server keeps
+it as host state and serves it back without deriving the mixer from it.
+
 A solo group fans the solo flag from a written cell to the other members of
 the same family at the same destination. The written cell supplies the
 current submix. The group flag enables the fan-out; a disabled group does not
@@ -776,6 +782,10 @@ ordered steps are defaults, settings, links, routing, monitor, Main recompute,
 solo clear, Main send and reconcile. The postcondition is read from the
 device: link state, the routing diagonal, output levels and solo flags. A
 failed postcondition is retried once and reported; the steps are idempotent.
+
+Total Reset clears the four stored memberships and enable flags of every kind,
+which clears the Groups card. The shift-click quick group is not a stored
+group: its members and `F` state stay.
 
 The solo step clears the raw cell flag word in the working store and in the
 model. The Main display row is included, because it has no hardware

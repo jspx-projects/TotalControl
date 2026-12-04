@@ -225,11 +225,22 @@ fn log_path() -> Option<PathBuf> {
     Some(dir.join("daemon.log"))
 }
 
+/// A fresh device id for one server start.
+///
+/// The client reloads its state when the id changes.  A value that repeats
+/// across two starts (a same-second bail-out and restart) leaves the client
+/// on the old session nonce, so mix in the process id and the nanoseconds.
 fn id_now() -> u32 {
-    std::time::SystemTime::now()
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as u32)
-        .unwrap_or(0)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let id = (nanos ^ ((std::process::id() as u64) << 24)) as u32;
+    if id == 0 {
+        1
+    } else {
+        id
+    }
 }
 
 /// Start the daemon on `unit` and wait until it answers for that unit.
