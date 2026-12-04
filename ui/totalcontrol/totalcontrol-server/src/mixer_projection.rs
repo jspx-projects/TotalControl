@@ -6,8 +6,9 @@
 //! write the device.
 //!
 //! Channels, hardware matrix cells, the Main display row, settings and the
-//! Control Room monitor paths and globals are projected. A monitor level and
-//! mute stay open: the device API has no distinct monitor level or mute.
+//! Control Room monitor paths and globals are projected. A monitor path's
+//! level and mute project from its assigned output pair's fader and mute; the
+//! device has no distinct monitor level or mute register.
 //!
 //! Decisions this projection implements:
 //!
@@ -985,6 +986,30 @@ fn project_monitor<D: RmeDevice>(
                 meta,
             },
         );
+        if let Some(pair) = pair {
+            if let Some(output) = device.outputs().get(pair * 2) {
+                let output_meta = ValueMeta::new(
+                    Authority::Device,
+                    Sync::InSync,
+                    Storage::Primary,
+                    Persistence::Snapshot,
+                );
+                channel.fields.insert(
+                    FieldId::MonitorLevel,
+                    FieldValue {
+                        value: Value::Number(linear_to_db(output.volume)),
+                        meta: output_meta,
+                    },
+                );
+                channel.fields.insert(
+                    FieldId::MonitorMute,
+                    FieldValue {
+                        value: Value::Bool(output.mute),
+                        meta: output_meta,
+                    },
+                );
+            }
+        }
         state.monitor.paths.insert(spec.id, channel);
     }
 
