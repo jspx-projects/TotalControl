@@ -96,6 +96,16 @@ pub trait Backend: Send {
         Ok(self.load_state(&decode_records(data)))
     }
 
+    /// Apply a scene and report how far it reached.
+    ///
+    /// A backend without a typed scene path rejects the request.
+    fn apply_scene(
+        &mut self,
+        _data: &[u8],
+    ) -> Result<crate::core_backend::SceneApplyReport, String> {
+        Err("scene apply is not supported by this backend".to_string())
+    }
+
     /// Apply records and return the ones that actually changed.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 

@@ -441,34 +441,6 @@ impl Device {
 }
 
 impl<D: RmeDevice + Send> CoreBackend<D> {
-    /// Apply a scene through the same typed semantic path as a client write.
-    ///
-    /// Validation runs before any device write.  A rejected change stops the
-    /// apply and reports the applied prefix and the failed address; the device
-    /// is not rolled back.
-    pub fn apply_scene(&mut self, data: &[u8]) -> Result<SceneApplyReport, String> {
-        self.last_load_failure = None;
-        let previous = self.scene_apply;
-        self.scene_apply = true;
-        let result = self.load_live_state(data);
-        self.scene_apply = previous;
-        let changed = result?;
-        let failed = self.last_load_failure.take();
-        let applied = failed
-            .and_then(|key| changed.iter().position(|(changed_key, _)| *changed_key == key))
-            .unwrap_or(changed.len());
-        Ok(SceneApplyReport {
-            status: if failed.is_some() {
-                ApplyStatus::Partial
-            } else {
-                ApplyStatus::Complete
-            },
-            applied,
-            failed,
-            changed,
-        })
-    }
-
     /// The input boolean fields the authoritative model owns.
     const INPUT_BOOL_FIELDS: &'static [FieldId] = &[
         FieldId::Mute,
@@ -4568,6 +4540,34 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.repair_linked_output_cells();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
         Ok(changed)
+    }
+
+    /// Apply a scene through the same typed semantic path as a client write.
+    ///
+    /// Validation runs before any device write.  A rejected change stops the
+    /// apply and reports the applied prefix and the failed address; the device
+    /// is not rolled back.
+    fn apply_scene(&mut self, data: &[u8]) -> Result<SceneApplyReport, String> {
+        self.last_load_failure = None;
+        let previous = self.scene_apply;
+        self.scene_apply = true;
+        let result = self.load_live_state(data);
+        self.scene_apply = previous;
+        let changed = result?;
+        let failed = self.last_load_failure.take();
+        let applied = failed
+            .and_then(|key| changed.iter().position(|(changed_key, _)| *changed_key == key))
+            .unwrap_or(changed.len());
+        Ok(SceneApplyReport {
+            status: if failed.is_some() {
+                ApplyStatus::Partial
+            } else {
+                ApplyStatus::Complete
+            },
+            applied,
+            failed,
+            changed,
+        })
     }
 
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
