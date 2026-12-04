@@ -122,8 +122,17 @@ impl WritePlan {
     /// but does not read back is `Divergent`.  The caller reconciles the
     /// result from the device read-back.
     pub fn execute<D: RmeDevice>(&self, device: &mut D) -> WriteOutcome {
+        self.execute_with_progress(device).0
+    }
+
+    /// Execute the plan and return the index of the first step that did not
+    /// reach its postcondition.  `None` means every step completed.
+    pub fn execute_with_progress<D: RmeDevice>(
+        &self,
+        device: &mut D,
+    ) -> (WriteOutcome, Option<usize>) {
         let mut outcome = WriteOutcome::Acked;
-        for op in &self.ops {
+        for (index, op) in self.ops.iter().enumerate() {
             outcome = op.execute(device);
             if outcome != WriteOutcome::Acked {
                 // A step may report an error after its observable effect
@@ -131,15 +140,15 @@ impl WritePlan {
                 // transition).  The verified postcondition decides when the
                 // step has a readable device leaf.
                 if !(op.can_verify() && op.verify(device)) {
-                    return outcome;
+                    return (outcome, Some(index));
                 }
                 outcome = WriteOutcome::Acked;
             }
             if op.can_verify() && !op.verify(device) {
-                return WriteOutcome::Rejected;
+                return (WriteOutcome::Rejected, Some(index));
             }
         }
-        outcome
+        (outcome, None)
     }
 }
 

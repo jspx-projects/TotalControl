@@ -62,6 +62,32 @@ pub struct DeviceProfile {
     pub dsp: bool,
 }
 
+/// The channels present at one sample rate.
+///
+/// The optical port carries six ADAT channels named ADAT 3..8.  At 2x the last
+/// four are absent; at 4x all six are absent.  The SPDIF pair stays present.
+pub fn present_channels(profile: &DeviceProfile, sample_rate: u32) -> Vec<ChannelId> {
+    let adat_limit: u32 = if sample_rate >= 176_400 {
+        2
+    } else if sample_rate >= 88_200 {
+        4
+    } else {
+        8
+    };
+    let keep_lanes = adat_limit.saturating_sub(2) as u16;
+    profile
+        .channels
+        .iter()
+        .filter(|channel| {
+            !matches!(
+                channel.kind,
+                ChannelKind::Digital(DigitalTransport::Adat)
+            ) || channel.id.lane < 2 + keep_lanes
+        })
+        .map(|channel| channel.id)
+        .collect()
+}
+
 impl DeviceProfile {
     /// Derive the backend-facing capability view from the profile data.
     /// This mirrors the core profile derivation so the two stay comparable.

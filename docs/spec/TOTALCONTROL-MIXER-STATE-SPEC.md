@@ -781,11 +781,24 @@ fallback for fields that are not yet typed. The record-write operations of a
 load are collected into one plan and executed after the primary pass, before
 the Main derivation.
 
+A scene apply uses the same typed path. A record whose value equals the live
+state is not a change and is skipped. Validation runs before any write. The
+first rejected change stops the apply; the report carries the applied prefix
+and the failed address. The device is not rolled back. The configuration
+source calls `note_configuration` when it samples a different present set;
+that runs one reconfigure: retain the absent addresses, restore the returning
+ones, and rebuild the Main row.
+
 A configuration shrink moves the state of absent channels and dormant cells
 into the optional `retained` section of the host stores. Retained state is not
 served and not written. When the address is present again the state returns.
 A cell, link or assignment whose target is absent is dormant: retained, not
 applied, and restored with the target.
+
+A scene apply skips a record whose channel or destination is absent from the
+current configuration. The retained value stays in the retained section. The
+UCX optical port exposes six ADAT channels named ADAT 3..8: all six at 1x,
+ADAT 3/4 at 2x and none at 4x. The SPDIF pair stays present at every rate.
 
 A set on field X changes only X's declared dependency cone. That is the frame
 law.
