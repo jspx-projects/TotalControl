@@ -197,6 +197,7 @@ fn replay_measured_reset_transitions() {
     let mut examples: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut extra_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
     let mut state_fail_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
+    let mut state_fail_samples: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut state_extra_classes: BTreeMap<(i64, &'static str, u16), usize> = BTreeMap::new();
     let mut extra_examples: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut ran = 0;
@@ -355,17 +356,31 @@ fn replay_measured_reset_transitions() {
                 counts.state_host += 1;
                 match after.get(&key) {
                     Some(actual) if near(*actual, expected) => {}
-                    Some(_) => {
+                    Some(actual) => {
                         counts.state_wrong += 1;
                         *state_fail_classes
                             .entry((code, class(&key), property(&key)))
                             .or_default() += 1;
+                        let samples = state_fail_samples.entry(code).or_default();
+                        if samples.len() < 16 {
+                            samples.push(format!(
+                                "  WRONG   {:02x}{:02x}{:02x}{:02x} {} 0x{:04x}: host {expected} td {actual}",
+                                key[0], key[1], key[2], key[3], class(&key), property(&key)
+                            ));
+                        }
                     }
                     None => {
                         counts.state_missing += 1;
                         *state_fail_classes
                             .entry((code, class(&key), property(&key)))
                             .or_default() += 1;
+                        let samples = state_fail_samples.entry(code).or_default();
+                        if samples.len() < 16 {
+                            samples.push(format!(
+                                "  MISSING {:02x}{:02x}{:02x}{:02x} {} 0x{:04x}: host {expected}",
+                                key[0], key[1], key[2], key[3], class(&key), property(&key)
+                            ));
+                        }
                     }
                 }
             }
@@ -395,6 +410,13 @@ fn replay_measured_reset_transitions() {
         }
         if !trial_extra.is_empty() && !extra_examples.contains_key(&code) {
             extra_examples.insert(code, trial_extra);
+        }
+    }
+
+    for (code, samples) in &state_fail_samples {
+        println!("full-state failures for {code}:");
+        for line in samples {
+            println!("{line}");
         }
     }
 

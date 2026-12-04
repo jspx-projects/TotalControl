@@ -5633,6 +5633,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for cell in self.cells.values_mut() {
             cell.flags = 0.0;
         }
+        // The Main row is not part of the hardware destination reconcile, and
+        // a loaded state can carry a solo flag there.  Clear the model flags
+        // with the store so the served Main row follows the reset.
+        for cell in self.state.cells.values_mut() {
+            cell.flags.value = Value::Flags(CellFlags::default());
+        }
     }
 
     /// Restore the factory pair links: inputs 1/2 and 3/4 are mono, every
@@ -5747,6 +5753,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for (key, value) in defaults {
             let property = key[0] as u16 | (key[1] as u16) << 8;
             if !(1..=0x40).contains(&property) || property == 0x001e {
+                continue;
+            }
+            // Block-3 0x0018 is the cued output channel.  The settings table
+            // clears it to -1; the model serves it from the cue field, so the
+            // cue itself must be released for the reset postcondition to hold.
+            if property == 0x0018 {
+                if value_f32(&value) < 0.0 {
+                    if let Some(index) = self.device.cue() {
+                        let _ = self.set_output_cue(index, false);
+                    } else {
+                        self.state.monitor.global.fields.insert(
+                            FieldId::CueChannel,
+                            FieldValue {
+                                value: Value::Number(-1.0),
+                                meta: ValueMeta::new(
+                                    Authority::Host,
+                                    Sync::Reported,
+                                    Storage::Primary,
+                                    Persistence::Device,
+                                ),
+                            },
+                        );
+                    }
+                }
                 continue;
             }
             // The host writes every settings index 1..64 from the descriptor
@@ -10083,6 +10113,55 @@ mod tests {
                 backend.main_cell(block, source, 0),
                 -65.0,
                 "playback {source} Main display must stay at the floor"
+            );
+        }
+    }
+
+    /// Total Reset resets block-3 0x0018 to -1.  The record is served from
+    /// the cue field, so the reset must release the active cue as well.
+    #[test]
+    fn total_reset_clears_the_cue_channel() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::{channel_key, BLOCK_OUTPUT};
+        use totalcontrol_core::RmeDevice as _;
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(channel_key(BLOCK_OUTPUT, 8, 0x000a, 0), f32_value(1.0))]);
+        assert!(backend.device().cue().is_some(), "cue precondition");
+        backend.apply(&[(reset, f32_value(5002.0))]);
+        assert_eq!(backend.device().cue(), None);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0018)]),
+            -1.0
+        );
+    }
+
+    /// A reset clears the solo flag in the model, including the Main row that
+    /// has no hardware destination cell to reconcile.
+    #[test]
+    fn reset_clears_a_loaded_cell_solo_flag() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for code in [1000.0, 2000.0, 3000.0, 5002.0, 5003.0] {
+            backend.apply(&[(cell_key(0, 0, 2, 0), f32_value(64.0))]);
+            backend.apply(&[(cell_key(0, 0, 2, 1), f32_value(64.0))]);
+            backend.apply(&[(reset, f32_value(code))]);
+            let records: std::collections::BTreeMap<_, _> =
+                decode_records(&backend.blob()).into_iter().collect();
+            assert_eq!(
+                value_f32(&records[&cell_key(0, 0, 2, 0)]),
+                0.0,
+                "opcode {code} must clear the Main-row solo flag"
+            );
+            assert_eq!(
+                value_f32(&records[&cell_key(0, 0, 2, 1)]),
+                0.0,
+                "opcode {code} must clear the hardware-cell solo flag"
             );
         }
     }
