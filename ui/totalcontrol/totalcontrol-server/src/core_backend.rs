@@ -4768,6 +4768,22 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         })
     }
 
+    fn set_monitor_level(
+        &mut self,
+        path: crate::mixer_model::PathId,
+        db: f32,
+    ) -> WriteOutcome {
+        CoreBackend::set_monitor_level(self, path, db)
+    }
+
+    fn set_monitor_mute(
+        &mut self,
+        path: crate::mixer_model::PathId,
+        on: bool,
+    ) -> WriteOutcome {
+        CoreBackend::set_monitor_mute(self, path, on)
+    }
+
     fn apply(&mut self, records: &[Record]) -> Vec<Record> {
         // The served state is the record set the client sees.  A write can
         // add or remove records as well as change values (a split adds the
