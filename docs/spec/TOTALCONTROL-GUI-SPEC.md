@@ -2463,14 +2463,18 @@ the dialog grow beyond the window.
 The TotalDaemon tray is a StatusNotifierItem with an iced popup in the same
 process.  The daemon state is one model: `Stopped`, `Starting`, `Running`,
 `NoDevice`, `Stopping`, `Failed`.  A stopped daemon and a running daemon with
-no device are distinct states.
+no device are distinct states.  The server state machine behind this model is
+defined in [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
 
 - Left click toggles the popup.  Right click opens the standard menu.  The
   menu carries every action, so a host that never calls `Activate` still has
   the full surface.
 - The popup header shows a state dot, `Connected <model>` or `Disconnected`,
   and, when there is one, the reason underneath: TotalDaemon stopped,
-  starting, no Fireface connected, or the failure.
+  starting, no Fireface connected, or the failure.  `Connected <model>` is
+  shown only when the daemon serves that unit and the unit is present.  A
+  failed start or switch keeps its reason visible until the daemon serves the
+  requested unit.
 - Devices are one radio row per connected unit.  The served unit is selected.
   An incompatible unit is listed disabled with its reason.  The list scrolls.
 - Remote shows the listening endpoint and the connected client addresses,

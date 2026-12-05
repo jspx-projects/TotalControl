@@ -66,6 +66,7 @@ contradicts a rule revises the rule.
 | `TOTALCONTROL-ARCHITECTURE.md` | runtime structure, threads, data flow, state ownership, control-surface boundary and host latency model |
 | `spec/DRIVER-DESIGN.md` | kernel transport contract, URB engines, hwdep ABI, quirks and driver extension |
 | `spec/TOTALCONTROL-GUI-SPEC.md` | layout, controls, panels, gestures, motion and visible state |
+| `spec/TOTALCONTROL-SERVER-SPEC.md` | TD lifecycle, unit ownership, serving states, candidate selection, advertising and release |
 | `spec/TOTALCONTROL-STATE-SPEC.md` | live state, GUI state and workspace ownership, autosave, restore, host settings and layout files |
 | `spec/TOTALCONTROL-SCENE-SPEC.md` | mixer scene contents, default scene, ownership, persistence and startup sync |
 | `spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` | profile table, selection, host operations, capabilities and scene compatibility |

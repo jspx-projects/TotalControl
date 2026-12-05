@@ -279,6 +279,12 @@ daemon exits.  The daemon holds a fixed number of simultaneous
 state sessions; a client that asks for a new full state while all sessions
 are busy waits for one to be released.
 
+If the served unit is unplugged, TotalDaemon keeps running and shows no
+Fireface connected.  It stops serving the old unit, closes the Remote
+sessions and waits for a supported unit.  TotalMix Remote shows `(offline)`.
+When a supported unit is connected, TotalDaemon serves it and TotalMix Remote
+reconnects by itself.
+
 TotalMix Remote shows its own connection state in the client title: the
 sample rate while live, `(disconnected)` when the host reports no device, and
 `(offline)` when no Remote data has arrived for about 1.5 seconds.  The

@@ -137,6 +137,11 @@ id; `--id` fixes it for a development run. A restart therefore makes the
 client reload the state and take the new session nonce, even when two starts
 fall in the same second.
 
+TD advertises the name of the unit it holds. While TD holds no unit it
+answers `?t=deviceList` and `?t=all` with `HTTP 503` and an empty body. The
+client then shows `(offline)` and keeps polling. The server lifecycle is
+defined in [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
+
 The `?t=all` body is the state blob of one device, for example 24648 bytes
 for 3081 records.
 
@@ -1870,9 +1875,10 @@ The live state is kept per served device name under
 `<data>/remote/<device>.bin`. `--state` seeds that file once and copies it
 there; later starts load it without a flag. The daemon saves at most once a
 minute while the state is dirty, immediately when a client session
-disconnects, and on SIGTERM/SIGINT. Without a state file and without a seed
-the server exits rather than write the empty model. The Total Mixer Reset
-default is the planned zero-configuration seed.
+disconnects, and on SIGTERM/SIGINT. A missing or invalid live state fails the
+open. TD remains in `Waiting` and reports the failure; it does not write an
+empty model. The Total Mixer Reset default is the planned zero-configuration
+seed.
 
 The saved blob is the model serialization plus every seed key the serializer
 does not emit. Those keys (channel status properties, block-3 fields and
