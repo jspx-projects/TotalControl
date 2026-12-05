@@ -163,7 +163,7 @@ impl Model {
 
     /// Apply what the machine says.  A start, switch or stop owns the state
     /// until it finishes; a failure stays visible until a new action or until
-    /// a daemon answers successfully.
+    /// the daemon serves the unit the action asked for.
     fn apply(&mut self, snapshot: Snapshot) {
         self.units = snapshot.units;
         self.mixer_running = snapshot.mixer_running;
@@ -171,11 +171,29 @@ impl Model {
         if self.state.busy() {
             return;
         }
-        self.selection = snapshot.selection;
-        if matches!(self.state, RunState::Failed(_))
-            && !matches!(snapshot.state, RunState::Running(_))
-        {
-            return;
+        let failed = matches!(self.state, RunState::Failed(_));
+        if !failed {
+            self.selection = snapshot.selection;
+        }
+        if failed {
+            // A daemon that still serves the old unit must not erase the
+            // error that explains why the switch failed.  Keep the attempted
+            // selection and clear the failure only when the daemon actually
+            // serves that unit.
+            let served = match &snapshot.state {
+                RunState::Running(running) => {
+                    let serial = running
+                        .serial
+                        .as_deref()
+                        .filter(|serial| !serial.is_empty());
+                    self.selected_unit()
+                        .is_some_and(|unit| unit.matches(&running.model, serial))
+                }
+                _ => false,
+            };
+            if !served {
+                return;
+            }
         }
         self.state = snapshot.state;
     }
