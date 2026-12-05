@@ -1,0 +1,775 @@
+//! The tray popup: daemon state, device selection, Remote status and the
+//! launchers.
+//!
+//! The popup is a normal iced window opened from the tray process.  It is
+//! placed from the `Activate` icon coordinates.  Positioning a window is an
+//! X11 operation, so the event loop is created on XWayland when the session
+//! offers it: the compositor then keeps the popup against the tray icon.  A
+//! Wayland-only session places the window itself.
+//!
+//! The popup owns the daemon state.  The icon's menu and the watcher send
+//! events; every blocking start, switch or stop runs on its own thread and
+//! reports back through the same channel.  The popup publishes each resulting
+//! snapshot to the icon, so both surfaces agree.
+
+use std::ffi::OsString;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use iced::keyboard;
+use iced::widget::{
+    button, column, container, radio, row, scrollable, text, tooltip, Space,
+};
+use iced::window;
+use iced::{Alignment, Border, Color, Element, Length, Point, Size, Subscription, Task, Theme};
+
+use crate::daemon::{self, RunState, Selection, Unit};
+use crate::events::{self, Event};
+use crate::icons::{self, Glyph};
+use crate::launcher;
+use crate::tray::{self, Snapshot};
+
+const WIDTH: f32 = 360.0;
+const HEIGHT: f32 = 520.0;
+const ICON: f32 = 20.0;
+
+const BG: Color = Color::from_rgb(0.086, 0.094, 0.110);
+const CARD: Color = Color::from_rgb(0.129, 0.141, 0.169);
+const BORDER: Color = Color::from_rgb(0.239, 0.251, 0.286);
+const TEXT: Color = Color::from_rgb(0.871, 0.882, 0.902);
+const TEXT_SEC: Color = Color::from_rgb(0.565, 0.588, 0.635);
+const GREEN: Color = Color::from_rgb(0.239, 0.839, 0.553);
+const RED: Color = Color::from_rgb(0.902, 0.353, 0.353);
+const AMBER: Color = Color::from_rgb(0.949, 0.643, 0.286);
+
+pub struct Model {
+    units: Vec<Unit>,
+    selection: Selection,
+    state: RunState,
+    pinned: bool,
+    menu_open: bool,
+    mixer_running: bool,
+    autostart: bool,
+    window: Option<window::Id>,
+    focused: bool,
+    pending_position: Option<Point>,
+    published: Snapshot,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Event(Event),
+    Focused(window::Id),
+    Closed(window::Id),
+    Unfocused(window::Id),
+    Escape,
+    CopyEndpoint(String),
+    Noop,
+}
+
+/// Run the popup daemon.  It opens no window until the tray asks for one.
+pub fn run(snapshot: Snapshot) -> iced::Result {
+    force_x11_positioning();
+    iced::daemon(
+        move || {
+            // The event loop has been created; child processes get the
+            // session backends again.
+            restore_session_backend();
+            (Model::new(snapshot.clone()), Task::none())
+        },
+        update,
+        view,
+    )
+    .title(|_: &Model, _| "TotalDaemon".into())
+    .theme(|_: &Model, _| Theme::Dark)
+    .antialiasing(false)
+    .subscription(subscription)
+    .run()
+}
+
+/// The session's backend variables, kept while the event loop is created.
+static SESSION_BACKEND: OnceLock<SessionBackend> = OnceLock::new();
+
+struct SessionBackend {
+    wayland_display: Option<OsString>,
+    wayland_socket: Option<OsString>,
+}
+
+/// winit picks Wayland whenever `WAYLAND_DISPLAY` is set and offers no
+/// runtime switch, so the variables are removed for event-loop creation and
+/// restored by the first boot.  XWayland honours the icon coordinates; a
+/// Wayland-only session keeps the native backend.
+fn force_x11_positioning() {
+    let has_x11 = std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty());
+    if !has_x11 {
+        return;
+    }
+    let wayland_display = std::env::var_os("WAYLAND_DISPLAY");
+    let wayland_socket = std::env::var_os("WAYLAND_SOCKET");
+    if wayland_display.is_none() && wayland_socket.is_none() {
+        return;
+    }
+    let _ = SESSION_BACKEND.set(SessionBackend {
+        wayland_display,
+        wayland_socket,
+    });
+    std::env::remove_var("WAYLAND_DISPLAY");
+    std::env::remove_var("WAYLAND_SOCKET");
+    // XWayland exposes the compositor's logical coordinate space.  Without
+    // this, winit scales the requested position a second time and the window
+    // lands off-screen.  Winit reads it when the first window is created, so
+    // it stays set for the process lifetime.
+    std::env::set_var("WINIT_X11_SCALE_FACTOR", "1");
+}
+
+/// Give the settings app and the mixer the session backends again.
+fn restore_session_backend() {
+    if let Some(backend) = SESSION_BACKEND.get() {
+        if let Some(value) = &backend.wayland_display {
+            std::env::set_var("WAYLAND_DISPLAY", value);
+        }
+        if let Some(value) = &backend.wayland_socket {
+            std::env::set_var("WAYLAND_SOCKET", value);
+        }
+    }
+}
+
+impl Model {
+    fn new(snapshot: Snapshot) -> Self {
+        Self {
+            units: snapshot.units.clone(),
+            selection: snapshot.selection.clone(),
+            state: snapshot.state.clone(),
+            pinned: false,
+            menu_open: false,
+            mixer_running: snapshot.mixer_running,
+            autostart: snapshot.autostart,
+            window: None,
+            focused: false,
+            pending_position: None,
+            published: snapshot,
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            units: self.units.clone(),
+            selection: self.selection.clone(),
+            state: self.state.clone(),
+            mixer_running: self.mixer_running,
+            autostart: self.autostart,
+        }
+    }
+
+    /// Apply what the machine says.  A start, switch or stop owns the state
+    /// until it finishes; a failure stays visible until a new action or until
+    /// a daemon answers successfully.
+    fn apply(&mut self, snapshot: Snapshot) {
+        self.units = snapshot.units;
+        self.mixer_running = snapshot.mixer_running;
+        self.autostart = snapshot.autostart;
+        if self.state.busy() {
+            return;
+        }
+        self.selection = snapshot.selection;
+        if matches!(self.state, RunState::Failed(_))
+            && !matches!(snapshot.state, RunState::Running(_))
+        {
+            return;
+        }
+        self.state = snapshot.state;
+    }
+
+    fn served_index(&self) -> Option<usize> {
+        let (model, serial) = self.state.served()?;
+        let serial = serial.filter(|serial| !serial.is_empty());
+        self.units
+            .iter()
+            .position(|unit| unit.matches(model, serial))
+    }
+
+    fn selected_unit(&self) -> Option<&Unit> {
+        let model = self.selection.model.as_deref()?;
+        let serial = self.selection.serial.as_deref().filter(|s| !s.is_empty());
+        self.units.iter().find(|unit| unit.matches(model, serial))
+    }
+
+    fn choose(&mut self, model: String, serial: String) -> Task<Message> {
+        if self.state.busy() {
+            return Task::none();
+        }
+        self.selection = Selection {
+            model: Some(model.clone()),
+            serial: Some(serial.clone()),
+            port: self.selection.port,
+        };
+        self.state = RunState::Starting(model.clone());
+        std::thread::spawn(move || {
+            let next = match daemon::switch_to(&model, &serial) {
+                Ok(running) => {
+                    let _ = daemon::save_selection(
+                        &running.model,
+                        running.serial.as_deref().unwrap_or(""),
+                    );
+                    RunState::Running(running)
+                }
+                Err(error) => RunState::Failed(error),
+            };
+            events::send(Event::Finished(next));
+        });
+        Task::none()
+    }
+
+    fn start(&mut self) -> Task<Message> {
+        if self.state.busy() {
+            return Task::none();
+        }
+        if let Some(unit) = self.selected_unit() {
+            if !unit.compatible {
+                self.state = RunState::Failed(
+                    "the selected unit's driver ABI does not serve this build".into(),
+                );
+                return Task::none();
+            }
+            let model = unit.name().to_string();
+            let serial = unit.serial.clone();
+            return self.choose(model, serial);
+        }
+        if self.selection.model.is_some() {
+            self.state = RunState::Failed("the selected unit is not connected".into());
+            return Task::none();
+        }
+        match self.units.iter().find(|unit| unit.compatible) {
+            Some(unit) => {
+                let model = unit.name().to_string();
+                let serial = unit.serial.clone();
+                self.choose(model, serial)
+            }
+            None => {
+                self.state = RunState::Failed("no compatible Fireface found".into());
+                Task::none()
+            }
+        }
+    }
+
+    fn stop(&mut self) -> Task<Message> {
+        if self.state.busy() {
+            return Task::none();
+        }
+        let Some(pid) = self.state.pid() else {
+            return Task::none();
+        };
+        self.state = RunState::Stopping;
+        std::thread::spawn(move || {
+            let next = match daemon::stop(pid) {
+                Ok(()) => RunState::Stopped,
+                Err(error) => RunState::Failed(error),
+            };
+            events::send(Event::Finished(next));
+        });
+        Task::none()
+    }
+}
+
+pub fn update(state: &mut Model, message: Message) -> Task<Message> {
+    let task = match message {
+        Message::Event(event) => handle_event(state, event),
+        Message::Focused(id) => {
+            if state.window == Some(id) {
+                state.focused = true;
+                // X11 applies the creation-time level before the window is
+                // managed; assert it again once the compositor has mapped it.
+                return window::set_level(id, window::Level::AlwaysOnTop);
+            }
+            Task::none()
+        }
+        Message::Closed(id) => {
+            if state.window == Some(id) {
+                state.window = None;
+                state.focused = false;
+            }
+            Task::none()
+        }
+        Message::Unfocused(id) => {
+            // Some compositors send `Unfocused` before the window ever gains
+            // focus.  Only a window that had focus may close on focus loss.
+            if state.window == Some(id) && state.focused && !state.pinned {
+                state.window = None;
+                state.focused = false;
+                window::close(id)
+            } else {
+                Task::none()
+            }
+        }
+        Message::Escape => close_window(state),
+        Message::CopyEndpoint(endpoint) => iced::clipboard::write(endpoint),
+        Message::Noop => Task::none(),
+    };
+    let snapshot = state.snapshot();
+    if state.published != snapshot {
+        state.published = snapshot.clone();
+        tray::publish(snapshot);
+    }
+    task
+}
+
+fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
+    match event {
+        Event::Toggle { x, y } => {
+            if let Some(id) = state.window {
+                state.window = None;
+                state.focused = false;
+                return window::close(id);
+            }
+            state.pending_position =
+                (x != 0 || y != 0).then(|| popup_position(x, y));
+            let task = open_window(state);
+            refresh();
+            task
+        }
+        Event::Show => {
+            if let Some(id) = state.window {
+                return window::gain_focus(id);
+            }
+            let task = open_window(state);
+            refresh();
+            task
+        }
+        Event::Refresh => {
+            refresh();
+            Task::none()
+        }
+        Event::ToggleMenu => {
+            state.menu_open = !state.menu_open;
+            Task::none()
+        }
+        Event::Snapshot(snapshot) => {
+            state.apply(snapshot);
+            Task::none()
+        }
+        Event::Choose { model, serial } => state.choose(model, serial),
+        Event::Start => state.start(),
+        Event::Stop => state.stop(),
+        Event::Finished(next) => {
+            state.state = next;
+            refresh();
+            Task::none()
+        }
+        Event::OpenSettings(page) => {
+            launcher::open_settings(page.as_deref());
+            Task::none()
+        }
+        Event::OpenMixer => {
+            launcher::open_mixer();
+            state.mixer_running = true;
+            Task::none()
+        }
+        Event::TogglePin => {
+            state.pinned = !state.pinned;
+            Task::none()
+        }
+        Event::ToggleAutostart => {
+            let on = !launcher::autostart_enabled();
+            if let Err(error) = launcher::set_autostart(on) {
+                eprintln!("cannot write the autostart entry: {error}");
+            }
+            state.autostart = on;
+            Task::none()
+        }
+        Event::Quit => std::process::exit(0),
+    }
+}
+
+/// Re-read the machine off the UI thread.
+fn refresh() {
+    std::thread::spawn(|| {
+        // Debounce a burst of events from one hotplug or menu open.
+        std::thread::sleep(Duration::from_millis(30));
+        events::send(Event::Snapshot(Snapshot::now()));
+    });
+}
+
+fn open_window(state: &mut Model) -> Task<Message> {
+    let target = state.pending_position.take();
+    let position = match target {
+        Some(point) => window::Position::Specific(point),
+        None => window::Position::Default,
+    };
+    let settings = window::Settings {
+        size: Size::new(WIDTH, HEIGHT),
+        position,
+        resizable: false,
+        decorations: false,
+        transparent: false,
+        level: window::Level::AlwaysOnTop,
+        ..Default::default()
+    };
+    let (id, task) = window::open(settings);
+    state.window = Some(id);
+    state.focused = false;
+    task.then(move |_| {
+        // Re-assert both after the compositor has mapped the window: X11
+        // drops the creation-time level, and an explicit move makes the
+        // placement stick under XWayland.
+        let level = window::set_level::<Message>(id, window::Level::AlwaysOnTop);
+        match target {
+            Some(point) => Task::batch([level, window::move_to::<Message>(id, point)]),
+            None => level,
+        }
+    })
+    .discard()
+}
+
+fn close_window(state: &mut Model) -> Task<Message> {
+    state.focused = false;
+    match state.window.take() {
+        Some(id) => window::close(id),
+        None => Task::none(),
+    }
+}
+
+/// Place the popup against the icon.  A tray in the lower half of the screen
+/// gets the popup above the icon; an upper tray gets it below.  An icon near
+/// the right edge gets a right-aligned popup, one near the left edge a
+/// left-aligned popup.  The compositor ignores this on native Wayland.
+fn popup_position(x: i32, y: i32) -> Point {
+    let (x, y) = (x as f32, y as f32);
+    let gap = 8.0;
+    let left = if x >= WIDTH { x - WIDTH + 16.0 } else { x + gap };
+    let top = if y >= HEIGHT { y - HEIGHT - gap } else { y + gap };
+    Point::new(left.max(0.0), top.max(0.0))
+}
+
+pub fn subscription(_state: &Model) -> Subscription<Message> {
+    Subscription::batch([
+        events::subscription().map(Message::Event),
+        window::events().map(|(id, event)| match event {
+            window::Event::Focused => Message::Focused(id),
+            window::Event::Closed => Message::Closed(id),
+            window::Event::Unfocused => Message::Unfocused(id),
+            _ => Message::Noop,
+        }),
+        iced::event::listen_with(global_event),
+    ])
+}
+
+fn global_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            ..
+        }) => Some(Message::Escape),
+        _ => None,
+    }
+}
+
+pub fn view(state: &Model, _window: window::Id) -> Element<'_, Message> {
+    let mut body = column![header(state), Space::new().height(12)].spacing(0);
+    if state.menu_open {
+        body = body.push(menu(state));
+        body = body.push(Space::new().height(12));
+    }
+    body = body.push(
+        scrollable(
+            column![
+                section("DEVICES"),
+                devices(state),
+                Space::new().height(16),
+                section("REMOTE"),
+                remote(state),
+                Space::new().height(16),
+                section("MIXER GUI"),
+                mixer(state),
+            ]
+            .spacing(8),
+        )
+        .height(Length::Fill),
+    );
+    container(body.height(Length::Fill))
+        .style(popup_style)
+        .padding(14)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn header(state: &Model) -> Element<'_, Message> {
+    let color = state_color(&state.state);
+    let dot = container(Space::new().width(10).height(10))
+        .style(move |_| container::Style {
+            background: Some(color.into()),
+            border: Border::default().rounded(5),
+            ..Default::default()
+        });
+    let detail = state.state.detail();
+    let mut labels = column![text(state.state.title()).size(16).color(TEXT)];
+    if !detail.is_empty() {
+        labels = labels.push(text(detail).size(12).color(TEXT_SEC));
+    }
+    let labels = labels.spacing(2);
+    row![
+        dot,
+        labels,
+        Space::new().width(Length::Fill),
+        icon_button(
+            Glyph::Settings,
+            TEXT,
+            "Settings",
+            Message::Event(Event::OpenSettings(None)),
+        ),
+        icon_button(
+            Glyph::Pin(state.pinned),
+            if state.pinned { TEXT } else { TEXT_SEC },
+            if state.pinned { "Unpin" } else { "Keep open" },
+            Message::Event(Event::TogglePin),
+        ),
+        icon_button(
+            Glyph::Menu,
+            TEXT,
+            "Menu",
+            Message::Event(Event::ToggleMenu),
+        ),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn devices(state: &Model) -> Element<'_, Message> {
+    if state.units.is_empty() {
+        return text("No Fireface connected").size(13).color(TEXT_SEC).into();
+    }
+    let served = state.served_index();
+    let mut list = column![].spacing(6);
+    for (index, unit) in state.units.iter().enumerate() {
+        if unit.compatible {
+            let model = unit.name().to_string();
+            let serial = unit.serial.clone();
+            list = list.push(
+                radio(
+                    unit.label(),
+                    index,
+                    served.filter(|served| *served == index),
+                    move |_| {
+                        Message::Event(Event::Choose {
+                            model: model.clone(),
+                            serial: serial.clone(),
+                        })
+                    },
+                )
+                .text_size(13)
+                .width(Length::Fill),
+            );
+        } else {
+            list = list.push(
+                row![
+                    text("○").size(13).color(TEXT_SEC),
+                    text(unit.label()).size(13).color(TEXT_SEC),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+    }
+    list.into()
+}
+
+fn remote(state: &Model) -> Element<'_, Message> {
+    let remote = state.state.remote();
+    let clients = match remote.clients.len() {
+        0 => "none".to_string(),
+        count => format!("{count} · {}", remote.clients.join(", ")),
+    };
+    let endpoint = remote.endpoint.clone();
+    column![
+        row![
+            text("Endpoint").size(13).color(TEXT_SEC),
+            Space::new().width(Length::Fill),
+            text(remote.endpoint).size(13).color(TEXT),
+        ],
+        row![
+            text("Clients").size(13).color(TEXT_SEC),
+            Space::new().width(Length::Fill),
+            text(clients).size(13).color(TEXT),
+        ],
+        row![
+            Space::new().width(Length::Fill),
+            button(text("Copy endpoint").size(12))
+                .style(menu_button)
+                .padding([4, 8])
+                .on_press(Message::CopyEndpoint(endpoint)),
+        ],
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn mixer(state: &Model) -> Element<'_, Message> {
+    row![
+        text(if state.mixer_running {
+            "TotalControl running"
+        } else {
+            "TotalControl not running"
+        })
+        .size(13)
+        .color(if state.mixer_running { TEXT } else { TEXT_SEC }),
+        Space::new().width(Length::Fill),
+        button(text("Open").size(12))
+            .style(menu_button)
+            .padding([4, 10])
+            .on_press(Message::Event(Event::OpenMixer)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn menu(state: &Model) -> Element<'_, Message> {
+    let busy = state.state.busy();
+    let running = state.state.pid().is_some();
+    let mut items = column![].spacing(4);
+    if running {
+        items = items.push(menu_row(
+            "Stop TotalDaemon",
+            !busy,
+            Message::Event(Event::Stop),
+        ));
+    } else {
+        items = items.push(menu_row(
+            "Start TotalDaemon",
+            !busy,
+            Message::Event(Event::Start),
+        ));
+    }
+    items = items.push(menu_row(
+        "Rescan devices",
+        !busy,
+        Message::Event(Event::Refresh),
+    ));
+    items = items.push(menu_row(
+        if state.autostart {
+            "Start with session ✓"
+        } else {
+            "Start with session"
+        },
+        true,
+        Message::Event(Event::ToggleAutostart),
+    ));
+    items = items.push(menu_row(
+        "Open TotalControl",
+        true,
+        Message::Event(Event::OpenMixer),
+    ));
+    items = items.push(menu_row("Settings", true, Message::Event(Event::OpenSettings(None))));
+    items = items.push(menu_row(
+        concat!("About TotalDaemon ", env!("CARGO_PKG_VERSION")),
+        false,
+        Message::Noop,
+    ));
+    items = items.push(menu_row("Quit", true, Message::Event(Event::Quit)));
+    container(items)
+        .style(card_style)
+        .padding(6)
+        .width(Length::Fill)
+        .into()
+}
+
+fn menu_row(label: &str, enabled: bool, message: Message) -> Element<'_, Message> {
+    let text = text(label.to_string()).size(13).width(Length::Fill);
+    let mut button = button(text).style(menu_button).width(Length::Fill);
+    if enabled {
+        button = button.on_press(message);
+    }
+    button.into()
+}
+
+fn icon_button(
+    glyph: Glyph,
+    color: Color,
+    tip: &str,
+    message: Message,
+) -> Element<'_, Message> {
+    let face = button(icons::view(glyph, ICON, color))
+        .style(icon_button_style)
+        .padding([3, 4])
+        .on_press(message);
+    tooltip(
+        face,
+        text(tip).size(11),
+        tooltip::Position::Bottom,
+    )
+    .gap(4)
+    .into()
+}
+
+fn section(label: &str) -> Element<'_, Message> {
+    text(label.to_string())
+        .size(12)
+        .color(TEXT_SEC)
+        .into()
+}
+
+fn state_color(state: &RunState) -> Color {
+    match state {
+        RunState::Running(_) => GREEN,
+        RunState::NoDevice { .. } => AMBER,
+        RunState::Starting(_) | RunState::Stopping => AMBER,
+        RunState::Failed(_) => RED,
+        RunState::Stopped => TEXT_SEC,
+    }
+}
+
+fn popup_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(BG.into()),
+        border: Border {
+            color: BORDER,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn card_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(CARD.into()),
+        border: Border::default().rounded(8),
+        ..Default::default()
+    }
+}
+
+fn icon_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => {
+            Some(Color { a: 0.14, ..TEXT }.into())
+        }
+        _ => None,
+    };
+    button::Style {
+        background,
+        text_color: TEXT,
+        border: Border::default().rounded(6),
+        ..Default::default()
+    }
+}
+
+fn menu_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered | button::Status::Pressed => {
+            Some(Color { a: 0.10, ..TEXT }.into())
+        }
+        _ => None,
+    };
+    button::Style {
+        background,
+        text_color: TEXT,
+        border: Border::default().rounded(6),
+        ..Default::default()
+    }
+}
+

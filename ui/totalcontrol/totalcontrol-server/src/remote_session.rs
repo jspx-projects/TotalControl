@@ -470,6 +470,19 @@ impl RemoteSessions {
         self.state.iter().filter(|slot| slot.is_some()).count()
     }
 
+    /// The distinct client addresses with a live UDP session.
+    pub fn client_ips(&self) -> Vec<IpAddr> {
+        let mut ips: Vec<IpAddr> = self
+            .udp
+            .iter()
+            .flatten()
+            .map(|slot| slot.key.ip)
+            .collect();
+        ips.sort();
+        ips.dedup();
+        ips
+    }
+
     #[cfg(test)]
     pub fn udp_count(&self) -> usize {
         self.udp.iter().filter(|slot| slot.is_some()).count()

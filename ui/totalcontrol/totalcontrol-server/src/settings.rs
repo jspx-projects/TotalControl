@@ -29,6 +29,7 @@ use log::{info, warn};
 use serde_json::{json, Value};
 
 use crate::backend::Backend;
+use crate::remote_session::RemoteSessions;
 
 /// `$XDG_RUNTIME_DIR/totalcontrol/settings.sock`, next to the other
 /// per-session TotalControl files.
@@ -68,7 +69,12 @@ fn claim_socket(path: &Path) -> std::io::Result<UnixListener> {
 }
 
 /// Answer settings requests for the whole server run.
-pub fn serve(backend: Arc<Mutex<Box<dyn Backend>>>, on_switch: SwitchFn) {
+pub fn serve(
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    endpoint: String,
+    remote: Arc<Mutex<RemoteSessions>>,
+    on_switch: SwitchFn,
+) {
     let Some(path) = socket_path() else {
         warn!("settings: no XDG_RUNTIME_DIR, settings dialogs cannot connect");
         return;
@@ -94,20 +100,26 @@ pub fn serve(backend: Arc<Mutex<Box<dyn Backend>>>, on_switch: SwitchFn) {
         .name("totaldaemon-settings".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                answer(stream, &backend, &on_switch);
+                answer(stream, &backend, &endpoint, &remote, &on_switch);
             }
         })
         .ok();
 }
 
 /// One request line, one response line.
-fn answer(stream: UnixStream, backend: &Arc<Mutex<Box<dyn Backend>>>, on_switch: &SwitchFn) {
+fn answer(
+    stream: UnixStream,
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    endpoint: &str,
+    remote: &Arc<Mutex<RemoteSessions>>,
+    on_switch: &SwitchFn,
+) {
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
     if reader.read_line(&mut line).is_err() {
         return;
     }
-    let response = respond(&line, backend, on_switch);
+    let response = respond(&line, backend, endpoint, remote, on_switch);
     let mut stream = stream;
     let _ = stream.write_all(response.to_string().as_bytes());
     let _ = stream.write_all(b"\n");
@@ -127,6 +139,8 @@ fn device_answer(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Value {
 fn respond(
     line: &str,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
+    endpoint: &str,
+    remote: &Arc<Mutex<RemoteSessions>>,
     on_switch: &SwitchFn,
 ) -> Value {
     let request: Value = match serde_json::from_str(line) {
@@ -166,14 +180,31 @@ fn respond(
     // The tray stops the daemon through the process that answers here.
     if let Value::Object(map) = &mut answer {
         map.insert("pid".into(), json!(std::process::id()));
+        map.insert("remote".into(), remote_answer(endpoint, remote));
     }
     answer
+}
+
+/// The listener address and the clients with a live UDP session.
+fn remote_answer(endpoint: &str, remote: &Arc<Mutex<RemoteSessions>>) -> Value {
+    let clients = match remote.lock() {
+        Ok(sessions) => sessions.client_ips(),
+        Err(_) => Vec::new(),
+    };
+    json!({
+        "endpoint": endpoint,
+        "clients": clients
+            .iter()
+            .map(std::string::ToString::to_string)
+            .collect::<Vec<_>>(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{claim_socket, respond, SwitchFn};
     use crate::backend::{Backend, BlobBackend};
+    use crate::remote_session::{ClientKey, RemoteSessions};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -214,6 +245,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    const ENDPOINT: &str = "127.0.0.2:7010";
+
+    fn remote() -> Arc<Mutex<RemoteSessions>> {
+        Arc::new(Mutex::new(RemoteSessions::new()))
+    }
+
     fn backend() -> Arc<Mutex<Box<dyn Backend>>> {
         Arc::new(Mutex::new(Box::new(BlobBackend::empty())))
     }
@@ -236,6 +273,8 @@ mod tests {
         let answer = respond(
             r#"{"op":"switch","model":"uc"}"#,
             &backend(),
+            ENDPOINT,
+            &remote(),
             &switch,
         );
         assert_eq!(*calls.lock().unwrap(), vec!["uc".to_string()]);
@@ -253,6 +292,8 @@ mod tests {
         let answer = respond(
             r#"{"op":"switch","model":"ucx"}"#,
             &backend(),
+            ENDPOINT,
+            &remote(),
             &switch,
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
@@ -263,10 +304,39 @@ mod tests {
         assert!(answer["pid"].is_number());
     }
 
+    /// The tray shows the Remote endpoint and one entry per connected client.
+    #[test]
+    fn the_answer_carries_the_endpoint_and_the_live_clients() {
+        let (switch, _) = recorder();
+        let remote = remote();
+        remote.lock().unwrap().register_udp(ClientKey {
+            ip: "127.0.0.1".parse().unwrap(),
+            nonce: 4,
+        });
+        let answer = respond(
+            r#"{"op":"get"}"#,
+            &backend(),
+            ENDPOINT,
+            &remote,
+            &switch,
+        );
+        assert_eq!(answer["remote"]["endpoint"], serde_json::json!(ENDPOINT));
+        assert_eq!(
+            answer["remote"]["clients"],
+            serde_json::json!(["127.0.0.1"])
+        );
+    }
+
     #[test]
     fn an_unknown_operation_is_refused() {
         let (switch, _) = recorder();
-        let answer = respond(r#"{"op":"dance"}"#, &backend(), &switch);
+        let answer = respond(
+            r#"{"op":"dance"}"#,
+            &backend(),
+            ENDPOINT,
+            &remote(),
+            &switch,
+        );
         assert_eq!(answer["ok"], serde_json::json!(false));
     }
 }

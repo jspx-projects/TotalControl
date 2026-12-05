@@ -242,6 +242,25 @@ TotalDaemon is the user-space daemon that owns the device state and serves it
 to TotalMix Remote.  Its tray icon sits next to the TotalControl icon in the
 panel; the two are separate entries.
 
+Left click opens the TotalDaemon popup.  The header shows a state dot and
+**Connected <model>** or **Disconnected**, with the reason underneath:
+TotalDaemon stopped, starting, no Fireface connected, or the failure.  The
+device list holds one radio row per connected unit and scrolls as the list
+grows.  The Remote line shows the endpoint TotalMix Remote connects to and the
+addresses of the connected clients, with a copy action.  The mixer line shows
+whether TotalControl is running and opens it.  The settings icon opens the
+settings pages, the pin keeps the popup open, and the hamburger holds Start or
+Stop, Rescan, Start with session, Open TotalControl, Settings, the version line
+and Quit.  An unpinned popup closes when it
+loses focus or on Escape.  The popup opens against the tray icon: on KDE
+Wayland it runs through XWayland so the icon coordinates are honoured; a
+Wayland-only session places the window itself.
+
+The popup and the menu share one state.  A unit that is plugged in or removed,
+or a daemon that starts or stops outside the tray, appears without a manual
+rescan.  A second launch of TotalDaemon brings the existing popup forward
+instead of starting a second tray icon.
+
 The menu lists every connected Fireface under **Devices**, with the served
 unit checked.  Selecting a unit starts the daemon on it; selecting another
 unit switches the running daemon to it without stopping the daemon.  One unit
@@ -249,21 +268,27 @@ is served at a time.  TotalMix Remote reloads the state and reconnects to the
 new unit.  A unit whose driver does not match the installed build is listed
 with a warning and cannot be selected.  **Start TotalDaemon** and **Stop
 TotalDaemon** control the daemon directly, and the status line names the
-served unit.  Only one TotalDaemon runs per user session; starting it again
-leaves the running instance in place.  Its settings dialogs always describe
-the unit that instance serves.
+served unit.
 
 Several TotalMix Remote clients can connect at once.  They share the live
 mixer state: a change from one client reaches the others, while each client
-keeps its own meter stream.  The daemon holds a fixed number of simultaneous
+keeps its own meter stream.  If TotalDaemon stops or restarts, TotalMix Remote
+shows `(offline)` briefly and reconnects by itself; it registers a new session
+when the daemon answers.  A normal stop closes the Remote sessions before the
+daemon exits.  The daemon holds a fixed number of simultaneous
 state sessions; a client that asks for a new full state while all sessions
 are busy waits for one to be released.
 
 TotalMix Remote shows its own connection state in the client title: the
 sample rate while live, `(disconnected)` when the host reports no device, and
 `(offline)` when no Remote data has arrived for about 1.5 seconds.  The
+sample rate in that title is the host device rate carried by a Remote state
+record; changing the device rate in TotalDaemon's Audio Config updates the
+Remote title.  The `@2` suffix is the last octet of the host IPv4 address
+(host `127.0.0.2`); host `192.168.56.101` shows `@101`.  It is not a
+TotalDaemon or device value.  The
 `disconnected` in the TotalMix FX window title is the host audio device, not
-the Remote link.
+the Remote link.  The clock source is not part of the Remote state.
 
 The menu opens one settings dialog per page.  A page keeps one window at a
 time; opening the same page again leaves the existing window in place.

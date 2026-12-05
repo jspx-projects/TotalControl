@@ -2457,3 +2457,45 @@ the dialog grow beyond the window.
   host-side and do not produce device writes. On the UCX Mono writes the
   monitor flags `0x3f9e` and `0x3f98`; on the UC it rewrites the active
   monitor pair's matrix cells.
+
+## 16. TotalDaemon tray surface
+
+The TotalDaemon tray is a StatusNotifierItem with an iced popup in the same
+process.  The daemon state is one model: `Stopped`, `Starting`, `Running`,
+`NoDevice`, `Stopping`, `Failed`.  A stopped daemon and a running daemon with
+no device are distinct states.
+
+- Left click toggles the popup.  Right click opens the standard menu.  The
+  menu carries every action, so a host that never calls `Activate` still has
+  the full surface.
+- The popup header shows a state dot, `Connected <model>` or `Disconnected`,
+  and, when there is one, the reason underneath: TotalDaemon stopped,
+  starting, no Fireface connected, or the failure.
+- Devices are one radio row per connected unit.  The served unit is selected.
+  An incompatible unit is listed disabled with its reason.  The list scrolls.
+- Remote shows the listening endpoint and the connected client addresses,
+  with a copy action.
+- Mixer GUI shows whether TotalControl runs and opens it.
+- The top-right controls are settings, pin and the action menu.  The pin
+  keeps the popup open; an unpinned popup closes on focus loss or Escape.
+- The action menu holds Start or Stop, Rescan, Start with session, Open
+  TotalControl, Settings, the version line and Quit.
+- A second launch claims the single instance, asks the first to toggle the
+  popup and exits.
+
+The popup is a normal window placed from the `Activate` icon coordinates.
+When the session offers XWayland, the event loop runs on the X11 backend so
+KDE honours those coordinates and the popup sits against the icon.  A
+Wayland-only session places the window itself; the popup does not use
+layer-shell.
+
+The Settings entry opens one settings dialog per page: Audio, MIDI, OSC
+(Classic) and OSC (Global).  A page keeps one window at a time; opening the
+same page again leaves the existing window in place.  Each dialog has a Close
+action.  The Audio page writes the unit immediately; the MIDI and OSC pages
+edit the shared host settings and apply at the next surface start.
+
+The tray reads the daemon state from the settings socket.  The socket's `get`,
+`set` and `switch` answers carry the Remote endpoint and the connected client
+addresses.  A watcher refreshes the devices and the daemon every two seconds;
+Rescan is the manual fallback.
