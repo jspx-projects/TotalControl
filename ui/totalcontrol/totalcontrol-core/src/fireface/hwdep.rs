@@ -308,7 +308,14 @@ impl Hwdep {
 
     /// True if the card still exists and the driver still answers INFO.
     pub fn is_connected(&self) -> bool {
-        self.info().is_ok()
+        if self.info().is_err() {
+            return false;
+        }
+        use std::os::unix::fs::MetadataExt;
+        match (self.file.metadata(), std::fs::metadata(&self.path)) {
+            (Ok(open), Ok(live)) => open.dev() == live.dev() && open.ino() == live.ino(),
+            _ => false,
+        }
     }
 }
 
