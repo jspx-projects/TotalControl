@@ -11,13 +11,12 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use totalcontrol_core::fireface::device::{DeviceInfo, Model};
 
-/// Where TotalMix Remote reaches the daemon.
-const DEFAULT_HOST: &str = "127.0.0.2";
-const DEFAULT_PORT: &str = "7010";
+/// The tray configuration: the last served unit and the Remote port.
+pub use totalcontrol_core::tray_config::Config as Selection;
 
 /// One discovered unit, as the menu needs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,12 +72,140 @@ pub fn model_arg(model: Model) -> &'static str {
     }
 }
 
+/// What the running daemon reports about its Remote listener.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RemoteInfo {
+    pub endpoint: String,
+    pub clients: Vec<String>,
+}
+
 /// What the running daemon reports about itself.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Running {
     pub model: String,
     pub serial: Option<String>,
     pub pid: u32,
+    pub remote: RemoteInfo,
+}
+
+/// The daemon's answer on the settings socket.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Probe {
+    /// Nothing answers the settings socket.
+    Stopped,
+    /// The daemon answers but serves no unit.
+    NoDevice {
+        pid: u32,
+        error: String,
+        remote: RemoteInfo,
+    },
+    /// The daemon answers and serves a unit.
+    Running(Running),
+}
+
+/// What the tray and the popup show.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RunState {
+    Stopped,
+    Starting(String),
+    Stopping,
+    Running(Running),
+    NoDevice {
+        pid: u32,
+        error: String,
+        remote: RemoteInfo,
+    },
+    Failed(String),
+}
+
+impl RunState {
+    pub fn from_probe(probe: Probe) -> Self {
+        match probe {
+            Probe::Stopped => Self::Stopped,
+            Probe::NoDevice {
+                pid,
+                error,
+                remote,
+            } => Self::NoDevice {
+                pid,
+                error,
+                remote,
+            },
+            Probe::Running(running) => Self::Running(running),
+        }
+    }
+
+    /// A start, switch or stop is in progress.
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Starting(_) | Self::Stopping)
+    }
+
+    /// The headline: what the daemon serves, not how it got there.
+    pub fn title(&self) -> String {
+        match self {
+            Self::Running(running) => format!("Connected {}", running.model),
+            _ => "Disconnected".into(),
+        }
+    }
+
+    /// The reason under the headline.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Stopped => "TotalDaemon stopped".into(),
+            Self::Starting(model) => format!("Starting {model}…"),
+            Self::Stopping => "Stopping TotalDaemon…".into(),
+            // The Remote section carries the endpoint; a running daemon needs
+            // no second line under the headline.
+            Self::Running(_) => String::new(),
+            Self::NoDevice { error, .. } => {
+                if error.contains("no device") {
+                    "No Fireface connected".into()
+                } else {
+                    error.clone()
+                }
+            }
+            Self::Failed(error) => error.clone(),
+        }
+    }
+
+    /// The headline and, when there is one, the reason on one line.
+    pub fn status_line(&self) -> String {
+        let detail = self.detail();
+        if detail.is_empty() {
+            self.title()
+        } else {
+            format!("{} — {detail}", self.title())
+        }
+    }
+
+    /// The Remote endpoint and its connected clients.
+    pub fn remote(&self) -> RemoteInfo {
+        match self {
+            Self::Running(running) => running.remote.clone(),
+            Self::NoDevice { remote, .. } => remote.clone(),
+            _ => RemoteInfo {
+                endpoint: remote_endpoint(),
+                clients: Vec::new(),
+            },
+        }
+    }
+
+    /// The daemon process, when one answers.
+    pub fn pid(&self) -> Option<u32> {
+        match self {
+            Self::Running(running) => Some(running.pid),
+            Self::NoDevice { pid, .. } => Some(*pid),
+            _ => None,
+        }
+    }
+
+    /// The served unit's model and serial.
+    pub fn served(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::Running(running) => Some((&running.model, running.serial.as_deref())),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -90,6 +217,8 @@ struct Response {
     device: Option<DeviceResponse>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    remote: Option<RemoteResponse>,
 }
 
 #[derive(Deserialize)]
@@ -99,31 +228,93 @@ struct DeviceResponse {
     serial: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RemoteResponse {
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default)]
+    clients: Vec<String>,
+}
+
+impl RemoteResponse {
+    fn into_info(self) -> RemoteInfo {
+        RemoteInfo {
+            endpoint: self.endpoint.unwrap_or_else(remote_endpoint),
+            clients: self.clients,
+        }
+    }
+}
+
+fn remote_info(remote: Option<RemoteResponse>) -> RemoteInfo {
+    remote.map(RemoteResponse::into_info).unwrap_or_else(|| RemoteInfo {
+        endpoint: remote_endpoint(),
+        clients: Vec::new(),
+    })
+}
+
 fn socket_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
     Some(base.join("totalcontrol").join("settings.sock"))
 }
 
-/// Ask the daemon what it serves.  `None` means it is not running.
-pub fn probe() -> Option<Running> {
-    let path = socket_path()?;
-    let mut stream = UnixStream::connect(path).ok()?;
-    stream
+/// The address TotalMix Remote connects to.
+pub fn remote_endpoint() -> String {
+    totalcontrol_core::tray_config::endpoint()
+}
+
+/// Ask the daemon what it serves.  A refused socket is `Stopped`; an answer
+/// with no device is `NoDevice`, which is a running daemon.
+pub fn probe() -> Probe {
+    let Some(path) = socket_path() else {
+        return Probe::Stopped;
+    };
+    let Ok(mut stream) = UnixStream::connect(path) else {
+        return Probe::Stopped;
+    };
+    if stream
         .set_read_timeout(Some(Duration::from_secs(2)))
-        .ok()?;
-    stream.write_all(b"{\"op\":\"get\"}\n").ok()?;
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line).ok()?;
-    let response: Response = serde_json::from_str(&line).ok()?;
-    if !response.ok {
-        return None;
+        .is_err()
+    {
+        return Probe::Stopped;
     }
-    let device = response.device?;
-    Some(Running {
-        model: device.model,
-        serial: device.serial,
-        pid: response.pid.unwrap_or(0),
-    })
+    if stream.write_all(b"{\"op\":\"get\"}\n").is_err() {
+        return Probe::Stopped;
+    }
+    let mut line = String::new();
+    if BufReader::new(&stream).read_line(&mut line).is_err() {
+        return Probe::Stopped;
+    }
+    parse_probe(&line)
+}
+
+fn parse_probe(line: &str) -> Probe {
+    let Ok(response) = serde_json::from_str::<Response>(line) else {
+        return Probe::Stopped;
+    };
+    let pid = response.pid.unwrap_or(0);
+    let remote = remote_info(response.remote);
+    if !response.ok {
+        return Probe::NoDevice {
+            pid,
+            error: response
+                .error
+                .unwrap_or_else(|| "this daemon has no device".into()),
+            remote,
+        };
+    }
+    match response.device {
+        Some(device) => Probe::Running(Running {
+            model: device.model,
+            serial: device.serial,
+            pid,
+            remote,
+        }),
+        None => Probe::NoDevice {
+            pid,
+            error: "the daemon returned no device".into(),
+            remote,
+        },
+    }
 }
 
 /// Switch the served unit inside the running daemon.  The listener sockets
@@ -164,6 +355,7 @@ pub fn switch(model: &str, serial: Option<&str>) -> Result<Running, String> {
         model: device.model,
         serial: device.serial,
         pid: response.pid.unwrap_or(0),
+        remote: remote_info(response.remote),
     })
 }
 
@@ -183,20 +375,12 @@ pub fn binary() -> PathBuf {
     PathBuf::from("totalcontrol-server")
 }
 
-fn endpoint() -> (String, String) {
-    (
-        std::env::var("TOTALCONTROL_HOST_IP").unwrap_or_else(|_| DEFAULT_HOST.into()),
-        std::env::var("TOTALCONTROL_PORT").unwrap_or_else(|_| DEFAULT_PORT.into()),
-    )
-}
-
-fn address() -> String {
-    let (host, port) = endpoint();
-    format!("{host}:{port}")
-}
-
 /// The server invocation for one unit.
 pub fn start_args(unit: &Unit, id: u32) -> Vec<String> {
+    start_args_at(unit, id, &totalcontrol_core::tray_config::endpoint())
+}
+
+fn start_args_at(unit: &Unit, id: u32, address: &str) -> Vec<String> {
     let mut args = vec![
         "--core".into(),
         "fireface".into(),
@@ -205,9 +389,9 @@ pub fn start_args(unit: &Unit, id: u32) -> Vec<String> {
         "--id".into(),
         id.to_string(),
         "--http".into(),
-        address(),
+        address.into(),
         "--udp".into(),
-        address(),
+        address.into(),
     ];
     if !unit.serial.is_empty() {
         args.push("--serial".into());
@@ -225,22 +409,11 @@ fn log_path() -> Option<PathBuf> {
     Some(dir.join("daemon.log"))
 }
 
-/// A fresh device id for one server start.
-///
-/// The client reloads its state when the id changes.  A value that repeats
-/// across two starts (a same-second bail-out and restart) leaves the client
-/// on the old session nonce, so mix in the process id and the nanoseconds.
 fn id_now() -> u32 {
-    let nanos = std::time::SystemTime::now()
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let id = (nanos ^ ((std::process::id() as u64) << 24)) as u32;
-    if id == 0 {
-        1
-    } else {
-        id
-    }
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
 }
 
 /// Start the daemon on `unit` and wait until it answers for that unit.
@@ -331,7 +504,7 @@ pub fn start(unit: &Unit) -> Result<Running, String> {
                 return Err(format!("the daemon exited ({status}); see the daemon log"));
             }
         }
-        if let Some(running) = probe() {
+        if let Probe::Running(running) = probe() {
             let same_serial = unit.serial.is_empty()
                 || running.serial.as_deref() == Some(unit.serial.as_str());
             if running.model == unit.name() && same_serial {
@@ -341,6 +514,43 @@ pub fn start(unit: &Unit) -> Result<Running, String> {
         std::thread::sleep(Duration::from_millis(150));
     }
     Err("the daemon did not answer in time".into())
+}
+
+/// Reach the same verified state from every path: a running daemon switches
+/// its device under the live listeners, and a stopped one starts on the
+/// chosen unit.  The Remote client's session and ports survive a switch.
+pub fn switch_to(model: &str, serial: &str) -> Result<Running, String> {
+    let unit = scan()
+        .into_iter()
+        .find(|unit| unit.matches(model, Some(serial)))
+        .ok_or_else(|| format!("{model} is no longer connected"))?;
+    if !unit.compatible {
+        return Err("the driver ABI does not serve this build".into());
+    }
+    match probe() {
+        Probe::Stopped => start(&unit),
+        Probe::Running(running)
+            if unit.matches(
+                &running.model,
+                running.serial.as_deref().filter(|serial| !serial.is_empty()),
+            ) =>
+        {
+            Ok(running)
+        }
+        Probe::Running(_) | Probe::NoDevice { .. } => {
+            let switched = switch(model_arg(unit.model), Some(&unit.serial))?;
+            let same_serial = unit.serial.is_empty()
+                || switched.serial.as_deref() == Some(unit.serial.as_str());
+            if switched.model != unit.name() || !same_serial {
+                return Err(format!(
+                    "the daemon switched to {} instead of {}",
+                    switched.model,
+                    unit.name()
+                ));
+            }
+            Ok(switched)
+        }
+    }
 }
 
 /// Whether the transient daemon unit has already failed or gone away.
@@ -365,23 +575,20 @@ fn systemd_unit_failed() -> bool {
 }
 
 /// Stop the daemon and wait until its settings socket no longer answers.
-pub fn stop(running: &Running) -> Result<(), String> {
-    if running.pid == 0 {
+pub fn stop(pid: u32) -> Result<(), String> {
+    if pid == 0 {
         return Err("the running daemon did not report its process id".into());
     }
     let status = Command::new("kill")
-        .args(["-TERM", &running.pid.to_string()])
+        .args(["-TERM", &pid.to_string()])
         .status()
         .map_err(|error| format!("cannot signal the daemon: {error}"))?;
     if !status.success() {
-        return Err(format!(
-            "cannot signal process {}: {}",
-            running.pid, status
-        ));
+        return Err(format!("cannot signal process {pid}: {status}"));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        if probe().is_none() {
+        if matches!(probe(), Probe::Stopped) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -390,45 +597,19 @@ pub fn stop(running: &Running) -> Result<(), String> {
 }
 
 /// The unit the user chose last, kept in `totaldaemon.json`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Selection {
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub serial: Option<String>,
-}
-
-fn selection_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("totalcontrol").join("totaldaemon.json"))
-}
-
 pub fn load_selection() -> Selection {
-    selection_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    totalcontrol_core::tray_config::load()
 }
 
 pub fn save_selection(model: &str, serial: &str) -> Result<(), String> {
-    let path = selection_path().ok_or_else(|| "no configuration directory".to_string())?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let selection = Selection {
-        model: Some(model.into()),
-        serial: Some(serial.into()),
-    };
-    let text = serde_json::to_string_pretty(&selection).map_err(|error| error.to_string())?;
-    std::fs::write(&path, text).map_err(|error| error.to_string())
+    totalcontrol_core::tray_config::save_selection(model, serial)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{model_arg, start_args, Selection, Unit};
+    use super::{
+        model_arg, parse_probe, start_args_at, Probe, RunState, Selection, Unit,
+    };
     use totalcontrol_core::fireface::device::Model;
 
     fn unit(model: Model) -> Unit {
@@ -442,7 +623,7 @@ mod tests {
 
     #[test]
     fn the_server_gets_the_unit_model_and_the_remote_address() {
-        let args = start_args(&unit(Model::Ucx), 42);
+        let args = start_args_at(&unit(Model::Ucx), 42, "127.0.0.2:7010");
         assert_eq!(
             args,
             vec![
@@ -477,5 +658,42 @@ mod tests {
         assert_eq!(selection.serial.as_deref(), Some("x"));
         let empty: Selection = serde_json::from_str("{}").expect("parse empty");
         assert_eq!(empty.model, None);
+    }
+
+    #[test]
+    fn a_running_answer_names_the_unit_and_the_remote_listener() {
+        let probe = parse_probe(
+            r#"{"ok":true,"pid":7,"device":{"model":"Fireface UCX","serial":"x"},"remote":{"endpoint":"127.0.0.2:7010","clients":["127.0.0.1"]}}"#,
+        );
+        let Probe::Running(running) = probe else {
+            panic!("a successful answer is a running daemon");
+        };
+        assert_eq!(running.model, "Fireface UCX");
+        assert_eq!(running.pid, 7);
+        assert_eq!(running.remote.endpoint, "127.0.0.2:7010");
+        assert_eq!(running.remote.clients, vec!["127.0.0.1".to_string()]);
+        assert_eq!(
+            RunState::from_probe(Probe::Running(running)).title(),
+            "Connected Fireface UCX"
+        );
+    }
+
+    #[test]
+    fn an_answer_without_a_device_is_a_running_daemon_with_no_unit() {
+        let probe = parse_probe(
+            r#"{"ok":false,"pid":7,"error":"this daemon has no device","remote":{"endpoint":"127.0.0.2:7010","clients":[]}}"#,
+        );
+        assert!(matches!(probe, Probe::NoDevice { pid: 7, .. }));
+        let state = RunState::from_probe(probe);
+        assert!(!state.busy());
+        assert_eq!(state.title(), "Disconnected");
+        assert_eq!(state.detail(), "No Fireface connected");
+        assert_eq!(state.remote().endpoint, "127.0.0.2:7010");
+    }
+
+    #[test]
+    fn a_refused_or_malformed_answer_is_stopped() {
+        assert_eq!(parse_probe(""), Probe::Stopped);
+        assert_eq!(parse_probe("not json"), Probe::Stopped);
     }
 }

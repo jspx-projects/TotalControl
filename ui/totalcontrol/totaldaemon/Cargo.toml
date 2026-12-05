@@ -6,6 +6,7 @@ description = "TotalDaemon tray entry: device and settings launcher"
 license = "GPL-3.0-only"
 
 [dependencies]
+iced = { version = "0.14", features = ["advanced", "canvas"] }
 ksni = { version = "0.3.7", features = ["blocking"] }
 png = "0.17.16"
 serde = { version = "1", features = ["derive"] }

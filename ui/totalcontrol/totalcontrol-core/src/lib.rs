@@ -24,6 +24,7 @@ pub mod error;
 pub mod fireface;
 pub mod mock;
 pub mod panel;
+pub mod tray_config;
 pub mod presets;
 pub mod profile;
 pub mod profiles;

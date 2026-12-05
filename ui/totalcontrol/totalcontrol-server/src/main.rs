@@ -697,6 +697,8 @@ fn main() {
     }
     totalcontrol_server::settings::serve(
         Arc::clone(&backend),
+        config.http.clone(),
+        Arc::clone(&remote),
         switch_callback(
             config.core.clone(),
             config.extra.clone(),
