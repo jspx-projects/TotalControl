@@ -986,7 +986,7 @@ pub static REGISTRY: &[FieldSpec] = &[
     field!(ExpRatio, "Expander ratio", Number, Ratio, Ratio, &[Scope::Channel], INPUT_OUTPUT, Identity, Config, None),
     field!(HideState, "Hide state", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
     field!(LayoutOpenClose, "Layout open/close", Status, Code, Code, &[Scope::Channel], INPUT_FAMILY, Identity, Telemetry, None),
-    field!(Reserved1, "Reserved 1", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
+    field!(Reserved1, "Layout mask", Status, Code, Code, &[Scope::Channel], ALL_FAMILIES, Identity, Telemetry, None),
 ];
 
 /// Look up one global field.

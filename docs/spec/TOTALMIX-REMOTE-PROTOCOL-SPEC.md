@@ -398,7 +398,7 @@ Room EQ presets are the `0x00e0` name table of §4.12.1.
 
 Open item: the meaning of the type codes 1, 2 and 3.
 
-#### 4.5.5 Layout hide state and layout mask
+#### 4.5.5 Channel Layout hide state and layout mask
 
 Two channel properties carry the layout preset state.
 
@@ -418,7 +418,14 @@ channels of a linked pair, including the hidden side.  A channel that belongs
 to Layout 1 and Layout 2 carries `3`.
 
 The layout name slots are `0x2014`..`0x2019` (§4.12.1).  The store and recall
-actions are `0x000f` and `0x000e` (§4.12.3).
+actions are `0x000f` and `0x000e` (§4.12.3).  The Remote applies the served
+hide state to its channel view, so the host and Remote keep the same mixer
+layout.
+
+The host owns the Mixer/Matrix hide state.  The Remote's Channel Layout
+dialog edits only the external-controller hide columns (MIDI and OSC
+controllers 1..4); those flags are a separate record set and do not change
+`0x0030` or `0x0033`.  The open item for that record set is in §4.12.4.
 
 ### 4.6 Mixer cell
 
@@ -943,17 +950,22 @@ previous, next, Play Mode and Record Mode, but no captured set record maps
 those UI controls to block 5. Do not assign the recorder UI labels to block 5
 properties without a capture.
 
-### 4.12.4 Snapshot and layout commands
+### 4.12.4 Snapshot and Channel Layout commands
 
-The snapshot and layout commands use the action scalars above. The snapshot
-content and layout content are host state. They are absent from `?t=all`,
+The snapshot and Channel Layout commands use the action scalars above. The
+snapshot content and Channel Layout content are host state. They are absent from `?t=all`,
 which carries only the slot names.
 
-A layout store (`0x000f`) captures the current `0x0030` hide state into the
-layout slot and sets the slot's bit in `0x0033` on every member channel.  A
-layout recall (`0x000e`) writes the stored hide state into `0x0030`.  Layout
-state is not part of the mixer undo stack; undo restores the mixer, not the
-layout.
+A Channel Layout store (`0x000f`) captures the current `0x0030` hide state into
+the layout slot and sets the slot's bit in `0x0033` on every member channel.  A
+Channel Layout recall (`0x000e`) writes the stored hide state into `0x0030`.
+Channel Layout state is not part of the mixer undo stack; undo restores the
+mixer, not the channel layout.
+
+Open item: the record set of the external-controller hide flags (MIDI and
+OSC controllers 1..4).  The Remote's Channel Layout dialog edits those flags;
+they are separate from the host Mixer/Matrix hide state in `0x0030` and the
+layout mask in `0x0033`.
 
 ### 4.12.5 Preset and factory commands
 
@@ -1945,7 +1957,7 @@ without interpreting the device operation.
 | Control Room device keys | The block-3 keys of §4.8 are the Control Room controls. The server runs the shared Control Room action; the device writes are the monitor actions in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
 | Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable live state, stored in a scene's `device` section. Clock source, sample rate and pitch are not scene state |
 | Channel status properties | `0x0005` on playback and output, `0x0006`, `0x000c`, `0x000d`, `0x000e`, `0x0012`, `0x0013`, `0x0014` and `0x0032` are status or static records. They are not bound to a client control and no client set for them is observed. The live state carries them from the seed |
-| Layout state | `0x0030` is the current hide state and `0x0033` is the six-layout membership mask. A layout store captures `0x0030` and sets the slot bit in `0x0033`; a layout recall writes `0x0030`. Layout state is not mixer undo |
+| Channel Layout state | `0x0030` is the current hide state and `0x0033` is the six-layout membership mask. A layout store captures `0x0030` and sets the slot bit in `0x0033`; a layout recall writes `0x0030`. Layout state is not mixer undo |
 | PFL device write | A Remote set of `0x000a` runs the shared PFL action; the device write is the matrix transition in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
 | Solo device write | A Remote cell property-2 set with bit 6 runs the shared solo action for the cell's source in the cell's destination pair. Every other source into that pair is silenced; other pairs keep their mix. Bit 6 is serialized on the cells of the soloed pair only |
 | Output strip device writes | Phase, reference level, width and Talkback receive route to the UC setters defined in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10. M/S is state-only on the UC |
@@ -1978,7 +1990,7 @@ block-3 rows above.
 | State blob key layout and group rules | Yes | Yes |
 | Fader click and current submix | Yes: the property-2 destination byte selects the submix; block-5 `0x0032` serves it | Yes |
 | Fader group mask and gang law | Yes: mask bits 12..15 and 16, the moved cell's mask selects the groups | Yes |
-| Layout state | Yes: `0x0030` hide state and `0x0033` six-layout mask; store/recall actions `0x000f`/`0x000e` | Yes |
+| Channel Layout state | Yes: `0x0030` hide state and `0x0033` six-layout mask; store/recall actions `0x000f`/`0x000e` | Yes |
 | Client set vocabulary | Yes: state map plus registration | Yes |
 | Channel property table | Mapped controls and status records | Payload semantics, not framing |
 | Block 3 field table | Control Room fields plus static settings | Payload semantics, not framing |

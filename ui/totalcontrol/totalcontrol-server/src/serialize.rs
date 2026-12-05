@@ -249,6 +249,12 @@ fn state_property(
     property: u16,
 ) -> Option<f32> {
     let field = remote_map::channel_field(family, property)?;
+    // Hide state and the layout mask are host-owned dynamic leaves.  They
+    // are in the status field list for reset and persistence, but their
+    // served value comes from the typed state.
+    if matches!(field, FieldId::HideState | FieldId::Reserved1) {
+        return state_number(state, channel, field);
+    }
     // No Trim is model-owned Host state for the Main-display scan.  Its
     // wire record stays on the seed/status path like the status fields.
     if field == FieldId::NoTrim || crate::mixer_model::STATUS_FIELDS.contains(&field) {

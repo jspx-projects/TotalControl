@@ -132,6 +132,23 @@ pub struct GroupDocument {
     pub members: Vec<GroupMemberDocument>,
 }
 
+/// One channel's hide state in a stored layout slot.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LayoutMemberDocument {
+    pub family: u8,
+    pub port: u16,
+    pub lane: u16,
+    pub hide: f32,
+}
+
+/// One stored layout slot: the hide state of every member channel.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LayoutDocument {
+    pub slot: u8,
+    #[serde(default)]
+    pub members: Vec<LayoutMemberDocument>,
+}
+
 /// The typed host stores.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct HostDocument {
@@ -152,6 +169,9 @@ pub struct HostDocument {
     /// Host group memberships and enable flags.
     #[serde(default)]
     pub groups: Vec<GroupDocument>,
+    /// The six layout slots and their stored hide state.
+    #[serde(default)]
+    pub layouts: Vec<LayoutDocument>,
     /// The shift-click global fader group.
     #[serde(default)]
     pub global_fader_members: Vec<GroupMemberDocument>,
