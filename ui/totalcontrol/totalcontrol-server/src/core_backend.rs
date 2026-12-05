@@ -219,6 +219,10 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// Host group memberships and enable flags.  The group override is a host
     /// layer over the per-channel individual values.
     groups: crate::groups::Groups,
+    /// The six layout slots.  Each slot stores the hide state of every
+    /// channel at the time of the store.  Layout state is host state and is
+    /// not part of the mixer undo history.
+    layouts: [Option<std::collections::BTreeMap<crate::mixer_model::ChannelId, f32>>; 6],
     /// Records the serializer does not produce yet, taken from a profile of
     /// the same unit.  They are static per device.
     extra: Vec<Record>,
@@ -447,6 +451,48 @@ impl Device {
     }
 }
 
+/// The zero-based slot of a layout store value (`1..6`).
+fn store_layout_slot(value: f32) -> Option<usize> {
+    let number = value.round() as i64;
+    if (1..=6).contains(&number) {
+        Some((number - 1) as usize)
+    } else {
+        None
+    }
+}
+
+/// The zero-based slot of a layout recall value (`0..5`).
+fn recall_layout_slot(value: f32) -> Option<usize> {
+    let number = value.round() as i64;
+    if (0..=5).contains(&number) {
+        Some(number as usize)
+    } else {
+        None
+    }
+}
+
+/// The other lane of one channel's pair.
+fn layout_pair_partner(
+    id: crate::mixer_model::ChannelId,
+) -> Option<crate::mixer_model::ChannelId> {
+    if id.lane > 1 {
+        return None;
+    }
+    Some(crate::mixer_model::ChannelId::new(
+        id.family,
+        id.port.0,
+        id.lane ^ 1,
+    ))
+}
+
+/// The number of one field value, or zero for a non-number.
+fn value_number(field: &FieldValue) -> f32 {
+    match field.value {
+        Value::Number(number) => number,
+        _ => 0.0,
+    }
+}
+
 impl<D: RmeDevice + Send> CoreBackend<D> {
     /// The input boolean fields the authoritative model owns.
     const INPUT_BOOL_FIELDS: &'static [FieldId] = &[
@@ -549,6 +595,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             state: MixerState::default(),
             retained: MixerState::default(),
             groups: crate::groups::Groups::default(),
+            layouts: Default::default(),
             extra: Vec::new(),
             sequence: 1,
             generation: 0,
@@ -851,6 +898,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 pfl_exclusive: self.pfl_exclusive,
             },
             groups: self.groups.to_documents(),
+            layouts: self
+                .layouts
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, entry)| {
+                    entry.as_ref().map(|members| {
+                        crate::live_state::LayoutDocument {
+                            slot: slot as u8,
+                            members: members
+                                .iter()
+                                .map(|(id, hide)| crate::live_state::LayoutMemberDocument {
+                                    family: match id.family {
+                                        Family::Input => 0,
+                                        Family::Playback => 1,
+                                        Family::Output => 2,
+                                    },
+                                    port: id.port.0,
+                                    lane: id.lane,
+                                    hide: *hide,
+                                })
+                                .collect(),
+                        }
+                    })
+                })
+                .collect(),
             global_fader_members,
             global_fader_enabled: self.groups.global_enabled(),
             free_fader: self.groups.free_fader,
@@ -2590,6 +2662,86 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Serve the host-owned layout leaves from the typed state.
+    ///
+    /// The legacy serializer emits the default zero for `0x0030` and
+    /// `0x0033`.  The typed model is authoritative for both, including the
+    /// hidden side of a linked pair.
+    fn overlay_layout_fields(&self, records: &mut Vec<Record>) {
+        let profile = mixer_profile::for_device(&self.device);
+        let order = self.device.output_display_order();
+        let mut put = |key: [u8; 4], value: f32| {
+            if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                record.1 = f32_value(value);
+            } else {
+                records.push((key, f32_value(value)));
+            }
+        };
+        for (family, block, count) in [
+            (Family::Input, 0u8, self.device.inputs().len()),
+            (Family::Playback, 1, self.device.playbacks().len()),
+        ] {
+            for index in 0..count {
+                let Some(id) = mixer_projection::family_id(profile, family, index) else {
+                    continue;
+                };
+                let Some(channel) = self.state.channels.get(&id) else {
+                    continue;
+                };
+                for (field, property) in [
+                    (FieldId::HideState, 0x0030u16),
+                    (FieldId::Reserved1, 0x0033u16),
+                ] {
+                    let Some(field) = channel.fields.get(&field) else {
+                        continue;
+                    };
+                    if field.meta.sync != Sync::InSync {
+                        continue;
+                    }
+                    let Value::Number(number) = field.value else {
+                        continue;
+                    };
+                    put(
+                        crate::state_map::channel_key(block, index as u8, property, 0),
+                        number,
+                    );
+                }
+            }
+        }
+        for index in 0..self.device.outputs().len() {
+            let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+                continue;
+            };
+            let Some(channel) = self.state.channels.get(&id) else {
+                continue;
+            };
+            let wire = (internal_to_display(&order, index / 2) * 2 + index % 2) as u8;
+            for (field, property) in [
+                (FieldId::HideState, 0x0030u16),
+                (FieldId::Reserved1, 0x0033u16),
+            ] {
+                let Some(field) = channel.fields.get(&field) else {
+                    continue;
+                };
+                if field.meta.sync != Sync::InSync {
+                    continue;
+                }
+                let Value::Number(number) = field.value else {
+                    continue;
+                };
+                put(
+                    crate::state_map::channel_key(
+                        serialize::BLOCK_SOURCE_OUTPUT,
+                        wire,
+                        property,
+                        0,
+                    ),
+                    number,
+                );
+            }
+        }
+    }
+
     /// Serve the authoritative input numeric fields when the model and device
     /// agree.
     fn overlay_input_numbers(&self, records: &mut Vec<Record>) {
@@ -3160,6 +3312,149 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 ));
             }
         }
+    }
+
+    /// Store one layout slot from the current hide state.
+    ///
+    /// The layout slots are host presentation state.  A store captures the
+    /// hide state of every channel and sets the slot's bit in the channel
+    /// layout mask.  A linked pair is marked on both lanes.  Layout state is
+    /// not part of the mixer undo history.
+    fn store_layout(&mut self, value: f32) -> bool {
+        let Some(slot) = store_layout_slot(value) else {
+            return false;
+        };
+        let mut members: std::collections::BTreeMap<
+            crate::mixer_model::ChannelId,
+            f32,
+        > = self
+            .state
+            .channels
+            .iter()
+            .map(|(id, channel)| {
+                let hide = channel
+                    .fields
+                    .get(&FieldId::HideState)
+                    .map(value_number)
+                    .unwrap_or(0.0);
+                (*id, hide)
+            })
+            .collect();
+        // A linked pair hides together.  Mark both lanes when either lane is
+        // hidden so the served mask matches the host.
+        for (id, hide) in members.clone() {
+            if hide == 1.0 {
+                if let Some(partner) = layout_pair_partner(id) {
+                    members.insert(partner, 1.0);
+                }
+            }
+        }
+        self.layouts[slot] = Some(members.clone());
+        for (id, channel) in self.state.channels.iter_mut() {
+            let mut mask = channel
+                .fields
+                .get(&FieldId::Reserved1)
+                .map(value_number)
+                .unwrap_or(0.0)
+                .round() as i64 as u32;
+            mask &= !(1 << slot);
+            if members.get(id).copied().unwrap_or(0.0) == 1.0 {
+                mask |= 1 << slot;
+            }
+            channel.fields.insert(
+                FieldId::Reserved1,
+                FieldValue {
+                    value: Value::Number(mask as f32),
+                    meta: ValueMeta::new(
+                        Authority::Host,
+                        Sync::InSync,
+                        Storage::Primary,
+                        Persistence::Never,
+                    ),
+                },
+            );
+        }
+        // The hidden side of a linked pair still serves the layout mask even
+        // when its full strip is not materialised.
+        for (id, hide) in &members {
+            if *hide != 1.0 {
+                continue;
+            }
+            let Some(partner) = layout_pair_partner(*id) else {
+                continue;
+            };
+            if self.state.channels.contains_key(&partner) {
+                continue;
+            }
+            let channel = self.state.channels.entry(partner).or_default();
+            let mut mask = channel
+                .fields
+                .get(&FieldId::Reserved1)
+                .map(value_number)
+                .unwrap_or(0.0)
+                .round() as i64 as u32;
+            mask |= 1 << slot;
+            channel.fields.insert(
+                FieldId::Reserved1,
+                FieldValue {
+                    value: Value::Number(mask as f32),
+                    meta: ValueMeta::new(
+                        Authority::Host,
+                        Sync::InSync,
+                        Storage::Primary,
+                        Persistence::Never,
+                    ),
+                },
+            );
+        }
+        true
+    }
+
+    /// Recall one layout slot into the current hide state.
+    fn recall_layout(&mut self, value: f32) -> bool {
+        let Some(slot) = recall_layout_slot(value) else {
+            return false;
+        };
+        let Some(members) = self.layouts[slot].clone() else {
+            return false;
+        };
+        for (id, channel) in self.state.channels.iter_mut() {
+            let hide = members.get(id).copied().unwrap_or(-1.0);
+            channel.fields.insert(
+                FieldId::HideState,
+                FieldValue {
+                    value: Value::Number(hide),
+                    meta: ValueMeta::new(
+                        Authority::Host,
+                        Sync::InSync,
+                        Storage::Primary,
+                        Persistence::Never,
+                    ),
+                },
+            );
+        }
+        true
+    }
+
+    /// Set one host channel number in the typed state.
+    fn set_channel_host_number(
+        &mut self,
+        id: crate::mixer_model::ChannelId,
+        field: FieldId,
+        number: f32,
+    ) {
+        self.state.channels.entry(id).or_default().fields.insert(
+            field,
+            FieldValue {
+                value: Value::Number(number),
+                meta: ValueMeta::new(
+                    Authority::Host,
+                    Sync::InSync,
+                    Storage::Primary,
+                    Persistence::Never,
+                ),
+            },
+        );
     }
 
     /// The device model, mutably.
@@ -4490,6 +4785,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 records.push((*key, f32_value(*value)));
             }
         }
+        self.overlay_layout_fields(&mut records);
         // The Main bus is destination 0 and is part of the cell store above.
         records.push((
             [0x23, 0, 0, 0x30],
@@ -4613,6 +4909,21 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let profile = mixer_profile::for_device(&self.device);
         let mut mixer = mixer_projection::project(&self.device, profile);
         self.apply_labels_to_state(&mut mixer);
+        // Layout state is host presentation state, not a device value.  The
+        // projection cannot rebuild it, so carry the typed hide state and
+        // layout mask into the persisted document.
+        for (id, channel) in &self.state.channels {
+            for field in [FieldId::HideState, FieldId::Reserved1] {
+                if let Some(value) = channel.fields.get(&field) {
+                    mixer
+                        .channels
+                        .entry(*id)
+                        .or_default()
+                        .fields
+                        .insert(field, value.clone());
+                }
+            }
+        }
         for ((source, destination), cell) in &self.state.cells {
             let Source::Channel(channel) = source else {
                 continue;
@@ -4718,6 +5029,34 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.groups.set_global_members(global_members);
         self.groups.set_global_enabled(host.global_fader_enabled);
         self.groups.free_fader = host.free_fader;
+        self.layouts = Default::default();
+        for layout in &host.layouts {
+            let slot = layout.slot as usize;
+            if slot >= self.layouts.len() {
+                continue;
+            }
+            let members = layout
+                .members
+                .iter()
+                .filter_map(|member| {
+                    let family = match member.family {
+                        0 => Family::Input,
+                        1 => Family::Playback,
+                        2 => Family::Output,
+                        _ => return None,
+                    };
+                    Some((
+                        crate::mixer_model::ChannelId::new(
+                            family,
+                            member.port,
+                            member.lane,
+                        ),
+                        member.hide,
+                    ))
+                })
+                .collect();
+            self.layouts[slot] = Some(members);
+        }
         let scene_retained = host
             .retained
             .clone()
@@ -4805,7 +5144,6 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // the empty name records cannot clear a saved label.
         self.load_labels_from_mixer(&mixer);
         self.apply_mixer_trims(&mixer);
-
         // Restore the exact structured stores, including hidden leaves and
         // the materialised flag that the record path recomputes.  A saved
         // level above the fader maximum is clamped with the device write, so
@@ -4871,6 +5209,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.seed_order = parsed.record_order;
         }
         self.refresh_state();
+        // Layout state is host presentation state.  The device projection
+        // cannot rebuild it, so restore it after the refresh.
+        for (id, channel) in &mixer.channels {
+            for field in [FieldId::HideState, FieldId::Reserved1] {
+                if let Some(value) = channel.fields.get(&field) {
+                    self.state
+                        .channels
+                        .entry(*id)
+                        .or_default()
+                        .fields
+                        .insert(field, value.clone());
+                }
+            }
+        }
         // The typed document does not carry the Main cache as an owner.
         // Derive it from the restored primary cells, then let the model follow.
         self.recompute_main_display();
@@ -6496,6 +6848,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         self.factory_preset(number);
                         true
                     }
+                    0x000e => self.recall_layout(number),
+                    0x000f => self.store_layout(number),
                     _ => false,
                 };
             }
@@ -6570,6 +6924,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     self.sync_dsp(block, channel);
                 }
                 return written;
+            }
+            if matches!(property, 0x0030 | 0x0033) {
+                let field = if property == 0x0030 {
+                    FieldId::HideState
+                } else {
+                    FieldId::Reserved1
+                };
+                if let Some(model_id) = self.model_channel_id(block, channel) {
+                    self.set_channel_host_number(model_id, field, number);
+                }
+                return true;
             }
             let hardware = self.sync_scalar_field(id, block, channel, property, on, number);
             if property == 0x000a && block <= 1 {
@@ -8520,7 +8885,7 @@ fn is_static_status_record(key: &[u8; 4]) -> bool {
     let property = key[0] as u16 | (key[1] as u16) << 8;
     let element = key[2] as u16 | (key[3] as u16) << 8;
     let block = (element >> 12) & 0x7;
-    matches!(block, 0..=2) && matches!(property, 0x0032 | 0x0033)
+    matches!(block, 0..=2) && property == 0x0032
 }
 
 /// The block-5 status index of a sample rate.
@@ -12321,6 +12686,78 @@ mod tests {
             .map(|(_, value)| crate::record::value_f32(value))
             .expect("served fader property 2");
         assert_eq!(value.round() as u32 & 0x2000, 0x2000);
+    }
+
+    #[test]
+    fn a_layout_store_sets_the_mask_and_recall_restores_the_hide_state() {
+        use crate::record::f32_value;
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+        }
+        let profile = mixer_profile::for_device(backend.device());
+        let a = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let b = mixer_projection::family_id(profile, Family::Input, 2).expect("input 2");
+        let hide_a = channel_key(0, 0, 0x0030, 0);
+        let hide_b = channel_key(0, 2, 0x0030, 0);
+        backend.apply(&[
+            (hide_a, f32_value(1.0)),
+            (hide_b, f32_value(1.0)),
+            (block5_key(0x000f), f32_value(1.0)),
+        ]);
+        let mask = |backend: &CoreBackend<MockDevice>, id| {
+            backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&FieldId::Reserved1))
+                .and_then(|field| match field.value {
+                    Value::Number(number) => Some(number as u32),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        assert_ne!(mask(&backend, a) & 1, 0, "input 0 missing Layout 1");
+        assert_ne!(mask(&backend, b) & 1, 0, "input 2 missing Layout 1");
+
+        backend.apply(&[
+            (hide_a, f32_value(-1.0)),
+            (hide_b, f32_value(-1.0)),
+            (block5_key(0x000e), f32_value(0.0)),
+        ]);
+        for id in [a, b] {
+            match backend.state.channels[&id].fields[&FieldId::HideState].value {
+                Value::Number(number) => assert_eq!(number, 1.0),
+                _ => panic!("hide state is not a number"),
+            }
+        }
+
+        let data = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&data).expect("typed load");
+        assert_ne!(mask(&restored, a) & 1, 0, "Layout 1 mask did not persist");
+        match restored.state.channels[&a].fields[&FieldId::HideState].value {
+            Value::Number(number) => assert_eq!(number, 1.0),
+            _ => panic!("hide state did not persist"),
+        }
+    }
+
+    #[test]
+    fn layout_action_slots_are_one_based_for_store_and_zero_based_for_recall() {
+        assert_eq!(store_layout_slot(1.0), Some(0));
+        assert_eq!(store_layout_slot(6.0), Some(5));
+        assert_eq!(store_layout_slot(0.0), None);
+        assert_eq!(store_layout_slot(7.0), None);
+        assert_eq!(recall_layout_slot(0.0), Some(0));
+        assert_eq!(recall_layout_slot(5.0), Some(5));
+        assert_eq!(recall_layout_slot(6.0), None);
     }
 
     #[test]

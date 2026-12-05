@@ -104,9 +104,9 @@ static CHANNEL_FIELDS: &[ChannelField] = &[
     ChannelField { field: FieldId::CompRatio, kind: RemoteKind::Channel { property: 0x002d }, writable: true, families: INPUT_OUTPUT },
     ChannelField { field: FieldId::ExpThreshold, kind: RemoteKind::Channel { property: 0x002e }, writable: true, families: INPUT_OUTPUT },
     ChannelField { field: FieldId::ExpRatio, kind: RemoteKind::Channel { property: 0x002f }, writable: true, families: INPUT_OUTPUT },
-    ChannelField { field: FieldId::HideState, kind: RemoteKind::Channel { property: 0x0030 }, writable: false, families: ALL_FAMILIES },
+    ChannelField { field: FieldId::HideState, kind: RemoteKind::Channel { property: 0x0030 }, writable: true, families: ALL_FAMILIES },
     ChannelField { field: FieldId::LayoutOpenClose, kind: RemoteKind::Channel { property: 0x0032 }, writable: false, families: INPUT_FAMILY },
-    ChannelField { field: FieldId::Reserved1, kind: RemoteKind::Channel { property: 0x0033 }, writable: false, families: ALL_FAMILIES },
+    ChannelField { field: FieldId::Reserved1, kind: RemoteKind::Channel { property: 0x0033 }, writable: true, families: ALL_FAMILIES },
     ChannelField { field: FieldId::OutputStripLevel, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
     ChannelField { field: FieldId::OutputStripBalance, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
     ChannelField { field: FieldId::ChannelTrim, kind: RemoteKind::Internal, writable: false, families: ALL_FAMILIES },
@@ -344,12 +344,21 @@ mod tests {
                     | FieldId::NoTrim
                     | FieldId::MirrorTo
                     | FieldId::Loopback
-                    | FieldId::HideState
                     | FieldId::LayoutOpenClose
-                    | FieldId::Reserved1
             )
         }) {
             assert!(!row.writable, "{:?}", row.field);
+        }
+    }
+
+    #[test]
+    fn the_layout_rows_are_host_writable() {
+        for field in [FieldId::HideState, FieldId::Reserved1] {
+            let row = CHANNEL_ROWS
+                .iter()
+                .find(|row| row.field == field)
+                .unwrap_or_else(|| panic!("{field:?} row"));
+            assert!(row.writable, "{field:?}");
         }
     }
 
