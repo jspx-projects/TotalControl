@@ -726,6 +726,11 @@ playback faders with playback faders and output faders with output faders. It
 is independent of the stored fader groups 1..4. The host store carries
 `global_fader_members` and `global_fader_enabled`.
 
+The global fader master is the free-group enable. It is one state: the host
+master and the served block-3 `0x000f` record. Enabling the master serves
+`0x000f = 1`; disabling it serves `0x000f = 0`. A member's fader property-2
+mask carries bit 16 only while the master is on.
+
 A client sends the fader group mask in fader property 2. Bits 12..15 are
 Fader Groups 1..4; bit 16 is the free (quick) group. The server stores the
 membership, serves the full mask back and gangs an enabled stored group. A

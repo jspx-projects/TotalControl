@@ -626,7 +626,9 @@ stored group whose bit is set in that mask and moves each other cell whose
 mask shares the bit by the same dB delta.  The free group follows bit 16 and
 excludes a cell that belongs to an enabled stored group.  The block-3 stored
 group flags qualify the free group; they are not the stored-group move
-selector.  This is the law of the host functions `model_setter`
+selector.  The block-3 `0x000f` record is the free-group enable: a host
+shift-click group that is on serves `0x000f = 1` and bit 16 on its members,
+and turning the group off serves `0x000f = 0`.  This is the law of the host functions `model_setter`
 (`0x14001d9a0`) and `cell_followup` (`0x14001bf10`).
 
 The host owns group membership.  The Remote's Groups card displays the host
