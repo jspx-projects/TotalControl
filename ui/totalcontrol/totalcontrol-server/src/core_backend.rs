@@ -5046,8 +5046,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             })
             .collect();
         self.groups.set_global_members(global_members);
-        self.groups.set_global_enabled(host.global_fader_enabled);
-        self.groups.free_fader = host.free_fader;
+        self.groups
+            .set_global_enabled(host.global_fader_enabled || host.free_fader);
         self.layouts = Default::default();
         for layout in &host.layouts {
             let slot = layout.slot as usize;
@@ -8358,7 +8358,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return self.set_group_flag(kind, group, on);
         }
         if property == 0x000f {
-            self.groups.free_fader = on;
+            self.groups.set_global_enabled(on);
             return true;
         }
         match property {
@@ -12456,6 +12456,42 @@ mod tests {
                 .abs()
                 < 0.01
         );
+    }
+
+    #[test]
+    fn the_served_free_group_flag_matches_the_fader_mask() {
+        use crate::record::{decode_records, value_f32};
+        use crate::state_map::fader_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The UCX phones pair, display channel 6.
+        let output = crate::mixer_model::ChannelId::new(Family::Output, 4, 0);
+        backend.toggle_global_fader_member(output);
+        assert!(backend.groups.global_enabled());
+        assert!(backend.groups.global_members().contains(&output));
+
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob_with_session_id(1))
+                .into_iter()
+                .collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x000f)]),
+            1.0
+        );
+        let mask = value_f32(&records[&fader_key(6, 2)]) as i64 as u32;
+        assert_ne!(mask & crate::groups::FREE_FADER_BIT, 0);
+
+        backend.set_global_fader_enabled(false);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob_with_session_id(1))
+                .into_iter()
+                .collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x000f)]),
+            0.0
+        );
+        let mask = value_f32(&records[&fader_key(6, 2)]) as i64 as u32;
+        assert_eq!(mask & crate::groups::FREE_FADER_BIT, 0);
     }
 
     #[test]

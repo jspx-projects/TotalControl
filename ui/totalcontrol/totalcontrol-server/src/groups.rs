@@ -191,20 +191,18 @@ impl Groups {
         if self.global_members.is_empty() {
             self.global_enabled = false;
         }
+        self.free_fader = self.global_enabled;
     }
 
     pub fn set_global_enabled(&mut self, on: bool) {
-        if on && self.global_members.is_empty() {
-            self.global_enabled = false;
-            return;
-        }
-        self.global_enabled = on;
+        self.free_fader = on;
+        self.global_enabled = on && !self.global_members.is_empty();
     }
 
     /// Shift-click one strip.  The first member turns the global master on;
     /// removing the last member turns it off.
     pub fn toggle_global_member(&mut self, channel: ChannelId) -> bool {
-        if self.global_members.remove(&channel) {
+        let added = if self.global_members.remove(&channel) {
             if self.global_members.is_empty() {
                 self.global_enabled = false;
             }
@@ -213,7 +211,9 @@ impl Groups {
             self.global_members.insert(channel);
             self.global_enabled = true;
             true
-        }
+        };
+        self.free_fader = self.global_enabled;
+        added
     }
 
     /// Set one channel's membership in a stored fader group.
@@ -382,5 +382,36 @@ mod tests {
         groups.set_flag(GroupKind::Solo, 2, true);
         let restored = Groups::from_documents(&groups.to_documents());
         assert_eq!(restored, groups);
+    }
+
+    fn free_flag(groups: &Groups) -> f32 {
+        groups
+            .block3_records()
+            .into_iter()
+            .find(|(property, _)| *property == 0x000f)
+            .map(|(_, value)| value)
+            .expect("the free-group flag record")
+    }
+
+    #[test]
+    fn the_free_group_flag_follows_the_global_master() {
+        let member = ChannelId::new(Family::Output, 4, 0);
+        let mut groups = Groups::default();
+        assert_eq!(free_flag(&groups), 0.0);
+
+        groups.toggle_global_member(member);
+        assert!(groups.global_enabled());
+        assert_eq!(free_flag(&groups), 1.0);
+
+        groups.set_global_enabled(false);
+        assert!(!groups.global_enabled());
+        assert_eq!(free_flag(&groups), 0.0);
+
+        groups.set_global_enabled(true);
+        assert_eq!(free_flag(&groups), 1.0);
+
+        groups.set_global_members(BTreeSet::new());
+        assert!(!groups.global_enabled());
+        assert_eq!(free_flag(&groups), 0.0);
     }
 }
