@@ -212,10 +212,12 @@ impl TrayItem for Tray {
         };
 
         let settings = vec![
-            settings_item("Audio", "audio"),
+            all_settings_item(),
+            settings_item("Audio Config", "audio"),
+            settings_item("OSC", "osc"),
             settings_item("MIDI", "midi"),
-            settings_item("OSC (Classic)", "osc-classic"),
-            settings_item("OSC (Global)", "osc-global"),
+            settings_item("TotalControl", "totalcontrol"),
+            settings_item("Remote", "remote"),
         ];
 
         vec![
@@ -273,6 +275,15 @@ fn settings_item(label: &str, page: &str) -> MenuItem<Tray> {
         activate: Box::new(move |_| {
             events::send(Event::OpenSettings(Some(page.clone())));
         }),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn all_settings_item() -> MenuItem<Tray> {
+    StandardItem {
+        label: "All Settings".into(),
+        activate: Box::new(|_| events::send(Event::OpenSettings(None))),
         ..Default::default()
     }
     .into()

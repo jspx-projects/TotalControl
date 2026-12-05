@@ -119,7 +119,16 @@ pub struct HwdepEventHdr {
 /// Accumulated diagnostics and watermarks.  `run_seq` scopes the per-run
 /// values; `urb_errors` is a consecutive-error gauge, not a total.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub struct HwdepDiagnostics {
     pub out_urbs: u32,
     pub out_gaps: u32,

@@ -4671,6 +4671,21 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .set_pitch(value as f32)
                 .map_err(|error| error.to_string())?;
         }
+        if let Some(value) = change.get("line_in_ref").and_then(|v| v.as_u64()) {
+            self.device
+                .set_line_in_ref(value as u16)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("line_out_ref").and_then(|v| v.as_u64()) {
+            self.device
+                .set_line_out_ref(value as u16)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("phones_ref").and_then(|v| v.as_u64()) {
+            self.device
+                .set_phones_ref(value as u16)
+                .map_err(|error| error.to_string())?;
+        }
         if let Some(value) = change.get("width").and_then(|v| v.as_f64()) {
             self.device
                 .set_width(value as f32)
@@ -8829,6 +8844,13 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
         "spdif_professional": settings.spdif_professional,
         "input_sync": input_sync_json(device),
         "pitch_percent": settings.pitch_percent,
+        "line_in_ref": settings.line_in_ref,
+        "line_out_ref": settings.line_out_ref,
+        "phones_ref": settings.phones_ref,
+        "diagnostics": device
+            .transport_diagnostics()
+            .and_then(|diagnostics| serde_json::to_value(diagnostics).ok())
+            .unwrap_or(serde_json::Value::Null),
         "width": settings.width,
         "an12": settings.an12,
         "input_link": settings.input_link,
@@ -15822,6 +15844,42 @@ mod tests {
         let right = value_f32(&records[&fader_key(1, 1)]);
         assert!((left - 0.4).abs() < 0.01, "{left}");
         assert!((right - 0.4).abs() < 0.01, "{right}");
+    }
+
+    #[test]
+    fn the_transport_diagnostics_wire_shape_carries_the_counters() {
+        let diagnostics = totalcontrol_core::fireface::abi::HwdepDiagnostics {
+            out_underruns: 2,
+            in_overruns: 1,
+            ring_max_stall_ns: 1234,
+            run_seq: 7,
+            ..Default::default()
+        };
+        let value = serde_json::to_value(diagnostics).expect("serialize");
+        assert_eq!(value["out_underruns"], serde_json::json!(2));
+        assert_eq!(value["in_overruns"], serde_json::json!(1));
+        assert_eq!(value["ring_max_stall_ns"], serde_json::json!(1234));
+        assert_eq!(value["run_seq"], serde_json::json!(7));
+    }
+
+    #[test]
+    fn the_audio_snapshot_carries_and_writes_the_reference_levels() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let before = backend.audio_snapshot().expect("device");
+        assert_eq!(before["line_in_ref"], serde_json::json!(0));
+        assert_eq!(before["line_out_ref"], serde_json::json!(2));
+        assert_eq!(before["phones_ref"], serde_json::json!(1));
+
+        let after = backend
+            .apply_audio(&serde_json::json!({
+                "line_in_ref": 3,
+                "line_out_ref": 1,
+                "phones_ref": 2,
+            }))
+            .expect("reference levels write");
+        assert_eq!(after["line_in_ref"], serde_json::json!(3));
+        assert_eq!(after["line_out_ref"], serde_json::json!(1));
+        assert_eq!(after["phones_ref"], serde_json::json!(2));
     }
 
     #[test]

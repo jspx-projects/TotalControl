@@ -7,7 +7,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -65,12 +64,31 @@ pub struct AudioSnapshot {
     #[serde(default)]
     pub input_sync: Vec<InputSync>,
     pub pitch_percent: f32,
+    #[serde(default)]
+    pub line_in_ref: Option<u16>,
+    #[serde(default)]
+    pub line_out_ref: Option<u16>,
+    #[serde(default)]
+    pub phones_ref: Option<u16>,
     pub width: f32,
     pub an12: bool,
     pub input_link: bool,
     pub eq_for_record: bool,
     pub optical_out_spdif: bool,
+    /// Driver transport counters and watermarks, when the daemon exposes
+    /// them.  The shape is the hwdep diagnostics object.
+    #[serde(default)]
+    pub diagnostics: Option<serde_json::Value>,
     pub caps: Caps,
+}
+
+/// The Remote listener the daemon reports.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct RemoteInfo {
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub clients: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -80,19 +98,14 @@ struct Response {
     device: Option<AudioSnapshot>,
     #[serde(default)]
     error: Option<String>,
+    #[serde(default)]
+    remote: Option<RemoteInfo>,
 }
 
-fn request(line: &str) -> Result<AudioSnapshot, String> {
+fn request_response(line: &str) -> Result<Response, String> {
     let path = socket_path().ok_or_else(|| "no runtime directory".to_string())?;
     let mut stream = UnixStream::connect(&path)
         .map_err(|_| "TotalDaemon is not running".to_string())?;
-    let timeout = Some(Duration::from_secs(2));
-    stream
-        .set_read_timeout(timeout)
-        .map_err(|error| error.to_string())?;
-    stream
-        .set_write_timeout(timeout)
-        .map_err(|error| error.to_string())?;
     stream
         .write_all(line.as_bytes())
         .and_then(|_| stream.write_all(b"\n"))
@@ -101,8 +114,11 @@ fn request(line: &str) -> Result<AudioSnapshot, String> {
     BufReader::new(&stream)
         .read_line(&mut response)
         .map_err(|error| error.to_string())?;
-    let response: Response =
-        serde_json::from_str(&response).map_err(|error| error.to_string())?;
+    serde_json::from_str(&response).map_err(|error| error.to_string())
+}
+
+fn request(line: &str) -> Result<AudioSnapshot, String> {
+    let response = request_response(line)?;
     if !response.ok {
         return Err(response
             .error
@@ -111,6 +127,14 @@ fn request(line: &str) -> Result<AudioSnapshot, String> {
     response
         .device
         .ok_or_else(|| "the daemon returned no device".to_string())
+}
+
+/// The Remote listener, also when the daemon has no device; `None` when no
+/// daemon answers.
+pub fn remote() -> Option<RemoteInfo> {
+    request_response(r#"{"op":"get"}"#)
+        .ok()
+        .and_then(|response| response.remote)
 }
 
 /// Read the current device facts and audio settings.

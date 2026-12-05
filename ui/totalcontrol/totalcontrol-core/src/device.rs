@@ -470,6 +470,13 @@ pub trait RmeDevice {
         None
     }
 
+    /// Driver transport health counters and watermarks, when the backend
+    /// exposes them.
+    #[cfg(feature = "alsa")]
+    fn transport_diagnostics(&self) -> Option<crate::fireface::abi::HwdepDiagnostics> {
+        None
+    }
+
     /// Set the word clock input termination.
     fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;
@@ -490,6 +497,32 @@ pub trait RmeDevice {
         let _ = on;
         Err(Error::InvalidChannel(
             "S/PDIF format is not supported on this backend".into(),
+        ))
+    }
+
+    /// Set the line-input reference level (`0` Lo Gain, `1` +4 dBu,
+    /// `3` -10 dBV).
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        let _ = code;
+        Err(Error::InvalidChannel(
+            "line-input reference is not supported on this backend".into(),
+        ))
+    }
+
+    /// Set the line-output reference level (`2` Hi Gain, `3` +4 dBu,
+    /// `1` -10 dBV).
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        let _ = code;
+        Err(Error::InvalidChannel(
+            "line-output reference is not supported on this backend".into(),
+        ))
+    }
+
+    /// Set the phones reference level (`1` Hi Gain, `3` +4 dBu, `2` -10 dBV).
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        let _ = code;
+        Err(Error::InvalidChannel(
+            "phones reference is not supported on this backend".into(),
         ))
     }
 
