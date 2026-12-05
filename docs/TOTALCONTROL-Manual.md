@@ -249,7 +249,7 @@ device list holds one radio row per connected unit and scrolls as the list
 grows.  The Remote line shows the endpoint TotalMix Remote connects to and the
 addresses of the connected clients, with a copy action.  The mixer line shows
 whether TotalControl is running and opens it.  The settings icon opens the
-settings pages, the pin keeps the popup open, and the hamburger holds Start or
+tabbed settings window, the pin keeps the popup open, and the hamburger holds Start or
 Stop, Rescan, Start with session, Open TotalControl, Settings, the version line
 and Quit.  An unpinned popup closes when it
 loses focus or on Escape.  The popup opens against the tray icon: on KDE
@@ -290,30 +290,56 @@ TotalDaemon or device value.  The
 `disconnected` in the TotalMix FX window title is the host audio device, not
 the Remote link.  The clock source is not part of the Remote state.
 
-The menu opens one settings dialog per page.  A page keeps one window at a
-time; opening the same page again leaves the existing window in place.
+The Settings entry opens one settings window with five tabs: **Audio Config**,
+**OSC**, **MIDI**, **TotalControl** and **Remote**.  The selected tab shares
+the page colour and joins the page below it; the other tabs are darker.  Every
+change is stored immediately and the Close action closes the window.
 
-- **Audio** reads the unit through the running daemon: model, serial and
-  firmware, clock source, nominal and current sample rate, single-speed word
-  clock, optical and S/PDIF format, word clock termination, pitch, the
-  digital-input lock state, and the device switches the unit has.  Changes
+Every tab uses one label column and one control column.  A value you can change
+is shown in the bright text colour; a report is shown in the dim colour.
+
+The tray menu's **All Settings** entry opens the tabbed window.  The page
+entries open one page in its own window, with the page name in the window title
+and a Close action.  The page body does not repeat the name.
+
+- **Audio Config** has two columns.  The left column holds **DEVICE SETTINGS**
+  and the live **AUDIO ENGINE** group: clock source, sample rate, current rate,
+  optical and S/PDIF format, word clock, pitch, the Line In, Line Out and Phones
+  reference levels, and the engine in use with its graph rate, quantum, latency,
+  card stream and owner.  The right column starts with **DEVICE INFO** (model,
+  serial, firmware and digital-input lock) and continues with **DIAGNOSTICS**
+  (card state, format, channels, delay and ring fill, plus the driver transport
+  counters when the daemon publishes them: underrun/overrun, max stall, USB,
+  bad packets, feedback, recoveries, gaps, rate mismatch, pointer and dropped
+  events).  Reset restarts the counts from the current reading.  The clock source is
+  read-only while audio runs.  The UC offers LTC (SMPTE linear timecode) as a
+  clock source; the UCX offers Internal, S/PDIF, Optical and Word clock.  The
+  sample rate is an editable picker when no host stream sets it and a gray
+  report otherwise.  The pitch slider is white
+  on the internal clock and a gray 0 % report under an external clock.  Changes
   are written to the unit immediately.
+- **OSC** configures the OSC surface: enable, protocol, ports and the remote
+  controller address.  The protocol chooses the banked OSC 1.96 address space
+  or the Global OSC address space.
 - **MIDI** selects the controller port, its input and output, the protocol
   definition and the assignments.
-- **OSC (Classic)** and **OSC (Global)** configure the OSC 1.96 and Global OSC
-  surfaces: enable, ports and the remote controller address.
+- **TotalControl** holds startup sync, audio performance, virtual surround and
+  the VU meter release.  Startup sync and audio performance are stored
+  immediately and take effect when TotalControl next starts.  Virtual surround
+  and the VU release are read-only until TotalDaemon owns the mixer; they show
+  the values TotalControl last saved.
+- **Remote** shows the endpoint TotalMix Remote connects to, the port and the
+  number of connected clients.  The port is editable while TotalDaemon is
+  stopped and fixed while it is connected.  The next daemon start binds the
+  chosen port.
 
-Each dialog is a window of its own.  It stays open while you work and closes
-only when you close it.  Opening a settings dialog never starts TotalControl.
-The MIDI and OSC changes are stored with the rest of the host settings and
-apply when the surface next starts.  TotalControl keeps its own tray icon,
-menu and Settings dialog.
-
-These four pages are an interim settings surface.  They expose the settings
-the daemon can already read and write; the shared TotalDaemon settings model
-will replace them.  The Audio page writes the unit immediately.  The MIDI and
-OSC pages edit the shared host settings document and apply at the next
-surface start.
+The settings process is one instance.  A second launch brings the requested
+window forward instead of starting another process.  Opening a settings window
+never starts TotalControl.  The MIDI and OSC changes are stored with the rest
+of the host settings and apply when the surface next starts.  The Audio page
+writes the unit immediately.  TotalControl keeps its own tray icon, menu and
+Settings dialog, including its own copy of the TotalControl rows, until the
+mixer moves to TotalDaemon.
 
 ### TotalMix remote
 

@@ -517,6 +517,21 @@ impl RmeDevice for MockDevice {
         self.is_uc()
     }
 
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.settings.line_in_ref = code;
+        Ok(())
+    }
+
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.settings.line_out_ref = code;
+        Ok(())
+    }
+
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.settings.phones_ref = code;
+        Ok(())
+    }
+
     fn settings(&self) -> &DeviceSettings {
         &self.settings
     }

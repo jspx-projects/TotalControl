@@ -41,6 +41,32 @@ pub enum OscDialect {
     Global,
 }
 
+/// What a mixer GUI writes to the device on its first connect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SyncDirection {
+    /// Read the device into the mixer GUI.  The safe default, no writes.
+    #[default]
+    DeviceToGui,
+    /// Write the saved mixer scene into the device.
+    GuiToDevice,
+}
+
+impl SyncDirection {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::DeviceToGui => "DeviceToGui",
+            Self::GuiToDevice => "GuiToDevice",
+        }
+    }
+
+    fn from_str(value: &str) -> Self {
+        match value {
+            "GuiToDevice" => Self::GuiToDevice,
+            _ => Self::DeviceToGui,
+        }
+    }
+}
+
 /// One controller option value: a checkbox boolean or a choice string.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -106,6 +132,20 @@ pub struct Settings {
     pub osc_send_host: IpAddr,
     pub controllers: ControllerSettings,
 
+    /// The unit whose rows the TotalControl page edits.
+    #[serde(default)]
+    pub active_unit: Option<String>,
+    /// The per-unit settings the TotalControl page edits.  Each entry is a
+    /// JSON object; keys this crate does not model are carried through.
+    #[serde(default)]
+    pub units: BTreeMap<String, Value>,
+    /// Opt-in host audio performance mode.
+    #[serde(default)]
+    pub audio_performance: bool,
+    /// Allowed CPU wake latency for the performance mode, microseconds.
+    #[serde(default)]
+    pub audio_perf_max_sleep_us: i32,
+
     /// Everything else in the document, carried through unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -130,6 +170,10 @@ impl Default for Settings {
             osc_send_port: send_port(),
             osc_send_host: send_host(),
             controllers: ControllerSettings::default(),
+            active_unit: None,
+            units: BTreeMap::new(),
+            audio_performance: false,
+            audio_perf_max_sleep_us: 0,
             extra: Map::new(),
             recv_text: recv_port().to_string(),
             send_text: send_port().to_string(),
@@ -157,6 +201,60 @@ impl Settings {
         settings.send_text = settings.osc_send_port.to_string();
         settings.host_text = settings.osc_send_host.to_string();
         settings
+    }
+
+    /// The startup direction stored for one unit.
+    pub fn sync_direction(&self, key: &str) -> SyncDirection {
+        self.units
+            .get(key)
+            .and_then(|unit| unit.get("sync_direction"))
+            .and_then(Value::as_str)
+            .map(SyncDirection::from_str)
+            .unwrap_or_default()
+    }
+
+    pub fn set_sync_direction(&mut self, key: &str, direction: SyncDirection) {
+        self.unit_mut(key)
+            .insert("sync_direction".into(), Value::from(direction.as_str()));
+    }
+
+    /// Whether the mixer writes its scene on every connect for one unit.
+    pub fn always_init_device(&self, key: &str) -> bool {
+        self.units
+            .get(key)
+            .and_then(|unit| unit.get("always_init_device"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn set_always_init_device(&mut self, key: &str, on: bool) {
+        self.unit_mut(key)
+            .insert("always_init_device".into(), Value::from(on));
+    }
+
+    /// Add a unit the settings document does not name yet.  An existing
+    /// entry is left as it is, so a hand-edited value survives.
+    pub fn ensure_unit(&mut self, key: &str, model: &str, serial: Option<&str>) {
+        if self.units.contains_key(key) {
+            return;
+        }
+        let mut unit = Map::new();
+        unit.insert("model".into(), Value::from(model));
+        if let Some(serial) = serial.filter(|serial| !serial.is_empty()) {
+            unit.insert("serial".into(), Value::from(serial));
+        }
+        self.units.insert(key.to_string(), Value::Object(unit));
+    }
+
+    fn unit_mut(&mut self, key: &str) -> &mut Map<String, Value> {
+        let unit = self
+            .units
+            .entry(key.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !unit.is_object() {
+            *unit = Value::Object(Map::new());
+        }
+        unit.as_object_mut().expect("made an object")
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -210,6 +308,23 @@ impl Settings {
         document.insert(
             "controllers".into(),
             serde_json::to_value(&self.controllers).map_err(|error| error.to_string())?,
+        );
+        if let Some(active) = &self.active_unit {
+            document.insert("active_unit".into(), Value::from(active.clone()));
+        }
+        if !self.units.is_empty() {
+            document.insert(
+                "units".into(),
+                serde_json::to_value(&self.units).map_err(|error| error.to_string())?,
+            );
+        }
+        document.insert(
+            "audio_performance".into(),
+            Value::from(self.audio_performance),
+        );
+        document.insert(
+            "audio_perf_max_sleep_us".into(),
+            Value::from(self.audio_perf_max_sleep_us),
         );
         for (key, value) in &self.extra {
             document.entry(key.clone()).or_insert_with(|| value.clone());
@@ -298,6 +413,54 @@ mod tests {
         assert!(error.contains("refusing to overwrite"), "{error}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_totalcontrol_rows_keep_every_other_unit_key() {
+        let path = std::env::temp_dir().join(format!(
+            "totaldaemon-settings-totalcontrol-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{"schema":1,"active_unit":"u","osc_enabled":false,
+                "osc_mode":"classic","osc_recv_port":7001,
+                "osc_send_port":9001,"osc_send_host":"127.0.0.1",
+                "audio_performance":false,"audio_perf_max_sleep_us":0,
+                "units":{"u":{"model":"Fireface UCX","serial":"x",
+                  "current_workspace":"/tmp/current.tcws","future_key":7}}}"#,
+        )
+        .expect("write fixture");
+        let mut settings = Settings::load_from(&path);
+        settings.ensure_unit("u", "Fireface UCX", Some("x"));
+        settings.set_sync_direction("u", super::SyncDirection::GuiToDevice);
+        settings.set_always_init_device("u", true);
+        settings.audio_performance = true;
+        settings.audio_perf_max_sleep_us = 10;
+        settings.save_to(&path).expect("save");
+        let document: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).expect("valid JSON");
+        assert_eq!(document["units"]["u"]["sync_direction"], json!("GuiToDevice"));
+        assert_eq!(document["units"]["u"]["always_init_device"], json!(true));
+        assert_eq!(document["units"]["u"]["future_key"], json!(7));
+        assert_eq!(
+            document["units"]["u"]["current_workspace"],
+            json!("/tmp/current.tcws")
+        );
+        assert_eq!(document["audio_performance"], json!(true));
+        assert_eq!(document["audio_perf_max_sleep_us"], json!(10));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_missing_unit_entry_is_added_without_replacing_another() {
+        let mut settings = Settings::default();
+        settings.ensure_unit("u", "Fireface UCX", Some("1"));
+        settings.ensure_unit("u", "Fireface UCX", Some("2"));
+        assert_eq!(settings.units["u"]["model"], json!("Fireface UCX"));
+        assert_eq!(settings.units["u"]["serial"], json!("1"));
+        assert_eq!(settings.sync_direction("u"), super::SyncDirection::DeviceToGui);
+        assert!(!settings.always_init_device("u"));
     }
 
     #[test]

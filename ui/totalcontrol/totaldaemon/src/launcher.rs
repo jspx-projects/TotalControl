@@ -19,11 +19,16 @@ pub fn settings_exe() -> PathBuf {
     PathBuf::from("totaldaemon-settings")
 }
 
-/// Open one settings page.  Each page is its own window.
+/// Open the tabbed settings window, or one page in its own window.
 pub fn open_settings(page: Option<&str>) {
     let mut child = Command::new(settings_exe());
-    if let Some(page) = page {
-        child.arg("--page").arg(page);
+    match page {
+        Some(page) => {
+            child.arg("--page").arg(page);
+        }
+        None => {
+            child.arg("--all");
+        }
     }
     if let Err(error) = child.spawn() {
         eprintln!("cannot start the settings application: {error}");

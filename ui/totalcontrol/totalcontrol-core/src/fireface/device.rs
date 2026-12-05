@@ -5456,6 +5456,12 @@ impl RmeDevice for Fireface {
         Fireface::device_rate(self)
     }
 
+    fn transport_diagnostics(
+        &self,
+    ) -> Option<crate::fireface::abi::HwdepDiagnostics> {
+        Fireface::transport_counters(self)
+    }
+
     fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
         Fireface::set_word_clock_termination(self, on)
     }
@@ -5466,6 +5472,18 @@ impl RmeDevice for Fireface {
 
     fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
         Fireface::set_spdif_professional(self, on)
+    }
+
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_line_in_ref(self, code)
+    }
+
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_line_out_ref(self, code)
+    }
+
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_phones_ref(self, code)
     }
 
     fn input_sync_status(&self) -> [Option<crate::device::InputSyncState>; 3] {

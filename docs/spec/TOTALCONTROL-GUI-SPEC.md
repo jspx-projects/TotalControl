@@ -2489,13 +2489,64 @@ KDE honours those coordinates and the popup sits against the icon.  A
 Wayland-only session places the window itself; the popup does not use
 layer-shell.
 
-The Settings entry opens one settings dialog per page: Audio, MIDI, OSC
-(Classic) and OSC (Global).  A page keeps one window at a time; opening the
-same page again leaves the existing window in place.  Each dialog has a Close
-action.  The Audio page writes the unit immediately; the MIDI and OSC pages
-edit the shared host settings and apply at the next surface start.
+The Settings entry opens one settings window with five tabs in this order:
+Audio Config, OSC, MIDI, TotalControl and Remote.  The tabs sit at the top.
+The selected tab shares the page surface and joins the page below it; an
+unselected tab is a darker face with an outline.  The window keeps the selected
+tab until the user chooses another.  Every tab writes each change immediately
+and the window closes from its Close action.
 
-The tray reads the daemon state from the settings socket.  The socket's `get`,
-`set` and `switch` answers carry the Remote endpoint and the connected client
-addresses.  A watcher refreshes the devices and the daemon every two seconds;
-Rescan is the manual fallback.
+The tray menu opens the tabbed window from All Settings and one page in its own
+window from the page entries.  A page window has the page title in the window
+title, the page and a Close action, with no tab strip.  A page body does not
+repeat the tab name; the tab strip or the window title names it.  Every window shares one settings document and
+one writer.  The settings process listens on
+`$XDG_RUNTIME_DIR/totaldaemon-settings.sock`.  A second launch sends `show all`,
+`show <page>` or `hide` to the running process and exits.  The page names are
+`audio`, `osc`, `midi`, `totalcontrol` and `remote`.
+
+All settings tabs use one label column and one control column.  Text uses the
+16 pt dialog tier at scale 1, and row spacing follows the TotalControl surface
+each tab copies.  An editable row's caption and value use the primary text
+colour; a report-only row uses the secondary colour.  The tabs copy the corresponding TotalControl surfaces: the
+OSC tab carries the OSC surface settings from the MIDI and OSC dialog, the MIDI
+tab carries that dialog's controller part, and the TotalControl tab carries the
+app settings sheet rows.
+
+The Audio Config tab keeps the Audio Configuration inspector's shape.  The left
+column is 360 px at scale 1 and holds DEVICE SETTINGS and AUDIO ENGINE.  A
+vertical rule separates it from DEVICE INFO and DIAGNOSTICS.  DEVICE INFO is at
+the top of the right column and reports the model, serial, firmware and the
+digital-input lock state.  DIAGNOSTICS follows it and reports the card stream
+state, format and channel count, the delay and the ring fill.  When the daemon
+publishes driver diagnostics, it also shows the transport counters in
+Scheduling, This stream and Session groups: underrun/overrun; max stall, USB,
+bad packets and feedback; and recover, gaps, rate mismatch, pointer and events
+dropped.  Max stall is red when it exceeds the playable ring cushion.  Reset
+rebaselines the counters to the current reading.  AUDIO ENGINE
+reports the detected path (PipeWire, JACK or ALSA), the graph rate and quantum,
+the graph latency, the card stream's rate, period, buffer, format and channels,
+and the owning process.  The current rate sits directly under the sample-rate
+row.  The device rows follow the inspector's dynamics: the clock source is
+read-only while audio runs; the sample-rate row is an editable picker with no
+host stream, a grayed report while a stream or external owner sets the rate, and
+an empty slot under an external clock; the pitch row is a white slider on the
+internal clock and a gray 0 % report under an external clock.  The UC adds the
+Line In, Line Out and Phones reference pickers at the bottom of DEVICE
+SETTINGS.
+
+The Remote tab shows the endpoint, the port and the connected client count.
+The port is editable while no daemon answers and read-only while the daemon is
+connected.  An edited port is stored in `totaldaemon.json`; the next daemon
+start binds it.
+
+The TotalControl tab carries the rows that move to TotalDaemon with the mixer:
+startup sync, audio performance, virtual surround and the VU meter release.
+Startup sync and audio performance edit `host-settings.json` immediately.
+Virtual surround and the RMS bar release are read-only until TotalDaemon owns
+the mixer; they show the values TotalControl last saved in its workspace.
+
+The tray reads the daemon state from the settings socket.  The socket's
+`get`, `set` and `switch` answers carry the Remote endpoint and the connected
+client addresses.  A watcher refreshes the devices and the daemon every two
+seconds; Rescan is the manual fallback.

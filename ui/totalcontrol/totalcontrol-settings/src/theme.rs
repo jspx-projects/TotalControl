@@ -363,6 +363,65 @@ pub fn panel_attached(_theme: &iced::Theme) -> container::Style {
     }
 }
 
+/// One tab in the settings tab strip.  The selected tab has the page's own
+/// surface and a square bottom edge, so it joins the page below.  An
+/// unselected tab is a darker face with a visible outline.
+pub fn settings_tab(
+    selected: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if selected {
+            surface()
+        } else if hovered {
+            blend(tab_face(), surface(), 0.45)
+        } else {
+            tab_face()
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: if selected || hovered {
+                text_primary()
+            } else {
+                text_sec()
+            },
+            border: Border {
+                color: if selected { surface() } else { border() },
+                width: 1.0,
+                radius: iced::border::Radius {
+                    top_left: RADIUS_MD,
+                    top_right: RADIUS_MD,
+                    bottom_left: 0.0,
+                    bottom_right: 0.0,
+                },
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
+/// The page below the tab strip: the same surface as the selected tab, with
+/// the bottom corners rounded.
+pub fn tabbed_page(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        border: Border {
+            color: surface(),
+            width: 0.0,
+            radius: iced::border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_left: RADIUS_MD,
+                bottom_right: RADIUS_MD,
+            },
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
 pub fn panel(_theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(surface())),
