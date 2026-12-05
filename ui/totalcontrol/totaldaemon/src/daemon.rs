@@ -489,6 +489,7 @@ pub fn start(unit: &Unit) -> Result<Running, String> {
     // exits first means the start failed; its reason is in the daemon log.
     let started = Instant::now();
     let deadline = started + Duration::from_secs(20);
+    let mut last_error = None;
     while Instant::now() < deadline {
         if spawned_by_systemd
             && started.elapsed() > Duration::from_secs(2)
@@ -504,16 +505,28 @@ pub fn start(unit: &Unit) -> Result<Running, String> {
                 return Err(format!("the daemon exited ({status}); see the daemon log"));
             }
         }
-        if let Probe::Running(running) = probe() {
-            let same_serial = unit.serial.is_empty()
-                || running.serial.as_deref() == Some(unit.serial.as_str());
-            if running.model == unit.name() && same_serial {
-                return Ok(running);
+        match probe() {
+            Probe::Running(running) => {
+                let same_serial = unit.serial.is_empty()
+                    || running.serial.as_deref() == Some(unit.serial.as_str());
+                if running.model == unit.name() && same_serial {
+                    return Ok(running);
+                }
             }
+            Probe::NoDevice { error, .. } => {
+                // The daemon is alive but serves no unit.  Report its reason
+                // instead of waiting the full timeout; the daemon keeps
+                // waiting and adopts a unit when one appears.
+                if started.elapsed() >= Duration::from_secs(2) {
+                    return Err(error);
+                }
+                last_error = Some(error);
+            }
+            Probe::Stopped => {}
         }
         std::thread::sleep(Duration::from_millis(150));
     }
-    Err("the daemon did not answer in time".into())
+    Err(last_error.unwrap_or_else(|| "the daemon did not answer in time".into()))
 }
 
 /// Reach the same verified state from every path: a running daemon switches

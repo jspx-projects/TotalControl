@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use log::info;
+use log::{info, warn};
 
 use totalcontrol_server::backend::{Backend, BlobBackend};
 use totalcontrol_server::core_backend::Device as CoreDevice;
@@ -337,6 +337,65 @@ struct Opened {
     backend: Box<dyn Backend>,
     served_name: String,
     state_path: Option<PathBuf>,
+    presence: Option<UnitPresence>,
+}
+
+/// The ground-truth identity of one held unit.
+#[derive(Clone, Debug)]
+struct UnitPresence {
+    card: i32,
+    identity: totalcontrol_core::fireface::device::DeviceIdentity,
+}
+
+/// Whether a unit's ground-truth identity still matches the held unit.
+fn unit_present(unit: &UnitPresence) -> bool {
+    let base = PathBuf::from(format!("/sys/class/sound/card{}", unit.card));
+    if !base.is_dir() {
+        return false;
+    }
+    let serial = std::fs::read_to_string(base.join("device/../serial"))
+        .map(|serial| serial.trim().to_string())
+        .unwrap_or_default();
+    let product = std::fs::read_to_string(base.join("device/uevent"))
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("PRODUCT="))
+                .and_then(|value| value.split('/').nth(1))
+                .and_then(|value| u32::from_str_radix(value, 16).ok())
+        })
+        .unwrap_or(0);
+    identity_matches(&unit.identity, &serial, product)
+}
+
+/// Match a serial and product id against a unit identity.
+///
+/// A non-empty serial is the stable identity. The product id is the fallback
+/// for a unit that reports no serial.
+fn identity_matches(
+    identity: &totalcontrol_core::fireface::device::DeviceIdentity,
+    serial: &str,
+    product: u32,
+) -> bool {
+    if !identity.serial.is_empty() {
+        return identity.serial == serial;
+    }
+    match identity.model {
+        totalcontrol_core::fireface::device::Model::Uc => {
+            totalcontrol_core::fireface::abi::is_uc(product)
+        }
+        totalcontrol_core::fireface::device::Model::Ucx => {
+            totalcontrol_core::fireface::abi::is_ucx(product)
+        }
+    }
+}
+
+/// Whether an open failure is an invalid command line, not a missing unit.
+fn is_config_error(error: &str) -> bool {
+    error.contains("unknown device")
+        || error.contains("unknown Fireface model")
+        || error.contains("a serial needs a concrete")
+        || error.contains("does not match the opened unit")
 }
 
 /// Open a core unit and load its state.  The same path serves startup and a
@@ -370,10 +429,24 @@ fn open_core_unit(
         })
         .unwrap_or_default();
     info!("profile: {} extra record(s)", extra.len());
+    let presence = match &device {
+        CoreDevice::Mock(_) => None,
+        #[cfg(feature = "alsa")]
+        CoreDevice::Fireface(device) => Some(UnitPresence {
+            card: device.info().card,
+            identity: device.identity(),
+        }),
+    };
     let mut backend = device.backend_with(extra);
-    let served_name = device_override
-        .map(str::to_string)
-        .unwrap_or(opened_name);
+    let served_name = match (device_override, presence.is_some()) {
+        (Some(name), true) if name != opened_name => {
+            return Err(format!(
+                "--device {name} does not match the opened unit {opened_name}"
+            ));
+        }
+        (Some(name), _) => name.to_string(),
+        (None, _) => opened_name,
+    };
     let default_path = default_state_path(&served_name);
     let load_path = seed.map(Path::to_path_buf).unwrap_or_else(|| default_path.clone());
     let blob = std::fs::read(&load_path).map_err(|error| {
@@ -401,6 +474,7 @@ fn open_core_unit(
         backend,
         served_name,
         state_path: Some(default_path),
+        presence,
     })
 }
 
@@ -414,56 +488,132 @@ fn new_device_id() -> u32 {
 }
 
 /// Replace the served unit under the live listeners.
+/// One ownership transition at a time.
+struct TransitionGuard<'a>(&'a AtomicBool);
+
+impl Drop for TransitionGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn begin_transition(switching: &AtomicBool) -> Result<TransitionGuard<'_>, String> {
+    switching
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| "a unit transition is already in progress".to_string())?;
+    Ok(TransitionGuard(switching))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn switch_unit(
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     served: &Arc<RwLock<Device>>,
     state_path: &Arc<Mutex<Option<PathBuf>>>,
     session_epoch: &AtomicU64,
     remote: &Arc<Mutex<RemoteSessions>>,
+    control: &Arc<Mutex<http::ControlRegistry>>,
+    presence: &Arc<Mutex<Option<UnitPresence>>>,
+    present: &Arc<AtomicBool>,
+    switching: &Arc<AtomicBool>,
     kind: &str,
     extra: Option<&Path>,
     model: &str,
     serial: Option<&str>,
 ) -> Result<(), String> {
-    // Save the outgoing unit to its own file before its device is released.
-    let outgoing = state_path
-        .lock()
-        .map_err(|_| "the state path lock is poisoned".to_string())?
-        .clone();
-    if let Some(path) = outgoing {
-        let blob = backend
-            .lock()
-            .map_err(|_| "the device lock is poisoned".to_string())?
-            .persist_live_state();
-        write_state_atomic(&path, &blob)
-            .map_err(|error| format!("cannot save the state: {error}"))?;
+    let _guard = begin_transition(switching)?;
+
+    // An ownership transition never advertises the old unit.  The client
+    // sees the transition as a close and reconnects to the new identity.
+    let was_present = {
+        let _device = served
+            .write()
+            .map_err(|_| "the device lock is poisoned".to_string())?;
+        let was_present = present.swap(false, Ordering::SeqCst);
+        if was_present {
+            // Save the outgoing unit to its own file before its device is released.
+            let outgoing = state_path
+                .lock()
+                .map_err(|_| "the state path lock is poisoned".to_string())?
+                .clone();
+            if let Some(path) = outgoing {
+                let blob = backend
+                    .lock()
+                    .map_err(|_| "the device lock is poisoned".to_string())?
+                    .persist_live_state();
+                write_state_atomic(&path, &blob)
+                    .map_err(|error| format!("cannot save the state: {error}"))?;
+            }
+        }
+        was_present
+    };
+    // Close every session before the identity changes.  The UDP loop sees the
+    // new epoch, sends `0x11` and drops the datagram that raced the switch.
+    let epoch = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Ok(mut remote) = remote.lock() {
+        remote.reset_for(epoch);
+    }
+    if let Ok(mut control) = control.lock() {
+        control.close_all();
     }
     // The open takes seconds; keep the backend lock free so the listener
-    // keeps answering while the unit is prepared.
-    let opened = open_core_unit(kind, Some(model), serial, None, extra, None)?;
-    // Announce the switch before the swap.  The UDP loop sees the new epoch,
-    // closes every live session with 0x11, and drops the datagram racing with
-    // the switch.  A set queued for the old unit is dropped by the apply
-    // worker, including one that reaches the backend lock after the swap.
-    // The served name and the backend swap together so a state fetch cannot
-    // see the new model under the old device name.
-    let epoch = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    // keeps answering with "no device" while the unit is prepared.
+    let opened = match open_core_unit(kind, Some(model), serial, None, extra, None) {
+        Ok(opened) => opened,
+        Err(error) => {
+            // A failed switch keeps the old unit when it is still present.
+            let old_present = was_present
+                && presence
+                    .lock()
+                    .ok()
+                    .and_then(|presence| presence.clone())
+                    .is_some_and(|unit| unit_present(&unit));
+            if old_present {
+                present.store(true, Ordering::SeqCst);
+            }
+            return Err(error);
+        }
+    };
+    // Confirm the new handle before it is advertised.  A unit that was
+    // unplugged or reset while the state loaded is not the unit TD opened.
+    let new_present = opened.backend.device_present()
+        && opened
+            .presence
+            .as_ref()
+            .is_none_or(|presence| unit_present(presence));
+    if !new_present {
+        let old_present = was_present
+            && presence
+                .lock()
+                .ok()
+                .and_then(|presence| presence.clone())
+                .is_some_and(|unit| unit_present(&unit));
+        if old_present {
+            present.store(true, Ordering::SeqCst);
+        }
+        return Err("the selected unit disappeared before it was ready".into());
+    }
+    // The served name, the backend and the state file swap together so a
+    // state fetch cannot see the new model under the old device name.
     {
-        let mut device = served.write().map_err(|_| "the device lock is poisoned".to_string())?;
+        let mut device = served
+            .write()
+            .map_err(|_| "the device lock is poisoned".to_string())?;
+        let mut path = state_path
+            .lock()
+            .map_err(|_| "the state path lock is poisoned".to_string())?;
         let mut guard = backend
             .lock()
             .map_err(|_| "the device lock is poisoned".to_string())?;
         *guard = opened.backend;
+        *path = opened.state_path;
+        if let Ok(mut presence) = presence.lock() {
+            *presence = opened.presence;
+        }
         device.name = opened.served_name;
         device.id = new_device_id();
-        if let Ok(mut remote) = remote.lock() {
-            remote.reset_for(epoch);
-        }
         info!("switched to {} as id {}", device.name, device.id);
     }
-    if let Ok(mut path) = state_path.lock() {
-        *path = opened.state_path;
-    }
+    present.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -477,6 +627,10 @@ fn switch_callback(
     session_epoch: Arc<AtomicU64>,
     remote: Arc<Mutex<RemoteSessions>>,
     control: Arc<Mutex<http::ControlRegistry>>,
+    presence: Arc<Mutex<Option<UnitPresence>>>,
+    present: Arc<AtomicBool>,
+    switching: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
 ) -> totalcontrol_server::settings::SwitchFn {
     Arc::new(move |model: &str, serial: Option<&str>| {
         let Some(kind) = kind.as_deref() else {
@@ -488,17 +642,17 @@ fn switch_callback(
             &state_path,
             &session_epoch,
             &remote,
+            &control,
+            &presence,
+            &present,
+            &switching,
             kind,
             extra.as_deref(),
             model,
             serial,
         );
-        if result.is_ok() {
-            // A control session belongs to the old unit.  The UDP loop
-            // closes its own sessions when it sees the epoch.
-            if let Ok(mut control) = control.lock() {
-                control.close_all();
-            }
+        if let Ok(mut error) = last_error.lock() {
+            *error = result.as_ref().err().cloned();
         }
         result
     })
@@ -506,11 +660,14 @@ fn switch_callback(
 
 fn spawn_state_saver(
     backend: Arc<Mutex<Box<dyn Backend>>>,
+    served: Arc<RwLock<Device>>,
     path: Arc<Mutex<Option<PathBuf>>>,
     save_now: Arc<AtomicBool>,
     udp_stop: Arc<AtomicBool>,
     udp_done: Arc<AtomicBool>,
     control: Arc<Mutex<http::ControlRegistry>>,
+    present: Arc<AtomicBool>,
+    switching: Arc<AtomicBool>,
 ) {
     thread::spawn(move || {
         let interval = std::env::var("TOTALCONTROL_STATE_SAVE_SECS")
@@ -523,58 +680,11 @@ fn spawn_state_saver(
         let mut last_path: Option<PathBuf> = None;
         let mut last_save = Instant::now();
         loop {
-            // The served unit can change under the saver; the current path
-            // follows the current unit.
-            let current = path.lock().ok().and_then(|path| path.clone());
-            let Some(current) = current else {
-                thread::sleep(Duration::from_millis(500));
-                continue;
-            };
-            let forced = save_now.swap(false, Ordering::Relaxed);
-            // A unit switch starts a new backend and a new file.  Snapshot it
-            // even when its generation happens to match the outgoing unit.
-            if last_path.as_ref() != Some(&current) {
-                last_generation = None;
-                last_path = Some(current.clone());
-            }
-            // Take the snapshot under the lock.  The generation is read in the
-            // same critical section, so a concurrent change cannot be missed.
-            // The JSON encoding runs after the lock is released.
-            let snapshot = match backend.lock() {
-                Ok(backend) => {
-                    let generation = backend.live_state_generation();
-                    let dirty = generation
-                        .map_or(true, |generation| Some(generation) != last_generation);
-                    if dirty && (forced || last_save.elapsed() >= interval) {
-                        Some((generation, backend.live_state_snapshot()))
-                    } else {
-                        None
-                    }
-                }
-                Err(_) => return,
-            };
-            if let Some((generation, snapshot)) = snapshot {
-                let blob = live_state::encode_snapshot(snapshot);
-                if blob == last {
-                    // The generation moved but the document did not.
-                    last_generation = generation;
-                    last_save = Instant::now();
-                } else {
-                    match write_state_atomic(&current, &blob) {
-                        Ok(()) => {
-                            last = blob;
-                            last_generation = generation;
-                            last_save = Instant::now();
-                        }
-                        Err(error) => log::warn!("state save failed: {error}"),
-                    }
-                }
-            }
             if SHUTDOWN.load(Ordering::SeqCst) {
                 // Close every live session with 0x11 on both channels before
                 // the process exits.  The UDP loop closes its sessions on
                 // the next read timeout; the TCP control connections are
-                // closed here, synchronously.  Then save and exit.
+                // closed here, synchronously.  Then save a held unit and exit.
                 udp_stop.store(true, Ordering::SeqCst);
                 if let Ok(mut control) = control.lock() {
                     control.close_all();
@@ -585,16 +695,344 @@ fn spawn_state_saver(
                 while !udp_done.load(Ordering::SeqCst) && Instant::now() < deadline {
                     thread::sleep(Duration::from_millis(10));
                 }
-                if let Ok(backend) = backend.lock() {
-                    let blob =
-                        live_state::encode_snapshot(backend.live_state_snapshot());
-                    if blob != last {
-                        let _ = write_state_atomic(&current, &blob);
+                // Let an in-flight ownership transition finish its own save
+                // before the shutdown save reads the backend.
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while switching.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                let current = path.lock().ok().and_then(|path| path.clone());
+                let _served = served.read().ok();
+                if present.load(Ordering::SeqCst) {
+                    if let Some(current) = current {
+                        if let Ok(backend) = backend.lock() {
+                            let blob =
+                                live_state::encode_snapshot(backend.live_state_snapshot());
+                            if blob != last {
+                                let _ = write_state_atomic(&current, &blob);
+                            }
+                        }
                     }
                 }
                 std::process::exit(0);
             }
+            // The served unit can change under the saver; the current path
+            // follows the current unit.
+            let current = path.lock().ok().and_then(|path| path.clone());
+            let Some(current) = current else {
+                thread::sleep(Duration::from_millis(500));
+                continue;
+            };
+            if !present.load(Ordering::SeqCst) {
+                // A waiting TD has no held unit.  It never writes a
+                // placeholder document over a unit's live state.
+                save_now.store(false, Ordering::Relaxed);
+                thread::sleep(Duration::from_millis(500));
+                continue;
+            }
+            let forced = save_now.swap(false, Ordering::Relaxed);
+            // A unit switch starts a new backend and a new file.  Snapshot it
+            // even when its generation happens to match the outgoing unit.
+            if last_path.as_ref() != Some(&current) {
+                last_generation = None;
+                last_path = Some(current.clone());
+            }
+            // Hold the served identity across the snapshot and the write.
+            // The release and switch transitions take the write lock, so a
+            // final state save cannot be overtaken by an older snapshot.
+            {
+                let _served = match served.read() {
+                    Ok(served) => served,
+                    Err(_) => return,
+                };
+                if !present.load(Ordering::SeqCst) {
+                    save_now.store(false, Ordering::Relaxed);
+                } else {
+                    // Take the snapshot under the lock.  The generation and
+                    // the present flag are read in the same critical section,
+                    // so a release cannot be missed between the check and the
+                    // snapshot.
+                    let snapshot = match backend.lock() {
+                        Ok(backend) => {
+                            if !present.load(Ordering::SeqCst) {
+                                None
+                            } else {
+                                let generation = backend.live_state_generation();
+                                let dirty = generation.map_or(true, |generation| {
+                                    Some(generation) != last_generation
+                                });
+                                if dirty && (forced || last_save.elapsed() >= interval) {
+                                    Some((generation, backend.live_state_snapshot()))
+                                } else {
+                                    None
+                                }
+                            }
+                        }
+                        Err(_) => return,
+                    };
+                    if let Some((generation, snapshot)) = snapshot {
+                        let blob = live_state::encode_snapshot(snapshot);
+                        if blob == last {
+                            // The generation moved but the document did not.
+                            last_generation = generation;
+                            last_save = Instant::now();
+                        } else {
+                            match write_state_atomic(&current, &blob) {
+                                Ok(()) => {
+                                    last = blob;
+                                    last_generation = generation;
+                                    last_save = Instant::now();
+                                }
+                                Err(error) => log::warn!("state save failed: {error}"),
+                            }
+                        }
+                    }
+                }
+            }
             thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+/// A candidate TD may open while it waits for a unit.
+#[derive(Clone, Debug)]
+struct Candidate {
+    model: totalcontrol_core::fireface::device::Model,
+    serial: String,
+}
+
+impl Candidate {
+    fn identity(&self) -> totalcontrol_core::fireface::device::DeviceIdentity {
+        totalcontrol_core::fireface::device::DeviceIdentity {
+            model: self.model,
+            serial: self.serial.clone(),
+        }
+    }
+}
+
+fn model_arg(model: totalcontrol_core::fireface::device::Model) -> &'static str {
+    match model {
+        totalcontrol_core::fireface::device::Model::Uc => "uc",
+        totalcontrol_core::fireface::device::Model::Ucx => "ucx",
+    }
+}
+
+/// The unit named on the command line, when it names a concrete model.
+fn requested_identity(
+    config: &Config,
+) -> Option<totalcontrol_core::fireface::device::DeviceIdentity> {
+    let model = match config.model.as_deref()? {
+        "uc" => totalcontrol_core::fireface::device::Model::Uc,
+        "ucx" => totalcontrol_core::fireface::device::Model::Ucx,
+        _ => return None,
+    };
+    Some(totalcontrol_core::fireface::device::DeviceIdentity {
+        model,
+        serial: config.serial.clone().unwrap_or_default(),
+    })
+}
+
+/// Select one unit from the present units.
+///
+/// The last served identity wins, then the unit selected in the tray, then
+/// the only present unit.  A host with several unselected units waits for a
+/// user choice.
+fn choose_candidate(
+    last_identity: Option<&totalcontrol_core::fireface::device::DeviceIdentity>,
+    requested: Option<&totalcontrol_core::fireface::device::DeviceIdentity>,
+) -> Option<Candidate> {
+    let found: Vec<Candidate> = totalcontrol_core::fireface::device::Fireface::enumerate()
+        .into_iter()
+        .map(|info| Candidate {
+            model: info.model,
+            serial: info.serial,
+        })
+        .collect();
+    if let Some(last) = last_identity {
+        if let Some(candidate) = found.iter().find(|candidate| {
+            candidate.model == last.model
+                && (last.serial.is_empty() || candidate.serial == last.serial)
+        }) {
+            return Some(candidate.clone());
+        }
+    }
+    if let Some(requested) = requested {
+        if let Some(candidate) = found.iter().find(|candidate| {
+            candidate.model == requested.model
+                && (requested.serial.is_empty() || candidate.serial == requested.serial)
+        }) {
+            return Some(candidate.clone());
+        }
+    }
+    let selection = totalcontrol_core::tray_config::load();
+    if let Some(model) = selection.model.as_deref() {
+        if let Some(candidate) = found.iter().find(|candidate| {
+            candidate.model.name() == model
+                && selection
+                    .serial
+                    .as_deref()
+                    .is_none_or(|serial| serial.is_empty() || serial == candidate.serial)
+        }) {
+            return Some(candidate.clone());
+        }
+    }
+    if found.len() == 1 {
+        return found.into_iter().next();
+    }
+    None
+}
+
+/// Run the release transition for the held unit.
+///
+/// TD stops advertising, closes the sessions, saves the unit's live state,
+/// drops the device handle and enters `Waiting`.  The process stays alive.
+#[allow(clippy::too_many_arguments)]
+fn release_unit(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    served: &Arc<RwLock<Device>>,
+    state_path: &Arc<Mutex<Option<PathBuf>>>,
+    session_epoch: &AtomicU64,
+    remote: &Arc<Mutex<RemoteSessions>>,
+    control: &Arc<Mutex<http::ControlRegistry>>,
+    presence: &Arc<Mutex<Option<UnitPresence>>>,
+    present: &Arc<AtomicBool>,
+    switching: &Arc<AtomicBool>,
+) -> Result<(), String> {
+    let _transition = begin_transition(switching)?;
+    let _device = served
+        .write()
+        .map_err(|_| "the device lock is poisoned".to_string())?;
+    present.store(false, Ordering::SeqCst);
+    let path = state_path.lock().ok().and_then(|path| path.clone());
+    let save_result = match backend.lock() {
+        Ok(mut backend) => {
+            let blob = live_state::encode_snapshot(backend.live_state_snapshot());
+            let result = match &path {
+                Some(path) => write_state_atomic(path, &blob)
+                    .map_err(|error| format!("cannot save the state: {error}")),
+                None => Ok(()),
+            };
+            *backend = Box::new(BlobBackend::empty());
+            result
+        }
+        Err(_) => Err("the device lock is poisoned".to_string()),
+    };
+    if let Ok(mut presence) = presence.lock() {
+        *presence = None;
+    }
+    let epoch = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Ok(mut remote) = remote.lock() {
+        remote.reset_for(epoch);
+    }
+    if let Ok(mut control) = control.lock() {
+        control.close_all();
+    }
+    save_result
+}
+
+/// Watch the held unit and adopt a supported unit while TD waits.
+#[allow(clippy::too_many_arguments)]
+fn spawn_supervisor(
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    served: Arc<RwLock<Device>>,
+    state_path: Arc<Mutex<Option<PathBuf>>>,
+    session_epoch: Arc<AtomicU64>,
+    remote: Arc<Mutex<RemoteSessions>>,
+    control: Arc<Mutex<http::ControlRegistry>>,
+    presence: Arc<Mutex<Option<UnitPresence>>>,
+    present: Arc<AtomicBool>,
+    switching: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
+    requested: Option<totalcontrol_core::fireface::device::DeviceIdentity>,
+    switch: totalcontrol_server::settings::SwitchFn,
+) {
+    thread::spawn(move || {
+        let mut last_identity = presence
+            .lock()
+            .ok()
+            .and_then(|presence| presence.as_ref().map(|unit| unit.identity.clone()));
+        let mut misses = 0u8;
+        let mut retry_at = Instant::now();
+        loop {
+            thread::sleep(Duration::from_millis(250));
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            if switching.load(Ordering::SeqCst) {
+                continue;
+            }
+            let held = presence.lock().ok().and_then(|presence| presence.clone());
+            if let Some(unit) = held {
+                let handle_present = match backend.try_lock() {
+                    Ok(backend) => backend.device_present(),
+                    Err(std::sync::TryLockError::WouldBlock) => true,
+                    Err(std::sync::TryLockError::Poisoned(_)) => false,
+                };
+                if unit_present(&unit) && handle_present {
+                    present.store(true, Ordering::SeqCst);
+                    misses = 0;
+                    last_identity = Some(unit.identity);
+                    continue;
+                }
+                present.store(false, Ordering::SeqCst);
+                misses = misses.saturating_add(1);
+                if misses < 2 {
+                    continue;
+                }
+                warn!(
+                    "served {} {} is no longer present; waiting",
+                    unit.identity.model.name(),
+                    unit.identity.serial
+                );
+                last_identity = Some(unit.identity);
+                let released = release_unit(
+                    &backend,
+                    &served,
+                    &state_path,
+                    &session_epoch,
+                    &remote,
+                    &control,
+                    &presence,
+                    &present,
+                    &switching,
+                );
+                if let Ok(mut error) = last_error.lock() {
+                    *error = released.err();
+                }
+                misses = 0;
+                retry_at = Instant::now();
+                continue;
+            }
+            present.store(false, Ordering::SeqCst);
+            if Instant::now() < retry_at {
+                continue;
+            }
+            let Some(candidate) = choose_candidate(last_identity.as_ref(), requested.as_ref())
+            else {
+                retry_at = Instant::now() + Duration::from_secs(1);
+                continue;
+            };
+            let model = model_arg(candidate.model);
+            match switch(model, Some(&candidate.serial)) {
+                Ok(()) => {
+                    misses = 0;
+                    last_identity = Some(candidate.identity());
+                    if let Ok(mut error) = last_error.lock() {
+                        *error = None;
+                    }
+                }
+                Err(switch_error) => {
+                    warn!(
+                        "cannot serve {} {}: {switch_error}",
+                        candidate.model.name(),
+                        candidate.serial
+                    );
+                    if let Ok(mut slot) = last_error.lock() {
+                        *slot = Some(switch_error);
+                    }
+                    retry_at = Instant::now() + Duration::from_secs(5);
+                }
+            }
         }
     });
 }
@@ -618,6 +1056,9 @@ fn main() {
         return;
     }
 
+    let is_fireface = config.core.as_deref() == Some("fireface");
+    let requested = requested_identity(&config);
+    let mut initial_error: Option<String> = None;
     let opened = if let Some(kind) = &config.core {
         match open_core_unit(
             kind,
@@ -628,6 +1069,18 @@ fn main() {
             config.state.as_deref(),
         ) {
             Ok(opened) => opened,
+            Err(error) if is_fireface && !is_config_error(&error) => {
+                // A missing or unusable unit never terminates TD.  The
+                // supervisor waits for a supported unit and adopts it.
+                log::warn!("{error}; waiting for a supported unit");
+                initial_error = Some(error);
+                Opened {
+                    backend: Box::new(BlobBackend::empty()),
+                    served_name: String::new(),
+                    state_path: None,
+                    presence: None,
+                }
+            }
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);
@@ -645,6 +1098,7 @@ fn main() {
                             .clone()
                             .unwrap_or_else(|| "Fireface".into()),
                         state_path: Some(path.clone()),
+                        presence: None,
                     }
                 }
                 Err(error) => {
@@ -658,6 +1112,7 @@ fn main() {
                     backend: Box::new(BlobBackend::empty()),
                     served_name: config.device.clone().unwrap_or_else(|| "Fireface".into()),
                     state_path: None,
+                    presence: None,
                 }
             }
         }
@@ -676,39 +1131,76 @@ fn main() {
     let apply_barrier = Arc::new(remote_session::ApplyBarrier::new());
     let control = Arc::new(Mutex::new(http::ControlRegistry::new()));
     let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+    let presence = Arc::new(Mutex::new(opened.presence));
+    let present = Arc::new(AtomicBool::new(
+        !is_fireface
+            || presence
+                .lock()
+                .map(|presence| presence.is_some())
+                .unwrap_or(false),
+    ));
+    let switching = Arc::new(AtomicBool::new(false));
+    let last_error = Arc::new(Mutex::new(initial_error));
     let _session_ticker = remote_session::spawn_ticker(
         Arc::clone(&remote),
         Arc::new(AtomicBool::new(false)),
     );
     install_signal_handlers();
-    if state_path
-        .lock()
-        .map(|path| path.is_some())
-        .unwrap_or(false)
+    if is_fireface
+        || state_path
+            .lock()
+            .map(|path| path.is_some())
+            .unwrap_or(false)
     {
         spawn_state_saver(
             Arc::clone(&backend),
+            Arc::clone(&served),
             Arc::clone(&state_path),
             Arc::clone(&save_now),
             Arc::clone(&udp_stop),
             Arc::clone(&udp_done),
             Arc::clone(&control),
+            Arc::clone(&present),
+            Arc::clone(&switching),
         );
     }
-    totalcontrol_server::settings::serve(
+    let switch = switch_callback(
+        config.core.clone(),
+        config.extra.clone(),
         Arc::clone(&backend),
-        config.http.clone(),
+        Arc::clone(&served),
+        Arc::clone(&state_path),
+        Arc::clone(&session_epoch),
         Arc::clone(&remote),
-        switch_callback(
-            config.core.clone(),
-            config.extra.clone(),
+        Arc::clone(&control),
+        Arc::clone(&presence),
+        Arc::clone(&present),
+        Arc::clone(&switching),
+        Arc::clone(&last_error),
+    );
+    if is_fireface {
+        spawn_supervisor(
             Arc::clone(&backend),
             Arc::clone(&served),
             Arc::clone(&state_path),
             Arc::clone(&session_epoch),
             Arc::clone(&remote),
             Arc::clone(&control),
-        ),
+            Arc::clone(&presence),
+            Arc::clone(&present),
+            Arc::clone(&switching),
+            Arc::clone(&last_error),
+            requested.clone(),
+            Arc::clone(&switch),
+        );
+    }
+    totalcontrol_server::settings::serve(
+        Arc::clone(&backend),
+        config.http.clone(),
+        Arc::clone(&remote),
+        switch,
+        Arc::clone(&present),
+        Arc::clone(&last_error),
     );
 
     let listener = match TcpListener::bind(&config.http) {
@@ -783,6 +1275,108 @@ fn main() {
         state_fetch_waiting,
         apply_barrier,
         control,
+        present,
     );
     let _ = udp_thread.join();
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::{
+        begin_transition, identity_matches, is_config_error, release_unit, Device, UnitPresence,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::sync::{Arc, Mutex, RwLock};
+    use totalcontrol_core::fireface::abi::{PRODUCT_UCX, PRODUCT_UC_PC};
+    use totalcontrol_core::fireface::device::{DeviceIdentity, Model};
+    use totalcontrol_server::backend::{Backend, BlobBackend};
+    use totalcontrol_server::http::ControlRegistry;
+    use totalcontrol_server::remote_session::RemoteSessions;
+
+    #[test]
+    fn a_unit_is_matched_by_its_serial() {
+        let identity = DeviceIdentity {
+            model: Model::Ucx,
+            serial: "unit".into(),
+        };
+        assert!(identity_matches(&identity, "unit", 0));
+        assert!(!identity_matches(&identity, "other", PRODUCT_UCX));
+    }
+
+    #[test]
+    fn a_unit_without_a_serial_is_matched_by_its_product() {
+        let identity = DeviceIdentity {
+            model: Model::Ucx,
+            serial: String::new(),
+        };
+        assert!(identity_matches(&identity, "", PRODUCT_UCX));
+        assert!(!identity_matches(&identity, "", PRODUCT_UC_PC));
+        let identity = DeviceIdentity {
+            model: Model::Uc,
+            serial: String::new(),
+        };
+        assert!(identity_matches(&identity, "", PRODUCT_UC_PC));
+        assert!(!identity_matches(&identity, "", PRODUCT_UCX));
+    }
+
+    #[test]
+    fn a_command_line_error_is_not_a_waiting_unit() {
+        assert!(is_config_error("cannot open fireface: unknown Fireface model x"));
+        assert!(is_config_error(
+            "--device 'Fireface UC (1)' does not match the opened unit 'Fireface UCX (1)'"
+        ));
+        assert!(!is_config_error(
+            "cannot open fireface: No RME device found matching: Fireface UCX"
+        ));
+        assert!(!is_config_error("cannot load state /state: typed mixer has an unknown field key x"));
+    }
+
+    #[test]
+    fn only_one_ownership_transition_runs_at_a_time() {
+        let switching = AtomicBool::new(false);
+        let guard = begin_transition(&switching).expect("first transition");
+        assert!(begin_transition(&switching).is_err());
+        drop(guard);
+        assert!(begin_transition(&switching).is_ok());
+    }
+
+    #[test]
+    fn releasing_a_unit_stops_advertising_and_drops_the_handle() {
+        let backend: Arc<Mutex<Box<dyn Backend>>> =
+            Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
+        let served = Arc::new(RwLock::new(Device {
+            name: "Fireface UCX (1)".into(),
+            id: 1,
+        }));
+        let state_path = Arc::new(Mutex::new(None));
+        let epoch = Arc::new(AtomicU64::new(0));
+        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let control = Arc::new(Mutex::new(ControlRegistry::new()));
+        let presence = Arc::new(Mutex::new(Some(UnitPresence {
+            card: 0,
+            identity: DeviceIdentity {
+                model: Model::Ucx,
+                serial: "unit".into(),
+            },
+        })));
+        let present = Arc::new(AtomicBool::new(true));
+        let switching = Arc::new(AtomicBool::new(false));
+
+        release_unit(
+            &backend,
+            &served,
+            &state_path,
+            &epoch,
+            &remote,
+            &control,
+            &presence,
+            &present,
+            &switching,
+        )
+        .expect("release");
+
+        assert!(!present.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(presence.lock().unwrap().is_none());
+        assert!(epoch.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    }
 }

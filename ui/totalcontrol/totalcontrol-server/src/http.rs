@@ -6,7 +6,7 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -145,6 +145,10 @@ pub fn request_path(line: &str) -> Option<&str> {
     }
     Some(path.trim_start_matches('/'))
 }
+
+/// The reply while TD holds no unit.
+const UNAVAILABLE: &[u8] =
+    b"HTTP/1.1 503 Service Unavailable\r\nContent-length: 0\r\n\r\n";
 
 /// A response with a body, framed the way the client reads it.
 pub fn response(body: &[u8]) -> Vec<u8> {
@@ -331,6 +335,7 @@ fn handle(
     state_fetch_waiting: Arc<AtomicUsize>,
     barrier: Arc<ApplyBarrier>,
     control: Arc<Mutex<ControlRegistry>>,
+    present: Arc<AtomicBool>,
 ) {
     let peer_addr = stream.peer_addr().ok();
     let peer = peer_addr
@@ -354,6 +359,9 @@ fn handle(
         &head[..head.len().min(8)]
     );
     if is_control_frame(&head) {
+        if !present.load(Ordering::SeqCst) {
+            return;
+        }
         handle_control(&mut stream, &backend, &mut head, &peer, opened, &control);
         // The client may follow the control frames with an HTTP state
         // request on the same connection.  Serve what remains; an empty
@@ -381,22 +389,34 @@ fn handle(
     debug!("GET {path}");
 
     let body = if path.starts_with("?t=deviceList") {
-        match device.read() {
-            Ok(device) => device.list_body().into_bytes(),
+        let device = match device.read() {
+            Ok(device) => device,
             Err(_) => return,
+        };
+        if !present.load(Ordering::SeqCst) {
+            let _ = stream.write_all(UNAVAILABLE);
+            return;
         }
+        device.list_body().into_bytes()
     } else if path.starts_with("totalmix/") {
         // The Remote client reads the state with ?t=all or ?t=all<id>.
         // The other query forms return an empty reply, as TM does.
         if wants_state(path) {
+            // Hold the served-device lock across the state snapshot.  The
+            // release and switch transitions take the write lock, so the
+            // client cannot receive the new backend under the old name.
+            let device = match device.read() {
+                Ok(device) => device,
+                Err(_) => return,
+            };
+            if !present.load(Ordering::SeqCst) {
+                let _ = stream.write_all(UNAVAILABLE);
+                return;
+            }
             // The client keeps every device name it has seen.  Serve the
             // state only for the unit this server actually holds, so a stale
             // name cannot display the live unit's state under another title.
-            let is_served = match device.read() {
-                Ok(device) => state_request_matches(path, &device.name),
-                Err(_) => return,
-            };
-            if !is_served {
+            if !state_request_matches(path, &device.name) {
                 let _ =
                     stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
                 return;
@@ -481,6 +501,7 @@ pub fn serve(
     state_fetch_waiting: Arc<AtomicUsize>,
     barrier: Arc<ApplyBarrier>,
     control: Arc<Mutex<ControlRegistry>>,
+    present: Arc<AtomicBool>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
@@ -497,6 +518,7 @@ pub fn serve(
                 let state_fetch_waiting = Arc::clone(&state_fetch_waiting);
                 let barrier = Arc::clone(&barrier);
                 let control = Arc::clone(&control);
+                let present = Arc::clone(&present);
                 let active = Arc::clone(&active);
                 thread::spawn(move || {
                     struct Active(Arc<AtomicUsize>);
@@ -514,6 +536,7 @@ pub fn serve(
                         state_fetch_waiting,
                         barrier,
                         control,
+                        present,
                     )
                 });
             }
@@ -626,6 +649,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_waiting_server_refuses_to_advertise_a_device() {
+        let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(
+            crate::backend::BlobBackend::empty(),
+        )));
+        let device = Arc::new(RwLock::new(Device {
+            name: "Fireface UCX (1)".into(),
+            id: 1,
+        }));
+        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let barrier = Arc::new(ApplyBarrier::new());
+        let gate = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("listener address");
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).expect("connect");
+            stream
+                .write_all(b"GET ?t=deviceList HTTP/1.1\r\n\r\n")
+                .expect("request");
+            let mut response = Vec::new();
+            stream.read_to_end(&mut response).expect("response");
+            response
+        });
+        let (stream, _) = listener.accept().expect("accept");
+        handle(
+            stream,
+            backend,
+            device,
+            remote,
+            gate,
+            barrier,
+            Arc::new(Mutex::new(ControlRegistry::new())),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let response = client.join().unwrap();
+        assert!(
+            response.starts_with(b"HTTP/1.1 503"),
+            "a waiting server advertised a device"
+        );
+        assert!(body_of(&response).is_empty());
+    }
+
     fn body_of(response: &[u8]) -> &[u8] {
         let end = response
             .windows(4)
@@ -713,6 +778,7 @@ mod tests {
             gate,
             Arc::clone(&barrier),
             Arc::new(Mutex::new(ControlRegistry::new())),
+            Arc::new(AtomicBool::new(true)),
         );
 
         let response = client.join().unwrap();
@@ -807,6 +873,7 @@ mod tests {
             gate,
             Arc::clone(&barrier),
             Arc::new(Mutex::new(ControlRegistry::new())),
+            Arc::new(AtomicBool::new(true)),
         );
         let bodies = client.join().unwrap();
         assert_eq!(bodies.len(), 2);

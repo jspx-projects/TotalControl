@@ -14,6 +14,7 @@ protocol specs for the wire detail. See the layering rule in
 |---|---|
 | [DRIVER-DESIGN.md](DRIVER-DESIGN.md) | kernel transport contract, URB engines, hwdep ABI, quirks, recovery and driver extension |
 | [TOTALCONTROL-GUI-SPEC.md](TOTALCONTROL-GUI-SPEC.md) | layout, strip controls, panels, gestures, motion and Control Room |
+| [TOTALCONTROL-SERVER-SPEC.md](TOTALCONTROL-SERVER-SPEC.md) | TD lifecycle, unit ownership, serving states, candidate selection, advertising and release |
 | [TOTALCONTROL-STATE-SPEC.md](TOTALCONTROL-STATE-SPEC.md) | live state, GUI state and workspace ownership, autosave, restore, host settings and layout files |
 | [TOTALCONTROL-DEVICE-PROFILE-SPEC.md](TOTALCONTROL-DEVICE-PROFILE-SPEC.md) | profile table, selection, host operations, capabilities and scene compatibility |
 | [TOTALCONTROL-CHANNEL-TEMPLATE-SPEC.md](TOTALCONTROL-CHANNEL-TEMPLATE-SPEC.md) | channel-template schema, layout document, per-device overrides, invariants and preview |

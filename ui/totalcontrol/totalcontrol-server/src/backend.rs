@@ -56,6 +56,14 @@ pub trait Backend: Send {
         blob
     }
 
+    /// Whether the backend still holds a live device handle.
+    ///
+    /// A record backend has no device handle and stays present.  A device
+    /// backend reports the transport's handle state.
+    fn device_present(&self) -> bool {
+        true
+    }
+
     /// The state to persist, including host-only state that is not served to
     /// a client.  Defaults to the served blob.
     fn persist(&self) -> Vec<u8> {

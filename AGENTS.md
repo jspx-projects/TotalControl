@@ -175,6 +175,8 @@ Authoritative files:
   hwdep ABI, quirks, recovery and driver extension.
 - `docs/spec/TOTALCONTROL-GUI-SPEC.md` — visible UI, panels, gestures and
   visible state.
+- `docs/spec/TOTALCONTROL-SERVER-SPEC.md` — TD lifecycle, unit ownership,
+  serving states, candidate selection, advertising and release.
 - `docs/spec/TOTALCONTROL-STATE-SPEC.md` — state ownership, current
   workspace, autosave, restore, host settings and layout files.
 - `docs/spec/TOTALCONTROL-MIXER-STATE-SPEC.md` — the device-independent mixer

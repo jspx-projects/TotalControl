@@ -4644,6 +4644,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 }
 
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
+    fn device_present(&self) -> bool {
+        self.device.is_connected()
+    }
+
     fn audio_snapshot(&self) -> Option<serde_json::Value> {
         Some(audio_snapshot(&self.device))
     }
