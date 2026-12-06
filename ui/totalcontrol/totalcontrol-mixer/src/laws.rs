@@ -1570,8 +1570,12 @@ pub static LAW_MATRIX: &[LawRow] = &[
         laws: &[
             LawDescriptor::new(LawId::SetFieldStore, LawKind::Event, &[], &[])
                 .with_patterns(
-                    &[AddressPattern::AllChannels],
-                    &[AddressPattern::AllChannels, AddressPattern::AllCells],
+                    &[AddressPattern::AllChannels, AddressPattern::AllMonitors],
+                    &[
+                        AddressPattern::AllChannels,
+                        AddressPattern::AllCells,
+                        AddressPattern::AllMonitors,
+                    ],
                     &[
                         LawId::SetLinkedMirror,
                         LawId::SetDerivedReconcile,
@@ -1588,8 +1592,16 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 ),
             LawDescriptor::new(LawId::SetDerivedReconcile, LawKind::Derivation, &[], &[])
                 .with_patterns(
-                    &[AddressPattern::AllChannels, AddressPattern::AllCells],
-                    &[AddressPattern::AllCells, AddressPattern::AllMain],
+                    &[
+                        AddressPattern::AllChannels,
+                        AddressPattern::AllCells,
+                        AddressPattern::AllMonitors,
+                    ],
+                    &[
+                        AddressPattern::AllCells,
+                        AddressPattern::AllMain,
+                        AddressPattern::AllMonitors,
+                    ],
                     &[LawId::SetPostcondition],
                     "a dependent send or display is refreshed",
                 ),

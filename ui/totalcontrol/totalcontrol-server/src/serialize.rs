@@ -178,6 +178,14 @@ const MONITOR_FIELDS: &[(u16, FieldId)] = &[
     (0x0022, FieldId::Mono),
 ];
 
+/// The model field of one block-3 global monitor property.
+pub(crate) fn monitor_field(property: u16) -> Option<FieldId> {
+    MONITOR_FIELDS
+        .iter()
+        .find(|(candidate, _)| *candidate == property)
+        .map(|(_, field)| *field)
+}
+
 /// One served monitor-assignment property and the path it belongs to.
 const MONITOR_PATH_PROPERTIES: &[(u16, MonitorPath, u16)] = &[
     (0x0011, MonitorPath::Main, 0),

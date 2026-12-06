@@ -10296,12 +10296,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Apply one block-3 monitor record through its compiled law row.
+    /// Apply one block-3 record.
+    ///
+    /// A monitor assignment or cue target runs the Monitor row.  A group flag
+    /// runs the Group row.  A Reverb/Echo property runs the effect setter.
+    /// Every other block-3 global is a Set on a monitor field; the Set derived
+    /// law applies the device side effect and reprojects the monitor state.
+    fn write_monitor(&mut self, property: u16, value: f32) -> bool {
+        let on = value >= 0.5;
+        if (0x2c..=0x40).contains(&property) {
+            return self.write_monitor_inner(property, value);
+        }
+        if let Some((kind, group)) = crate::groups::GroupKind::from_flag_property(property) {
+            return self.set_group_flag(kind, group, on);
+        }
+        if property == 0x000f {
+            return self.set_global_fader_enabled(on);
+        }
+        if (0x0011..=0x0016).contains(&property) || property == 0x0019 {
+            return self.write_monitor_row(property, value);
+        }
+        self.write_monitor_global(property, value)
+    }
+
+    /// Apply one monitor assignment or cue target through the Monitor row.
     ///
     /// The assignment path establishes the pair link and the cue target from
     /// the same record, so `MonitorAssignment` performs the write and the
     /// remaining laws check the postconditions the row names.
-    fn write_monitor(&mut self, property: u16, value: f32) -> bool {
+    fn write_monitor_row(&mut self, property: u16, value: f32) -> bool {
         let Some(order) =
             compiled_law_order(TransitionKind::Monitor, Direction::Any, LawContext::ANY)
         else {
@@ -10329,6 +10352,73 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         self.finish_law_transition(TransitionKind::Monitor, &before);
         handled
+    }
+
+    /// Apply one block-3 global monitor field through the Set row.
+    fn write_monitor_global(&mut self, property: u16, value: f32) -> bool {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Set, Direction::Any, LawContext::ANY)
+        else {
+            return false;
+        };
+        let before = self.state.clone();
+        let mut handled = false;
+        let mut stored = false;
+        for law in order {
+            match law {
+                LawId::SetFieldStore => {
+                    stored = self.monitor_global_store(property, value);
+                }
+                LawId::SetDerivedReconcile => {
+                    handled = self.write_monitor_inner(property, value);
+                    if handled {
+                        // A Talk or Listen source selection relinks the
+                        // selected input pair.  The pair is a Monitor input,
+                        // so it stays linked while it is selected.
+                        if matches!(property, 0x0028 | 0x0029) && value >= 0.0 {
+                            let pair = value as usize / 2;
+                            if self.device.set_input_pair_linked(pair, true).is_ok() {
+                                self.sync_link(Family::Input, pair * 2, true);
+                                self.link_leaves.insert(
+                                    (serialize::BLOCK_SOURCE_INPUT, (pair * 2) as u8),
+                                    true,
+                                );
+                                self.link_leaves.insert(
+                                    (serialize::BLOCK_SOURCE_INPUT, (pair * 2 + 1) as u8),
+                                    true,
+                                );
+                            }
+                        }
+                        self.sync_monitor_state();
+                    }
+                }
+                LawId::SetLinkedMirror | LawId::SetPostcondition => {}
+                other => log::warn!("Set row contains an unsupported law: {other:?}"),
+            }
+        }
+        self.finish_law_transition(TransitionKind::Set, &before);
+        handled || stored
+    }
+
+    /// Store one block-3 global field in the monitor state before its device
+    /// side effect runs.
+    fn monitor_global_store(&mut self, property: u16, value: f32) -> bool {
+        let Some(field) = serialize::monitor_field(property) else {
+            return false;
+        };
+        self.state.monitor.global.fields.insert(
+            field,
+            FieldValue {
+                value: Value::Number(value),
+                meta: ValueMeta::new(
+                    Authority::Device,
+                    Sync::Pending,
+                    Storage::Primary,
+                    Persistence::Snapshot,
+                ),
+            },
+        );
+        true
     }
 
     /// Refresh the monitor paths and globals from the device settings.
@@ -13497,6 +13587,30 @@ mod tests {
     }
 
     #[test]
+    fn a_block3_global_runs_the_set_row() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.law_violations = 0;
+        assert!(backend.write_monitor(0x001a, 1.0), "Dim is handled");
+        assert_eq!(
+            backend.state.monitor.global.fields[&FieldId::DimEnabled].value,
+            Value::Bool(true)
+        );
+        let _ = backend.write_monitor(0x0027, 1.0);
+        let _ = backend.write_monitor(0x0028, 2.0);
+        assert!(
+            backend.device.input_pair_linked(1),
+            "a Talk source selection relinks its input pair"
+        );
+        assert_eq!(
+            backend.law_violations, 0,
+            "a block-3 global escapes the Set row: {:?}",
+            backend.law_violation_details
+        );
+    }
+
+
+    #[test]
     fn every_migrated_family_validates_its_change_set() {
         use totalcontrol_core::fireface::UcxDump;
         use totalcontrol_core::RmeDevice as _;
@@ -13536,6 +13650,30 @@ mod tests {
             serialize::block3_key(0x0019),
             crate::record::f32_value(0.0),
         )]);
+        for (property, value) in [
+            (0x0010u16, 1.0f32),
+            (0x0017, 1.0),
+            (0x001a, 1.0),
+            (0x001b, -20.0),
+            (0x001f, -10.0),
+            (0x0020, 1.0),
+            (0x0022, 1.0),
+            (0x0023, 1.0),
+            (0x0024, 1.0),
+            (0x0025, 0.0),
+            (0x0026, -6.0),
+            (0x0027, 1.0),
+            (0x0028, 0.0),
+            (0x0029, 2.0),
+            (0x002a, -20.0),
+            (0x002b, -20.0),
+            (0x0041, 1.0),
+        ] {
+            backend.apply(&[(
+                serialize::block3_key(property),
+                crate::record::f32_value(value),
+            )]);
+        }
         let words = std::collections::HashMap::new();
         backend.adopt_input_mix(&UcxDump::new(words));
         backend.load_state_with(&[], false);

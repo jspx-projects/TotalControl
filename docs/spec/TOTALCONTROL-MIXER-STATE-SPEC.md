@@ -1393,6 +1393,12 @@ The link device write and its leaf reconciliation run inside
 `OutputFaderColumn`, `OutputStripLeaf` or `OutputReference`. `GroupMute`
 applies the mute-group override after the flag or membership law.
 
+A block-3 monitor assignment or cue target runs the Monitor row. A group flag
+runs the Group row. A Reverb or Echo property runs the effect setter. Every
+other block-3 global is a `Set` on a monitor field: `SetFieldStore` stores the
+field and `SetDerivedReconcile` applies the device side effect and reprojects
+the monitor state.
+
 The matrix is a total function from one transition to one ordered derivation.
 It is not a rewrite relation. A change set is output, never a new transition.
 
@@ -1575,7 +1581,7 @@ is not a reason to start another pass.
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
 | Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the leaf coupling is open |
-| Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition | §7.1; every input and playback scalar set resolves and validates the Set row |
+| Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition | §7.1; every input and playback scalar set and every block-3 global monitor field resolves and validates the Set row |
 | Reconfigure | ReconfigureRetain, ReconfigureRestore, MainScan, MainMirror, MainSend | §7.7; retention, restoration and the Main derivation |
 
 A law id without a row is a design error. A row whose write set is unknown is
@@ -1939,7 +1945,7 @@ These items need evidence. None changes the model shape.
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
-| Monitor global ownership | Block-3 global fields | The binary applies monitor side effects to the assignment properties and a small set of global properties; the remaining block-3 properties are generic leaf stores. Whether those globals belong to `Set` on a Monitor address or to a monitor law set is not settled. |
+| Monitor global ownership | Block-3 global fields | Block-3 globals are `Set` on monitor addresses; the Monitor row keeps assignment, link, cue, protection and refusal. Speaker B, External Input, Talkback and Talk/Listen source apply their device side effect from `SetDerivedReconcile`. The persisted model field for the Talkback on/off property is open. |
 | Reset and load law transform | Reset, Scene, TypedLoad | The measured reset is one ordered phase script. The load applies records in wire order. The measured scripts remain authoritative. Expressing each phase as a law sub-transition needs the full saved-state sender order and a decision on the Reset row shape. |
 
 ### 14.2 Review questions
