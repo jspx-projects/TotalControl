@@ -1576,11 +1576,17 @@ is not a reason to start another pass.
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
 | Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the leaf coupling is open |
 | Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition | §7.1; every input and playback scalar set resolves and validates the Set row |
+| Reconfigure | ReconfigureRetain, ReconfigureRestore, MainScan, MainMirror, MainSend | §7.7; retention, restoration and the Main derivation |
 
 A law id without a row is a design error. A row whose write set is unknown is
 not a row.
 
 ### 12.6 Restore and load transitions
+
+The reset action table and the ordered load are the declared scripts for their
+transitions. They run in their measured order. The row supplies the law
+inventory and the postcondition. Recasting every step as a law sub-transition
+is an open item in §14.1.
 
 The load order is part of the law:
 
@@ -1821,6 +1827,8 @@ same identities.
 | `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests |
 | `GroupFader` | Event | member fader leaves | every member moves by the same dB delta | group tests |
 | `GroupGlobal` | Event | global member set and enable | the shift-click group survives a stored-group reset | group tests |
+| `ReconfigureRetain` | Event | absent channels and dormant cells | absent addresses move to the retained store | §7.7; reconfigure tests |
+| `ReconfigureRestore` | Event | returned channels and cells | returned addresses are restored | §7.7; reconfigure tests |
 | `ResetLink` | Event | pair links | the reset link mode is reached | `reset_mix_link.c`; reset tests |
 | `ResetRouting` | Event | matrix cells and widths | the reset routing mode is reached | `reset_routing_cells.c`; reset tests |
 | `ResetMonitor` | Event | output fader levels and Main Out level | the reset monitor mode is reached | `reset_mix_law.c`; reset tests |
@@ -1931,6 +1939,8 @@ These items need evidence. None changes the model shape.
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
+| Monitor global ownership | Block-3 global fields | The binary applies monitor side effects to the assignment properties and a small set of global properties; the remaining block-3 properties are generic leaf stores. Whether those globals belong to `Set` on a Monitor address or to a monitor law set is not settled. |
+| Reset and load law transform | Reset, Scene, TypedLoad | The measured reset is one ordered phase script. The load applies records in wire order. The measured scripts remain authoritative. Expressing each phase as a law sub-transition needs the full saved-state sender order and a decision on the Reset row shape. |
 
 ### 14.2 Review questions
 

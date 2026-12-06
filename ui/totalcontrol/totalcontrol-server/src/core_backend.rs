@@ -988,13 +988,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         let before = self.state.clone();
         let present: std::collections::BTreeSet<_> = present.iter().copied().collect();
-        self.retain_absent(&present);
-        self.restore_retained(&present);
-        self.present_signature = present;
-        // Reconfigure is a model transition: it rebuilds the Main derivation
-        // and the served mirror, and writes no device value.
+        // Reconfigure is a model transition: it retains and restores state,
+        // then rebuilds the Main derivation and the served mirror. It writes
+        // no device value.
         for law in order {
             match law {
+                LawId::ReconfigureRetain => self.retain_absent(&present),
+                LawId::ReconfigureRestore => self.restore_retained(&present),
                 LawId::MainScan => self.recompute_main_display(),
                 LawId::MainMirror => self.sync_main_cells(),
                 LawId::MainSend => {}
@@ -1003,6 +1003,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
+        self.present_signature = present;
         self.finish_law_transition(TransitionKind::Reconfigure, &before);
     }
 

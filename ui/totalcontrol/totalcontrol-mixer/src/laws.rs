@@ -147,6 +147,8 @@ pub enum LawId {
     GroupSolo,
     GroupFader,
     GroupGlobal,
+    ReconfigureRetain,
+    ReconfigureRestore,
     ResetLink,
     ResetRouting,
     ResetMonitor,
@@ -194,6 +196,8 @@ impl LawId {
         Self::GroupSolo,
         Self::GroupFader,
         Self::GroupGlobal,
+        Self::ReconfigureRetain,
+        Self::ReconfigureRestore,
         Self::ResetLink,
         Self::ResetRouting,
         Self::ResetMonitor,
@@ -1391,6 +1395,25 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
+            LawDescriptor::new(LawId::ReconfigureRetain, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels, AddressPattern::AllCells],
+                    &[AddressPattern::AllChannels, AddressPattern::AllCells],
+                    &[
+                        LawId::ReconfigureRestore,
+                        LawId::MainScan,
+                        LawId::MainMirror,
+                        LawId::MainSend,
+                    ],
+                    "absent channels and dormant cells are retained",
+                ),
+            LawDescriptor::new(LawId::ReconfigureRestore, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels, AddressPattern::AllCells],
+                    &[AddressPattern::AllChannels, AddressPattern::AllCells],
+                    &[LawId::MainScan, LawId::MainMirror, LawId::MainSend],
+                    "returned addresses are restored",
+                ),
             LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[])
                 .with_patterns(
                     &[AddressPattern::AllCells, AddressPattern::AllChannels],
@@ -2043,6 +2066,22 @@ mod tests {
         assert!(AddressPattern::AllChannels.overlaps(AddressPattern::AnyChannel(
             FieldId::Mute
         )));
+    }
+
+    #[test]
+    fn the_reconfigure_row_retains_restores_and_rebuilds_main() {
+        let row = resolve(
+            TransitionKind::Reconfigure,
+            Direction::Any,
+            LawContext::ANY,
+        )
+        .expect("reconfigure row");
+        let order = compile_row(row).expect("reconfigure row compiles");
+        let position = |id: LawId| order.iter().position(|item| *item == id).unwrap();
+        assert!(position(LawId::ReconfigureRetain) < position(LawId::ReconfigureRestore));
+        assert!(position(LawId::ReconfigureRestore) < position(LawId::MainScan));
+        assert!(position(LawId::MainScan) < position(LawId::MainMirror));
+        assert!(position(LawId::MainMirror) < position(LawId::MainSend));
     }
 
     #[test]
