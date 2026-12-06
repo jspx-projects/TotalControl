@@ -106,8 +106,10 @@ totalcontrol-server --connect HOST --dump-state state.bin
 
 The client fetches the state, reads the sequence record, and binds UDP port
 `7009`. Stop the Remote client before using it, because that client owns the
-same port. `--set` waits for the state to reach the written value and reports
-`confirmed` or `not confirmed`.
+same port. `--local-address <ip>` binds the client's HTTP state fetch and UDP
+host port on a distinct loopback address, so the tool can run next to another
+Remote client. `--set` waits for the state to reach the written value and
+reports `confirmed` or `not confirmed`.
 
 ### TotalMix Remote against the local Fireface
 

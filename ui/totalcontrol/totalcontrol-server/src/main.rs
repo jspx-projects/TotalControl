@@ -10,7 +10,7 @@
 //! ```
 
 use std::env;
-use std::net::{TcpListener, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -49,6 +49,7 @@ Client mode (drive a running TotalMix FX):
     --connect <host>  connect to this TotalMix FX host instead of serving
     --connect-port <n>  Remote TCP/UDP port (default: 7009)
     --host-port <n>   local UDP reply port; must equal the Remote port (default: 7009)
+    --local-address <ip>  bind the client host port on this local address
     --get <key>       print one record value (8 hex digits)
     --set <key> <v>   write one record and wait for the state
     --wait-ms <n>     set confirmation timeout (default: 5000)
@@ -75,6 +76,7 @@ struct Config {
     connect: Option<String>,
     connect_port: u16,
     host_port: u16,
+    local_address: Option<IpAddr>,
     get: Option<Key>,
     set: Option<(Key, f32)>,
     wait_ms: u64,
@@ -103,6 +105,7 @@ impl Config {
             connect: None,
             connect_port: 7009,
             host_port: 7009,
+            local_address: None,
             get: None,
             set: None,
             wait_ms: 5000,
@@ -137,6 +140,10 @@ impl Config {
                 "--host-port" => {
                     config.host_port = value()?.parse().map_err(|_| "bad --host-port")?
                 }
+                "--local-address" => {
+                    config.local_address =
+                        Some(value()?.parse().map_err(|_| "bad --local-address")?)
+                }
                 "--get" => config.get = Some(parse_key(&value()?)?),
                 "--set" => {
                     let key = parse_key(&value()?)?;
@@ -162,13 +169,23 @@ impl Config {
 }
 
 fn run_client(config: &Config, host: &str) -> Result<(), String> {
-    let mut client = Client::connect_with_wait(
-        host,
-        config.connect_port,
-        config.host_port,
-        config.device.as_deref(),
-        !config.no_session_wait,
-    )
+    let wait = !config.no_session_wait;
+    let mut client = match config.local_address {
+        Some(address) => Client::connect_on_with_wait(
+            host,
+            config.connect_port,
+            SocketAddr::new(address, config.host_port),
+            config.device.as_deref(),
+            wait,
+        ),
+        None => Client::connect_with_wait(
+            host,
+            config.connect_port,
+            config.host_port,
+            config.device.as_deref(),
+            wait,
+        ),
+    }
     .map_err(|error| format!("connect {host}: {error}"))?;
     println!(
         "device {} id {} nonce {:02x?} records {}",

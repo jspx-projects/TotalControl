@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
@@ -28,14 +28,22 @@ use crate::udp;
 struct HttpChannel {
     host: String,
     port: u16,
+    /// Local address for the HTTP connection, when the client must present
+    /// the same address it uses for the UDP session.
+    bind: Option<SocketAddr>,
     stream: Mutex<Option<TcpStream>>,
 }
 
 impl HttpChannel {
     fn new(host: &str, port: u16) -> Self {
+        Self::with_bind(host, port, None)
+    }
+
+    fn with_bind(host: &str, port: u16, bind: Option<SocketAddr>) -> Self {
         Self {
             host: host.to_string(),
             port,
+            bind,
             stream: Mutex::new(None),
         }
     }
@@ -49,7 +57,7 @@ impl HttpChannel {
         let mut last = None;
         for _ in 0..2 {
             if slot.is_none() {
-                match TcpStream::connect((self.host.as_str(), self.port)) {
+                match connect_tcp(self.bind, &self.host, self.port) {
                     Ok(stream) => {
                         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
                         *slot = Some(stream);
@@ -114,6 +122,46 @@ impl HttpChannel {
         stream.read_exact(&mut body)?;
         Ok(body)
     }
+}
+
+/// Open a TCP stream, optionally from a specific local address.
+///
+/// The Remote protocol keys a UDP session by client IPv4 and nonce.  A client
+/// that binds a distinct loopback address must use the same address for its
+/// HTTP state fetch and its UDP session, or the server allocates the state
+/// session for one address and receives the registration from another.
+fn connect_tcp(bind: Option<SocketAddr>, host: &str, port: u16) -> io::Result<TcpStream> {
+    let Some(bind) = bind else {
+        return TcpStream::connect((host, port));
+    };
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    let mut last = None;
+    for address in (host, port).to_socket_addrs()? {
+        let domain = if address.is_ipv4() {
+            Domain::IPV4
+        } else {
+            Domain::IPV6
+        };
+        let socket = match Socket::new(domain, Type::STREAM, Some(Protocol::TCP)) {
+            Ok(socket) => socket,
+            Err(error) => {
+                last = Some(error);
+                continue;
+            }
+        };
+        if let Err(error) = socket.bind(&bind.into()) {
+            last = Some(error);
+            continue;
+        }
+        match socket.connect(&address.into()) {
+            Ok(()) => return Ok(socket.into()),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        io::Error::new(io::ErrorKind::AddrNotAvailable, "no address to connect")
+    }))
 }
 
 /// The device names and ids from `?t=deviceList`.
@@ -541,7 +589,42 @@ impl Client {
         device: Option<&str>,
         wait_for_session: bool,
     ) -> io::Result<Self> {
-        let http = HttpChannel::new(host, port);
+        Self::connect_on_with_wait(
+            host,
+            port,
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), host_port),
+            device,
+            wait_for_session,
+        )
+    }
+
+    /// Connect with the client host port bound to a specific local address.
+    ///
+    /// The HTTP state fetch binds the same local IP on an ephemeral TCP port.
+    /// A same-host client uses a distinct loopback address from the server
+    /// and from any other Remote client.
+    pub fn connect_on(
+        host: &str,
+        port: u16,
+        bind: SocketAddr,
+        device: Option<&str>,
+    ) -> io::Result<Self> {
+        Self::connect_on_with_wait(host, port, bind, device, true)
+    }
+
+    pub fn connect_on_with_wait(
+        host: &str,
+        port: u16,
+        bind: SocketAddr,
+        device: Option<&str>,
+        wait_for_session: bool,
+    ) -> io::Result<Self> {
+        let http_bind = if bind.ip().is_unspecified() {
+            None
+        } else {
+            Some(SocketAddr::new(bind.ip(), 0))
+        };
+        let http = HttpChannel::with_bind(host, port, http_bind);
         let devices = device_list(&http)?;
         let (name, id) = if let Some(wanted) = device {
             devices
@@ -565,7 +648,7 @@ impl Client {
         // ticks.  Register each nonce immediately after its fetch and keep it
         // alive from the session thread, so a slow second fetch cannot let
         // the observer entry expire before it is registered.
-        let socket = Arc::new(UdpSocket::bind(("0.0.0.0", host_port))?);
+        let socket = Arc::new(UdpSocket::bind(bind)?);
         socket.set_nonblocking(true)?;
         let target = format!("{host}:{port}");
         let sequence = Arc::new(AtomicU16::new(1));
@@ -1242,6 +1325,24 @@ mod tests {
         assert_eq!(
             device_path("Fireface UCX (1)"),
             "/totalmix/Fireface-UCX-(1)?t=all"
+        );
+    }
+
+    #[test]
+    fn the_http_connection_binds_the_requested_local_address() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let accept = std::thread::spawn(move || {
+            let (_stream, peer) = listener.accept().expect("accept");
+            peer.ip()
+        });
+        let bind: SocketAddr = "127.0.0.2:0".parse().expect("bind address");
+        let _stream = connect_tcp(Some(bind), "127.0.0.1", port).expect("connect");
+        assert_eq!(
+            accept.join().expect("accept thread"),
+            "127.0.0.2".parse::<IpAddr>().expect("expected address")
         );
     }
 
