@@ -8,6 +8,9 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice, TalkbackConfig};
+use totalcontrol_mixer::laws::{
+    compile_row, resolve, Direction, LawContext, LawId, TransitionKind,
+};
 
 use crate::backend::Backend;
 use crate::mixer_model::{
@@ -6743,6 +6746,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 ChannelId::Playback(i) => self.device.playback_linked(i / 2),
                 ChannelId::Output(_) => false,
             };
+            let muted = self.source_muted(channel);
             // A linked pair is addressed by its even base channel.  An odd
             // key is not an address the host applies.
             if linked && source % 2 == 1 {
@@ -6881,35 +6885,37 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     };
                     let was_unrouted = self.device.routed_pairs_for(channel).is_empty();
                     let reference = dest - HARDWARE_DESTINATION_BASE < 2;
-                    if !split {
-                        // A linked output pair has one pair-level send.
-                        for target in &sources {
-                            self.emit(WriteOp::PairVolume {
-                                channel: *target,
-                                pair,
+                    if !muted {
+                        if !split {
+                            // A linked output pair has one pair-level send.
+                            for target in &sources {
+                                self.emit(WriteOp::PairVolume {
+                                    channel: *target,
+                                    pair,
+                                    gain,
+                                });
+                            }
+                        } else {
+                            // A split output pair has one cell per side.  A
+                            // linked source pair puts the even source on the
+                            // left side and the odd source on the right side;
+                            // the addressed cell writes only its own side.
+                            let target = if linked {
+                                Self::source_for_destination_side(channel, side)
+                            } else {
+                                channel
+                            };
+                            self.emit(WriteOp::MatrixCell {
+                                channel: target,
+                                block,
+                                gain,
+                            });
+                            self.emit(WriteOp::SplitSourceFader {
+                                channel: target,
+                                block,
                                 gain,
                             });
                         }
-                    } else {
-                        // A split output pair has one cell per side.  A linked
-                        // source pair puts the even source on the left side and
-                        // the odd source on the right side; the addressed cell
-                        // writes only its own side.
-                        let target = if linked {
-                            Self::source_for_destination_side(channel, side)
-                        } else {
-                            channel
-                        };
-                        self.emit(WriteOp::MatrixCell {
-                            channel: target,
-                            block,
-                            gain,
-                        });
-                        self.emit(WriteOp::SplitSourceFader {
-                            channel: target,
-                            block,
-                            gain,
-                        });
                     }
                     for &index in &source_indexes {
                         let materialised = self.cell_displayed(source_block, index, dest);
@@ -6966,7 +6972,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 1 => {
                     let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
-                    if self.device.output_linked(pair) {
+                    if !muted && self.device.output_linked(pair) {
                         for target in &sources {
                             self.emit(WriteOp::PairPan {
                                 channel: *target,
@@ -7582,11 +7588,45 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Output pairs that the link transition leaves alone: the monitor
     /// assignments.
+    /// Whether a source has no audible send because its mute is on.
+    fn source_muted(&self, channel: ChannelId) -> bool {
+        match channel {
+            ChannelId::Input(index) => self
+                .device
+                .inputs()
+                .get(index)
+                .map(|channel| channel.mute)
+                .unwrap_or(false),
+            ChannelId::Playback(index) => self
+                .device
+                .playbacks()
+                .get(index)
+                .map(|channel| channel.mute)
+                .unwrap_or(false),
+            ChannelId::Output(_) => false,
+        }
+    }
+
     fn is_monitor_output_pair(&self, pair: usize) -> bool {
         let settings = self.device.settings();
-        Some(pair) == settings.main_out
+        let main = settings
+            .main_out
+            .or_else(|| self.factory_monitor_output_pair());
+        Some(pair) == main
             || Some(pair) == settings.main_b_out
             || (1..=4).any(|slot| self.phones_assignment_pair(slot) == Some(pair))
+    }
+
+    /// The factory Main Out pair used when no Main Out assignment is stored.
+    /// The unit reports the display channel; the model stores the internal
+    /// pair.
+    fn factory_monitor_output_pair(&self) -> Option<usize> {
+        let display = self.device.factory_main_out_channel();
+        if display < 0.0 {
+            None
+        } else {
+            Some(display_to_internal(&self.device, display as usize) / 2)
+        }
     }
 
     /// The Remote channel value of one Phones assignment. Slot 1 is
@@ -8030,47 +8070,88 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if self.loading {
             return;
         }
-        // Only the even member rebuilds the cells; the odd member stores its
-        // link leaf and nothing else (verified at 0x14002088c and 0x14001ff16).
-        if source % 2 == 0 {
-            if block == serialize::BLOCK_SOURCE_OUTPUT {
-                self.normalise_output_pair(source, joined);
-            } else {
-                self.normalise_source_pair(block, source, joined);
-            }
-        }
-        self.mirror_linked_source_cells();
-        if block == serialize::BLOCK_SOURCE_OUTPUT {
-            // The group-2 join branch (new value > 0.5) runs cell_helper_a
-            // for every source after it folds the two destination rows.
-            // The split branch writes the two mono cells and the strip
-            // offset and does not recompute the Main display
-            // (model_setter 0x140020405, join tail 0x140020cc5).  A split of
-            // the reference display pair is the exception: it re-derives the
-            // source-fader row (measured against the oracle on the UCX).
-            let reference = internal_to_display(&self.device.output_display_order(), source / 2) == 0;
-            if joined || reference {
-                self.recompute_main_display();
-            }
+        self.run_link_laws(block, source, joined);
+    }
+
+    /// Run the link row through the compiled law application point.
+    ///
+    /// Only the even member rebuilds the cells; the odd member stores its
+    /// link leaf and nothing else (verified at 0x14002088c and 0x14001ff16).
+    fn run_link_laws(&mut self, block: u8, source: usize, joined: bool) {
+        let kind = if block == serialize::BLOCK_SOURCE_OUTPUT {
+            TransitionKind::OutputLink
         } else {
-            // An input or playback link transition recomputes the written
-            // pair only.
-            self.recompute_main_pair(block, source & !1);
+            TransitionKind::SourceLink
+        };
+        let row = match resolve(kind, Direction::Any, LawContext::ANY) {
+            Ok(row) => row,
+            Err(error) => {
+                log::warn!("link law row is missing: {error:?}");
+                return;
+            }
+        };
+        let order = match compile_row(row) {
+            Ok(order) => order,
+            Err(error) => {
+                log::warn!("link law row does not compile: {error:?}");
+                return;
+            }
+        };
+        for law in order {
+            self.apply_link_law(law, block, source, joined);
         }
-        self.reconcile_cells();
+    }
+
+    /// Apply one link law from the compiled row.
+    fn apply_link_law(&mut self, law: LawId, block: u8, source: usize, joined: bool) {
+        match law {
+            LawId::SourceLinkNormalise => {
+                if source % 2 == 0 {
+                    self.normalise_source_pair(block, source, joined);
+                }
+            }
+            LawId::OutputLinkNormalise => {
+                if source % 2 == 0 {
+                    self.normalise_output_pair(source, joined);
+                }
+            }
+            LawId::MirrorLinkedSource => self.mirror_linked_source_cells(),
+            LawId::MainScan => {
+                if block == serialize::BLOCK_SOURCE_OUTPUT {
+                    // The group-2 join branch (new value > 0.5) runs
+                    // cell_helper_a for every source after it folds the two
+                    // destination rows.  The split branch writes the two mono
+                    // cells and the strip offset and does not recompute the
+                    // Main display (model_setter 0x140020405, join tail
+                    // 0x140020cc5).  A split of the reference display pair is
+                    // the exception: it re-derives the source-fader row
+                    // (measured against the oracle on the UCX).
+                    let reference =
+                        internal_to_display(&self.device.output_display_order(), source / 2) == 0;
+                    if joined || reference {
+                        self.recompute_main_display();
+                    }
+                } else {
+                    // An input or playback link transition recomputes the
+                    // written pair only.
+                    self.recompute_main_pair(block, source & !1);
+                }
+            }
+            LawId::CellReconcile => self.reconcile_cells(),
+            other => {
+                log::warn!("link row contains an unsupported law: {other:?}");
+            }
+        }
     }
 
 
-    /// Selector 4: every channel split. Playback and output monitor pairs are
-    /// left unchanged.
+    /// Selector 4: every channel split. Output monitor pairs are left
+    /// unchanged. Playback pair indices are not output monitor pairs.
     fn set_links_mono(&mut self) {
         for channel in 0..self.device.inputs().len() {
             self.write_link(serialize::BLOCK_SOURCE_INPUT, channel, false);
         }
         for channel in 0..self.device.playbacks().len() {
-            if self.is_monitor_output_pair(channel / 2) {
-                continue;
-            }
             self.write_link(serialize::BLOCK_SOURCE_PLAYBACK, channel, false);
         }
         for channel in 0..self.device.outputs().len() {
@@ -9208,16 +9289,26 @@ fn is_link_record(key: &[u8; 4]) -> bool {
     property == 0 && (element >> 12) & 0x7 <= 2
 }
 
-/// The order a saved record is applied in: pair links, then cell pans, then
-/// everything else.  A pan edit drops the per-cell routing for its pair, so
-/// the level records must follow it.
+/// Whether a record is a Monitor assignment (block 3, `0x0011..0x0016`).
+fn is_monitor_assignment_record(key: &[u8; 4]) -> bool {
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    let property = key[0] as u16 | (key[1] as u16) << 8;
+    (element >> 12) & 0x7 == 3 && (0x0011..=0x0016).contains(&property)
+}
+
+/// The order a saved record is applied in: Monitor assignments, then pair
+/// links, then cell pans, then everything else.  A Monitor assignment links
+/// its pair before the saved link record is evaluated.  A pan edit drops the
+/// per-cell routing for its pair, so the level records must follow it.
 fn load_rank(key: &[u8; 4]) -> u8 {
-    if is_link_record(key) {
+    if is_monitor_assignment_record(key) {
         0
-    } else if key[0] == 1 && crate::state_map::cell_source_block(key).is_some() {
+    } else if is_link_record(key) {
         1
-    } else {
+    } else if key[0] == 1 && crate::state_map::cell_source_block(key).is_some() {
         2
+    } else {
+        3
     }
 }
 
@@ -11108,6 +11199,9 @@ mod tests {
         use crate::record::f32_value;
         use crate::state_map::{cell_key, channel_key};
         let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        // Keep the factory Main Out pair off the tested pair so the split is
+        // not refused by the Monitor protection.
+        backend.device_mut().settings_mut().main_out = Some(1);
         backend
             .device_mut()
             .set_input_pair_linked(0, false)
@@ -11238,6 +11332,67 @@ mod tests {
         assert!(!backend.device().input_pair_linked(0), "listen pair stays split");
         assert!(!backend.device().input_pair_linked(1), "talk pair stays split");
         assert!(backend.device().input_pair_linked(3), "other pairs join");
+    }
+
+    #[test]
+    fn monitor_assignment_is_loaded_before_links_and_pans() {
+        let monitor = crate::serialize::block3_key(0x0011);
+        let link = crate::state_map::channel_key(0, 0, 0, 0);
+        let pan = crate::state_map::cell_key(0, 4, 1, 0);
+        assert!(load_rank(&monitor) < load_rank(&link));
+        assert!(load_rank(&link) < load_rank(&pan));
+    }
+
+    #[test]
+    fn the_factory_main_out_pair_is_protected_without_an_assignment() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        {
+            let settings = backend.device_mut().settings_mut();
+            settings.main_out = None;
+            settings.main_b_out = None;
+            settings.phones_out = None;
+            settings.phones_2_out = None;
+            settings.phones_3_out = None;
+            settings.phones_4_out = None;
+        }
+        let pair = backend
+            .factory_monitor_output_pair()
+            .expect("the UCX has a factory Main Out pair");
+        assert!(
+            backend.is_monitor_output_pair(pair),
+            "the factory Main Out pair is a Monitor path"
+        );
+        assert!(
+            !backend.is_monitor_output_pair(pair ^ 1),
+            "the neighbour pair is not a Monitor path"
+        );
+    }
+
+    #[test]
+    fn a_muted_source_keeps_the_cell_without_a_device_send() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_mute(ChannelId::Input(0), true)
+            .expect("mute input 0");
+        let key = cell_key(0, 2, 0, 0);
+        backend.apply(&[(key, f32_value(-12.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&blob[&key]),
+            -12.0,
+            "the stored send is retained while muted"
+        );
+        assert!(
+            backend.device().matrix_cell(ChannelId::Input(0), 2).is_none(),
+            "a muted source writes no device send"
+        );
     }
 
     #[test]
@@ -11663,8 +11818,9 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        // Split PH7/8 through the Remote link record.  It is not a monitor
-        // pair yet, so the split applies.
+        // Move the Main Out assignment away so PH7/8 is not a Monitor pair
+        // and the split applies.  The assignment below relinks it.
+        backend.device_mut().settings_mut().main_out = Some(1);
         let link_key = channel_key(BLOCK_OUTPUT, 6, 0, 0);
         backend.apply(&[(link_key, f32_value(0.0))]);
         assert!(!backend.device().output_linked(0));
@@ -12360,7 +12516,10 @@ mod tests {
         backend.apply(&[(reset, f32_value(4.0))]);
         assert!(!backend.device().input_pair_linked(0));
         assert!(!backend.device().playback_linked(0));
-        assert!(!backend.device().output_linked(0));
+        assert!(
+            backend.device().output_linked(0),
+            "the factory Main Out pair is protected from the split"
+        );
         backend.apply(&[(reset, f32_value(5.0))]);
         assert!(backend.device().input_pair_linked(0));
         assert!(backend.device().playback_linked(0));
