@@ -7587,9 +7587,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// assignments.
     fn is_monitor_output_pair(&self, pair: usize) -> bool {
         let settings = self.device.settings();
-        Some(pair) == settings.main_out
+        let main = settings
+            .main_out
+            .or_else(|| self.factory_monitor_output_pair());
+        Some(pair) == main
             || Some(pair) == settings.main_b_out
             || (1..=4).any(|slot| self.phones_assignment_pair(slot) == Some(pair))
+    }
+
+    /// The factory Main Out pair used when no Main Out assignment is stored.
+    /// The unit reports the display channel; the model stores the internal
+    /// pair.
+    fn factory_monitor_output_pair(&self) -> Option<usize> {
+        let display = self.device.factory_main_out_channel();
+        if display < 0.0 {
+            None
+        } else {
+            Some(display_to_internal(&self.device, display as usize) / 2)
+        }
     }
 
     /// The Remote channel value of one Phones assignment. Slot 1 is
@@ -8108,16 +8123,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
 
-    /// Selector 4: every channel split. Playback and output monitor pairs are
-    /// left unchanged.
+    /// Selector 4: every channel split. Output monitor pairs are left
+    /// unchanged. Playback pair indices are not output monitor pairs.
     fn set_links_mono(&mut self) {
         for channel in 0..self.device.inputs().len() {
             self.write_link(serialize::BLOCK_SOURCE_INPUT, channel, false);
         }
         for channel in 0..self.device.playbacks().len() {
-            if self.is_monitor_output_pair(channel / 2) {
-                continue;
-            }
             self.write_link(serialize::BLOCK_SOURCE_PLAYBACK, channel, false);
         }
         for channel in 0..self.device.outputs().len() {
@@ -9255,16 +9267,26 @@ fn is_link_record(key: &[u8; 4]) -> bool {
     property == 0 && (element >> 12) & 0x7 <= 2
 }
 
-/// The order a saved record is applied in: pair links, then cell pans, then
-/// everything else.  A pan edit drops the per-cell routing for its pair, so
-/// the level records must follow it.
+/// Whether a record is a Monitor assignment (block 3, `0x0011..0x0016`).
+fn is_monitor_assignment_record(key: &[u8; 4]) -> bool {
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    let property = key[0] as u16 | (key[1] as u16) << 8;
+    (element >> 12) & 0x7 == 3 && (0x0011..=0x0016).contains(&property)
+}
+
+/// The order a saved record is applied in: Monitor assignments, then pair
+/// links, then cell pans, then everything else.  A Monitor assignment links
+/// its pair before the saved link record is evaluated.  A pan edit drops the
+/// per-cell routing for its pair, so the level records must follow it.
 fn load_rank(key: &[u8; 4]) -> u8 {
-    if is_link_record(key) {
+    if is_monitor_assignment_record(key) {
         0
-    } else if key[0] == 1 && crate::state_map::cell_source_block(key).is_some() {
+    } else if is_link_record(key) {
         1
-    } else {
+    } else if key[0] == 1 && crate::state_map::cell_source_block(key).is_some() {
         2
+    } else {
+        3
     }
 }
 
@@ -11155,6 +11177,9 @@ mod tests {
         use crate::record::f32_value;
         use crate::state_map::{cell_key, channel_key};
         let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        // Keep the factory Main Out pair off the tested pair so the split is
+        // not refused by the Monitor protection.
+        backend.device_mut().settings_mut().main_out = Some(1);
         backend
             .device_mut()
             .set_input_pair_linked(0, false)
@@ -11285,6 +11310,41 @@ mod tests {
         assert!(!backend.device().input_pair_linked(0), "listen pair stays split");
         assert!(!backend.device().input_pair_linked(1), "talk pair stays split");
         assert!(backend.device().input_pair_linked(3), "other pairs join");
+    }
+
+    #[test]
+    fn monitor_assignment_is_loaded_before_links_and_pans() {
+        let monitor = crate::serialize::block3_key(0x0011);
+        let link = crate::state_map::channel_key(0, 0, 0, 0);
+        let pan = crate::state_map::cell_key(0, 4, 1, 0);
+        assert!(load_rank(&monitor) < load_rank(&link));
+        assert!(load_rank(&link) < load_rank(&pan));
+    }
+
+    #[test]
+    fn the_factory_main_out_pair_is_protected_without_an_assignment() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        {
+            let settings = backend.device_mut().settings_mut();
+            settings.main_out = None;
+            settings.main_b_out = None;
+            settings.phones_out = None;
+            settings.phones_2_out = None;
+            settings.phones_3_out = None;
+            settings.phones_4_out = None;
+        }
+        let pair = backend
+            .factory_monitor_output_pair()
+            .expect("the UCX has a factory Main Out pair");
+        assert!(
+            backend.is_monitor_output_pair(pair),
+            "the factory Main Out pair is a Monitor path"
+        );
+        assert!(
+            !backend.is_monitor_output_pair(pair ^ 1),
+            "the neighbour pair is not a Monitor path"
+        );
     }
 
     #[test]
@@ -11710,8 +11770,9 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        // Split PH7/8 through the Remote link record.  It is not a monitor
-        // pair yet, so the split applies.
+        // Move the Main Out assignment away so PH7/8 is not a Monitor pair
+        // and the split applies.  The assignment below relinks it.
+        backend.device_mut().settings_mut().main_out = Some(1);
         let link_key = channel_key(BLOCK_OUTPUT, 6, 0, 0);
         backend.apply(&[(link_key, f32_value(0.0))]);
         assert!(!backend.device().output_linked(0));
@@ -12407,7 +12468,10 @@ mod tests {
         backend.apply(&[(reset, f32_value(4.0))]);
         assert!(!backend.device().input_pair_linked(0));
         assert!(!backend.device().playback_linked(0));
-        assert!(!backend.device().output_linked(0));
+        assert!(
+            backend.device().output_linked(0),
+            "the factory Main Out pair is protected from the split"
+        );
         backend.apply(&[(reset, f32_value(5.0))]);
         assert!(backend.device().input_pair_linked(0));
         assert!(backend.device().playback_linked(0));
