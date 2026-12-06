@@ -3553,12 +3553,77 @@ impl Fireface {
         &self.pre_connect_words
     }
 
+    /// Apply the requested dump's link words to the model.
+    ///
+    /// The dump is the ground truth for the pair links at connect.  The model
+    /// must know the real state before a saved link is applied, or a saved
+    /// join looks like a no-op on a split unit (and the split survives the
+    /// restore).  The dump is complete at this point; a timeout leaves the
+    /// defaults untouched.
+    /// Apply one live link word from the UCX state stream.
+    fn apply_ucx_link_word(&mut self, addr: u16, value: u16) {
+        if self.model != Model::Ucx {
+            return;
+        }
+        let offset = (addr & 0xff) as u8;
+        let index = (addr >> 8) as usize;
+        if offset == ucx::offset::INPUT_STEREO && index < self.inputs.len() {
+            let pair = index / 2;
+            if self.settings.input_pair_link.len() <= pair {
+                self.settings.input_pair_link.resize(pair + 1, true);
+            }
+            self.settings.input_pair_link[pair] = value != 0;
+        } else if offset == ucx::offset::OUTPUT_STEREO {
+            let block = index as u16;
+            if let Some(pair) = super::dump::OUTPUT_BLOCKS
+                .iter()
+                .position(|candidate| *candidate == block)
+            {
+                if self.settings.output_link.len() <= pair {
+                    self.settings.output_link.resize(pair + 1, true);
+                }
+                self.settings.output_link[pair] = value != 0;
+            }
+        }
+    }
+
+    fn apply_ucx_dump_links(&mut self) {
+        if self.model != Model::Ucx || self.pre_connect_words.len() < 1500 {
+            return;
+        }
+        for pair in 0..9 {
+            let input = self
+                .pre_connect_words
+                .get(&(((pair as u16 * 2) << 8) | 0x02))
+                .copied()
+                .unwrap_or(1)
+                != 0;
+            if self.settings.input_pair_link.len() <= pair {
+                self.settings.input_pair_link.resize(pair + 1, true);
+            }
+            self.settings.input_pair_link[pair] = input;
+
+            let block = super::dump::OUTPUT_BLOCKS[pair];
+            let output = self
+                .pre_connect_words
+                .get(&((block << 8) | 0x04))
+                .copied()
+                .unwrap_or(1)
+                != 0;
+            if self.settings.output_link.len() <= pair {
+                self.settings.output_link.resize(pair + 1, true);
+            }
+            self.settings.output_link[pair] = output;
+        }
+    }
+
     fn finish_startup_dump(&mut self) {
         if !self.startup_dump_pending {
             return;
         }
         self.startup_dump_pending = false;
         self.pre_connect_words = self.state_words.clone();
+        self.apply_ucx_dump_links();
         log::info!(
             "captured UCX startup dump: {} words in {:?}",
             self.pre_connect_words.len(),
@@ -4707,6 +4772,7 @@ impl Fireface {
             }
             return;
         }
+        self.apply_ucx_link_word(addr, value);
         if let Some((idx, gain)) = Self::ucx_gain_from_state(addr, value) {
             if let Some(input) = self.inputs.get_mut(idx) {
                 input.gain = Some(gain);
@@ -9193,6 +9259,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_startup_dump_establishes_the_link_precondition() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        // A complete dump with the phones output split and the first input
+        // pair split.  The model defaults are linked, so this must change.
+        for word in 0..1501u16 {
+            dev.pre_connect_words.insert(word, 1);
+        }
+        dev.pre_connect_words.insert(0x1804, 0); // phones output split
+        dev.pre_connect_words.insert(0x0002, 0); // input 1/2 split
+        dev.apply_ucx_dump_links();
+        assert!(!dev.settings.output_link[0]);
+        assert!(!dev.settings.input_pair_link[0]);
+    }
+
+    #[test]
+    fn a_live_link_word_updates_the_model() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.apply_ucx_state_word(0x1804, 0); // phones output split
+        assert!(!dev.settings.output_link[0]);
+        dev.apply_ucx_state_word(0x0002, 0); // input 1/2 split
+        assert!(!dev.settings.input_pair_link[0]);
     }
 
     #[test]

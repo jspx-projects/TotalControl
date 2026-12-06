@@ -14,7 +14,7 @@ use super::protocol::ucx;
 
 /// Output pairs in the requested dump.  TotalControl's pair 0 is Phones;
 /// the dump stores Phones at 0x18 and AN1/2 at 0x12.
-const OUTPUT_BLOCKS: [u16; 9] = [0x18, 0x12, 0x14, 0x16, 0x1a, 0x1c, 0x1e, 0x20, 0x22];
+pub(crate) const OUTPUT_BLOCKS: [u16; 9] = [0x18, 0x12, 0x14, 0x16, 0x1a, 0x1c, 0x1e, 0x20, 0x22];
 
 #[derive(Clone, Debug, Default)]
 pub struct UcxDump {

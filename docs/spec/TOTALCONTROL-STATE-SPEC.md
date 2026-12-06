@@ -205,6 +205,10 @@ state for the comparison; the read-back is transient and does not replace
 TCS-state. The files are not reread, so a file from an earlier save cannot
 replace newer in-memory changes.
 
+At connect the pre-connect dump establishes the unit's pair links before any
+saved link is applied. The saved link leaves are written from the unit's
+current pair links, so a link changed on the unit is in the next TCS-state.
+
 The same mismatch transition runs after a USB reconnect as after a cold start.
 
 ### 5.3 Device switch
