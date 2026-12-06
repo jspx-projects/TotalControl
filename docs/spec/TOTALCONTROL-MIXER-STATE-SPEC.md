@@ -597,6 +597,24 @@ a separate internal DSP leaf.
 The fader balance is host-held and pair-wide on a linked pair. A split pair
 keeps one balance per side. A balance write does not rewrite the strip leaf.
 
+An output pair has an even (left) member and an odd (right) member. While the
+pair is linked, the served fader volume and balance are the even member's
+values; the odd member has no served fader record.
+
+A join copies the even member's fader volume and balance to the odd member.
+The odd member's values from the split state are discarded. A split copies
+the pair's fader volume and balance to both members. The balance leaf is
+neither derived from the two volumes nor folded into them. The rule is
+verified on the UCX with a settled Remote write after each transition.
+
+A balance write to a split pair writes the addressed mono member only. A
+balance write to a linked pair writes both members.
+
+The UC has no balance leaf. Its linked balance is the difference between the
+two channel volumes. A join derives the pair balance from the two volumes and
+uses the louder volume as the pair level; a split leaves the two volumes as
+the balance representation.
+
 Output reference level is host state. The unit has no output reference
 register; the served value comes from the stored model leaf.
 
@@ -1254,6 +1272,7 @@ These items need evidence. None changes the model shape.
 | Item | Condition | Missing |
 |---|---|---|
 | Fader column and output strip leaf | Output channel | The coupling law is not captured. The model keeps the served fader and the strip leaf separate. A decisive line-output test or a DSP-writer decode is needed. |
+| UC output link transition | Output channel, UC | The join uses the louder volume as the pair level and the volume ratio as the balance. Whether the UC join takes the even or the louder split side, and whether the split copies the joined values, is not captured. |
 | Input and playback host-to-remote map | Remote map | The output map is verified. The input and playback map needs a behavioural differential. |
 | Monitor mapping | Monitor scope | The model shape is defined. The device API and Remote block 3 mapping need a capture. |
 | Device store and power-cycle persistence | Device profile | The capabilities and hazard bounds are not captured for every model. |

@@ -556,6 +556,82 @@ impl RmeDevice for MockDevice {
         &mut self.settings
     }
 
+    fn set_output_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        if self.output_linked(pair) == linked {
+            return Ok(());
+        }
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        if right >= self.outputs.len() {
+            return Err(Error::InvalidChannel(format!("output pair {pair}")));
+        }
+        // TotalMix keeps the even member of a split pair authoritative.  A
+        // join makes the linked pair the even fader volume and balance; a
+        // split reveals those same two values on both mono members.  The
+        // balance leaf is neither derived from the two volumes nor
+        // flattened into them.
+        let even_volume = self.outputs[left].volume;
+        let even_balance = self.outputs[left].balance;
+        let uc = self.is_uc();
+        let pair_volume = if uc {
+            even_volume.max(self.outputs[right].volume)
+        } else {
+            even_volume
+        };
+        let balance = if uc {
+            crate::device::output_balance_from_volumes(
+                even_volume,
+                self.outputs[right].volume,
+            )
+        } else {
+            even_balance
+        };
+        let saved = self.outputs.get(left).cloned();
+        {
+            let v = &mut self.settings.output_link;
+            if v.len() <= pair {
+                v.resize(pair + 1, true);
+            }
+            v[pair] = linked;
+        }
+        if linked {
+            if let Some(saved) = saved {
+                self.set_mute(ChannelId::Output(right), saved.mute)?;
+                // The strip copies are best-effort: a backend without output
+                // EQ or dynamics still links the pair.
+                if let Some(eq) = saved.eq {
+                    let _ = self.set_output_eq(right, &eq);
+                }
+                if let Some(dynamics) = saved.dynamics {
+                    let _ = self.set_dynamics(ChannelId::Output(right), &dynamics);
+                }
+                let _ = self.set_fx_return(right, saved.fx_return_db);
+            }
+            self.fold_pair_sources(pair)?;
+        } else {
+            self.split_pair_sources(pair)?;
+            self.reset_pair_block_balances(pair);
+        }
+        if uc {
+            if linked {
+                // The UC has no balance register; the derived balance
+                // rebuilds both volumes from the pair level.
+                let (gl, gr) =
+                    crate::device::output_balance_to_volumes(pair_volume, balance);
+                self.outputs[left].volume = gl;
+                self.outputs[right].volume = gr;
+                self.outputs[left].balance = balance;
+                self.outputs[right].balance = balance;
+            }
+        } else {
+            // UCX: both members carry the even fader volume and balance.
+            for ch in [left, right] {
+                self.outputs[ch].volume = pair_volume;
+                self.outputs[ch].balance = balance;
+            }
+        }
+        Ok(())
+    }
+
     fn set_output_volume(&mut self, pair: usize, which: usize, volume: f32) -> Result<(), Error> {
         let (left, right) = (pair * 2, pair * 2 + 1);
         if !self.output_linked(pair) {
@@ -824,7 +900,34 @@ impl RmeDevice for MockDevice {
                 }
                 ch.pans[output] = pan;
             }
-            ChannelId::Output(_) => return Err(Error::InvalidChannel("Output has no pan".into())),
+            ChannelId::Output(idx) => {
+                if idx >= self.outputs.len() {
+                    return Err(Error::InvalidChannel(format!("Output {}", idx)));
+                }
+                let pair = idx / 2;
+                let (left, right) = (pair * 2, pair * 2 + 1);
+                if self.is_uc() {
+                    // The UC has no balance register: a linked pair carries
+                    // the balance as the difference between its two volumes.
+                    if !self.output_linked(pair) {
+                        return Ok(());
+                    }
+                    let current = self.outputs[left].volume.max(self.outputs[right].volume);
+                    let (gl, gr) =
+                        crate::device::output_balance_to_volumes(current, pan);
+                    self.outputs[left].volume = gl;
+                    self.outputs[right].volume = gr;
+                    self.outputs[left].balance = pan;
+                    self.outputs[right].balance = pan;
+                } else if self.output_linked(pair) {
+                    // A linked UCX pair writes both members; a split pair
+                    // writes only the addressed mono channel.
+                    self.outputs[left].balance = pan;
+                    self.outputs[right].balance = pan;
+                } else {
+                    self.outputs[idx].balance = pan;
+                }
+            }
         }
         Ok(())
     }
@@ -841,7 +944,21 @@ impl RmeDevice for MockDevice {
                 .get(idx)
                 .and_then(|c| c.pans.get(output).copied())
                 .ok_or_else(|| Error::InvalidChannel(format!("Channel {}", idx))),
-            ChannelId::Output(_) => Err(Error::InvalidChannel("Output has no pan".into())),
+            ChannelId::Output(idx) => {
+                if !self.output_linked(idx / 2) {
+                    return Ok(0);
+                }
+                if self.is_uc() {
+                    let left = idx & !1;
+                    let right = left + 1;
+                    Ok(crate::device::output_balance_from_volumes(
+                        self.outputs[left].volume,
+                        self.outputs[right].volume,
+                    ))
+                } else {
+                    Ok(self.outputs.get(idx).map(|o| o.balance).unwrap_or(0))
+                }
+            }
         }
     }
 

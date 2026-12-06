@@ -1080,11 +1080,16 @@ same place, so the strip layout does not move. A mono input into a stereo
 submix keeps a pan knob, and a linked stereo pair into a mono submix keeps a
 balance knob.
 
-Output pairs behave the same way: the balance knob exists only while
-linked, and splitting converts the pair level and balance into two
-independent channel volumes. A split output's own strip shows `MONO` instead
-of the balance knob, whatever the input and playback link states are. A pair
-assigned to the Control Room is always stereo and never splits.
+Output pairs carry a balance knob that exists only while linked. On the
+UCX, splitting keeps both mono faders at the linked level and copies the
+linked balance to both mono channels; the balance is not converted into
+unequal channel levels. On the UC, the balance is the difference between the
+two channel levels, so the split reveals the two levels that carry it.
+Linking the pair again takes the left mono channel's volume and balance as
+the pair values and discards the right channel's split values. A split
+output's own strip shows `MONO` instead of the balance knob, whatever the
+input and playback link states are. A pair assigned to the Control Room is
+always stereo and never splits.
 
 An unlinked input fader is mono and writes only that input's channel. A
 linked input pair is stereo and its fader writes both channels. The UC's

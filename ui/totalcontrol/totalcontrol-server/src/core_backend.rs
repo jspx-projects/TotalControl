@@ -9913,6 +9913,131 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_output_balance_write_reaches_both_members() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = 1;
+        let _ = backend.device_mut().set_output_linked(pair, true);
+        let wire = display_channel(backend.device(), pair);
+        backend.apply(&[(fader_key(wire as u8, 1), f32_value(0.35))]);
+        let left = display_to_internal(backend.device(), wire);
+        let right = display_to_internal(backend.device(), wire + 1);
+        for channel in [left, right] {
+            let balance = backend
+                .output_number(channel, FieldId::OutputFaderBalance)
+                .expect("balance");
+            assert!(
+                (balance - 0.35).abs() < 0.02,
+                "channel {channel} balance {balance}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_split_output_balance_write_leaves_the_other_mono_channel() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = 1;
+        let _ = backend.device_mut().set_output_linked(pair, false);
+        let wire_left = display_channel(backend.device(), pair);
+        let wire_right = wire_left + 1;
+        let left = display_to_internal(backend.device(), wire_left);
+        let right = display_to_internal(backend.device(), wire_right);
+
+        backend.apply(&[(fader_key(wire_left as u8, 1), f32_value(0.4))]);
+        assert!(
+            (backend
+                .output_number(left, FieldId::OutputFaderBalance)
+                .expect("left balance")
+                - 0.4)
+                .abs()
+                < 0.02
+        );
+        assert!(
+            backend
+                .output_number(right, FieldId::OutputFaderBalance)
+                .expect("right balance")
+                .abs()
+                < 0.02
+        );
+
+        backend.apply(&[(fader_key(wire_right as u8, 1), f32_value(-0.4))]);
+        assert!(
+            (backend
+                .output_number(left, FieldId::OutputFaderBalance)
+                .expect("left balance")
+                - 0.4)
+                .abs()
+                < 0.02
+        );
+        assert!(
+            (backend
+                .output_number(right, FieldId::OutputFaderBalance)
+                .expect("right balance")
+                + 0.4)
+                .abs()
+                < 0.02
+        );
+    }
+
+    #[test]
+    fn an_output_relink_keeps_the_even_fader_and_balance() {
+        use crate::record::f32_value;
+        use crate::state_map::{channel_key, fader_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = 1;
+        let _ = backend.device_mut().set_output_linked(pair, false);
+        let wire_left = display_channel(backend.device(), pair);
+        let wire_right = wire_left + 1;
+        let left = display_to_internal(backend.device(), wire_left);
+        let right = display_to_internal(backend.device(), wire_right);
+
+        // The even member is quieter and its balance points the other way.
+        backend.apply(&[(fader_key(wire_left as u8, 0), f32_value(-20.0))]);
+        backend.apply(&[(fader_key(wire_right as u8, 0), f32_value(-10.0))]);
+        backend.apply(&[(fader_key(wire_left as u8, 1), f32_value(0.5))]);
+        backend.apply(&[(fader_key(wire_right as u8, 1), f32_value(-0.5))]);
+
+        let link = channel_key(2, wire_left as u8, 0x0000, 0);
+        backend.apply(&[(link, f32_value(1.0))]);
+        assert!(backend.device().output_linked(pair));
+        let level = backend
+            .output_number(left, FieldId::OutputFaderLevel)
+            .expect("linked level");
+        assert!((level + 20.0).abs() < 0.05, "linked level {level}");
+        for channel in [left, right] {
+            let balance = backend
+                .output_number(channel, FieldId::OutputFaderBalance)
+                .expect("linked balance");
+            assert!(
+                (balance - 0.5).abs() < 0.02,
+                "linked channel {channel} balance {balance}"
+            );
+        }
+
+        // The next split reveals the same values on both members.
+        backend.apply(&[(link, f32_value(0.0))]);
+        for channel in [left, right] {
+            let level = backend
+                .output_number(channel, FieldId::OutputFaderLevel)
+                .expect("split level");
+            assert!(
+                (level + 20.0).abs() < 0.05,
+                "split channel {channel} level {level}"
+            );
+            let balance = backend
+                .output_number(channel, FieldId::OutputFaderBalance)
+                .expect("split balance");
+            assert!(
+                (balance - 0.5).abs() < 0.02,
+                "split channel {channel} balance {balance}"
+            );
+        }
+    }
+
+    #[test]
     fn a_linked_source_cell_writes_both_channels() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -10394,6 +10519,31 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&cell_key(0, 2, 1, 0)], f32_value(0.0));
         assert_eq!(blob[&cell_key(0, 4, 1, 0)], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_state_load_keeps_both_split_output_fader_balances() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::{channel_key, fader_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The fader records come first; the split record follows.  A split
+        // transition must not overwrite the saved odd fader with the even
+        // value.
+        let records = vec![
+            (fader_key(2, 1), f32_value(0.5)),
+            (fader_key(3, 1), f32_value(-0.5)),
+            (fader_key(2, 0), f32_value(-20.0)),
+            (fader_key(3, 0), f32_value(-10.0)),
+            (channel_key(2, 2, 0x0000, 0), f32_value(0.0)),
+        ];
+        backend.load_state(&records);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!((value_f32(&blob[&fader_key(2, 1)]) - 0.5).abs() < 0.02);
+        assert!((value_f32(&blob[&fader_key(3, 1)]) + 0.5).abs() < 0.02);
+        assert!((value_f32(&blob[&fader_key(2, 0)]) + 20.0).abs() < 0.05);
+        assert!((value_f32(&blob[&fader_key(3, 0)]) + 10.0).abs() < 0.05);
+        assert_eq!(value_f32(&blob[&channel_key(2, 2, 0x0000, 0)]), 0.0);
     }
 
     #[test]
