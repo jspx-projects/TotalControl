@@ -2037,8 +2037,8 @@ kept opaquely, autosaved and served back in the state blob. The factory block
 3 defaults and block 5 name tables are served when no stored or profile
 value exists.
 
-Talkback active (`27 00 00 b0`) is a client control whose model state is
-not yet serialized; its record stays in the seed.
+Talkback active (`27 00 00 b0`) is the `TalkbackEnabled` monitor field. The
+host reads the device talkback switch and serves the record.
 
 ## 8. Evidence
 

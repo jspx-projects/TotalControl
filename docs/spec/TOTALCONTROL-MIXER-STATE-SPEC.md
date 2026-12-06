@@ -1880,9 +1880,9 @@ working sub-law names, not `LawId` values.
 `SetDimMainFader`, `SetMuteFxMainReturn` and `SetExternalInMuteFx` are
 implemented by the core device setters. `SetCuePflListen` applies only in
 TotalMix DAW Mode and is not a TCS mode. `SetTalkSourceCells` and
-`SetListenSourceCells` select the source, relink the pair and re-apply an
-active Talkback; their exact old/new cell clear and Main write remain open
-pending a device test.
+`SetListenSourceCells` are implemented: the old Talk source cells are cleared,
+the new source is initialised to 0/0/0, and the Listen law updates only the
+Main row.  A UCX device pass confirmed both laws on 2026-12-06.
 
 A law id without a row is a design error. Every row resolves from a concrete
 transition, compiles to a deterministic order and fails closed when a law is
@@ -1971,7 +1971,6 @@ These items need evidence. None changes the model shape.
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
-| Monitor global ownership | Block-3 global fields | Block-3 globals are `Set` on monitor addresses; the Monitor row keeps assignment, link, cue, protection and refusal. Speaker B, External Input, Talkback and Talk/Listen source apply their device side effect from `SetDerivedReconcile`. Dim, Mute FX and External Input are implemented by the core device setters. Talkback on/off is the `TalkbackEnabled` monitor field. Talk/Listen source selection relinks the pair and re-applies an active Talkback; the exact old/new cell clear and Main write remain open pending a device test. Cue PF Listen applies only in TotalMix DAW Mode and is not a TCS mode. |
 | Reset and load law transform | Reset, Scene, TypedLoad | The measured reset is one ordered phase script. The load applies records in wire order. The Windows sender order is decoded: block-5 scalars, input/playback/output strips, matrix cells, block-3 settings and block-5 names. The measured scripts remain authoritative. Expressing each phase as a law sub-transition, and deciding the Reset row shape, is open. |
 
 ### 14.2 Review questions

@@ -10362,6 +10362,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return false;
         };
         let before = self.state.clone();
+        let old_talk = if property == 0x0028 {
+            self.device.settings().talk_channel
+        } else {
+            None
+        };
+        let old_listen = if property == 0x0029 {
+            self.device.settings().listen_channel
+        } else {
+            None
+        };
         let mut handled = false;
         let mut stored = false;
         for law in order {
@@ -10397,6 +10407,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             let config = self.talkback_config();
                             let _ = self.device.set_talkback_with(false, &config);
                             let _ = self.device.set_talkback_with(true, &config);
+                        }
+                        if property == 0x0028 {
+                            let new = (value >= 0.0).then_some(value as usize);
+                            if old_talk != new {
+                                self.monitor_talk_source_cells(old_talk, new);
+                            }
+                        }
+                        if property == 0x0029 {
+                            let new = (value >= 0.0).then_some(value as usize);
+                            if old_listen != new {
+                                self.monitor_listen_source_cells(old_listen, new);
+                            }
                         }
                         self.sync_monitor_state();
                         if property == 0x0027 {
@@ -10457,6 +10479,64 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 ),
             },
         );
+    }
+
+    /// The Talkback source change cell law.
+    ///
+    /// The old source loses its hardware routing and returns to the input
+    /// Main default.  The new source starts at 0/0/0 on every destination.
+    /// This is the measured 0x0028 side effect.
+    fn monitor_talk_source_cells(&mut self, old: Option<usize>, new: Option<usize>) {
+        let block = serialize::BLOCK_SOURCE_INPUT;
+        let inputs = self.device.inputs().len();
+        let outputs = self.device.outputs().len();
+        let group = self.group_fanout;
+        let solo = self.solo_group_fanout;
+        self.group_fanout = true;
+        self.solo_group_fanout = true;
+        if let Some(old) = old.filter(|source| *source < inputs) {
+            for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+                self.run_cell_laws(block, old, dest, 0, -300.0);
+            }
+            let cell = self.cell(block, old, 0);
+            self.set_cell(
+                block,
+                old,
+                0,
+                Self::main_default(block, 0),
+                cell.pan,
+                cell.flags,
+            );
+            self.sync_main_cell(block, old);
+        }
+        if let Some(new) = new.filter(|source| *source < inputs) {
+            for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+                for field in 0..=2 {
+                    self.run_cell_laws(block, new, dest, field, 0.0);
+                }
+            }
+            self.set_cell(block, new, 0, 0.0, 0.0, 0.0);
+            self.sync_main_cell(block, new);
+        }
+        self.group_fanout = group;
+        self.solo_group_fanout = solo;
+    }
+
+    /// The Listenback source change cell law.
+    ///
+    /// The old source rebuilds its Main display.  The new source Main level
+    /// is written to 0.0.  No hardware cell is touched.
+    fn monitor_listen_source_cells(&mut self, old: Option<usize>, new: Option<usize>) {
+        let block = serialize::BLOCK_SOURCE_INPUT;
+        let inputs = self.device.inputs().len();
+        if let Some(old) = old.filter(|source| *source < inputs) {
+            self.recompute_main_source(block, old);
+        }
+        if let Some(new) = new.filter(|source| *source < inputs) {
+            let cell = self.cell(block, new, 0);
+            self.set_cell(block, new, 0, 0.0, cell.pan, cell.flags);
+            self.sync_main_cell(block, new);
+        }
     }
 
     /// Refresh the monitor paths and globals from the device settings.
@@ -13651,6 +13731,49 @@ mod tests {
         assert_eq!(
             backend.law_violations, 0,
             "a block-3 global escapes the Set row: {:?}",
+            backend.law_violation_details
+        );
+    }
+
+
+    #[test]
+    fn the_talk_and_listen_source_cells_follow_the_law() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.law_violations = 0;
+        assert!(backend.write_monitor(0x0028, 0.0));
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level, 0.0);
+        assert_eq!(backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0), 0.0);
+
+        assert!(backend.write_monitor(0x0028, 2.0));
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level,
+            -300.0
+        );
+        assert_eq!(
+            backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0),
+            -65.0
+        );
+        assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 2, 2).level, 0.0);
+        assert_eq!(backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 2, 0), 0.0);
+
+        assert!(backend.write_monitor(0x0029, 0.0));
+        assert_eq!(backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0), 0.0);
+        let hardware = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4).level;
+        assert!(backend.write_monitor(0x0029, 2.0));
+        assert_eq!(
+            backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0),
+            -65.0
+        );
+        assert_eq!(backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 2, 0), 0.0);
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4).level,
+            hardware,
+            "the Listen source does not touch hardware cells"
+        );
+        assert_eq!(
+            backend.law_violations, 0,
+            "a source cell law escaped its row: {:?}",
             backend.law_violation_details
         );
     }
