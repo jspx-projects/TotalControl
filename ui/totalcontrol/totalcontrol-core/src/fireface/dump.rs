@@ -182,7 +182,10 @@ impl UcxDump {
             }
             if let Some(word) = self.input(idx, 0x01) {
                 let db = Self::tenths_db(word);
-                if (input.fx_send_db - db).abs() > 0.05 {
+                // The device reports an off FX send at -65 dB.  The host
+                // stores the off sentinel at -300 dB.  Both mean off.
+                let both_off = input.fx_send_db <= -65.0 && db <= -65.0;
+                if !both_off && (input.fx_send_db - db).abs() > 0.05 {
                     out.push(format!(
                         "AN{} FX send: device {db:.1} dB, TotalControl {:.1} dB",
                         idx + 1,
@@ -1009,6 +1012,17 @@ mod tests {
                 .push(OutputChannel::new(idx, &format!("OUT {idx}")));
         }
         scene
+    }
+
+    #[test]
+    fn an_off_fx_send_is_the_same_at_minus_65_and_minus_300() {
+        let mut scene = scene();
+        scene.inputs[0].fx_send_db = -300.0;
+        let mut words = HashMap::new();
+        words.insert(0x0001, (-650i16) as u16);
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(scene.inputs[0].fx_send_db, -300.0);
     }
 
     #[test]

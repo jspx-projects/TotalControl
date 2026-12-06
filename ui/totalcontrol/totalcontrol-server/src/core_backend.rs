@@ -82,6 +82,27 @@ impl Default for CellValue {
     }
 }
 
+/// One side of a split destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MixSide {
+    Left,
+    Right,
+}
+
+/// One decoded input-mix record.
+#[derive(Clone, Copy, Debug)]
+enum InputMixShape {
+    Off,
+    Normal {
+        level_tenths: i16,
+        pan: i8,
+    },
+    Split {
+        left_tenths: i16,
+        right_tenths: i16,
+    },
+}
+
 /// One hardware-input send whose unit record the startup comparison checks.
 ///
 /// The unit stores one record for each hardware input into each output pair.
@@ -102,6 +123,8 @@ enum InputMixTarget {
         split_offset: bool,
         /// Whether the record carries a comparable pan word.
         compare_pan: bool,
+        /// A split-destination side read from a split-shape record.
+        split_side: Option<MixSide>,
     },
     /// Two records for one linked hardware-input pair.
     Pair {
@@ -3923,21 +3946,75 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             trim_output: Some(pair * 2),
                             split_offset: false,
                             compare_pan: true,
+                            split_side: None,
                         });
                     }
+                } else if linked_source {
+                    // A linked source pair writes the even source to the
+                    // left side and the odd source to the right side.  The
+                    // split-shape record carries one level per side.
+                    let even = input & !1;
+                    let odd = even + 1;
+                    if odd >= inputs {
+                        continue;
+                    }
+                    targets.push(InputMixTarget::Mono {
+                        input: even,
+                        pair,
+                        dest,
+                        trim_output: None,
+                        split_offset: true,
+                        compare_pan: false,
+                        split_side: Some(MixSide::Left),
+                    });
+                    targets.push(InputMixTarget::Mono {
+                        input: odd,
+                        pair,
+                        dest: dest + 1,
+                        trim_output: None,
+                        split_offset: true,
+                        compare_pan: false,
+                        split_side: Some(MixSide::Right),
+                    });
                 } else {
+                    // A split source at a split destination stores the two
+                    // side levels in one split-shape record.  Both side cells
+                    // are compared and adopted.
                     targets.push(InputMixTarget::Mono {
                         input,
                         pair,
                         dest,
                         trim_output: None,
-                        split_offset: linked_source,
+                        split_offset: false,
                         compare_pan: false,
+                        split_side: Some(MixSide::Left),
+                    });
+                    targets.push(InputMixTarget::Mono {
+                        input,
+                        pair,
+                        dest: dest + 1,
+                        trim_output: None,
+                        split_offset: false,
+                        compare_pan: false,
+                        split_side: Some(MixSide::Right),
                     });
                 }
             }
         }
         targets
+    }
+
+    /// The stored level of one hardware-input cell.  An absent cell is off;
+    /// the cell default of 0 dB is not an off value.
+    fn input_mix_cell_level(&self, input: usize, dest: usize) -> f32 {
+        self.cells
+            .get(&(
+                serialize::BLOCK_SOURCE_INPUT,
+                input as u8,
+                dest as u8,
+            ))
+            .map(|cell| cell.level)
+            .unwrap_or(serialize::CELL_OFF_DB)
     }
 
     /// The level and pan words the server's input writer would produce for
@@ -3951,13 +4028,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         compare_pan: bool,
     ) -> (i16, i8) {
         let cell = self.cell(serialize::BLOCK_SOURCE_INPUT, input, dest);
-        let level = if cell.level <= -65.0 {
+        let cell_level = self.input_mix_cell_level(input, dest);
+        let level = if cell_level <= -65.0 {
             ucx::MINUS_INF_TENTHS
         } else {
             let display = if split_offset {
-                cell.level - 6.02
+                cell_level - 6.02
             } else {
-                cell.level
+                cell_level
             };
             let linear = 10f32.powf(display / 20.0);
             let linear = match trim_output {
@@ -3988,18 +4066,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         trim_odd: usize,
     ) -> ((i16, i8), (i16, i8)) {
         let even_cell = self.cell(serialize::BLOCK_SOURCE_INPUT, even, dest);
-        let odd_cell = self.cell(serialize::BLOCK_SOURCE_INPUT, odd, dest);
+        let even_level = self.input_mix_cell_level(even, dest);
+        let odd_level = self.input_mix_cell_level(odd, dest);
         let balance = even_cell.pan.clamp(-1.0, 1.0);
-        let left = if even_cell.level <= -65.0 {
+        let left = if even_level <= -65.0 {
             0.0
         } else {
-            10f32.powf(even_cell.level / 20.0)
+            10f32.powf(even_level / 20.0)
         } * self.input_trim_factor(even, trim_even)
             * (1.0 - balance.max(0.0));
-        let right = if odd_cell.level <= -65.0 {
+        let right = if odd_level <= -65.0 {
             0.0
         } else {
-            10f32.powf(odd_cell.level / 20.0)
+            10f32.powf(odd_level / 20.0)
         } * self.input_trim_factor(odd, trim_odd)
             * (1.0 + balance.min(0.0));
         let word = |linear: f32| {
@@ -4020,6 +4099,65 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 (pan as i16).clamp(-100, 100) as i8,
             ),
             None => (ucx::MINUS_INF_TENTHS, 0),
+        }
+    }
+
+    /// Decode the two record shapes.
+    ///
+    /// The normal shape carries one level and one pan.  The split shape
+    /// carries two 12-bit signed tenths levels: the left side is the high 12
+    /// bits of the first word, and the right side is the low 4 bits of the
+    /// first word followed by the low byte of the second word.  Bit 3 marks
+    /// the split shape.
+    fn input_mix_shape(record: Option<(u16, u16)>) -> InputMixShape {
+        let Some((level, pan)) = record else {
+            return InputMixShape::Off;
+        };
+        if level & 0x8 != 0 {
+            let left = (level as i16) >> 4;
+            let right =
+                ((((level as u16 & 0xf) << 8) | (pan & 0xff)) as i16) << 4 >> 4;
+            InputMixShape::Split {
+                left_tenths: left,
+                right_tenths: right,
+            }
+        } else {
+            InputMixShape::Normal {
+                level_tenths: (level as i16) >> 4,
+                pan: (pan as i16).clamp(-100, 100) as i8,
+            }
+        }
+    }
+
+    /// One side of a record in dB.  A normal-shape record at a split
+    /// destination is parsed with the equal-power pan law.
+    fn input_mix_side_db(record: Option<(u16, u16)>, side: MixSide) -> f32 {
+        match Self::input_mix_shape(record) {
+            InputMixShape::Off => serialize::CELL_OFF_DB,
+            InputMixShape::Split {
+                left_tenths,
+                right_tenths,
+            } => match side {
+                MixSide::Left => left_tenths as f32 / 10.0,
+                MixSide::Right => right_tenths as f32 / 10.0,
+            },
+            InputMixShape::Normal { level_tenths, pan } => {
+                if level_tenths <= ucx::MINUS_INF_TENTHS {
+                    return serialize::CELL_OFF_DB;
+                }
+                let amp = 10f32.powf(level_tenths as f32 / 200.0);
+                let pan = pan as f32 / 100.0;
+                let theta = match side {
+                    MixSide::Left => (1.0 - pan) * std::f32::consts::FRAC_PI_4,
+                    MixSide::Right => (1.0 + pan) * std::f32::consts::FRAC_PI_4,
+                };
+                let linear = amp * theta.sin();
+                if linear <= 0.0 {
+                    serialize::CELL_OFF_DB
+                } else {
+                    20.0 * linear.log10()
+                }
+            }
         }
     }
 
@@ -4092,8 +4230,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     trim_output,
                     split_offset,
                     compare_pan,
+                    split_side,
                 } => {
                     if self.input_mix_source_muted(input) {
+                        continue;
+                    }
+                    let record = dump.input_mix_record(pair, input);
+                    if let Some(side) = split_side {
+                        let offset = if split_offset { 6.02 } else { 0.0 };
+                        let device =
+                            Self::input_mix_side_db(record, side) + offset;
+                        let expected = self.input_mix_cell_level(input, dest);
+                        let both_off = device <= -65.0 && expected <= -65.0;
+                        if !both_off && (device - expected).abs() > 0.07 {
+                            let side_name = match side {
+                                MixSide::Left => "left",
+                                MixSide::Right => "right",
+                            };
+                            out.push(format!(
+                                "AN{} -> {} {side_name} side: device {:.2} dB, TotalControl {:.2} dB",
+                                input + 1,
+                                output_pair_label(pair),
+                                device,
+                                expected
+                            ));
+                        }
                         continue;
                     }
                     let expected = self.input_mix_mono_expected(
@@ -4103,9 +4264,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         split_offset,
                         compare_pan,
                     );
-                    let device = Self::input_mix_record_words(
-                        dump.input_mix_record(pair, input),
-                    );
+                    let device = Self::input_mix_record_words(record);
                     // An off send has no meaningful pan word.  Compare the
                     // pan only when both sides carry a level.
                     let compare_pan = compare_pan
@@ -4250,11 +4409,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     trim_output,
                     split_offset,
                     compare_pan,
+                    split_side,
                 } => {
                     if self.input_mix_source_muted(input) {
                         continue;
                     }
                     let record = dump.input_mix_record(pair, input);
+                    if let Some(side) = split_side {
+                        let offset = if split_offset { 6.02 } else { 0.0 };
+                        let level = Self::input_mix_side_db(record, side) + offset;
+                        if self.set_input_mix_cell(input, dest, level, None) {
+                            changed += 1;
+                        }
+                        continue;
+                    }
                     let (tenths, pan) = Self::input_mix_record_words(record);
                     let gain = if tenths <= ucx::MINUS_INF_TENTHS {
                         0.0
@@ -11465,31 +11633,7 @@ mod tests {
     }
 
     #[test]
-    fn the_input_mix_comparator_reads_the_split_destination_offset() {
-        use crate::record::f32_value;
-        use crate::state_map::cell_key;
-        use totalcontrol_core::fireface::UcxDump;
-        use totalcontrol_core::RmeDevice as _;
-
-        let mut device = MockDevice::open_ucx().expect("mock opens");
-        device
-            .set_output_linked(1, false)
-            .expect("split the destination pair");
-        let mut backend = CoreBackend::new(device);
-        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
-        let mut words = HashMap::new();
-        // The record is the mono gain: the cell display level minus 6.02 dB.
-        words.insert(0x12a0, ucx::fader_level(-120));
-        words.insert(0x12a1, 0);
-        let dump = UcxDump::new(words);
-        let items = backend.input_mix_differences(&dump);
-        assert!(items.is_empty(), "{items:?}");
-    }
-
-    #[test]
     fn a_linked_source_into_a_split_destination_adopts_the_display_offset() {
-        use crate::record::f32_value;
-        use crate::state_map::cell_key;
         use totalcontrol_core::fireface::UcxDump;
         use totalcontrol_core::RmeDevice as _;
 
@@ -11501,26 +11645,190 @@ mod tests {
             .set_output_linked(1, false)
             .expect("split the AN 1/2 destination pair");
         let mut backend = CoreBackend::new(device);
-        backend.apply(&[
-            (cell_key(0, 2, 0, 0), f32_value(-6.0)),
-            (cell_key(0, 2, 1, 0), f32_value(0.25)),
-        ]);
+        // Captured on the UCX: the even record left side is -6 dB, the odd
+        // record right side is -18 dB.  The served split-destination cell
+        // carries the +6.02 dB display offset.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.02, 0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -11.98, -0.25, 0.0);
         let mut words = HashMap::new();
-        words.insert(0x12a0, ucx::fader_level(-120));
+        words.insert(0x12a0, 0xfc4d);
+        words.insert(0x12a1, 0x0076);
+        words.insert(0x12a2, 0xd76f);
+        words.insert(0x12a3, 0x004c);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "{items:?}");
+
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, -0.25, 0.0);
+        let items = backend.input_mix_differences(&dump);
+        assert_eq!(items.len(), 2, "{items:?}");
+        backend.adopt_input_mix(&dump);
+        let even = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let odd = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 3);
+        assert!(
+            (even.level - 0.02).abs() < 0.02,
+            "the +6.02 dB display offset is restored, got {}",
+            even.level
+        );
+        assert!(
+            (odd.level - -11.98).abs() < 0.02,
+            "the odd side display offset is restored, got {}",
+            odd.level
+        );
+        assert_eq!(even.pan, 0.25, "a split destination keeps its stored pan");
+        assert_eq!(odd.pan, -0.25, "a split destination keeps its stored pan");
+    }
+
+    #[test]
+    fn a_missing_host_cell_is_off_not_zero_db() {
+        use totalcontrol_core::fireface::UcxDump;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .cells
+            .remove(&(serialize::BLOCK_SOURCE_INPUT, 0, 2));
+        let mut words = HashMap::new();
+        words.insert(0x3d00, 0);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.is_empty(),
+            "an absent host cell and an absent record are both off: {items:?}"
+        );
+
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-60));
         words.insert(0x12a1, 0);
         let dump = UcxDump::new(words);
-        assert!(backend.input_mix_differences(&dump).is_empty());
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.iter().any(|item| item.contains("AN1 -> AN 1/2 send")),
+            "an absent host cell must differ from a live record: {items:?}"
+        );
         backend.adopt_input_mix(&dump);
         let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
         assert!(
-            (cell.level - -5.98).abs() < 0.02,
-            "the +6.02 dB display offset is restored, got {}",
+            (cell.level - -6.0).abs() < 0.01,
+            "the absent cell adopts the live record, got {}",
             cell.level
         );
-        assert_eq!(
-            cell.pan, 0.25,
-            "a split destination keeps its stored pan"
-        );
+    }
+
+    #[test]
+    #[ignore = "needs one Fireface UCX; writes and restores the unit scene"]
+    fn ucx_split_input_mix_hardware_round_trip() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        use totalcontrol_core::fireface::{Fireface, Model};
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let units: Vec<_> = Fireface::enumerate()
+            .into_iter()
+            .filter(|info| info.model == Model::Ucx)
+            .collect();
+        assert_eq!(units.len(), 1, "exactly one UCX must be connected");
+        let found = units.into_iter().next().unwrap();
+        let mut device = Fireface::open_identity(&found.identity()).expect("open UCX");
+        let backup = device.capture_scene();
+        let mut backend = CoreBackend::new(device);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let dest = backend.input_mix_destination(1);
+            backend
+                .device_mut()
+                .set_output_linked(1, false)
+                .expect("split AN 1/2");
+            backend
+                .device_mut()
+                .set_input_pair_linked(0, false)
+                .expect("split input pair 0");
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, dest, -12.0, 0.25, 0.0);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, dest + 1, -18.0, -0.25, 0.0);
+            let previous = backend.begin_action();
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, dest, 0, -12.0);
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, dest, 1, 0.25);
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, dest + 1, 0, -18.0);
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, dest + 1, 1, -0.25);
+            assert_eq!(backend.finish_action(previous), WriteOutcome::Acked);
+            backend.device_mut().flush_control_writes().expect("flush");
+            backend
+                .device_mut()
+                .capture_state_dump(Duration::from_secs(4))
+                .expect("dump");
+            let dump = UcxDump::new(backend.device().state_words().clone());
+            let items = backend.input_mix_differences(&dump);
+            assert!(items.is_empty(), "split source: {items:?}");
+
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, dest, -6.0, 0.25, 0.0);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, dest + 1, -30.0, -0.25, 0.0);
+            assert!(!backend.input_mix_differences(&dump).is_empty());
+            backend.adopt_input_mix(&dump);
+            assert!((backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, dest).level - -12.0).abs() < 0.1);
+            assert!((backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, dest + 1).level - -18.0).abs() < 0.1);
+
+            backend
+                .device_mut()
+                .set_input_pair_linked(0, true)
+                .expect("join input pair 0");
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, dest, 0.02, 0.25, 0.0);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, dest + 1, -11.98, -0.25, 0.0);
+            let previous = backend.begin_action();
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, dest, 0, 0.02);
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 1, dest + 1, 0, -11.98);
+            assert_eq!(backend.finish_action(previous), WriteOutcome::Acked);
+            backend.device_mut().flush_control_writes().expect("flush");
+            backend
+                .device_mut()
+                .capture_state_dump(Duration::from_secs(4))
+                .expect("dump");
+            let dump = UcxDump::new(backend.device().state_words().clone());
+            let items = backend.input_mix_differences(&dump);
+            assert!(items.is_empty(), "linked source: {items:?}");
+        }));
+        backend
+            .device_mut()
+            .apply_scene(&backup)
+            .expect("restore scene");
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    #[test]
+    fn a_split_source_at_a_split_destination_adopts_both_sides() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        device
+            .set_output_linked(1, false)
+            .expect("split AN 1/2 destination");
+        let mut backend = CoreBackend::new(device);
+        // Captured on the UCX: left -12 dB, right -18 dB.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, -0.25, 0.0);
+        let mut words = HashMap::new();
+        words.insert(0x12a0, 0xf88f);
+        words.insert(0x12a1, 0x004c);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "{items:?}");
+
+        // Perturb the host sides and adopt the unit record back.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -30.0, -0.25, 0.0);
+        let items = backend.input_mix_differences(&dump);
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert!(backend.adopt_input_mix(&dump) >= 2);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
+        assert!((left.level - -12.0).abs() < 0.01, "left {}", left.level);
+        assert!((right.level - -18.0).abs() < 0.01, "right {}", right.level);
+        assert_eq!(left.pan, 0.25, "the split pan stays stored");
+        assert_eq!(right.pan, -0.25, "the split pan stays stored");
     }
 
     #[test]
