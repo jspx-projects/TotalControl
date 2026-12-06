@@ -16,7 +16,8 @@ The field registry data, the UCX and UC profiles, the protocol maps, the read
 projection and the typed TCS-state document are implemented. The
 authoritative model owns the input mute and input phase fields end to end:
 model transition, write plan, device write, read-back reconciliation, served
-state and typed persistence. The remaining fields and actions are named in
+state and typed persistence. The law application model is §12. The
+per-action law path is implemented. The matrix rows that remain are named in
 §14.
 
 ## 1. Terms
@@ -34,7 +35,7 @@ state and typed persistence. The remaining fields and actions are named in
 | Destination | A hardware output row or the Main destination. |
 | Main bus | The Main destination row 0. It is a destination, not a source. |
 | Fader column | The per-destination matrix column that stores the served output fader. It is not a source. |
-| Main display | The source-fader display value in the Main destination row. |
+| Main display | The derived source-fader display value at the Main destination address. It is stored in `main_display`, not in the primary cell matrix. |
 | Output fader | The served per-output level and balance. |
 | Output strip level | The internal output-strip DSP leaf, separate from the served output fader. |
 | Monitor | The control-room and monitoring paths. |
@@ -50,8 +51,21 @@ state and typed persistence. The remaining fields and actions are named in
 | Device mirror | The last applied device values kept in TCS-state for comparison and mismatch detection. |
 | Mixer state | The live mixer model: channels, cells, monitor, settings and host-owned values. |
 | TCS-state | TCS's complete current state for one unit. It contains the mixer state, host stores, opaque records and the optional device observation. TCS-state is owned by the state specification. |
-| Action | A transition that changes mixer state. |
-| Write plan | The ordered physical writes an action needs. |
+| Action | An operation with a precondition, a transition, a write plan and a postcondition. |
+| Transition | The semantic change an action performs. A raw record is an input to a transition, not a transition. |
+| Law | One state derivation or one declared postcondition. A law never writes the device. |
+| Law row | The ordered law ids that apply to one transition kind, direction and context, with the write set and postcondition. |
+| Law matrix | The total, ordered set of law rows and the resolver that fails closed on an unknown transition. |
+| Law application point | The one traversal that resolves a transition to a row and runs the row's laws once. |
+| Change set | The typed log of addresses a law or an action changed. It is output, not a new transition. |
+| Write intent | One semantic device operation produced by the planner. The driver map encodes it. |
+| Event law | A law that applies a one-time state change for a transition. It runs once per transaction. |
+| Derivation law | A law that recomputes a declared target from its dependencies. It runs when a dependency is dirty. |
+| Validation law | A law that checks a postcondition without changing state. |
+| Dirty set | The bounded set of addresses whose dependencies changed in a transaction. |
+| Refused | A transition the device or model forbids. It is reported, never counted as success. |
+| Partial | An action that applied a prefix of its plan and stopped. It is not a clean transition. |
+| Write plan | The ordered semantic writes an action needs. The driver map encodes them into physical writes. |
 | Scene | A saved projection of TCS-state, optionally sparse. |
 | Snapshot | A scene stored in a TCS-state slot. |
 | Presentation state | The GUI-owned layout, selection, colours and ordering. It is GUI config. |
@@ -78,7 +92,7 @@ The model separates five layers:
 | Device profile | Model data | Declares topology, presence, ranges, defaults, names, capabilities and reset-table reference. |
 | Mixer state | TCS | Holds the live mixer values with per-field authority. |
 | Action | TCS | Validates and performs a transition over mixer state. |
-| Write plan | TCS | Orders the physical writes an action needs. |
+| Write plan | TCS | Orders the semantic write intents an action needs. The driver map encodes them. |
 | Protocol map | Each protocol | Projects mixer state to codes and redirects writes to actions. |
 
 The mixer state contains the mixer only. The following are separate and are
@@ -381,6 +395,49 @@ Implemented behaviour:
 
 ## 6. Mixer state
 
+### 6.0 State roles
+
+The live state has three roles:
+
+| Role | Type | Meaning |
+|---|---|---|
+| Desired and host state | `MixerState` | The live mixer model in §6.2. It carries per-field authority. |
+| Device read-back | `ObservedMixer` | A compact, transient snapshot of the confirmed device state. It is read-only to laws. |
+| Served view | Protocol projection | A read projection of the read-back plus host-owned fields and derived caches. |
+
+A law receives `&mut MixerState` and `&ObservedMixer`. It does not read the
+device, the server or a global cache.
+
+`ObservedMixer` is updated after a device poll or read-back, after a confirmed
+write for the changed leaves, at connect capture and when the startup mismatch
+is compared. It contains only the fields the device actually reports; it is not
+a full mirror of the desired state. It is not rebuilt for every law and not
+rebuilt for every desired state change. It is not persisted as an authority;
+the optional persisted device observation in §9.1 remains diagnostic.
+
+Every observed leaf has a revision. The device service owns one monotonically
+increasing generation. A poll, a confirmed write and a partial reconcile each
+carry the generation at which they were observed or confirmed.
+
+A per-leaf override records the generation at which the leaf was confirmed or
+reconciled. An older observation cannot overwrite a newer override. A full
+read-back may collapse overrides only when its generation is at least the
+generation of every override it would replace.
+
+A leaf is fresh for a transaction when its revision is the one the transaction's
+precondition established and no later write or poll has invalidated it.
+
+A stale or unknown leaf is not proof that the device already equals the
+candidate. The planner must not suppress a write from a stale observation. It
+writes, refreshes the leaf, or marks the result unverifiable. The device
+service serialises polling, writes and reconciliation, so an older queued
+observation cannot overwrite a newer confirmed write.
+
+The ordering rules are tested directly: a stale poll cannot erase a confirmed
+write; a full read-back collapses overrides only when it is newer; two writes
+are ordered by generation; and a partial reconcile leaves the newer evidence
+for every leaf it did not touch.
+
 ### 6.1 Value axes
 
 Four axes are independent:
@@ -391,6 +448,19 @@ Four axes are independent:
 | Sync | Unknown, Reported, InSync, Pending, Divergent, Unverifiable | What is the relationship to the device? |
 | Storage | Primary, MirroredCache, Transient | Is the value stored or cached? |
 | Persistence | Snapshot, Reset, Device, Never | What captures or resets it? |
+
+The field registry and the device profile declare authority, storage and
+persistence. They are not stored beside every value. A derived cache carries
+its declared derivation rule; it is not a second metadata copy.
+
+Sync is a transient runtime status. It is kept in a compact status table for
+fields with an active write, a divergence or an unverified result. A field
+without such a status is `InSync` by its declared relationship or `Unknown`
+before the first read-back. Sync is never persisted.
+
+The first slice keeps both the declared authority and the compact sync table.
+Removing one is a later simplification only if tests show that it is redundant
+and that reconciliation does not weaken.
 
 A write outcome is an event, not a value status:
 
@@ -433,11 +503,73 @@ MixerState
   settings.fields[FieldId] = FieldValue
 ```
 
-`FieldValue` carries a value and its `ValueMeta` (authority, sync, storage,
-persistence). Values are bool, number, text or the raw cell flag word.
+The runtime stores the value. Authority, storage and persistence come from the
+registry and profile. Sync comes from the compact status table. Values are
+bool, number, text or the raw cell flag word.
 
 Host-owned values share the channel address space and carry authority Host.
 They are part of the mixer state; they are not device state.
+
+The shape above is the logical model. The runtime uses a compact indexed form
+with the same meaning:
+
+```text
+ChannelStorage
+  channels: Vec<ChannelState>     // stable channel slot
+  channel_slot: map ChannelId -> index
+  field_slot:   map FieldId -> index      // per profile, compiled once
+
+CellStorage
+  source_count: usize
+  destination_count: usize        // hardware destinations only; Main is not in cells
+  cells: Vec<Cell>                // source-major: source * destinations + hardware destination
+  cell_slot: map (Source, Destination) -> index
+
+DerivedDisplay
+  main: Vec<Cell>                 // one per source
+
+OutputFaderStorage
+  faders: Vec<FaderCell>          // fader column, not a matrix source
+
+Cell {
+  level: f32,
+  pan: f32,
+  flags: u32,
+  materialised: bool,
+}
+```
+
+The matrix is dense in memory and sparse in the document. A cell at its
+default is the normal cell value; there is no per-cell allocation. The fader
+column and the Main display are separate from the primary cell matrix. The
+Main display is a derived cache.
+
+`CellStorage.cells` contains only primary routable source-to-hardware
+destination cells. It does not contain the Main row. `DerivedDisplay.main`
+contains exactly one derived display record per source. The semantic address
+`Cell { destination: Main }` resolves to `main_display`, never to `cells`.
+
+The device cell array contains a Main destination row. The device adapter maps
+the derived display to that row when it reads or writes the device. The
+adapter's Main row is a projection of `main_display`; it is not a second
+canonical Main value.
+
+The typed key is the `Address` of §3.2 plus a `FieldId`; there is no second
+typed key type. The Main row is `Destination::Main`. Opaque records remain
+host-store records, not addresses.
+
+Channel fields use a profile-compiled slot per `FieldId`. Common hot fields
+may be mirrored in dedicated typed columns only when a benchmark shows a
+measurable gain. The slot table is the default because it keeps one storage
+mechanism instead of a bespoke field per hot path.
+
+The exact matrix order is an implementation choice. Source-major storage is the
+default because the Main display scans a source across destinations. A profile
+bounds the source and destination counts, so the dense allocation is bounded
+and resized only on reconfigure.
+
+The runtime layout is not the persistence schema. The document in §9 remains
+sparse and semantic.
 
 ### 6.3 Channels
 
@@ -525,15 +657,17 @@ The cell pan of a split destination is stored but not written to the device;
 the side is the pan. A split cell level write updates the Main display level
 and pan.
 
-The Main destination row is always part of the matrix. The fader column is a
-separate per-destination field set. It stores the served output fader.
+The Main destination is always represented. It is the derived `main_display`
+entry, not a primary cell in `cells`. The fader column is a separate
+per-destination field set. It stores the served output fader.
 
 Only the solo bit of the cell flag word is decoded. The model preserves the
 raw flag word.
 
 ### 6.5 Main display
 
-The Main display is a derived mirrored cache in the Main destination row:
+The Main display is a derived mirrored cache at the Main destination address.
+It is stored in `main_display`, not in the primary cell matrix:
 
 - semantic role: Config;
 - authority: Derived, never above its sources;
@@ -553,8 +687,8 @@ The scan set is the profile's present output pairs for the device-reported
 layout. The UCX at layout 5 reports output pairs 0..6, which are wire
 destinations 2..15. A routed send to the last output pair (wire destinations
 16..19) does not raise the display, because the presence predicate rejects
-those pairs (`cell_main_law_ucx.c` §5.2-§5.4). After Reset 2000 the last pair
-carries 0 dB cells and its sources keep the -65 dB Main display.
+those pairs. After Reset 2000 the last pair carries 0 dB cells and its sources
+keep the -65 dB Main display.
 
 Every level or pan cell write rebuilds the display. A level write that is the
 first routing of an unrouted source, or that targets the reference submix
@@ -659,12 +793,13 @@ An action changes mixer state. An action defines a precondition, an ordered
 transition, a write plan and a postcondition. Every client and restore path
 uses the same actions.
 
-Every action ends by applying the laws of the transition it performed and
-confirming the postcondition from the device. A link write runs the join or
-split law only when the device link changes. After a set, a device poll or a
-load, every link leaf is reconciled from the device read-back, so a cache
-cannot keep a link the device does not have. A repeated write at the stored
-value changes no derived state.
+Every action applies the laws of the transition it performs in the declared
+order and confirms the postcondition from the device. A state-first action
+derives the candidate state before its write plan. A scripted action does so
+for each declared step. A link write runs the join or split law only when the
+device link changes. After a set, a device poll or a load, every link leaf is
+reconciled from the device read-back, so a cache cannot keep a link the device
+does not have. A repeated write at the stored value changes no derived state.
 
 ### 7.1 Set
 
@@ -1041,6 +1176,12 @@ typed `MixerState`; the host stores are carried beside it.
 | `device_observation` | Optional last-known device values for diagnostics. It is not authoritative and is never used to authorize a write. |
 | `extra` | Unknown top-level fields, preserved on read and write. |
 
+A sparse document is relative to a baseline. The baseline identity is the
+profile id, the profile version, the defaults version and the configuration or
+topology identity. A reader rejects a document whose baseline is unknown or
+incompatible. A default change does not silently reinterpret an old sparse
+document; it is a new baseline with a migration path.
+
 The `host` section carries the stores the mixer owns:
 
 | Section | Contents |
@@ -1144,7 +1285,9 @@ remote code. A protocol map reads the mixer state through a read projection
 and writes through a write redirection. It does not own state.
 
 The served state is a read projection of the mixer state plus the seed/status
-records the model does not interpret. The served state is not TCS-state.
+records the model does not interpret. The served state is not TCS-state. A
+cached served projection is versioned and invalidated from the committed change
+set. It is not an independently mutable authority.
 
 ## 11. Write plan
 
@@ -1153,23 +1296,45 @@ The write boundary is explicit:
 ```
 semantic change
     -> state transition
-    -> WritePlan
-    -> DriverMap encoding and transport
+    -> WritePlan (ordered semantic intents)
+    -> DriverMap (physical encoding)
+    -> transport
 ```
 
 A write plan records:
 
 - affected semantic values;
-- physical writes;
+- the ordered write intents;
 - order and dependencies;
 - guards and preconditions;
 - atomic, best-effort or partially applicable;
 - readback and reconciliation;
 - divergence report on partial completion.
 
-A step is a channel-field driver row or a device operation. The device
-operation kinds are matrix cell, split-source fader, matrix coefficient,
-stereo-pair level, stereo-pair pan, per-submix solo scope and pair link.
+A write intent is one semantic device operation. The closed set for the
+implemented profile and action set is:
+
+| Intent | Meaning |
+|---|---|
+| `SetField(Address, value)` | One typed field set. The driver map resolves the address and field. |
+| `SetMatrixCell(source, destination, level)` | One primary matrix cell. |
+| `RebuildMatrix { scope: SourcePair or DestinationPair, postcondition }` | A coupled matrix rebuild with its affected scope and expected postcondition. |
+| `SetLink(family, pair, linked)` | One pair link. |
+| `SetMonitorAssignment(path, assignment)` | One Control Room assignment. |
+| `ResetStep { target, reset_scope, step, postcondition }` | One ordered reset step with its target, scope and step identity. |
+| `SetDeviceSetting(field, value)` | One device setting or reconfiguration value. |
+| `SetSoloScope(channel, pair, on)` | One per-submix solo scope. |
+
+The inventory is complete for the implemented profile and action set. A
+coverage test checks both directions: every implemented action emits only an
+allowed intent, and every required action has a defined intent mapping. An
+operation that does not fit an intent is a spec gap, not an opaque driver row.
+The driver map may expand one intent into several physical writes.
+
+The driver map encodes each intent into one or more physical writes. The
+transport writer executes the encoded writes in plan order. A protocol code and
+a semantic address resolve to compiled descriptors at setup, not by string or
+hash lookup on the control path.
 
 A step with a readable device leaf is confirmed after it executes. A read-back
 that differs from the requested value is a failed step. A step that reports an
@@ -1177,14 +1342,359 @@ error after its effect landed is accepted when its own read-back matches. A
 failed step stops the plan; the action reports the divergence and reconciles
 the affected fields from the device.
 
-The profile declares the available write mechanism. The action layer builds the
-plan. The driver encodes it.
+The profile declares the available write mechanism. For a state-first
+transition the planner diffs the candidate state against the Device read-back
+and emits the changed intents. It suppresses an intent only when the read-back
+leaf is fresh and equal to the candidate. A stale or unknown leaf is written,
+refreshed or reported unverifiable. A scripted transition declares its ordered
+steps explicitly. The action layer builds the plan. The driver encodes it.
 
 A transport writer may coalesce state writes by device address. It preserves
 the plan's order and barriers: an ordered action is a barrier and no write
 crosses it.
 
-## 12. Laws
+## 12. Law application
+
+### 12.1 Status and scope
+
+The per-action law path in §7 is implemented. The law matrix in this section is
+the application point for every transition. The pure `totalcontrol-mixer`
+crate and the declarative matrix skeleton are the first slice; execution is not
+wired. The rows marked open in §14 are not yet implemented.
+
+The matrix is a total function from one transition to one ordered derivation.
+It is not a rewrite relation. A change set is output, never a new transition.
+
+### 12.2 Single-pass contract
+
+```text
+apply(transition, mixer, readback):
+    row = resolve(transition)          // fail closed if absent
+    tx = mixer.begin()                  // records previous values
+    for law in row.laws:               // one pass, generated order
+        law.apply(&mut tx, readback)
+        tx.collect(law.changes)
+    tx.validate()
+    plan = planner.diff(tx.state, readback)
+    execute_and_confirm(plan)
+    tx.commit()
+    publish(derived)
+    check postcondition once
+```
+
+A scripted transition applies this function once per declared sub-transition.
+The script itself is finite and is not a second application of the matrix.
+
+There is no `while changed` loop.
+
+The transaction records the previous value of every changed address and the
+resulting change set. A law mutates the transaction state directly. `commit`
+publishes the validated change set. A failed validation rolls back from the
+recorded previous values. A bulk transition may use a candidate copy instead of
+the undo log; the observable contract is the same.
+
+The transaction has exclusive mutation ownership of the working state. An
+uncommitted value is not visible to a protocol projection or a published
+snapshot. Readers consume the last committed view, which is immutable, shared
+and versioned. The writer builds the committed view at commit and readers keep
+the previous view without blocking the writer. Device I/O does not hold a lock
+that readers need.
+
+The first implementation publishes an immutable committed snapshot through
+shared ownership. Snapshot construction cost and memory churn are measured. If
+a full snapshot becomes significant, copy-on-write or a versioned projection
+cache replaces it; invalidation rules are not part of the first slice.
+
+The undo log is host recovery. It is not a hardware rollback. After a partial
+device plan, the action reconciles the affected fields from the device
+read-back and publishes the actual state. It does not publish the requested
+target and does not claim that the old hardware state returned.
+
+| Outcome | Host state | Device | Published result |
+|---|---|---|---|
+| Clean | Commit the derived state | Postcondition confirmed | Clean change set |
+| Refused before writes | Roll back the transaction | Unchanged | Refusal |
+| Partial or failed after writes | Reconcile affected fields from the device read-back | May be partially changed | Divergence report |
+
+A refused or partial load is never reported or persisted as a clean successful
+apply. After partial completion the server publishes the reconciled actual
+state. Clean save or serve completion remains gated on a clean report.
+
+The three law kinds are:
+
+| Kind | Runs |
+|---|---|
+| Event | Once per transaction. It performs a one-time state transition. |
+| Derivation | When a declared dependency is dirty. It is idempotent. |
+| Validation | On every traversal. It checks a postcondition and changes no state. |
+
+An action validates its precondition from ground truth. It establishes its
+primary changes.
+
+A state-first transition runs the laws first, derives the candidate state, then
+builds the write plan by diffing the candidate against the Device read-back.
+The action executes the plan, confirms the device postcondition and commits.
+An ordinary scalar set is state-first.
+
+A scripted transition runs a declared sequence of sub-transitions. A
+device-dependent step writes, reads back the observed result, and only then
+runs the next law. Link, Monitor, reset and PFL are scripted. The script is
+finite and each sub-transition is applied once.
+
+The planner never treats an acknowledgement as confirmation. A confirmed
+write reaches the commit; a failed write produces a divergence report.
+
+Coupled changes are modelled in one of two ways, never by re-entry:
+
+- more laws in the same row;
+- a finite transition script, such as a typed load or a scene.
+
+A law that changes a value another law read earlier in the same row is an
+ordering defect. The dependency check rejects that row. A device retry re-runs
+the same write plan with a declared bound. It does not re-run the laws.
+
+### 12.3 Matrix shape
+
+```text
+Transition {
+    kind:      TransitionKind,
+    family:    Family,
+    address:   Address,
+    direction: Direction,
+    context:   LawContext,
+    read_path: ReadPath,
+}
+
+LawRow {
+    kind:          TransitionKind,
+    direction:     Direction,
+    context:       LawContext,
+    laws:          &'static [LawDescriptor],
+    write_set:     WriteSet,
+    postcondition: Postcondition,
+    evidence:      Evidence,
+}
+
+LawDescriptor {
+    id:            LawId,
+    law_kind:      LawKind,        // Event | Derivation | Validation
+    reads:         ReadSet,
+    writes:        WriteSet,
+    guard:         Guard,
+    apply:         fn(&mut Transaction, &ObservedMixer),
+    postcondition: Postcondition,
+}
+
+LawOutcome {
+    applied: Vec<LawId>,
+    skipped: Vec<LawId>,
+    refused: Option<Refusal>,
+    failed:  Option<Failure>,
+}
+```
+
+`resolve(transition)` returns exactly one row or an error. A row may use
+`Context::Any` only when every context variant has the same law list.
+
+### 12.4 Resolution rules
+
+- `kind` is the semantic change, not the wire record family.
+- `direction` is `Join`, `Split` or `Any`.
+- `context` is matched exact first, then `Any`.
+- `read_path` selects the source of the values and the postcondition check. It
+  does not select a different law list for the same state meaning.
+- An absent channel or destination is a context. The row retains the value and
+  writes nothing.
+- A missing row, an under-specified context or a law id without a row fails
+  closed.
+
+A law returns a change set, unchanged, refused or failed. It never returns a
+transition. A change set is never passed back to `resolve`.
+
+A law declares the values it reads and writes. At startup each row compiles to
+a deterministic topological order from those declarations. The compiled order
+is the execution order; a manually authored array is not the order. A row is
+rejected when the graph has a cycle, when two laws write the same value without
+declared precedence, or when a read is not produced earlier or available from
+the read-back.
+
+The row remains the trigger and context authority. The dependency graph solves
+order, not context selection. Device-plan phases and barriers are separate from
+derivation order; a row may declare a phase for device order, and the order
+within that phase is generated from the graph.
+
+The action's primary change is the initial node of the compiled row and the
+initial dirty set. A derivation that reads a primary address has an edge from
+that node. The compiler therefore checks law-to-law order and primary-to-law
+order in one graph.
+
+Each derivation runs at most once in a compiled traversal. A law that dirties
+an already-run dependency is an ordering error. It is reported and rejected; it
+is not a reason to start another pass.
+
+### 12.5 Law inventory
+
+| Group | Law ids | Evidence |
+|---|---|---|
+| Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | TotalMix FX 2.1 binary decode; link rebuild and Monitor assignment |
+| Cell | CellLevelStore, CellPanStore, CellFlagsStore, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; cell and Main-display law |
+| Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | TotalMix FX 2.1 binary decode; factory Main Out fallback |
+| Group | GroupFlag, GroupMute, GroupMembership, GroupSolo, GroupFader, GroupGlobal | §7.5 and the group decode |
+| Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 and the reset decode |
+| Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
+| Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
+| Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the leaf coupling is open |
+
+A law id without a row is a design error. A row whose write set is unknown is
+not a row.
+
+### 12.6 Restore and load transitions
+
+The load order is part of the law:
+
+```text
+1. Monitor assignments   block-3 0x0011..0x0016, and the factory fallback
+2. Mutes                 input/playback/output mute records
+3. Links                 input, playback and output link records
+4. Cell pans             before cell levels
+5. Cell levels           the primary sends
+6. Derived Main          one pass over the restored cells
+7. Main send             the Main bus to the assigned pair
+8. Confirm               links, cells, Monitor paths and Main from the device
+```
+
+A Monitor assignment that relinks a pair is `MonitorAssignment` followed by
+`MonitorLink` in the same row. The assignment runs before the link record.
+
+`is_monitor_output_pair` includes the active Main Out, Main B, the four Phones
+assignments and the factory Main Out fallback. The fallback is display channel
+6 on the UCX and 0 on the UC. A Monitor pair is protected from a split.
+
+A muted input or playback has no device send. The stored cell keeps the saved
+send. The device receives no send write while the source is muted. The startup
+comparison does not compare a muted source's send record. Adoption does not
+overwrite the stored send from a muted record.
+
+A refused transition carries a `Refusal` with the transition and the reason.
+A load report carries `changed`, `applied`, `failed`, `refused` and `status`.
+A clean save or apply completion is gated on a clean report. A `Partial` or
+`Refused` report reconciles the affected fields from the device read-back and
+publishes the actual state with a divergence report. It is not persisted or
+served as the requested target. A scene apply keeps the applied prefix; it does
+not roll back the device.
+
+The server cell store is the authority for `write_full_mixer`. The action
+replays the stored cells through the same cell rows and write plan. The UCX
+path does not return early. The UC path does not write the device model instead
+of the server store.
+
+### 12.7 Startup input-mix law
+
+The binary raises two startup dialogs. The first is the channel/FX group. The
+second is the mixer group. Both are raised by `ReceiveUploadMixUfx`.
+
+The comparison source is the `0xa0`/`0xc0`/`0xe0` input-mix record in the
+`0x3f99 = 0x0812` upload. The `0x4000` live matrix is not the source. The upload
+carries 18 hardware inputs for each of the 9 output pairs and no
+software-playback send.
+
+| Field | Decode |
+|---|---|
+| level word | `signed16 / 160` dB |
+| pan word | `signed16 / 100` |
+| off | `-650` tenths |
+| comparison level tolerance | `0.07 dB` |
+| comparison pan tolerance | `0.007` |
+| split destination | equal-power pan law, floor `-300 dB` |
+
+The comparator is a word round-trip. It reads the device record words and
+builds the words the server's input writer would produce for the stored cells.
+It compares signed tenths and pan with the binary tolerances. `InputMixInverse`
+is the same law read backwards: recover the source fader and balance from the
+records, then rebuild the cells through the cell law.
+
+Equivalence with the binary comparison is a differential-test claim, not a
+design assumption. Every source/destination/link/trim/mute class needs a
+captured or generated device response. A class without that evidence is blocked
+from authoritative adoption and remains in §14.1.
+
+The evidence order is:
+
+1. split source into linked destination, which exercises trim and pan;
+2. linked source into linked destination;
+3. split destination cases.
+
+Each class compares both the comparator verdict and the adoption result against
+the binary. A class that is not proven stays non-authoritative.
+
+| Source | Destination | Law |
+|---|---|---|
+| split | linked | record level is post-trim volume; pan is the source pan; invert to one cell |
+| split | split | record level and pan map to the two side cells through the equal-power law; compare both sides; adopt both only when neither side matches |
+| linked | linked | two records are the effective left/right; solve `(V,P)`; write both source cells |
+| linked | split | two records are the effective left/right; solve `(V,P)`; write the two displayed side cells |
+| any | any, muted | skip comparison and adoption; retain the stored send |
+| any | any, No-Trim | use the destination side's trim predicate |
+| any | any, missing record | absent is off, not 0 dB |
+
+The split destination with a split source remains open: one record carries one
+level and one pan, but the two side cells can differ. The comparator compares
+both parsed sides; adoption is allowed only when neither side matches.
+
+The group compares the hardware-input sends only. It does not compare playback
+sends, the output fader, the output strip leaves or the Main row.
+
+### 12.8 Coverage and tests
+
+The matrix is accepted only when these gates pass:
+
+1. Every transition kind has a row.
+2. Every law id is used by a row.
+3. Every row resolves from a concrete transition.
+4. A second traversal is a no-op for every derivation law and does not re-run
+   an event law.
+5. A change set cannot be resolved as a transition.
+6. Every law's reads are written earlier in the compiled order, or are
+   read-back values.
+7. The law dependency graph is acyclic.
+8. Two laws that write the same value have declared precedence.
+9. The changed keys are a subset of the row's write set.
+10. The origin receives only derived records.
+11. A typed load replays the same rows as a live write.
+12. A refusal is visible in the load report and stops clean save and serve.
+13. A partial plan keeps the applied prefix and reports the failed key.
+14. A device retry re-runs the plan once with a declared bound.
+15. Every implemented action emits only intents in the closed set of §11.
+16. The existing suite is the behaviour gate.
+
+Input-mix cases: destination mapping; linked destination and split source with
+trim and No-Trim; linked source and linked destination in both balance
+directions; split destination and linked source; split destination and split
+source; off sentinel and missing record; muted source; and a saved state →
+dump → device choice → document → fresh comparison is clean.
+
+Property tests cover derivation idempotence, set idempotence, the frame law,
+disjoint commutation, declared link/split round-trip, canonicalization,
+projection round-trip and the write-set bound. They run on the state engine
+without a device and use `proptest`.
+
+Deterministic table tests and captured-device regression cases remain the
+primary gate. A minimized property failure becomes a deterministic regression
+test. Randomized tests are not the only correctness gate.
+
+Differential tests compare the new engine against the existing behaviour and
+the captured device responses. The existing engine is the compatibility oracle
+for each migrated action. The old path remains available until the new path
+passes that action's differential suite. This is a release gate per action, not
+only a mixer-state milestone.
+
+Benchmarks cover one channel-field set, one cell set, a linked-pair change, a
+split output pair, Main recomputation, a full scene apply, a full reset and
+document save/read. Allocation count, average time and tail latency are
+recorded. Mixer-state mutation and USB waits stay out of the audio callback. A
+routine scalar set has bounded work; zero allocation is not a requirement.
+
+### 12.9 Normative laws
 
 1. Set idempotence: setting the current value leaves state unchanged. The
    device-write policy for a no-op is explicit.
@@ -1281,3 +1791,32 @@ These items need evidence. None changes the model shape.
 | Main display pan on transitions | Derivation | The stable resets settle the level and pan. Ten pan rows on link transitions `4/5/6`, field passes `1/7` and fader-only `4000` are not settled. |
 | Semantic name and preset stores | Host stores | The `block5` host section is the current protocol-shaped carrier. Channel labels, snapshot and layout names, and preset payloads need semantic sections; the raw 32-byte slots then belong only to the Remote map. |
 | Library stores | TCS-state | Snapshot, layout, group and master libraries are not yet typed host sections. TODO. |
+
+### 14.1 Law application open items
+
+| Item | Condition | Missing |
+|---|---|---|
+| Read-back versus authority axes | Device-backed field | `ObservedMixer` and the per-field `Authority`/`Sync` axes both describe the device relationship. The first slice keeps both. Decide later whether device-backed fields drop the duplicate authority. |
+| Split-flag record branch | UCX input-mix record | The branch at `0x100075e74` is decoded structurally. Its producer and wire meaning are open. |
+| Adoption branch closed form | UCX input-mix record | The parse is decoded. The exact adoption reduction for linked and split sources is a hypothesis. |
+| Pre-trim or post-trim host matrix | UCX input-mix record | The record is post-trim. Whether the host matrix stores pre-trim or post-trim values is not captured. |
+| Mute and solo interaction | Input-mix record | Whether a muted source's record is off or retains the send is open. The first slice skips a muted source. |
+| Comparator equivalence | Input-mix record | Word round-trip is the law. Equivalence with the binary comparison is proven per source/destination/link/trim/mute class by differential tests. Unproven classes are not authoritative. |
+| Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
+| `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
+
+### 14.2 Review questions
+
+1. Do the freshness-ordering tests cover every interleaving of poll, confirmed
+   write, full read-back and partial reconcile?
+2. What is the measured cost and memory churn of the immutable committed
+   snapshot, and at what point does copy-on-write or a projection cache become
+   justified?
+3. Does every implemented action have a complete intent mapping, and does every
+   emitted intent stay inside the closed set?
+4. Which comparator classes are still unproven, and does the differential test
+   compare both the verdict and the adoption result?
+5. Does the existing suite cover every migrated action before its old path is
+   removed?
+6. Does every law row cite a capture or a binary decode, and is every
+   unverified claim in this table?

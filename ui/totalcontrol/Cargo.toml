@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "totalcontrol-mixer",
     "totalcontrol-core",
     "totalcontrol-tui",
     "totalcontrol-gui",

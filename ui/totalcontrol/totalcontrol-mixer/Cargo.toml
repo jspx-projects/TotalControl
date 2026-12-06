@@ -1,0 +1,8 @@
+[package]
+name = "totalcontrol-mixer"
+version = "0.1.0"
+edition = "2021"
+description = "Pure device-independent TotalControl mixer model and law engine"
+license = "GPL-3.0-only"
+
+[dependencies]
