@@ -1665,6 +1665,30 @@ impl Fireface {
         result
     }
 
+    /// Write one fader record: the level and the pan are two ordered words
+    /// on the same address and must not coalesce.
+    fn write_fader_record(&self, addr: u16, level: u16, pan: u16) -> Result<(), Error> {
+        if self.dry_run {
+            return Ok(());
+        }
+        if self.model == Model::Ucx {
+            if self.queue_fader(addr, level, pan) {
+                return Ok(());
+            }
+            if let Some(writer) = &self.async_writer {
+                return writer.send_fader(addr, level, pan);
+            }
+            return self.write_words_paced(&[(addr, level), (addr, pan)]);
+        }
+        let result = self.send_or_queue(&[(addr, level), (addr, pan)]);
+        if let Err(e) = &result {
+            log::warn!(
+                "IF1 fader record 0x{addr:04x}=0x{level:04x}/0x{pan:04x} failed: {e:?}"
+            );
+        }
+        result
+    }
+
     fn write_words(&self, words: &[(u16, u16)]) -> Result<(), Error> {
         if self.dry_run {
             return Ok(());
@@ -1714,6 +1738,18 @@ impl Fireface {
         match slot.as_mut() {
             Some(batch) => {
                 batch.extend(words.iter().map(|&(a, v)| BatchOp::Word(a, v)));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Append one fader record to the open scene batch.
+    fn queue_fader(&self, addr: u16, level: u16, pan: u16) -> bool {
+        let mut slot = self.write_batch.lock().unwrap();
+        match slot.as_mut() {
+            Some(batch) => {
+                batch.push(BatchOp::Fader(addr, level, pan));
                 true
             }
             None => false,
@@ -3059,8 +3095,7 @@ impl Fireface {
             // volume change forces a refresh.
             for dsp_side in [dsp, dsp + 1] {
                 let table = ucx::fader_table_reg(dsp_side as u8, idx);
-                self.write_word(table, ucx::fader_level(level))?;
-                self.write_word(table, pan_word)?;
+                self.write_fader_record(table, ucx::fader_level(level), pan_word)?;
             }
             return Ok(());
         }
@@ -3076,10 +3111,16 @@ impl Fireface {
         for dsp_side in [dsp, dsp + 1] {
             let t0 = ucx::fader_table_reg(dsp_side as u8, base);
             let t1 = ucx::fader_table_reg(dsp_side as u8, other);
-            self.write_word(t0, ucx::fader_level(ucx::linear_to_tenths(gl) as i16))?;
-            self.write_word(t0, ucx::fader_pan(0))?;
-            self.write_word(t1, ucx::fader_level(ucx::linear_to_tenths(gr) as i16))?;
-            self.write_word(t1, ucx::fader_pan(0))?;
+            self.write_fader_record(
+                t0,
+                ucx::fader_level(ucx::linear_to_tenths(gl) as i16),
+                ucx::fader_pan(0),
+            )?;
+            self.write_fader_record(
+                t1,
+                ucx::fader_level(ucx::linear_to_tenths(gr) as i16),
+                ucx::fader_pan(0),
+            )?;
         }
         Ok(())
     }
@@ -5337,8 +5378,7 @@ impl Fireface {
             let pan_word = ucx::fader_pan(pan as i16);
             for side in 0..2 {
                 let table = ucx::fader_table_reg((target_dsp + side) as u8, idx);
-                self.write_word(table, ucx::fader_level(level))?;
-                self.write_word(table, pan_word)?;
+                self.write_fader_record(table, ucx::fader_level(level), pan_word)?;
             }
         }
         Ok(())
@@ -5506,6 +5546,13 @@ impl Fireface {
 }
 
 impl RmeDevice for Fireface {
+    fn flush_control_writes(&self) -> Result<(), Error> {
+        match &self.async_writer {
+            Some(writer) => writer.flush(),
+            None => Ok(()),
+        }
+    }
+
     fn model_name(&self) -> &str {
         self.model.name()
     }

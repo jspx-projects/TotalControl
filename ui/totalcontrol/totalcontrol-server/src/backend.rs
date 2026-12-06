@@ -64,6 +64,14 @@ pub trait Backend: Send {
         true
     }
 
+    /// Wait until every queued control write has reached the device.
+    ///
+    /// A backend with an asynchronous writer reports when the device holds
+    /// the state the model already serves.
+    fn flush_writes(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The state to persist, including host-only state that is not served to
     /// a client.  Defaults to the served blob.
     fn persist(&self) -> Vec<u8> {

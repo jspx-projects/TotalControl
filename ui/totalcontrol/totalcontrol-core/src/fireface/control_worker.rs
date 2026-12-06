@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::Error;
 
@@ -27,6 +27,11 @@ const IF1_WRITE_GAP: Duration = Duration::from_millis(5);
 /// connect bursts by roughly 16-33 ms. 5 ms per burst overflows the
 /// receive FIFO (ETIMEDOUT).
 const IF1_WRITE_BURST_GAP: Duration = Duration::from_millis(16);
+/// Upper bound for a full control-I/O drain.  A healthy device drains a
+/// scene in well under this; a stuck transport is reported instead of
+/// blocking the open forever.
+const CONTROL_IO_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Largest IF1 burst the hwdep ABI accepts. Scene writes are coalesced
 /// into chunks of this size so the pacing applies once per burst rather
 /// than once per register.
@@ -68,6 +73,9 @@ impl ControlSink for dyn ControlTransport {
 /// word bursts, so a scene stays one queued command.
 pub(crate) enum BatchOp {
     Word(u16, u16),
+    /// A fader record: level then pan on the same address.  The two words
+    /// are one ordered record and are never coalesced.
+    Fader(u16, u16, u16),
     Vendor { request: u8, value: u16, index: u16 },
 }
 
@@ -77,10 +85,59 @@ pub(crate) enum BatchOp {
 struct WordSegment {
     words: Vec<(u16, u16)>,
     slots: HashMap<u16, usize>,
+    /// Addresses carrying an ordered fader record.  A later write appends
+    /// instead of replacing the pair.
+    protected: std::collections::HashSet<u16>,
 }
 
 impl WordSegment {
+    /// Append one word in a batch.  A fader record writes the level then the
+    /// pan to the same address, so adjacent duplicates stay in order.
     fn push(&mut self, addr: u16, value: u16) {
+        if self.protected.contains(&addr) {
+            let slot = self.words.len();
+            self.words.push((addr, value));
+            self.slots.insert(addr, slot);
+            return;
+        }
+        if self
+            .words
+            .last()
+            .is_some_and(|(last, _)| *last == addr)
+        {
+            let slot = self.words.len();
+            self.words.push((addr, value));
+            self.slots.insert(addr, slot);
+            return;
+        }
+        match self.slots.get(&addr) {
+            Some(&slot) => self.words[slot] = (addr, value),
+            None => {
+                self.slots.insert(addr, self.words.len());
+                self.words.push((addr, value));
+            }
+        }
+    }
+
+    /// Append one fader record and protect its address from coalescing.
+    fn push_pair(&mut self, addr: u16, level: u16, pan: u16) {
+        let slot = self.words.len() + 1;
+        self.words.push((addr, level));
+        self.words.push((addr, pan));
+        self.slots.insert(addr, slot);
+        self.protected.insert(addr);
+    }
+
+    /// Merge one later state write.  A repeated address replaces the latest
+    /// value, which keeps the queue bounded.  A fader-record address keeps
+    /// both words and appends.
+    fn push_coalesced(&mut self, addr: u16, value: u16) {
+        if self.protected.contains(&addr) {
+            let slot = self.words.len();
+            self.words.push((addr, value));
+            self.slots.insert(addr, slot);
+            return;
+        }
         match self.slots.get(&addr) {
             Some(&slot) => self.words[slot] = (addr, value),
             None => {
@@ -183,21 +240,46 @@ impl WorkerQueue {
     /// back of the queue when the writer has already taken the open run but
     /// not yet popped it. A later value for one address replaces the earlier
     /// value, so the state backlog stays bounded by the device key set.
-    fn push_word(state: &mut QueueState, addr: u16, value: u16) {
+    fn push_word(state: &mut QueueState, addr: u16, value: u16, coalesce: bool) {
         if let Some(Segment::Words(run)) = state.current.as_mut() {
-            run.push(addr, value);
+            if coalesce {
+                run.push_coalesced(addr, value);
+            } else {
+                run.push(addr, value);
+            }
             return;
         }
         if state.current.is_none() {
             if let Some(Segment::Words(run)) = state.segments.back_mut() {
-                run.push(addr, value);
+                if coalesce {
+                    run.push_coalesced(addr, value);
+                } else {
+                    run.push(addr, value);
+                }
                 return;
             }
         }
         Self::seal_current(state);
         let mut run = WordSegment::default();
-        run.push(addr, value);
+        if coalesce {
+            run.push_coalesced(addr, value);
+        } else {
+            run.push(addr, value);
+        }
         state.current = Some(Segment::Words(run));
+    }
+
+    /// Queue one fader record as its own two-word run.
+    ///
+    /// The unit updates the stand-alone record when the level and pan arrive
+    /// together.  A dedicated run keeps the pair in one burst and out of the
+    /// address coalescer.
+    fn push_fader(state: &mut QueueState, addr: u16, level: u16, pan: u16) {
+        Self::seal_current(state);
+        let mut run = WordSegment::default();
+        run.push_pair(addr, level, pan);
+        state.segments.push_back(Segment::Words(run));
+        state.current = Some(Segment::Words(WordSegment::default()));
     }
 
     /// Merge one vendor state write into the open vendor run, or into the
@@ -220,6 +302,18 @@ impl WorkerQueue {
     }
 
     /// Merge word state into the pending word run. This never waits.
+    fn push_fader_state(&self, addr: u16, level: u16, pan: u16) -> Result<(), Error> {
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(writer_stopped());
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            Self::push_fader(&mut state, addr, level, pan);
+            self.cv.notify_one();
+        }
+        Ok(())
+    }
+
     fn push_words(&self, words: impl IntoIterator<Item = (u16, u16)>) -> Result<(), Error> {
         if self.closed.load(Ordering::Relaxed) {
             return Err(writer_stopped());
@@ -227,7 +321,7 @@ impl WorkerQueue {
         {
             let mut state = self.state.lock().unwrap();
             for (addr, value) in words {
-                Self::push_word(&mut state, addr, value);
+                Self::push_word(&mut state, addr, value, true);
             }
             self.cv.notify_one();
         }
@@ -257,14 +351,25 @@ impl WorkerQueue {
         }
         {
             let mut state = self.state.lock().unwrap();
+            let mut first = true;
             for op in ops {
                 match op {
-                    BatchOp::Word(addr, value) => Self::push_word(&mut state, addr, value),
+                    BatchOp::Word(addr, value) => {
+                        Self::push_word(&mut state, addr, value, first);
+                        first = false;
+                    }
+                    BatchOp::Fader(addr, level, pan) => {
+                        Self::push_fader(&mut state, addr, level, pan);
+                        first = false;
+                    }
                     BatchOp::Vendor {
                         request,
                         value,
                         index,
-                    } => Self::push_vendor(&mut state, request, value, index),
+                    } => {
+                        Self::push_vendor(&mut state, request, value, index);
+                        first = false;
+                    }
                 }
             }
             self.cv.notify_one();
@@ -275,6 +380,7 @@ impl WorkerQueue {
     /// Seal the open state and queue one barrier after it.
     fn push_barrier(&self, cmd: WriterCommand) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap();
+        let deadline = Instant::now() + CONTROL_IO_DRAIN_TIMEOUT;
         loop {
             let need = 1 + usize::from(state.current.is_some());
             if state.segments.len() + need <= WORKER_QUEUE_CAP {
@@ -283,7 +389,14 @@ impl WorkerQueue {
             if self.closed.load(Ordering::Relaxed) {
                 return Err(writer_stopped());
             }
-            state = self.cv.wait(state).unwrap();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::Io(std::io::Error::other(
+                    "control-I/O queue did not drain",
+                )));
+            }
+            let (next, _) = self.cv.wait_timeout(state, remaining).unwrap();
+            state = next;
         }
         if self.closed.load(Ordering::Relaxed) {
             return Err(writer_stopped());
@@ -346,6 +459,11 @@ impl AsyncWriter {
 
     pub(crate) fn send_words(&self, words: Vec<(u16, u16)>) -> Result<(), Error> {
         self.queue.push_words(words)
+    }
+
+    /// Queue one fader record without coalescing its two words.
+    pub(crate) fn send_fader(&self, addr: u16, level: u16, pan: u16) -> Result<(), Error> {
+        self.queue.push_fader_state(addr, level, pan)
     }
 
     pub(crate) fn send_batch(&self, ops: Vec<BatchOp>) -> Result<(), Error> {
@@ -415,10 +533,13 @@ impl AsyncWriter {
     pub(crate) fn flush(&self) -> Result<(), Error> {
         let (tx, rx) = mpsc::channel();
         self.queue.push_barrier(WriterCommand::Flush(tx))?;
-        match rx.recv() {
+        match rx.recv_timeout(CONTROL_IO_DRAIN_TIMEOUT) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(Error::Io(std::io::Error::other(e))),
-            Err(_) => Err(writer_stopped()),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::Io(
+                std::io::Error::other("control-I/O flush timed out"),
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(writer_stopped()),
         }
     }
 }
@@ -527,6 +648,10 @@ pub(crate) fn exec_batch_inline<T: ControlSink + ?Sized>(
     for op in ops {
         match op {
             BatchOp::Word(addr, value) => words.push((*addr, *value)),
+            BatchOp::Fader(addr, level, pan) => {
+                words.push((*addr, *level));
+                words.push((*addr, *pan));
+            }
             BatchOp::Vendor {
                 request,
                 value,
@@ -673,6 +798,15 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_writes_to_one_address_are_both_kept() {
+        let mut run = WordSegment::default();
+        // A fader record: level then pan on one address.
+        run.push(0x12e0, 0xfc40);
+        run.push(0x12e0, 0x0008);
+        assert_eq!(run.words, vec![(0x12e0, 0xfc40), (0x12e0, 0x0008)]);
+    }
+
+    #[test]
     fn a_word_merges_into_the_pending_run_at_the_back() {
         // The writer can take the open run before popping it from the queue.
         // A later word still merges into that pending run instead of forming
@@ -683,7 +817,7 @@ mod tests {
             segments: VecDeque::from([Segment::Words(run)]),
             current: None,
         };
-        WorkerQueue::push_word(&mut state, 0x1000, 2);
+        WorkerQueue::push_word(&mut state, 0x1000, 2, true);
 
         assert!(state.current.is_none());
         assert_eq!(state.segments.len(), 1);
@@ -705,7 +839,7 @@ mod tests {
             ]),
             current: None,
         };
-        WorkerQueue::push_word(&mut state, 0x1000, 2);
+        WorkerQueue::push_word(&mut state, 0x1000, 2, true);
 
         // The later word starts a new run after the barrier.
         assert_eq!(state.segments.len(), 2);
@@ -759,7 +893,11 @@ mod tests {
             started.elapsed()
         );
 
-        release_tx.send(()).expect("release the sink");
+        // The gate applies to each sink call; release the first write and
+        // the coalesced run that follows it.
+        for _ in 0..4 {
+            release_tx.send(()).expect("release the sink");
+        }
         writer.flush().expect("flush");
         let words = observed_words(&log);
         assert!(words.contains(&(0x2000, 0)));
@@ -845,6 +983,20 @@ mod tests {
                 Observed::Vendor(0x12, 3, 7),
                 Observed::Words(vec![(0x1000, 2)]),
             ]
+        );
+    }
+
+    #[test]
+    fn a_fader_record_batch_keeps_the_level_and_pan() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_with(&log, None);
+        writer
+            .send_batch(vec![BatchOp::Fader(0x12e0, 0xfc40, 0x0008)])
+            .expect("fader record");
+        writer.flush().expect("flush");
+        assert_eq!(
+            observed_words(&log),
+            vec![(0x12e0, 0xfc40), (0x12e0, 0x0008)]
         );
     }
 

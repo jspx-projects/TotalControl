@@ -1578,6 +1578,11 @@ send. The device receives no send write while the source is muted. The startup
 comparison does not compare a muted source's send record. Adoption does not
 overwrite the stored send from a muted record.
 
+The server drains the queued control writes before it captures the confirm
+dump. A load report is clean only after the device holds the queued state. On
+a typed load, a linked source pair mirrors its hidden odd-side cell from the
+even channel before the cells are served or compared.
+
 A refused transition carries a `Refusal` with the transition and the reason.
 A load report carries `changed`, `applied`, `failed`, `refused` and `status`.
 A clean save or apply completion is gated on a clean report. A `Partial` or

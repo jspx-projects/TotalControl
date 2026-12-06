@@ -396,6 +396,9 @@ level = tenths_db << 4        (-650 .. +60)
 pan   = (pan << 4) | 0x8      (-100 .. +100)
 ```
 
+The level and pan are one ordered record. The transport sends both words in
+one burst and does not coalesce them by address.
+
 The fader base is submix-dependent: the selected hardware output chooses the
 `0x12e0` / `0x22e0` family.  Both sides of a stereo output have their own
 record; a left-only write leaves the right post-fader level at its power-on

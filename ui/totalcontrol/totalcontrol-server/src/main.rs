@@ -647,6 +647,14 @@ fn open_core_unit(
     // The pre-connect capture is the first thing after the open and before
     // any state write.  The UCX is asked for its stored state here.
     let pre_connect = device.capture_pre_connect()?;
+    if let Some(words) = &pre_connect {
+        let dump = totalcontrol_core::fireface::UcxDump::new(words.clone());
+        info!(
+            "UCX stored input mix: {} record(s) {:?}",
+            dump.stored_input_mix().len(),
+            dump.stored_input_mix()
+        );
+    }
     let extra = extra_path
         .and_then(|path| std::fs::read(path).ok())
         .map(|blob| {
@@ -819,7 +827,16 @@ fn open_core_unit(
         source.label()
     );
     backend.write_full_mixer();
-    if unit_model == totalcontrol_core::fireface::device::Model::Ucx {
+    // The control-I/O writer is asynchronous.  Confirm the device holds the
+    // queued state before comparing it or advertising it.
+    if let Err(error) = backend.flush_writes() {
+        let text = format!("control-I/O writes did not drain: {error}");
+        log::warn!("{text}");
+        sync_error = Some(text);
+    }
+    if unit_model == totalcontrol_core::fireface::device::Model::Ucx
+        && sync_error.is_none()
+    {
         if let Some(remaining) = ucx_remaining(&mut *backend, unit_model) {
             let text = format!(
                 "the unit still differs from TCS-state after the chosen write: {}",

@@ -668,6 +668,14 @@ pub trait RmeDevice {
         true
     }
 
+    /// Wait until the backend has sent every queued control write.
+    ///
+    /// A backend that writes asynchronously reports when the device has the
+    /// state the model already holds.  A backend without a queue is ready.
+    fn flush_control_writes(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Number of physical stereo output pairs on this device.
     fn output_pair_count(&self) -> usize;
 

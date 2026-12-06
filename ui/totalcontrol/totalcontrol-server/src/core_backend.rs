@@ -5880,6 +5880,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 )
             })
             .collect();
+        // A linked source pair has one authoritative fader on its even
+        // channel.  A saved hidden odd cell can be stale; the mirror law
+        // restores it so the served matrix and the input-record comparison
+        // use the same value.
+        self.mirror_linked_source_cells();
+        self.recompute_main_display();
+        self.sync_main_cells();
         self.host_fields = host
             .host_fields
             .iter()
@@ -6113,6 +6120,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 
     fn load_failure(&self) -> Option<Key> {
         self.last_load_failure
+    }
+
+    fn flush_writes(&mut self) -> Result<(), String> {
+        self.device
+            .flush_control_writes()
+            .map_err(|error| error.to_string())
     }
 
     fn poll_changes(&mut self) -> Vec<Record> {
@@ -11161,6 +11174,31 @@ mod tests {
             backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level,
             -6.0,
             "the stored send is retained while the source is muted"
+        );
+    }
+
+    #[test]
+    fn a_typed_load_mirrors_the_hidden_side_of_a_linked_source() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&source.persist_live_state()).expect("document");
+        for cell in document["host"]["cells"].as_array_mut().into_iter().flatten() {
+            if cell["block"] == 0 && cell["source"] == 1 && cell["destination"] == 2 {
+                cell["level"] = serde_json::json!(-300.0);
+                cell["materialised"] = serde_json::json!(false);
+            }
+        }
+        let document = serde_json::to_vec(&document).expect("serialize");
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&document).expect("load");
+        assert_eq!(
+            restored.cell(serialize::BLOCK_SOURCE_INPUT, 1, 2).level,
+            -6.0,
+            "the hidden side follows the linked source fader"
         );
     }
 
