@@ -1095,6 +1095,9 @@ pub(crate) fn project_monitor<D: RmeDevice>(
     );
     insert(FieldId::MuteFx, Value::Bool(settings.mute_fx));
     insert(FieldId::Mono, Value::Bool(settings.mono));
+    if let Some(on) = device.talkback_active() {
+        insert(FieldId::TalkbackEnabled, Value::Bool(on));
+    }
 }
 
 fn project_settings<D: RmeDevice>(

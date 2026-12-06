@@ -44,6 +44,9 @@ pub struct MockDevice {
     playbacks: Vec<PlaybackChannel>,
     outputs: Vec<OutputChannel>,
     settings: DeviceSettings,
+    /// The Control Room Talkback switch state.  It is momentary host state,
+    /// not a saved mixer leaf.
+    talkback_active: bool,
     input_meters: Vec<f32>,
     playback_meters: Vec<f32>,
     tick: u64,
@@ -250,6 +253,7 @@ impl MockDevice {
                 output_link: Vec::new(),
                 input_pair_link: Vec::new(),
             },
+            talkback_active: false,
             input_meters: vec![0.0; profile.input_count()],
             playback_meters: vec![0.0; profile.output_pair_count() * 2],
             tick: 0,
@@ -1384,6 +1388,15 @@ impl RmeDevice for MockDevice {
             .get_mut(output)
             .ok_or_else(|| Error::InvalidChannel(format!("Output {output}")))?;
         out.talkback = on;
+        Ok(())
+    }
+
+    fn talkback_active(&self) -> Option<bool> {
+        Some(self.talkback_active)
+    }
+
+    fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
+        self.talkback_active = on;
         Ok(())
     }
 

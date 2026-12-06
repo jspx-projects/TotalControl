@@ -10389,7 +10389,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                 );
                             }
                         }
+                        // A source change while Talkback is active must
+                        // re-apply the talkback routing with the new source.
+                        if matches!(property, 0x0028 | 0x0029)
+                            && self.device.talkback_active() == Some(true)
+                        {
+                            let config = self.talkback_config();
+                            let _ = self.device.set_talkback_with(false, &config);
+                            let _ = self.device.set_talkback_with(true, &config);
+                        }
                         self.sync_monitor_state();
+                        if property == 0x0027 {
+                            if let Some(field) = serialize::monitor_field(property) {
+                                self.store_monitor_field(field, value);
+                            }
+                        }
                     }
                 }
                 LawId::SetLinkedMirror | LawId::SetPostcondition => {}
@@ -10401,15 +10415,40 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// Store one block-3 global field in the monitor state before its device
-    /// side effect runs.
+    /// side effect runs.  The momentary Talkback on/off leaf is stored only
+    /// after the device accepts the switch.
     fn monitor_global_store(&mut self, property: u16, value: f32) -> bool {
         let Some(field) = serialize::monitor_field(property) else {
             return false;
         };
+        if field == FieldId::TalkbackEnabled {
+            return false;
+        }
+        self.store_monitor_field(field, value);
+        true
+    }
+
+    fn store_monitor_field(&mut self, field: FieldId, value: f32) {
+        let value = if matches!(
+            field,
+            FieldId::DimEnabled
+                | FieldId::ExternalInputEnabled
+                | FieldId::SpeakerBLink
+                | FieldId::SpeakerB
+                | FieldId::MuteFx
+                | FieldId::Mono
+                | FieldId::PflMode
+                | FieldId::PflExclusive
+                | FieldId::TalkbackEnabled
+        ) {
+            Value::Bool(value >= 0.5)
+        } else {
+            Value::Number(value)
+        };
         self.state.monitor.global.fields.insert(
             field,
             FieldValue {
-                value: Value::Number(value),
+                value,
                 meta: ValueMeta::new(
                     Authority::Device,
                     Sync::Pending,
@@ -10418,7 +10457,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 ),
             },
         );
-        true
     }
 
     /// Refresh the monitor paths and globals from the device settings.
@@ -13596,7 +13634,15 @@ mod tests {
             backend.state.monitor.global.fields[&FieldId::DimEnabled].value,
             Value::Bool(true)
         );
-        let _ = backend.write_monitor(0x0027, 1.0);
+        assert!(backend.write_monitor(0x0027, 1.0), "Talkback is handled");
+        assert_eq!(
+            serialize::monitor_field(0x0027),
+            Some(FieldId::TalkbackEnabled)
+        );
+        assert_eq!(
+            backend.state.monitor.global.fields[&FieldId::TalkbackEnabled].value,
+            Value::Bool(true)
+        );
         let _ = backend.write_monitor(0x0028, 2.0);
         assert!(
             backend.device.input_pair_linked(1),

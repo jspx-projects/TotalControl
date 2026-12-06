@@ -1338,6 +1338,11 @@ pub trait RmeDevice {
         Ok(())
     }
 
+    /// Current Control-room Talkback state.
+    fn talkback_active(&self) -> Option<bool> {
+        None
+    }
+
     /// Control-room Talkback switch.
     fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
         let _ = on;

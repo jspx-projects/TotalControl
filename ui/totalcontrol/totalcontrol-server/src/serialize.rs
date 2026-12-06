@@ -170,6 +170,7 @@ const MONITOR_FIELDS: &[(u16, FieldId)] = &[
     (0x0024, FieldId::ExternalInputEnabled),
     (0x0025, FieldId::ExternalInputSource),
     (0x0026, FieldId::ExternalInputGain),
+    (0x0027, FieldId::TalkbackEnabled),
     (0x0028, FieldId::TalkbackSource),
     (0x0029, FieldId::ListenbackSource),
     (0x002a, FieldId::TalkbackDim),

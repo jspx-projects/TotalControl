@@ -7664,6 +7664,10 @@ impl RmeDevice for Fireface {
         Fireface::set_talkback_receive(self, output, on)
     }
 
+    fn talkback_active(&self) -> Option<bool> {
+        Some(self.talkback_active)
+    }
+
     fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
         Fireface::set_talkback(self, on)
     }

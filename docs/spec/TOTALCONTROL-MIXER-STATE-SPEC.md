@@ -767,9 +767,11 @@ assigned output pair's fader level and the mute is that pair's output mute;
 the device has no distinct monitor level or mute register. A monitor path
 action resolves the assigned internal pair and writes both output sides.
 Dim, mono, mute FX, external input, talkback, listenback, cue/PFL and the
-assignments are monitor global fields. A block-3 monitor action refreshes the
-`MonitorState` path and global fields from the device result, so the model
-owns the value between polls.
+assignments are monitor global fields. Talkback on/off is the host-owned
+`TalkbackEnabled` field. It is stored from the device result and served as
+block-3 `0x0027`. A block-3 monitor action refreshes the `MonitorState` path
+and global fields from the device result, so the model owns the value between
+polls.
 
 Effect parameters are fields in the address space they belong to. There is no
 separate live processor store.
@@ -1863,6 +1865,25 @@ same identities.
 | `SetDerivedReconcile` | Derivation | derived cells or Main row | a dependent send or display is refreshed | §7.1 and `Cell` row |
 | `SetPostcondition` | Validation | none | the stored field and the device read-back agree | failure matrix |
 
+`SetDerivedReconcile` runs these monitor side-effect laws. Their names are
+working sub-law names, not `LawId` values.
+
+| Sub-law | Trigger | Writes | Postcondition | Evidence |
+|---|---|---|---|---|
+| `SetDimMainFader` | Dim `0x001a` | Main Out fader-column level; pre-dim cache | the Main Out fader reflects Dim on/off with the stored Dim level | `monitor_global_law.c`; `set_dim_with` tests |
+| `SetMuteFxMainReturn` | Mute FX `0x0020` | assigned Main Out and Speaker B FX-return leaves; saved levels | the assigned FX returns are -65 dB while Mute FX is on and return exactly on off | `cr-mutefx-fxret.pcap`; `cr-mutefx-move.pcap`; `set_mute_fx` tests |
+| `SetExternalInMuteFx` | External Input `0x0024` | Main and Speaker B routing and FX returns; options bit 5 | External Input replaces both monitor mixes and restores them on off | `cr-extin-2.pcap`; `set_external_input` tests |
+| `SetCuePflListen` | Cue `0x0018` in DAW Mode | input PF Listen field `0x0a` | exactly one input keeps PF Listen after the cue change | `monitor_global_law.c`; cue tests |
+| `SetTalkSourceCells` | Talk source `0x0028` | old and new source cells; both Main rows | the old Talk source has no routing and the new source is at unity | `monitor_global_law.c`; talkback tests |
+| `SetListenSourceCells` | Listen source `0x0029` | old Main row; new source Main cell | the Listen source starts with a clean Main display | `monitor_global_law.c`; listenback tests |
+
+`SetDimMainFader`, `SetMuteFxMainReturn` and `SetExternalInMuteFx` are
+implemented by the core device setters. `SetCuePflListen` applies only in
+TotalMix DAW Mode and is not a TCS mode. `SetTalkSourceCells` and
+`SetListenSourceCells` select the source, relink the pair and re-apply an
+active Talkback; their exact old/new cell clear and Main write remain open
+pending a device test.
+
 A law id without a row is a design error. Every row resolves from a concrete
 transition, compiles to a deterministic order and fails closed when a law is
 missing. The open evidence items in §14.1 remain open for the rows they name.
@@ -1950,7 +1971,7 @@ These items need evidence. None changes the model shape.
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
-| Monitor global ownership | Block-3 global fields | Block-3 globals are `Set` on monitor addresses; the Monitor row keeps assignment, link, cue, protection and refusal. Speaker B, External Input, Talkback and Talk/Listen source apply their device side effect from `SetDerivedReconcile`. The matrix/Main side-effect laws are decoded: Dim adjusts the Main Out fader; Mute FX saves and restores the assigned Main/Speaker B FX returns at -65 dB; External Input follows Mute FX; Cue writes PF Listen in DAW Mode; Talk and Listen update their source cells. Implementation is pending. The persisted model field for the Talkback on/off property is open. |
+| Monitor global ownership | Block-3 global fields | Block-3 globals are `Set` on monitor addresses; the Monitor row keeps assignment, link, cue, protection and refusal. Speaker B, External Input, Talkback and Talk/Listen source apply their device side effect from `SetDerivedReconcile`. Dim, Mute FX and External Input are implemented by the core device setters. Talkback on/off is the `TalkbackEnabled` monitor field. Talk/Listen source selection relinks the pair and re-applies an active Talkback; the exact old/new cell clear and Main write remain open pending a device test. Cue PF Listen applies only in TotalMix DAW Mode and is not a TCS mode. |
 | Reset and load law transform | Reset, Scene, TypedLoad | The measured reset is one ordered phase script. The load applies records in wire order. The Windows sender order is decoded: block-5 scalars, input/playback/output strips, matrix cells, block-3 settings and block-5 names. The measured scripts remain authoritative. Expressing each phase as a law sub-transition, and deciding the Reset row shape, is open. |
 
 ### 14.2 Review questions
