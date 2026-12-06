@@ -1,8 +1,14 @@
 # TotalControl Manual
 
-TotalControl is a control surface for RME Fireface interfaces on Linux. It
-replaces the vendor's mix application on Linux: routing, gains, EQ, dynamics,
-FX and snapshots, driven through the kernel driver.
+TotalControl is the suite for RME Fireface interfaces on Linux. It replaces
+the vendor's mix application on Linux: routing, gains, EQ, dynamics, FX and
+snapshots, driven through the kernel driver.
+
+The suite has two parts. **TCS** (TotalControl Server) owns the device, the
+current mix, the saved state, the startup policy and the Remote listeners.
+**TotalControl** is the native mixer GUI. TCS works with no GUI attached, and
+TotalMix Remote can use the same state. The full ownership model is in
+[`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md).
 
 This manual is written for the end user. It describes installation, setup
 and use. The developer specifications are in [`spec/`](spec/README.md); the
@@ -32,10 +38,10 @@ reduced control set.
 - [9. FX: sends, reverb and echo](#9-fx-sends-reverb-and-echo)
 - [10. Control Room](#10-control-room)
 - [11. Gestures](#11-gestures)
-- [12. Workspace and Options menus](#12-workspace-and-options-menus)
-- [13. Workspaces, snapshots, layouts, undo and redo](#13-workspaces-snapshots-layouts-undo-and-redo)
+- [12. Scene and Options menus](#12-scene-and-options-menus)
+- [13. Scenes, snapshots, layouts, undo and redo](#13-scenes-snapshots-layouts-undo-and-redo)
 - [14. Latency](#14-latency)
-- [15. Where TotalControl keeps its data](#15-where-totalcontrol-keeps-its-data)
+- [15. Where TCS and TotalControl keep their data](#15-where-tcs-and-totalcontrol-keep-their-data)
 - [16. Running in the background](#16-running-in-the-background)
 - [17. Device settings at startup](#17-device-settings-at-startup)
 - [18. The UCX front knob](#18-the-ucx-front-knob)
@@ -58,8 +64,8 @@ support is experimental: it uses the same kernel driver and covers the controls
 described in its protocol specification.
 
 For a device whose audio already works in the standard kernel driver,
-TotalControl uses that driver for the audio and adds a small second driver for
-the control and meters. The two work together and appear as one device. The
+TCS uses that driver for the audio and adds a small second driver for the
+control and meters. The two work together and appear as one device. The
 Digiface USB will work this way (in development).
 
 The source and RPM paths below are alternatives.  Use the source path to work
@@ -199,6 +205,11 @@ totalcontrol
 
 The window opens on the Mixer view. Quick and Matrix are in the top bar.
 
+TCS runs the device and the saved state. Start it from its tray entry, or let
+the session autostart start it. The TotalControl window is a GUI client: TCS
+pushes the current mix to it when it connects, and the GUI never opens the
+device itself.
+
 ### Desktop menu entry
 
 The `totalcontrol` RPM installs the desktop entry and icons into the system
@@ -236,146 +247,145 @@ Activities overview. The tray icon is separate from the menu entry: KDE
 shows it through StatusNotifierItem, while GNOME needs a StatusNotifierItem
 or AppIndicator extension.
 
-### TotalDaemon tray and settings
+### TCS tray and settings
 
-TotalDaemon is the user-space daemon that owns the device state and serves it
-to TotalMix Remote.  Its tray icon sits next to the TotalControl icon in the
-panel; the two are separate entries.
+TCS (TotalControl Server) is the user-space server that owns the device, the
+current mix, the startup policy and the Remote listeners. Its tray icon sits
+next to the TotalControl GUI icon in the panel; the two are separate entries.
 
-Left click opens the TotalDaemon popup.  The header shows a state dot and
-**Connected <model>** or **Disconnected**, with the reason underneath:
-TotalDaemon stopped, starting, no Fireface connected, or the failure.  The
-device list holds one radio row per connected unit and scrolls as the list
-grows.  The Remote line shows the endpoint TotalMix Remote connects to and the
-addresses of the connected clients, with a copy action.  The mixer line shows
-whether TotalControl is running and opens it.  The settings icon opens the
-tabbed settings window, the pin keeps the popup open, and the hamburger holds Start or
-Stop, Rescan, Start with session, Open TotalControl, Settings, the version line
-and Quit.  An unpinned popup closes when it
-loses focus or on Escape.  The popup opens against the tray icon: on KDE
-Wayland it runs through XWayland so the icon coordinates are honoured; a
-Wayland-only session places the window itself.
+Left click opens the TCS popup. The header shows a state dot and
+**Connected <model>** or **Disconnected**, with the reason underneath: TCS
+stopped, starting, no Fireface connected, a pending startup mismatch, or the
+failure. The device list holds one radio row per connected unit and scrolls
+as the list grows. The Remote line shows the endpoint TotalMix Remote connects
+to and the addresses of the connected clients, with a copy action. The mixer
+line shows whether the TotalControl GUI is running and opens it. The settings
+icon opens the tabbed settings window, the pin keeps the popup open, and the
+hamburger holds Start or Stop, Rescan, Start with session, Open TotalControl,
+Settings, the version line and Quit. An unpinned popup closes when it loses
+focus or on Escape. The popup opens against the tray icon: on KDE Wayland it
+runs through XWayland so the icon coordinates are honoured; a Wayland-only
+session places the window itself.
 
-The popup and the menu share one state.  A unit that is plugged in or removed,
-or a daemon that starts or stops outside the tray, appears without a manual
-rescan.  A second launch of TotalDaemon brings the existing popup forward
-instead of starting a second tray icon.
+The popup and the menu share one state. A unit that is plugged in or removed,
+or a server that starts or stops outside the tray, appears without a manual
+rescan. A second launch of TCS brings the existing popup forward instead of
+starting a second tray icon.
 
 The menu lists every connected Fireface under **Devices**, with the served
-unit checked.  Selecting a unit starts the daemon on it; selecting another
-unit switches the running daemon to it without stopping the daemon.  One unit
-is served at a time.  TotalMix Remote reloads the state and reconnects to the
-new unit.  A unit whose driver does not match the installed build is listed
-with a warning and cannot be selected.  **Start TotalDaemon** and **Stop
-TotalDaemon** control the daemon directly, and the status line names the
-served unit.
+unit checked. Selecting a unit starts TCS on it; selecting another unit
+switches the running server to it without stopping the server. One unit is
+served at a time. TotalMix Remote reloads the state and reconnects to the new
+unit. A unit whose driver does not match the installed build is listed with a
+warning and cannot be selected. **Start TCS** and **Stop TCS** control the
+server directly, and the status line names the served unit.
 
-Several TotalMix Remote clients can connect at once.  They share the live
-mixer state: a change from one client reaches the others, while each client
-keeps its own meter stream.  If TotalDaemon stops or restarts, TotalMix Remote
-shows `(offline)` briefly and reconnects by itself; it registers a new session
-when the daemon answers.  A normal stop closes the Remote sessions before the
-daemon exits.  The daemon holds a fixed number of simultaneous
-state sessions; a client that asks for a new full state while all sessions
-are busy waits for one to be released.
+When TCS starts on a unit it compares the unit's stored mix with its own
+current mix. If they differ it shows the startup mismatch dialogs before it
+advertises the unit. The tray presents the dialogs; TotalMix Remote is never
+asked to display them. The same comparison runs when a unit is reconnected
+after a USB removal.
 
-If the served unit is unplugged, TotalDaemon keeps running and shows no
-Fireface connected.  It stops serving the old unit, closes the Remote
-sessions and waits for a supported unit.  TotalMix Remote shows `(offline)`.
-When a supported unit is connected, TotalDaemon serves it and TotalMix Remote
-reconnects by itself.
+Several TotalMix Remote clients can connect at once. They share the current
+mix: a change from one client reaches the others, while each client keeps its
+own meter stream. If TCS stops or restarts, TotalMix Remote shows `(offline)`
+briefly and reconnects by itself; it registers a new session when TCS answers.
+A normal stop closes the Remote sessions before TCS exits. TCS holds a fixed
+number of simultaneous state sessions; a client that asks for a new full state
+while all sessions are busy waits for one to be released.
+
+If the served unit is unplugged, TCS saves the current mix before it releases
+the unit, keeps running and shows no Fireface connected. It stops serving the
+old unit, closes the Remote sessions and waits for a supported unit. TotalMix
+Remote shows `(offline)`. When a supported unit is connected, TCS serves it
+and TotalMix Remote reconnects by itself.
 
 TotalMix Remote shows its own connection state in the client title: the
 sample rate while live, `(disconnected)` when the host reports no device, and
-`(offline)` when no Remote data has arrived for about 1.5 seconds.  The
-sample rate in that title is the host device rate carried by a Remote state
-record; changing the device rate in TotalDaemon's Audio Config updates the
-Remote title.  The `@2` suffix is the last octet of the host IPv4 address
-(host `127.0.0.2`); host `192.168.56.101` shows `@101`.  It is not a
-TotalDaemon or device value.  The
+`(offline)` when no Remote data has arrived for about 1.5 seconds. The sample
+rate in that title is the host device rate carried by a Remote state record;
+changing the device rate in TCS's Audio Config updates the Remote title. The
+`@2` suffix is the last octet of the host IPv4 address (host `127.0.0.2`);
+host `192.168.56.101` shows `@101`. It is not a TCS or device value. The
 `disconnected` in the TotalMix FX window title is the host audio device, not
-the Remote link.  The clock source is not part of the Remote state.
+the Remote link. The clock source is not part of the Remote state.
 
 The Settings entry opens one settings window with five tabs: **Audio Config**,
-**OSC**, **MIDI**, **TotalControl** and **Remote**.  The selected tab shares
-the page colour and joins the page below it; the other tabs are darker.  Every
+**OSC**, **MIDI**, **Startup** and **Remote**. The selected tab shares the
+page colour and joins the page below it; the other tabs are darker. Every
 change is stored immediately and the Close action closes the window.
 
-Every tab uses one label column and one control column.  A value you can change
+Every tab uses one label column and one control column. A value you can change
 is shown in the bright text colour; a report is shown in the dim colour.
 
-The tray menu's **All Settings** entry opens the tabbed window.  The page
+The tray menu's **All Settings** entry opens the tabbed window. The page
 entries open one page in its own window, with the page name in the window title
-and a Close action.  The page body does not repeat the name.
+and a Close action. The page body does not repeat the name.
 
-- **Audio Config** has two columns.  The left column holds **DEVICE SETTINGS**
+- **Audio Config** has two columns. The left column holds **DEVICE SETTINGS**
   and the live **AUDIO ENGINE** group: clock source, sample rate, current rate,
   optical and S/PDIF format, word clock, pitch, the Line In, Line Out and Phones
   reference levels, and the engine in use with its graph rate, quantum, latency,
-  card stream and owner.  The right column starts with **DEVICE INFO** (model,
+  card stream and owner. The right column starts with **DEVICE INFO** (model,
   serial, firmware and digital-input lock) and continues with **DIAGNOSTICS**
   (card state, format, channels, delay and ring fill, plus the driver transport
-  counters when the daemon publishes them: underrun/overrun, max stall, USB,
-  bad packets, feedback, recoveries, gaps, rate mismatch, pointer and dropped
-  events).  Reset restarts the counts from the current reading.  The clock source is
-  read-only while audio runs.  The UC offers LTC (SMPTE linear timecode) as a
-  clock source; the UCX offers Internal, S/PDIF, Optical and Word clock.  The
-  sample rate is an editable picker when no host stream sets it and a gray
-  report otherwise.  The pitch slider is white
-  on the internal clock and a gray 0 % report under an external clock.  Changes
-  are written to the unit immediately.
+  counters: underrun/overrun, max stall, USB, bad packets, feedback, recoveries,
+  gaps, rate mismatch, pointer and dropped events). Reset restarts the counts
+  from the current reading. The clock source is read-only while audio runs.
+  The UC offers LTC (SMPTE linear timecode) as a clock source; the UCX offers
+  Internal, S/PDIF, Optical and Word clock. The sample rate is an editable
+  picker when no host stream sets it and a gray report otherwise. The pitch
+  slider is white on the internal clock and a gray 0 % report under an external
+  clock. Changes are written to the unit immediately.
 - **OSC** configures the OSC surface: enable, protocol, ports and the remote
-  controller address.  The protocol chooses the banked OSC 1.96 address space
+  controller address. The protocol chooses the banked OSC 1.96 address space
   or the Global OSC address space.
 - **MIDI** selects the controller port, its input and output, the protocol
   definition and the assignments.
-- **TotalControl** holds startup sync, audio performance, virtual surround and
-  the VU meter release.  Startup sync and audio performance are stored
-  immediately and take effect when TotalControl next starts.  Virtual surround
-  and the VU release are read-only until TotalDaemon owns the mixer; they show
-  the values TotalControl last saved.
+- **Startup** holds startup sync and audio performance. Both are TCS settings
+  and take effect at the next connect or engine start. The OVR full-scale
+  sample count is also a TCS setting because every client must observe the same
+  OVR rule. Virtual surround is part of the current mix and is edited in the
+  mixer GUI. The VU release is a GUI preference and is not a TCS setting.
 - **Remote** shows the endpoint TotalMix Remote connects to, the port and the
-  number of connected clients.  The port is editable while TotalDaemon is
-  stopped and fixed while it is connected.  The next daemon start binds the
-  chosen port.
+  number of connected clients. The port is editable while TCS is stopped and
+  fixed while it is connected. The next TCS start binds the chosen port.
 
-The settings process is one instance.  A second launch brings the requested
-window forward instead of starting another process.  Opening a settings window
-never starts TotalControl.  The MIDI and OSC changes are stored with the rest
-of the host settings and apply when the surface next starts.  The Audio page
-writes the unit immediately.  TotalControl keeps its own tray icon, menu and
-Settings dialog, including its own copy of the TotalControl rows, until the
-mixer moves to TotalDaemon.
+The settings process is one instance. A second launch brings the requested
+window forward instead of starting another process. Opening a settings window
+never starts the mixer GUI. The MIDI and OSC changes are stored in TCS settings
+and apply when the surface next starts. The Audio page writes the unit
+immediately. The mixer GUI keeps its own GUI config and its own presentation
+settings.
 
 ### TotalMix remote
 
-TotalMix Remote is RME's separate mixer GUI.  TotalControl is the host: it
-keeps the mixer state and owns the host options that a mixer GUI normally
-manages, including the device, clock, Control Room, groups, snapshots,
-layouts and the workspace.  TotalMix Remote is a GUI binding to that state.
-A change in the Remote is applied by TotalControl to the device; the Remote
-does not keep a second mixer.
+TotalMix Remote is RME's separate mixer GUI. TCS is the host: it keeps the
+current mix and owns the server options that a mixer GUI normally manages,
+including the device, clock, Control Room, groups, snapshots, layouts and the
+startup policy. TotalMix Remote is a GUI binding to that state. A change in
+the Remote is applied by TCS to the device; the Remote does not keep a second
+mixer.
 
 The same client runs in two places:
 
-- **Local GUI.** TotalMix Remote runs on the same Linux machine as
-  TotalControl.  It uses the loopback path and gives the vendor Remote UI on
-  the desktop.
-- **Remote GUI.** TotalMix Remote runs on another machine on the network.
-  TotalControl serves the mixer over the network and the Remote shows it
-  there.
+- **Local GUI.** TotalMix Remote runs on the same Linux machine as TCS. It
+  uses the loopback path and gives the vendor Remote UI on the desktop.
+- **Remote GUI.** TotalMix Remote runs on another machine on the network. TCS
+  serves the mixer over the network and the Remote shows it there.
 
-Use TotalMix Remote 2.0 with TotalControl.
+Use TotalMix Remote 2.0 with TCS.
 
 The Remote's Preferences page holds the client-side options: Follow Submix of
-Host, channel-layout sync, MADI channel grouping and the local MIDI page.
-Host options stay with TotalControl.  The Remote's Settings pages that are
-host-only are configured through TotalDaemon.
+Host, channel-layout sync, MADI channel grouping and the local MIDI page. The
+remote's own window and local preferences are its GUI config. Server options
+stay with TCS. The Remote's Settings pages that are host-only are configured
+through TCS settings.
 
 #### Connect from another machine
 
-1. Start TotalDaemon and select the unit to serve from its tray menu.
-2. Start TotalDaemon so the daemon listens on the network address.  Set
+1. Start TCS and select the unit to serve from its tray menu.
+2. Start TCS so the server listens on the network address. Set
    `TOTALCONTROL_HOST_IP` to the address clients use and keep
    `TOTALCONTROL_PORT` at `7010`:
 
@@ -391,7 +401,7 @@ host-only are configured through TotalDaemon.
    ```
 
    `0.0.0.0` listens on every interface.  A specific address listens on that
-   interface only.  TotalDaemon reads the variables when it starts, so set
+   interface only.  TCS reads the variables when it starts, so set
    them before the tray or the script starts.
 3. Allow both TCP and UDP on the same port in the host firewall.  For
    firewalld:
@@ -403,7 +413,7 @@ host-only are configured through TotalDaemon.
    ```
 
 4. In TotalMix Remote open **Host Connection Settings**.  Set **Host Name**
-   to the TotalControl machine's address, set **Port** to `7010`, enable the
+   to the TCS machine's address, set **Port** to `7010`, enable the
    host and connect.
 5. The client title shows the served unit and its sample rate.
 
@@ -442,10 +452,10 @@ that client's own submix view and does not move the host or another client.
   link.
 - A Remote that asks for a new full state while all state sessions are busy
   waits for one to be released.
-- Selecting another unit in the TotalDaemon tray switches the served unit.
-  The Remote reloads the state and reconnects.
+- Selecting another unit in the TCS tray switches the served unit. The
+  Remote reloads the state and reconnects.
 
-The Remote protocol in TotalControl does not authenticate users.  Run it only
+The Remote protocol in TCS does not authenticate users.  Run it only
 on a trusted local network and do not expose the Remote port to the internet.
 
 ### Check the device
@@ -465,19 +475,20 @@ device.
 
 The **Device** selector at the top lists every detected unit (by model and
 serial); with several units connected, choose the one to control. Each unit
-keeps its own workspace and settings. If the active unit is unplugged or
-claimed by another system, TotalControl saves its workspace and switches to
-the next available unit, or to a simulation if none is usable; the unit
-returns automatically when it reappears. A unit whose driver is too old for
-this TotalControl build is shown with a red "!" — hover for "incompatible
-driver". TotalControl then falls back to the next unit or a simulation;
-updating the driver (or TotalControl) restores the unit. This is why the
+keeps its own TCS-state and GUI config. If the active unit is unplugged or
+claimed by another system, TCS saves TCS-state and switches to the next
+available unit, or to a simulation if none is usable; the unit returns
+automatically when it reappears. The next connect compares TCS-state with the
+unit and shows the startup mismatch dialogs if they differ. A unit whose driver is too old for
+this TCS build is shown with a red "!" — hover for "incompatible
+driver". TCS then falls back to the next unit or a simulation;
+updating the driver (or TCS) restores the unit. This is why the
 mixer may occasionally show a simulation instead of your hardware.
 
 ### Low-latency host tuning
 
-TotalControl can hold the latency constraint for you: enable `Keep the audio
-CPUs awake while streaming` in `Options > TotalControl`, and choose the `Max
+TCS can hold the latency constraint for you: enable `Keep the audio
+CPUs awake while streaming` in the TCS settings Startup tab, and choose the `Max
 sleep time`: `0 µs` forbids every sleep state (the strongest protection, the
 highest idle power), `10 µs` allows the shallowest sleep states (most of the
 protection, less power). The setting is off by default, takes effect while the
@@ -542,7 +553,7 @@ support software termination. If it is not shown, your unit sets termination
 with a switch on the back panel. The UC exists in two hardware revisions: the
 earlier has a recessed mechanical switch (with a 75 Ω LED) and no software
 control; the later revision supports the software setting. On the UCX,
-termination is always software-controlled. TotalControl reads the setting from
+termination is always software-controlled. TCS reads the setting from
 the unit when it connects.
 
 The panel separates what the device owns from what the host engine drives. In
@@ -557,7 +568,7 @@ device is actually running, you cannot change it there, and its tooltip names
 the owner (`Controlled by <owner>`). On an external clock the rate is not yours
 to set and the row keeps its place as a blank placeholder. The host stream is
 the rate authority on every path, and the device keeps the last rate after the
-stream stops; TotalControl does not restore an older value.
+stream stops; TCS does not restore an older value.
 Directly below it,
 `Current rate` is a read-only readout of the rate the device is actually
 clocking, shown in hertz (for example `47,952 Hz`). When pitch is active it is
@@ -572,13 +583,13 @@ is absent when no digital input carries a signal. A row appears when a source
 becomes active, so the panel below it moves down; the row disappears when the
 signal goes away.
 
-TotalControl has one playback policy: interrupt scheduling with a period-aligned
+TCS has one playback policy: interrupt scheduling with a period-aligned
 safety cushion. There is no scheduling mode to choose. The quantum is the buffer
 control.
 
 The host stream is the rate authority on every path: a PipeWire client, a JACK
 client or a direct-ALSA DAW sets the rate, and the quantum where it supports it.
-TotalControl follows it and names the owner. When the stream stops, the device
+TCS follows it and names the owner. When the stream stops, the device
 keeps the last rate and quantum; the next start uses the last value. While
 nothing is playing you can set the rate and quantum; those values are the
 defaults a later non-conducting stream uses.
@@ -631,7 +642,7 @@ shows the graph rate that follows it.
 
 Rate and quantum changes apply whether or not audio is playing. While a stream
 plays, the change applies over a few seconds and the player keeps running. When
-nothing is playing, TotalControl briefly activates the device to apply the
+nothing is playing, TCS briefly activates the device to apply the
 change, so the device already runs at the requested rate and quantum before the
 next stream starts. Until a change takes effect, the affected value is
 orange, and a toast at the bottom of the window announces the change when it is
@@ -644,23 +655,23 @@ scheduling, so a request of 128 is confirmed when the card runs 128-frame
 periods.
 
 When the device is slaved to an external clock, the rate is determined by the
-device and the rate picker is a grayed report. TotalControl writes the rate the
+device and the rate picker is a grayed report. TCS writes the rate the
 unit reports at the selected clock input as the preferred graph default, never
 as a force, so a DAW and every application start at the external rate. If a host
 runs another rate, a persistent warning names both rates; set the host's rate to
 the external rate in that host.
 
 When another process owns the device — `jackd` (JACK) or a DAW opening the card
-directly (ALSA) — TotalControl detects the owner from the kernel and steps
+directly (ALSA) — TCS detects the owner from the kernel and steps
 aside: the engine heading names the owner (`JACK` or `ALSA`), and the rate and
 quantum belong to the owner. The `Sample rate` and `Quantum` pickers stay
 visible but grayed, showing the rate and period the owner is actually running;
-their tooltips name the owner. TotalControl writes nothing to the clock while
+their tooltips name the owner. TCS writes nothing to the clock while
 the owner runs. The mixer and meters keep working, and the mixer scene is
 reapplied when the owner's stream starts or changes rate.
 
 The owner's rate is honored: when a DAW opens the card at its project rate, the
-device moves to that rate and TotalControl reports it (the device follows the
+device moves to that rate and TCS reports it (the device follows the
 DAW, so nothing is resampled). This is why you set the rate in your DAW for
 direct-ALSA work, and in `jackd` for JACK work.
 
@@ -675,7 +686,7 @@ the DAW. The device confirms the rate from its own clock readback.
    PipeWire. A DAW that opens the card directly does not reserve it, so PipeWire
    must release it first. Only one process can hold the device at a time; a
    second opener is refused by the kernel.
-2. (Optional) Set the rate in TotalControl while the device is idle.
+2. (Optional) Set the rate in TCS while the device is idle.
 3. Start `jackd` with a rate and period that match your session, then start the
    DAW (which follows `jackd`):
 
@@ -719,17 +730,17 @@ and `-p × -n` must be at least the buffer minimum (64/128/256 frames). On ISO
 Thus `-p 128 -n 3` is valid at every rate. The low-latency choices are
 `-p 32 -n 3` at 48 kHz, `-p 32 -n 4` at 96 kHz and `-p 64 -n 4` at 192 kHz.
 A non-multiple `-p`, or a buffer below the minimum, is refused when `jackd`
-opens the device. The JACK server owns the period; TotalControl reports the
-running value and does not change it.
+opens the device. The JACK server owns the period; TCS reports the running
+value and does not change it.
 
 To change the rate or quantum of a running `jackd`, restart it — the JACK API
-fixes both at server start. TotalControl reports the owner's values while it
+fixes both at server start. TCS reports the owner's values while it
 runs and guides the matching command here; it does not restart the server for
 you.
 
 **External clock (SPDIF / ADAT / Word clock).** When the device clock source is
 set to an external input, the device is slaved to that source and its actual
-rate is the source's rate; TotalControl reports it and the rate is read-only.
+rate is the source's rate; TCS reports it and the rate is read-only.
 `jackd` fixes its rate at startup and the JACK API cannot change it, so start
 jackd with `-r` equal to the external source's rate:
 
@@ -745,8 +756,8 @@ the audio is not clean. If the external source changes rate mid-session, restart
 jackd at the new rate. Pitch is held at 0 % under an external clock.
 
 The `Graph` line always shows the rate the card is running at, in every state.
-A rate change while no stream runs is a runtime change, so it does not add an undo
-step or mark the workspace dirty. The quantum is stored in the workspace and
+A rate change while no stream runs is a runtime change, so it does not add an
+undo step or mark TCS-state dirty. The quantum is a TCS setting and is
 restored when no stream or conducting node owns the graph.
 
 The `Pitch` slider changes the speed and pitch of the whole interface from
@@ -765,15 +776,15 @@ an external clock source (SPDIF, Optical/ADAT, Word Clock) the interface is
 slaved to that clock: the slider is shown disabled at 0 % with a tooltip, pitch
 is held at 0 %, and the externally applied rate is respected. A conducting
 PipeWire client sets the nominal rate; the device clock carries the pitch, and
-TotalControl re-applies it after a client rate change, clamped to the new
-rate's ceiling. TotalControl re-applies the current pitch after a stream
+TCS re-applies it after a client rate change, clamped to the new
+rate's ceiling. TCS re-applies the current pitch after a stream
 restart.
 
-Pitch is restored from a workspace or the startup scene when the clock and
+Pitch is restored from TCS-state or the startup scene when the clock and
 scheduling preconditions allow it. Changing the clock source or the
 rate-follow mode resets it to 0 %. Set it again from the slider after such a
-change. The device loses the DDS word at power-off, so TotalControl keeps the
-value in the workspace rather than reading it back.
+change. The device loses the DDS word at power-off, so TCS keeps the value in
+TCS-state rather than reading it back.
 
 ### About dialog
 
@@ -948,8 +959,8 @@ selects the unit's own measured rate in the list, so you can see what it
 is: 25 dB/s on the UC, 10 dB/s on the UCX (and on devices not yet
 measured). A slower release holds the bar up longer (a steadier readout); a
 faster one follows the music more closely. This affects only the RMS bar —
-the peak line keeps its own hold and release. The choice is saved with the
-workspace.
+the peak line keeps its own hold and release. The choice is saved in the GUI
+config.
 
 The meter scale runs from -65 dB at the bottom to +6 dB at the top. The
 whole area above 0 dB is red. The ruler has an unlabelled green tick at
@@ -986,9 +997,9 @@ follows the device's input over word.
 The RMS bar is mathematically correct RMS: a full-scale sine reads about
 -3 dB on it. TotalControl does not apply an RMS +3 dB display shift.
 
-TotalControl uses a fixed two-second peak hold and a global OVR trigger of
-three consecutive full-scale samples. OVR is a sample count, not a dB
-threshold.
+The meters use a fixed two-second peak hold. The OVR trigger is a TCS setting:
+a count of consecutive full-scale samples, three by default. OVR is a sample
+count, not a dB threshold.
 
 The meters show the level as it arrives at the interface. If the host
 (PipeWire) volume is below 0 dB, a full-scale recording reaches the
@@ -1354,12 +1365,12 @@ The buttons are one channel wide, in the host application's order:
 
 | Button | Kind | Outputs affected | In the current mix |
 |---|---|---|---|
-| `dim` | Latching | Main Out; Speaker B if linked | Yes, snapshot and workspace |
+| `dim` | Latching | Main Out; Speaker B if linked | Yes, snapshot and scene |
 | `recall` | Momentary | Main Out; Speaker B if linked | No, momentary |
-| `speaker B` | Latching | Switches monitoring between Main and Speaker B | Yes, snapshot and workspace |
+| `speaker B` | Latching | Switches monitoring between Main and Speaker B | Yes, snapshot and scene |
 | `mono` | Latching | Active monitor output | Yes |
 | `talkback` | Toggle | Every Talkback receiver, plus Phones and Main for Listenback | No, momentary; receive flags are in the current mix |
-| `ext. input` | Latching | Main Out | Yes, workspace |
+| `ext. input` | Latching | Main Out | Yes, snapshot and scene |
 | `mute FX` | Latching | Reverb and Echo returns on Main Out | Yes |
 | `settings` | Toggles the dialog | — | No |
 | `assign` | Opens the menu | The monitoring assignments | No, preferences |
@@ -1382,7 +1393,7 @@ Main fader, Dim and Recall by the same amount, keeping its offset. With the
 link off, Speaker B keeps its own level. Dim does not attenuate the Phones
 outputs; Talkback has its own Phones Dim amount.
 
-Dim is part of the current mix and is stored in a snapshot or workspace. The
+Dim is part of the current mix and is stored in a snapshot and a scene. The
 saved scene stores the active state, the pre-Dim speaker levels and the Dim
 amount, so loading it restores the same dimmed monitoring state.
 
@@ -1406,8 +1417,8 @@ path. The other monitor output is muted while inactive: with Speaker B off
 the Speaker B output is silent, and with it on Main Out is silent (see
 [Control Room behaviour](#control-room-behaviour)).
 
-Speaker B is part of the current mix and is stored in a snapshot or
-workspace. Loading a workspace restores the saved monitor path after the
+Speaker B is part of the current mix and is stored in a snapshot and a
+scene. Loading a scene restores the saved monitor path after the
 saved assignments are installed. Clearing the Speaker B assignment also
 clears Speaker B and turns the button off.
 
@@ -1455,8 +1466,8 @@ Mono has no effect.
 
 Talkback is the engineer’s communication path to the performers. Click
 **talkback** to switch it on; the button stays lit while it is active. Click
-it again to switch it off. Talkback is momentary: opening a workspace or
-restarting TotalControl starts with Talkback off. The per-output receive
+it again to switch it off. Talkback is momentary: opening a scene or
+restarting TCS starts with Talkback off. The per-output receive
 switches are part of the current mix and are restored with it.
 
 While Talkback is active:
@@ -1505,7 +1516,7 @@ The source list contains hardware inputs only.
 The button is available when a source pair is configured and a Main Out is
 assigned. Changing the source or gain while External Input is active
 re-engages the path with the new values. The active External Input state is
-stored in a workspace and restored when that workspace is opened.
+stored in TCS-state and restored when that scene is opened.
 
 ### PFL
 
@@ -1519,20 +1530,20 @@ restores the previous submix and FX returns.
 Control Strip's global Solo master shows `F` while a PFL input is active; it
 turns the active PFL inputs off and can bring them back, like the ordinary
 Solo master. Playback and input Solo behave normally. Output strips use Cue.
-The active PFL inputs are stored in a workspace and restored when that
-workspace is opened.
+The active PFL inputs are stored in TCS-state and restored when that scene
+is opened.
 
 ### What is stored where
 
 | State | Stored in |
 |---|---|
-| Main and Speaker B assignments | TotalControl preferences; also saved in a workspace |
-| Phones 1–4 destinations | TotalControl preferences; also saved in a workspace |
-| Main Dim amount, Recall level, Talkback/Listenback settings, Speaker B link | TotalControl preferences; also saved in a workspace |
-| Dim and Speaker B active state | Current mix (snapshot and workspace) |
+| Main and Speaker B assignments | TCS-state; also saved in a scene |
+| Phones 1–4 destinations | TCS-state; also saved in a scene |
+| Main Dim amount, Recall level, Talkback/Listenback settings, Speaker B link | TCS-state; also saved in a scene |
+| Dim and Speaker B active state | Current mix (snapshot and scene) |
 | Talkback and Listenback active state | Not stored; starts off |
-| External Input and PFL active state | Workspace |
-| Mono, Mute FX and the mixer levels | Current mix (snapshot and workspace) |
+| External Input and PFL active state | Current mix, snapshot and scene |
+| Mono, Mute FX and the mixer levels | Current mix (snapshot and scene) |
 
 ### Control Room Settings
 
@@ -1552,7 +1563,7 @@ The panel has four sections:
 
 The source lists start with `None` and then use the hardware input names. The
 five level controls cover `-65.0` to `0.0 dB` in `0.5 dB` steps. The settings
-are saved per device in TotalControl's own preferences, not in the current mix.
+are saved per device in TCS-state, not in the current mix.
 
 Changes apply as you make them — the panel stays open so you can hear the
 effect while you adjust, and the External Input source/gain and the Solo/PFL
@@ -1589,9 +1600,9 @@ and `Phones 1`–`Phones 4`, regardless of the View → Names setting, and they
 cannot be renamed. The hardware channel feeding each destination is listed
 by its own hardware name in the second menu level.
 
-The Main and Speaker B assignments are kept with your TotalControl
-preferences. They are restored at startup. A snapshot does not change them;
-loading a workspace restores the assignments saved in that workspace.
+The Main and Speaker B assignments are TCS-state. They are restored at
+startup. A snapshot does not change them; loading a scene restores the
+assignments saved in that scene.
 
 Clicking a Control Room strip — including its name, fader or switches —
 selects it as the current submix, like any other output. Control Room
@@ -1628,11 +1639,11 @@ front-panel equivalent controls of the unit.
   typed values follow it) and leaves the group untouched; there is no
   Ctrl+click.
 
-## 12. Workspace and Options menus
+## 12. Scene and Options menus
 
-The top bar has a `WORKSPACE` menu before `OPTIONS`. `WORKSPACE` opens and
-saves the complete host-side configuration described in section 13, and
-contains the built-in `Factory Workspaces` layouts.
+The top bar has a `SCENE` menu before `OPTIONS`. `SCENE` opens and saves the
+mixer scene described in section 13, and contains the built-in `Factory
+Scenes` layouts.
 
 The `OPTIONS` menu contains `Audio Config`, `TotalControl`, `Control Room`
 and `Reset Mix`, in that order. `Control Room` is shown for models whose
@@ -1663,65 +1674,67 @@ is linked. A pair you split before the reset is linked again. The reset then
 clears the matrix and rebuilds the factory routing, so the split/link state
 from the previous mix does not survive.
 
-`TotalControl` opens the centered TotalControl settings dialog: background
-behaviour, startup sync, the virtual surround outputs described in
-Appendix B, and the MIDI and OSC remote controls described in Appendix C.
-The mixer is dimmed and cannot be used with the mouse or keyboard
-until the dialog closes. Independent options are checkboxes; one-of-many choices such as
-the startup sync direction and OSC protocol are radio buttons.
+`TotalControl` opens the centered GUI preferences dialog: background
+behaviour, the VU display and the virtual surround outputs described in
+Appendix B. MIDI, OSC and the startup policy are TCS settings and are edited
+in the TCS settings window described under TCS tray and settings. The mixer is dimmed and
+cannot be used with the mouse or keyboard until the dialog closes. Independent
+options are checkboxes; one-of-many choices are radio buttons.
 
-## 13. Workspaces, snapshots, layouts, undo and redo
+## 13. Scenes, snapshots, layouts, undo and redo
 
-TotalControl keeps your work in four layers.  “Scene” is an internal code
-term for a mixer state; the interface uses the terms below.
+TCS keeps the mixer and the recall libraries. The GUI keeps only its own
+presentation state. “Scene” is the user name for a saved mixer state.
 
 | Term | Meaning |
 |---|---|
-| **Live state** | The current host state managed by TD: mixer, Control Room, snapshots, layouts, groups, masters, labels and the Remote metadata. TD saves it automatically. |
-| **GUI state** | The TotalControl presentation state: window, view, selection, panels and other GUI-only options. |
-| **Workspace** | The complete host state for one unit: the live state plus the GUI state. It is the umbrella term. |
-| **Current workspace** | The workspace for the connected unit, assembled from its live state and GUI state and saved automatically. |
-| **Scene** | A saved projection of the live state that can be recalled. |
-| **Snapshot** | One named scene in a slot. The slot and name are live state; the data is a scene. |
+| **TCS-state** | The current mix managed by TCS: mixer, Control Room, snapshots, layouts, groups, masters, labels and the Remote metadata. TCS saves it automatically. |
+| **TCS settings** | Global and per-unit server behaviour: selected unit, Remote port, OSC, MIDI, audio engine, meter OVR and the startup policy. |
+| **GUI config** | The TotalControl presentation state: window, view, selection, panels, VU display and other GUI-only options. |
+| **Scene** | A saved projection of TCS-state that can be recalled. |
+| **Snapshot** | One named scene in a slot. The slot and name are TCS-state; the data is a scene. |
 | **Device setup** | One of the unit's own six states, separate from host files. |
 
 | Layer | Contains | Stored |
 |---|---|---|
-| **Live state** | The mixer, Control Room, eight named snapshots, labels, groups (including the global fader group), layouts, masters and the Remote metadata | TD live state file |
-| **GUI state** | Window, view, selection, panels and other presentation options | TC GUI state file |
-| **Workspace** | The live state plus the GUI state | The two stores above; an explicit `.tcws` bundle |
-| **Scene** | One mixer state: routing, faders, names, trims and the device settings TotalControl manages | A snapshot slot or an explicit scene file |
-| **Snapshot** | A scene in a slot | The live state; an explicit workspace copy |
-| **Device setup** | The unit's own six-slot state | The interface, not TotalControl |
+| **TCS-state** | The mixer, Control Room, eight named snapshots, labels, groups (including the global fader group), layouts, masters and the Remote metadata | TCS-state file |
+| **TCS settings** | Selected unit, Remote port, OSC, MIDI, audio engine, OVR and startup policy | TCS settings file |
+| **GUI config** | Window, view, selection, panels, VU display and other presentation options | GUI config file |
+| **Scene** | One mixer state: routing, faders, names, trims and the device settings TCS manages | A snapshot slot or an explicit `.tcscene` file |
+| **Snapshot** | A scene in a slot | TCS-state |
+| **Device setup** | The unit's own six-slot state | The unit, not a host file |
 
-### Workspaces
+### Scenes
 
-`WORKSPACE` opens a menu:
+`SCENE` opens a menu:
 
-- `Open Workspace…`
-- `Save Workspace`
-- `Factory Workspaces  ▸`
-- `Save Workspace As…`
+- `Open Scene…`
+- `Save Scene`
+- `Factory Scenes  ▸`
+- `Save Scene As…`
 
-The Factory Workspaces child menu contains `5.1 Direct`, `7.1 Direct`,
+The Factory Scenes child menu contains `5.1 Direct`, `7.1 Direct`,
 `5.1 → 4.0` and `7.1 → 4.0`.
 
 The file dialogs start in the last folder you used, or in your `Documents`
-folder when there is no remembered folder. A workspace is one JSON file with
-the `.tcws` extension. Save writes atomically; a failed save cannot destroy the
-previous file.
+folder when there is no remembered folder. A scene is one JSON file with the
+`.tcscene` extension. Save writes atomically; a failed save cannot destroy the
+previous file. There is no combined workspace file; the GUI config is saved
+separately and automatically.
 
-Factory workspaces start from a clean mixer, not from the current one.
+Factory scenes start from a clean mixer, not from the current one.
 Routing, playback and input sends, FX sends and returns, Reverb/Echo, EQ,
-dynamics, mutes, solos, labels, groups, layouts and snapshots are reset.
-Device-owned clock, sample rate, reference levels and preamps are kept. No
-return FX or other processing is switched on, and the FX column starts
-collapsed.
+dynamics, mutes, solos and labels are reset. Device-owned clock, sample rate,
+reference levels and preamps are kept. No return FX or other processing is
+switched on, and the FX column starts collapsed. Snapshots, layouts and groups
+are TCS-state libraries and are not part of a scene; they are left unchanged.
+TODO: whether a factory scene also resets those libraries is a TCS operation
+to define.
 
 Direct layouts route the virtual surround sink channels one-to-one to the
 first available hardware-output pairs. On the Fireface UC/UCX that is:
 
-| Workspace | Source | Hardware outputs |
+| Scene | Source | Hardware outputs |
 |---|---|---|
 | `5.1 Direct` | Front L/R | AN1/2 |
 | | Center/LFE, split mono | AN3/4 |
@@ -1734,7 +1747,7 @@ first available hardware-output pairs. On the Fireface UC/UCX that is:
 The 4.0 layouts do not create a new sink. They downmix the 5.1 or 7.1 sink
 into two full-range pairs, named Front and Rear on AN1/2 and AN3/4:
 
-| Workspace | Downmix |
+| Scene | Downmix |
 |---|---|
 | `5.1 → 4.0` | Front L/R direct; Center to front L+R at 0.707; LFE to front L+R at 0.707; Side L/R to rear L/R at unity |
 | `7.1 → 4.0` | Front L/R direct; Center to front L+R at 0.707; LFE to front L+R at 0.707; Rear L/R and Side L/R both to rear L/R at unity |
@@ -1747,68 +1760,64 @@ not add bass management or a sub output.
 Front L/Front R, Rear L/R and Side L/R remain linked stereo pairs; Center,
 LFE and other mono channels are split mono. Linked user labels drop the L/R
 suffix (`Front L` + `Front R` displays `Front`); a split pair shows the two
-individual names. The used outputs form group 1. Loading a factory workspace
-also clears Control Room assignments that use its output pairs, so those
-pairs stay available to the surround layout. A factory workspace has no file
-yet: `Save` opens Save As and writes a normal `.tcws` file. You can remap the
-output routing afterwards and save that result.
+individual names. The used outputs form group 1. Loading a factory scene also
+clears Control Room assignments that use its output pairs, so those pairs stay
+available to the surround layout. A factory scene has no file yet: `Save`
+opens Save As and writes a normal `.tcscene` file. You can remap the output
+routing afterwards and save that result.
 
 When an output pair is split, selecting one output channel selects only that
 mono bus. Its strip is the only active output surface, and the source send
 faders edit that mono matrix column. A linked pair keeps the pair-level
 submix.
 
-A workspace contains:
+A scene contains:
 
-- the current mix, including pitch/varispeed and Dim/Speaker B state;
-- all eight snapshots and their names;
+- the current mix, including Dim/Speaker B state;
 - user channel labels;
-- the four mute/solo/fader groups, the global fader group and the mute/solo masters with their held state;
-- the six layout slots and the current collapsed/expanded strips;
-- view, row mode, sidebar, zoom and selected-output state;
-- open channel panels and flyouts;
 - Control Room assignments and monitoring settings;
 - active Cue, External Input and PFL states;
 - each output's Talkback receive flag, as part of the current mix;
-- the virtual surround-output settings;
-- the window size, position, fullscreen state and scroll positions.
+- the virtual surround-output settings.
 
-Undo/redo history, open dialogs, meters, animations, pointer state, active
-Talkback and Listenback, and transient selections are not saved. The unit's
-six device setups and the device serial number are not part of the live state.
+A scene does not contain the eight snapshots, the six layout slots, the
+groups, the GUI view or window state. Those are separate TCS-state or GUI
+config. Undo/redo history, open dialogs, meters, animations, pointer state,
+active Talkback and Listenback, and transient selections are not saved. The
+unit's six device setups and the device serial number are device state.
 Sample rate, pitch/varispeed and the active Dim and Speaker B states are
-stored in the live state.
+TCS-state.
 
-Opening a workspace replaces all of the above and applies its live state to
-the device. TotalControl first warns that loading a workspace will overwrite
-the current workspace; the buttons are `Cancel` and `Open` (or `Load` for a
-factory workspace). `Cancel` leaves the current workspace unchanged. A
-workspace written for a different device model is refused.
+Opening a scene replaces the mixer and applies it to the device. The GUI first
+warns that loading a scene will overwrite the current mix; the buttons are
+`Cancel` and `Open` (or `Load` for a factory scene). `Cancel` leaves the
+current mix unchanged. A scene written for a different device model is
+refused.
 
-The `WORKSPACE` label shows `*` while the workspace has changes since the last
-explicit Save. Saving clears the marker. The live state is saved by TD; the
-GUI state is saved by TotalControl. An explicit workspace file is a portable
-bundle of both. Both are separate from the unit's device setups.
+The `SCENE` label shows `*` while the current mix has changes since the last
+explicit Save. Saving clears the marker. TCS-state is saved by TCS; the GUI
+config is saved by the GUI. There is no combined workspace file.
 
-Clicking `OPTIONS` while the Workspace menu is open switches to the Options
-menu immediately, and the reverse. Submenus open on the first click.
+Clicking `OPTIONS` while the Scene menu is open switches to the Options menu
+immediately, and the reverse. Submenus open on the first click.
 
 ### Snapshots
 
 **Snapshots** are eight numbered slots, each with a name. Select a slot and
 edit its name in the field below the Store action. They store a complete mixer
-state but not the GUI state, groups or layout. Recall applies the stored mix to
-the device at once. The live state is saved every minute while it changes and
-again when TD closes, the unit is lost or units are switched. The GUI state is
-saved by TotalControl under the same events.
+state but not the GUI config, groups or layout. Recall applies the stored mix
+to the device at once. TCS saves TCS-state every minute while it changes and
+again when TCS closes, the unit is lost or units are switched. The GUI config
+is saved separately by the GUI.
 
 ### Layouts
 
 **Layouts** are six slots for the collapsed/expanded strip set. They are part
-of the current workspace and of a saved workspace, not separate mixer states.
-The strip layout itself — sizes, colours and which controls a channel type
-shows — is the optional `gui-layout.json` presentation file. It applies to the
-whole installation and can carry a section for an individual interface model.
+of TCS-state, not separate mixer states. The strip layout itself — sizes,
+colours and which controls a channel type shows — is the optional
+`gui-layout.json` presentation file. It applies to the whole installation and
+can carry a section for an individual interface model. The collapsed/expanded
+strip state is GUI config.
 
 Undo restores the mix as it was before your last mix-changing step; every
 continuous drag of one control counts as a single step. Redo reapplies what
@@ -1817,7 +1826,7 @@ you undid. Device settings and window layout are not part of undo.
 ### Groups
 
 Four groups, each with its own membership and three independent links: mute,
-solo and fader. They are part of the workspace.
+solo and fader. They are part of TCS-state.
 
 To build one:
 
@@ -1849,8 +1858,8 @@ the group colour and their levels move together; pressing `F` off ungangs them
 and hides the colour without forgetting them. The global group outranks a
 stored colour while it is ganged.
 
-Groups are saved in a workspace. Loading a workspace replaces the current
-groups with the stored ones.
+Groups are saved in TCS-state. Loading a scene replaces the current groups
+with the stored ones.
 
 ## 14. Latency
 
@@ -1956,14 +1965,14 @@ acoustic measurement adds the room and monitoring path.
 
 ### Playback policy
 
-TotalControl uses one playback policy: interrupt scheduling with a
+TCS uses one playback policy: interrupt scheduling with a
 period-aligned cushion of two periods. The cushion keeps the ring fed at the
 fractional rates (44.1/88.2/176.4 kHz), where a smaller or misaligned cushion
 drops out under load. It costs about two quanta of extra latency (about 2 ms
 at the 48-frame floor) and is placed before each rate and quantum change.
 
-The host stream sets the rate and the buffer where it supports it; TotalControl
-follows and names the owner. The quantum is the smooth-playback control: a
+The host stream sets the rate and the buffer where it supports it; TCS follows
+and names the owner. The quantum is the smooth-playback control: a
 larger quantum raises the cushion and the queued audio, trading latency for
 margin. A host that sets the buffer wins. For the lowest latency use JACK: it
 opens the device directly and fills the ring just-in-time, so the PipeWire
@@ -1990,7 +1999,7 @@ the gate for comparison.
 Below the latency line, **Diagnostics** lists the kernel transport error
 counters. They are counted continuously whether or not this panel is open.
 `in` is device-to-host (capture) and `out` is host-to-device (playback);
-the host is the computer running TotalControl. The tooltips are deliberately
+the host is the computer running TCS. The tooltips are deliberately
 short; this section is the full reference. **reset** (tooltip "Clear counters")
 clears the counted rows without changing the device or the audio graph.
 
@@ -2063,8 +2072,8 @@ The per-run counters clear when the **device audio stream** restarts, not
 when you restart an application. The stream restarts on a **sample-rate
 change**, a **quantum (buffer) change**, or a **recovery** after a fault.
 
-It does **not** restart when you start or stop a player. TotalControl keeps
-the device stream running between player sessions (the clock stays locked),
+It does **not** restart when you start or stop a player. TCS keeps the device
+stream running between player sessions (the clock stays locked),
 so restarting DeaDBeeF or your DAW transport does not clear these counters.
 "Per stream" means per device-stream lifecycle, not per player.
 
@@ -2109,27 +2118,31 @@ value records a past event. A few short packets at a rate change are
 expected and are not counted against the new stream.
 
 
-## 15. Where TotalControl keeps its data
+## 15. Where TCS and TotalControl keep their data
 
-- Live state per unit: `state-<unit>.tcstate` in the data directory; owned by
-  TD, saved automatically and restored on the next start.
-- GUI state per unit: `current-<unit>.tcgui` in the data directory; owned by
-  TotalControl, saved automatically and restored on the next start.
-- Explicit workspaces: `.tcws` files in the folder you choose when saving.
-- Host settings: `host-settings.json` in the `~/.config/totalcontrol/`
-  directory. It holds the start/tray choice, the MIDI remote, OSC, engine,
-  startup sync and the last workspace folder, globally and per unit.
+- TCS-state per unit: `state/state-<unit-key>.tcstate` in the data
+  directory; owned by TCS, saved automatically and restored on the next
+  start.
+- TCS settings: `tcs-settings.json` in the `~/.config/totalcontrol/`
+  directory. It holds the selected unit, the Remote listener, OSC, MIDI, the
+  audio engine, the OVR full-scale sample count and the per-unit startup
+  policy.
+- Tray config: `tray.json` in the same directory. It holds autostart,
+  keep-in-tray and the last requested unit.
+- GUI config per unit: `gui/current-<unit-key>.tcgui` in the data directory;
+  owned by the TotalControl GUI, saved automatically and restored on the next
+  start. It holds only presentation state.
+- Explicit scenes: `.tcscene` files in the folder you choose when saving.
+  There is no combined workspace file.
 - Channel strip layout: `gui-layout.json` in the same directory. It holds the
   global and per-interface presentation and is optional.
-- Snapshots and layout slots: inside the live state and explicit workspaces,
-  not in separate files.
+- Snapshots, layout slots, groups and labels: inside TCS-state, not in
+  separate files.
 
-The current workspace is the union of the live state and the GUI state for the
-session. A saved workspace is the portable copy and contains the same mixer,
-snapshots, labels, groups,
-layouts and GUI state.
+TCS pushes the current mix to a GUI when the GUI connects. The GUI config does
+not contain a copy of the mix and does not name a stored TCS-state.
 
-`gui-layout.json` is optional and applies to every view and workspace. It
+`gui-layout.json` is optional and applies to every view. It
 changes the appearance of the strips — their dimensions, text and control
 sizes, colours, and which supported controls each channel type shows. The
 file has a global default and may have a section for an individual interface
@@ -2150,8 +2163,9 @@ cargo run -p totalcontrol-layout --bin channel-preview -- \
 
 ## 16. Running in the background
 
-With a system tray, closing the window keeps TotalControl running: the front-panel DIM button and the restore of your mix after a replug
-are TotalControl's job while it runs. The tray icon toggles the window; its menu
+With a system tray, closing the window keeps TotalControl running: the
+front-panel DIM button and the restore of your mix after a replug are TCS's
+job while it runs. The tray icon toggles the window; its menu
 has dim, recall mix 1–8, settings and quit. `totalcontrol --minimized` starts
 hidden. Settings can start TotalControl with your session, hidden in the tray;
 a normal launch opens the window. Without a tray, closing the window quits;
@@ -2162,31 +2176,51 @@ audio stack, building from source and project status.
 
 ## 17. Device settings at startup
 
-At connect TotalControl compares the device state with the saved mix and
-lets you choose, with a dialog:
+At connect TCS compares the unit's stored state with TCS-state. If they differ
+it shows one or two dialogs before it advertises the unit:
 
-- **Use TotalControl settings** — write the saved mix to the device.
-- **Use device settings** — adopt the decoded device values in TotalControl
-  and keep them on the unit.
-- **Always use TotalControl settings** — as above and stop asking.
+1. **Channel and FX settings**
+2. **Mixer state**
 
-On the UCX the window appears first. TotalControl then requests the pre-connect
-state dump and compares input and output levels, mute, EQ, dynamics, FX
-returns and the device-backed Control Room effects: the active Speaker B pair,
-the monitor mutes, Mono and Dim. The dialog appears when the comparison is
-ready, so the startup is not held back by the dump.
+Each dialog offers the same choices:
 
-The dialog lists every decoded difference. When more than six are shown, the
-list gets its own scrollbar and a fixed height so the dialog does not grow
-beyond the window.
+- **Use TotalControl settings (default)** — write TCS-state to the unit.
+- **Use device settings** — adopt the unit's values in TCS-state and keep
+  them on the unit.
+- **Always use TotalControl settings and do not ask again** — write TCS-state
+  and stop asking for this unit.
+
+The choice is stored per unit in TCS settings. TotalMix Remote never displays
+these dialogs; the tray presents them, and a connected TotalControl GUI may
+present the same dialog on TCS's behalf.
+
+On the UCX TCS captures the pre-connect state before any write and compares
+it with TCS-state. The first dialog covers preamp gain, 48 V, Level, Inst,
+AutoSet, input mute, FX send, phase, M/S and input link; input EQ/low cut and
+dynamics; output volume, balance, mute, FX return, phase, EQ and dynamics;
+output link and output reference; Reverb and Echo; and the device-backed
+Control Room effects (Speaker B, the monitor mutes, Mono and Dim). The second
+dialog covers the stored input-mix sends: the eighteen hardware inputs on each
+of the nine output pairs.
+
+The first dialog is answered before the second comparison runs, so its input
+link choice fixes how the sends are compared. “Always” suppresses both
+dialogs. The dialog lists every decoded difference. When more than six are
+shown, the list gets its own scrollbar and a fixed height so the dialog does
+not grow beyond the window.
 
 The dump does not include the options word (clock source, optical format,
 SPDIF professional, word-clock rate and termination, EQ + D for record),
-channel names, trims, loopback or the live mixer matrix. TotalControl reads the
+channel names, trims, loopback or the software-playback sends. TCS reads the
 options word from the unit with a separate request and keeps the live value;
-channel names, trims, loopback and the input sends stay with the saved mix. On
+channel names, trims, loopback and the playback sends stay with TCS-state. On
 the UCX the `48 V`, Inst, Level and reference settings are in the dump and are
-compared.
+compared. The second dialog is the hardware-input mix only; playback sends,
+loopback and the output fader are not read back by the dump.
+
+The UC has no mixer readback. TCS writes TCS-state, then reads the device
+settings and the queued front-panel output levels; there is no startup
+dialog.
 
 ## 18. The UCX front knob
 
@@ -2229,7 +2263,7 @@ then returns to `26`.
 
 The device has a fixed link view: inputs `i1`–`i4` are individual, and the
 outputs appear only as pairs `L1`/`L3`/`L5` and `A1`/`A3`/`A5`/`A7`. The front
-knob cannot link or unlink a pair; the link state is a TotalControl setting.
+knob cannot link or unlink a pair; the link state is TCS-state.
 
 A linked input pair always shows both gains in the TotalControl Gain knob:
 the left gain above, the right gain below, even when they are equal. The knob
@@ -2257,8 +2291,8 @@ A long press on an output enters panorama mode:
 | intermediate | balance position |
 
 The balance range is −100 to +100 in steps of 5. The display returns to the
-output fader after about one second without a change. TotalControl follows the
-balance change and shows the same position on the output's balance knob.
+output fader after about one second without a change. TCS follows the balance
+change and the GUI shows the same position on the output's balance knob.
 
 ### Dots
 
@@ -2292,8 +2326,8 @@ volumes — not the routing. `CC` activates after a power cycle.
 The six slots are written from the host application, **Options → Store current State
 into Device → Setup 1–6**. The host does not upload a mix; the unit snapshots
 its current internal state, including routing, EQ, FX, references and options.
-TotalControl leaves the six device slots untouched. Its own **Mix 1–8**
-snapshots are host files, not the unit's setups.
+TCS leaves the six device slots untouched. Its own **Mix 1–8** snapshots are
+TCS-state, not the unit's setups.
 
 If the unit reports an error at power-up and every user slot still shows
 `n.o.` after the host application has stored it, the unit's setup memory has not passed
@@ -2303,25 +2337,25 @@ and have the unit serviced.
 
 ## Appendix A — Device modes
 
-TotalControl needs the normal vendor mode of the interface. In that mode the
-kernel driver exposes the PCM device and the hwdep mixer node.
+TCS needs the normal vendor mode of the interface. In that mode the kernel
+driver exposes the PCM device and the hwdep mixer node.
 
 In class-compliant mode the stock `snd-usb-audio` driver carries audio, but the
-vendor mixer is not available. TotalControl cannot control the mixer in that
-mode. Select the normal mode on the unit before starting TotalControl. On the
+vendor mixer is not available. TCS cannot control the mixer in that mode.
+Select the normal mode on the unit before starting TCS. On the
 UCX, switch to class-compliant mode only while the unit is disconnected from
 USB; power-cycle it after the change before reconnecting.
 
 Only one application may own the mixer at a time. Close other mixer
-applications before starting TotalControl.
+applications before starting TCS.
 
 ## Appendix B — PipeWire
 
-TotalControl uses the ALSA PCM exposed by the kernel driver. PipeWire sees it
+TCS uses the ALSA PCM exposed by the kernel driver. PipeWire sees it
 as a normal card. Use the Pro Audio profile when the device should expose all
 channels to a DAW.
 
-The buffer-size picker in TotalControl sets the graph quantum. The driver adds
+The buffer-size picker in TCS sets the graph quantum. The driver adds
 its own USB queue and device lead; the latency display explains the result.
 
 The installer's WirePlumber rule runs the device in interrupt (IRQ)
@@ -2371,19 +2405,19 @@ stream cannot map those speaker positions onto AUX channels, so PipeWire
 keeps only the front pair.
 
 For surround media, open `Options → TotalControl` and enable `Virtual 5.1 output`,
-`Virtual 7.1 output`, or both. The sinks exist while TotalControl runs and
+`Virtual 7.1 output`, or both. The sinks exist while TCS runs and
 follow the selected Fireface/MR18 device:
 
 - `TotalControl Surround 5.1` → SW playback 1/2 FL/FR, 3/4 C/LFE, 5/6 SL/SR
 - `TotalControl Surround 7.1` → SW playback 1/2 FL/FR, 3/4 C/LFE, 5/6 RL/RR,
   7/8 SL/SR
 
-The factory workspaces in section 13 use these same orders. The 4.0 factory
+The factory scenes in section 13 use these same orders. The 4.0 factory
 layouts are downmixes of these sinks; they do not create another sink.
 
 Select the matching sink in KDE or in the player.  An already-playing stream
 keeps its old device; stop and restart it, or move it to the new sink.  The
-bridge is host-side: TotalControl still sees the audio on the SW playback
+bridge is host-side: TCS still sees the audio on the SW playback
 channels and can route it like any other playback source.
 
 ## Appendix C — MIDI and OSC setup
@@ -2403,7 +2437,7 @@ switch stays active until you turn it on.
 
 ### MIDI — control surfaces and remotes
 
-TotalControl runs MIDI controllers through one generic engine. A controller
+TCS runs MIDI controllers through one generic engine. A controller
 is described by a definition file; Mackie Control is the first shipped
 definition, so any Mackie Control compatible surface works (Mackie Control,
 Behringer BCF2000 in "MC C" mode, X-Touch, and many others).
@@ -2452,7 +2486,7 @@ a submix. The complete table is in the Mackie controller spec §9.
 file from `/usr/share/totalcontrol/midi-controllers/` (or
 `/usr/local/share/totalcontrol/midi-controllers/`) into
 `~/.local/share/totalcontrol/midi-controllers/`, edit the controls, feedback
-and options, and restart TotalControl; a file of the same name overrides the
+and options, and restart TCS; a file of the same name overrides the
 shipped one, a new name adds a protocol. The format is specified in
 [`spec/TOTALCONTROL-CONTROLLER-SPEC.md`](spec/TOTALCONTROL-CONTROLLER-SPEC.md).
 A tested definition can be contributed back as a pull request.

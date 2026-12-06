@@ -44,7 +44,7 @@ the model. The device write is a separate downstream consumer; the exact
 consumer is still open (`docs/rme/.../remote_server_model_device_boundary_law.c`
 marks it OPEN).
 
-TD follows that boundary. The UDP receive path acknowledges a set and queues
+TCS follows that boundary. The UDP receive path acknowledges a set and queues
 it for one ordered apply worker. The worker updates the model and returns; it
 does not wait for a device write. The shared control-I/O worker owns the
 device drain as an ordered journal:
@@ -207,10 +207,10 @@ that were accepted for the previous unit, so they never reach the new one.
 
 ### 2.6 Known state and autosave
 
-The daemon keeps the live state per unit under `<data>/remote/<device>.bin`.
+TCS keeps TCS-state per unit under `<data>/state/state-<unit-key>.tcstate`.
 
 - `--state <blob>` seeds that file once and applies it at open; later starts
-  use the default file without a flag.
+  use the per-unit file without a flag.
 - At open the daemon loads the state, skips the Control Room actions that
   move a level (Recall and Dim), and writes the complete UC mixer to the
   unit.
@@ -611,15 +611,15 @@ From a clean machine:
 
 ## 9. Open work
 
-- TD-owned scene: `scene-<unit>.tcscene`, autosave, `get_scene`/`apply_scene`,
-  startup sync. Until it lands, the Remote daemon starts from defaults.
+- TCS-owned scene: `scene-<unit>.tcscene`, autosave, `get_scene`/`apply_scene`,
+  startup sync and the startup mismatch dialogs.
 - Device-to-client deltas: re-enable the poll with a diff that excludes the
   sequence record and the client's own writes.
 - UCX support and the per-model sync dialog.
 - Remote install chapter and the hardened launcher (§5).
 - RPM and deb subpackage (§5.3).
-- TC cutover: TC keeps its direct device path until the device service is
-  complete; the switch is one change.
+- TotalControl GUI cutover: the GUI keeps its direct device path until the
+  TCS device service is complete; the switch is one change.
 
 ## 10. Evidence log
 

@@ -149,7 +149,7 @@ the whole mixer and pushes it in a single scene apply:
 | Total reset | straight playback to Main, nothing else routed, effects off and output volumes set |
 
 Menu items and dialog body text use the Control Room Settings size: 16 px at
-scale 1.0.  The Workspace and Options menus use the same 224 px width at
+scale 1.0.  The Scene and Options menus use the same 224 px width at
 scale 1.0; long Reset Mix labels wrap inside the item.  Settings use standard
 controls: independent switches are checkboxes, mutually exclusive choices are
 radio buttons, and buttons are reserved for actions.
@@ -197,29 +197,35 @@ Confirmation dialogs never use `Yes`/`No`.  The confirming button names the
 action in one word (`Open`, `Load`, `Discard`, `Delete`); the other button is
 `Cancel`.
 
-### 1.2 Workspace menu
+### 1.2 Scene menu
 
-The top bar has `WORKSPACE` immediately before `OPTIONS`. Its menu contains:
+The top bar has `SCENE` immediately before `OPTIONS`. Its menu contains:
 
 | Item | Action |
 |---|---|
-| `Open Workspace…` | choose a `.tcws` file and replace the current workspace |
-| `Save Workspace` | save to the current file, or open Save As when there is no file |
-| `Factory Workspaces  ▸` | open the built-in direct surround layouts |
-| `Save Workspace As…` | choose a new `.tcws` file |
+| `Open Scene…` | choose a `.tcscene` file and ask TCS to apply it |
+| `Save Scene` | save to the current file, or open Save As when there is no file |
+| `Factory Scenes  ▸` | open the built-in direct surround layouts |
+| `Save Scene As…` | choose a new `.tcscene` file |
 
-The file dialogs remember the last used folder in the host settings. With no saved
-folder they start in `Documents`, falling back to the home directory. A
-workspace written for another device model is refused. Opening or loading a
-workspace first shows an in-app confirmation: loading a workspace will
-overwrite the current workspace, with `Cancel` and the action word (`Open` or
-`Load`).
+The file dialogs remember the last used folder in the GUI config. With no
+saved folder they start in `Documents`, falling back to the home directory. A
+scene written for another device model is refused. Opening or loading a scene
+first shows an in-app confirmation: loading a scene will overwrite the current
+mix, with `Cancel` and the action word (`Open` or `Load`).
 
-The Factory Workspaces submenu lists `5.1 Direct`, `7.1 Direct`, `5.1 → 4.0`
-and `7.1 → 4.0`. A factory workspace starts from a clean mixer rather than
+The GUI config is saved automatically and is not part of the Scene menu. The
+GUI config holds only presentation state. It does not contain a copy of
+TCS-state.
+
+The Factory Scenes submenu lists `5.1 Direct`, `7.1 Direct`, `5.1 → 4.0`
+and `7.1 → 4.0`. A factory scene starts from a clean mixer rather than
 the current one: routing, FX sends and returns, Reverb/Echo, EQ, dynamics,
-mutes, solos, labels, groups, layouts and snapshots are initialised. Device
-clock, sample rate, references and device-owned preamps are retained. The 4.0
+mutes, solos and labels are initialised. Device clock, sample rate, references
+and device-owned preamps are retained. Snapshots, layouts and groups are
+TCS-state libraries and are not part of a scene; they are left unchanged.
+TODO: whether a factory scene also resets those libraries is a TCS operation
+to define. The 4.0
 layouts downmix into the existing 5.1/7.1 sink rather than creating a new
 sink.
 
@@ -231,27 +237,23 @@ pair at unity, preserving the sum of the original four surround speakers.
 Front L/Front R and Side L/Side R stay linked pairs; Center, LFE and Rear/Back
 channels are mono where applicable. Linked user labels drop the L/R suffix
 (`Front L` + `Front R` displays `Front`); a split pair displays the two
-individual names. The used outputs form group 1. Factory workspaces switch
-the control strip to custom names, collapse the FX column and enable Matrix
-Mono so the mono routing can be edited. Control Room assignments that use one
-of the chosen output pairs are cleared. A factory workspace has no file:
-`Save` opens Save As so the user can keep it.
+individual names. The used outputs form group 1. Factory scenes switch the
+control strip to custom names, collapse the FX column and enable Matrix Mono
+so the mono routing can be edited. Control Room assignments that use one of
+the chosen output pairs are cleared. A factory scene has no file: `Save` opens
+Save As so the user can keep it.
 
-A workspace contains the current mixer, the eight named snapshots, labels,
-groups (including the global fader group and its ganged state), six layout slots,
-collapsed/expanded strips, view and sidebar state,
-Control Room settings and assignments, virtual-surround settings and window
-size. It stores the sample rate, pitch/varispeed and active Dim, Speaker B,
-Cue, External Input and PFL states, plus each output's Talkback receive flag
-in the mixer scene. Active Talkback is momentary and is not stored; a
-workspace opens with Talkback off. It excludes undo/redo, open dialogs,
-transient selections, app preferences, the unit's six device setups and the
-device serial number. Selecting a snapshot slot exposes a name field below
-its Store action.
+A scene contains the current mixer, labels, Control Room settings and
+assignments, virtual-surround settings, the active Dim, Speaker B, Cue,
+External Input and PFL states, and each output's Talkback receive flag. It
+excludes the snapshots, layout slots, groups, GUI view and window state, undo
+and redo history, open dialogs, transient selections, app preferences, the
+unit's six device setups and the device serial number. Selecting a snapshot
+slot exposes a name field below its Store action.
 
-`WORKSPACE` shows `*` while the host state differs from the saved file.
-Menus start below the top bar, so clicking the other top-bar menu switches to
-it immediately on the first press; submenu items open on the first click.
+`SCENE` shows `*` while the current mix differs from the saved file. Menus
+start below the top bar, so clicking the other top-bar menu switches to it
+immediately on the first press; submenu items open on the first click.
 
 ### 1.3 App settings
 
@@ -266,33 +268,23 @@ not stretch to a fixed width. A dialog taller than the space between the top
 bar and the window bottom scrolls its body inside the card, and the card
 reserves the thin scrollbar's width on the right so an appearing bar neither
 moves the content nor overlays it. Tooltips use the same text size as the
-dialog's text. The app settings dialog holds BACKGROUND, STARTUP
-SYNC, SURROUND, AUDIO PERFORMANCE and VU METERS sections — settings
-specific to TotalControl itself. Remote control has its
-own dialog (§1.4). Independent options are checkboxes, one-of-many options are
+dialog's text. The app settings dialog holds BACKGROUND, SURROUND and VU
+METERS sections — settings specific to the TotalControl GUI itself. STARTUP
+SYNC, AUDIO PERFORMANCE and the OVR full-scale sample count are TCS settings
+and are edited in the TCS settings window (§16). Remote control has its own
+dialog (§1.4). Independent options are checkboxes, one-of-many options are
 radio buttons, and the only footer action is `Close`.
 
 SURROUND has the `Virtual 5.1 output` and `Virtual 7.1 output` checkboxes. A
-checked output creates a PipeWire sink while TotalControl runs and removes it
-when the application exits. The setting is persisted. The sinks follow the
-selected Fireface/MR18 Pro Audio device and bridge to the first six or eight
-SW playback channels.
+checked output creates a PipeWire sink while TCS runs and removes it when TCS
+exits. The setting is TCS-state. The sinks follow the selected Fireface/MR18
+Pro Audio device and bridge to the first six or eight SW playback channels.
 
-AUDIO PERFORMANCE has the `Keep the audio CPUs awake while streaming`
-checkbox and, below it, an always-visible `Max sleep time` row with the
-`10 µs` and `0 µs` choices. The checkbox holds a kernel latency constraint
-(`/dev/cpu_dma_latency`) at the chosen value while the card streams and
-releases it when the stream stops or the application exits; the choices act
-only while the checkbox is checked and the chosen value is remembered.
-The checkbox carries a tooltip of a few words ("Better audio performance,
-increases power usage."); when the node cannot be written the tooltip
-states the reason. The section has no permanent explanatory text: the
-manual's Setup section owns the guidance. The setting is host state,
-persisted, and opt-in (default off).
+AUDIO PERFORMANCE and STARTUP SYNC are TCS settings. The TCS settings window
+(§16) owns their controls.
 
 Section headers that would otherwise need a paragraph carry a short
-tooltip instead: STARTUP SYNC ("What TotalControl writes to the device on
-connect.") and SURROUND ("Virtual 5.1/7.1 outputs while TotalControl
+tooltip instead: SURROUND ("Virtual 5.1/7.1 outputs while TotalControl
 runs."). Permanent explanatory text belongs in the manual, never in the
 dialog.
 
@@ -301,8 +293,9 @@ plus the unit's measured rate if different) and a `Default` button. The
 choice sets the RMS bar release rate; the `Default` button selects the
 unit's measured rate (2.7.1) in the dropdown, so the user sees what the
 default is. The peak line keeps its own hold and release. The dropdown and
-button carry tooltips; the section has no help text. The choice is workspace
-state (STATE-SPEC §6.1).
+button carry tooltips; the section has no help text. The choice is GUI config
+(STATE-SPEC §6.1). The OVR full-scale sample count is a TCS setting, not a
+GUI preference.
 
 ### 1.4 MIDI and OSC dialog
 
@@ -637,8 +630,8 @@ On the UC the bar's 25 dB/s is the rate of the device's own RMS
 integrator; the reference keeps that rate below the RMS word's floor.
 The RMS bar release is user-configurable through the VU fallback setting
 (1.3); the peak hold and peak line release are not configurable. The OVR
-segment lights after three consecutive full-scale samples. The OVR
-sample count is a global meter setting (1–15, default three), not a dB
+segment lights after the configured number of consecutive full-scale samples.
+The OVR sample count is a TCS setting (1–15, default three), not a dB
 threshold and not a per-channel value. The device's OVR count field spans
 0–15; TotalControl exposes 1–15, while the host application exposes only 1–10.
 There is no configurable hold time.
@@ -705,8 +698,8 @@ The layout definition has a global default and optional per-device
 overrides.  One set of dimensions, visual tokens, colours and templates
 applies to every strip of a unit; a per-device override may replace parts of
 that set for one model or device family.  The definition is installation
-configuration, not live or GUI state: the live state stores the active layout
-preset, and the GUI state stores the channel visibility/collapse state, not
+configuration, not TCS-state or GUI config: TCS-state stores the active layout
+preset, and the GUI config stores the channel visibility/collapse state, not
 the geometry, colours or templates.
 
 Device capabilities are authoritative.  A template may contain only elements
@@ -1324,7 +1317,7 @@ changes the rate, TotalControl re-applies the pitch after the change, clamped
 to the new rate's envelope.
 
 Pitch starts from a clean slate (0 %). It is reset to 0 on a clock-source
-change, at startup and on a workspace load. A saved pitch is not auto-restored to the clock; the user sets
+change, at startup and on a scene load. A saved pitch is not auto-restored to the clock; the user sets
 pitch from the slider after the transition.
 
 The panel is 360 px wide at scale 1 and its caption column is 110 px. The
@@ -2021,9 +2014,9 @@ Recall sets the underlying Main Out level to the configured listening volume
 once; it does not latch. When Dim is engaged, Recall updates the saved pre-Dim
 level and the current dimmed level together.
 
-Dim and Speaker B are part of the current mix, snapshot and workspace. A
-scene captured while Dim is active stores the pre-Dim speaker levels and the
-Dim amount; applying it restores those levels and engages Dim once. Speaker B
+Dim and Speaker B are part of the current mix and a snapshot. A scene
+captured while Dim is active stores the pre-Dim speaker levels and the Dim
+amount; applying it restores those levels and engages Dim once. Speaker B
 keeps its saved monitor path and is applied after the saved assignments.
 Speaker B requires assigned Main and Speaker B outputs; its button switches
 the monitor routing between those pairs, and clearing the Speaker B
@@ -2034,8 +2027,8 @@ stays visible but grayed and inert; assigning Speaker B needs a Main first.
 Every Control Room state change reconciles the monitor state with the
 assignment: a monitor control that needs an assigned pair is cleared when the
 pair is missing, and the inactive monitor pair is muted. The assignment is
-established before the saved monitor state is restored, so a workspace or
-scene saved with Speaker B or Dim active comes back active, and establishing
+established before the saved monitor state is restored, so a scene saved with
+Speaker B or Dim active comes back active, and establishing
 an assignment never fails because a monitor control is still active.
 
 LINK replaces CUE on the Speaker B strip and gangs the Speaker B channel to
@@ -2244,14 +2237,14 @@ device names. External Input lists stereo hardware-input pairs. The five
 level controls have a `-65.0 … 0.0 dB` range, a `0.5 dB` step and a
 one-decimal value display.
 
-Changes store the settings in the live state for the selected device as they
-are made. The settings are live state, not part of the GUI state, undo stack
-or OSC scene state.
-`Dim`, `Speaker B`, `Mono`, `Mute FX`, `Cue` and the sample rate are live
-state and can be part of a scene. Active Talkback is momentary and starts off
-when a workspace opens; the per-output Talkback receive flags live in the
-live state. External Input and the PFL listening set are live state. The
-unit's six setups and device serial number remain device state.
+Changes store the settings in TCS-state for the selected device as they are
+made. The settings are TCS-state, not part of the GUI config, undo stack or
+OSC scene state.
+`Dim`, `Speaker B`, `Mono`, `Mute FX`, `Cue` and the sample rate are
+TCS-state and can be part of a scene. Active Talkback is momentary and starts
+off when a scene opens; the per-output Talkback receive flags live in
+TCS-state. External Input and the PFL listening set are TCS-state. The unit's
+six setups and device serial number remain device state.
 External Input source/gain and the Solo/PFL modes are stored as settings and
 applied to the running device as they change.
 
@@ -2384,32 +2377,43 @@ mitigation.
 
 ## 14. State references
 
-Live-state contents, GUI-state storage, autosave, restore and the split
-between live state, GUI state, host settings and layout definitions are defined in
-[`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md). This
+TCS-state contents, TCS settings, GUI config, autosave, restore and the split
+between TCS-state, TCS settings, GUI config and layout definitions are defined
+in [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md). This
 specification only names the visible surfaces: eight snapshot slots, six
-layout slots, the Workspace menu, the current workspace and the host settings
-surface.
+layout slots, the Scene menu and the TCS settings surface.
 
-The serialized mixer-state type is called `Scene` in code.  The interface
-never uses that word: it says **current mix** for the live state, **snapshot**
-for a saved mix inside a workspace, **workspace** for the complete `.tcws`
-configuration, and **device setup** for the unit’s six slots.
+The serialized mixer-state type is called `Scene` in code. The interface uses
+**current mix** for TCS-state, **snapshot** for a saved mix in a slot,
+**scene** for an exported `.tcscene`, and **device setup** for the unit’s six
+slots. There is no combined workspace file. The Scene menu loads and saves
+scenes; the GUI config is automatic.
 
-The device service owns the startup mismatch. It holds the device, reads the
-pre-connect dump and stores the chosen direction. The dialog is shown by the
-TD tray surface; when TC is the visible window it presents the same dialog on
-TD's behalf. The decision is stored per unit.
+TCS owns the startup mismatch. It holds the device, captures the pre-connect
+read-back and stores the chosen direction. The dialog is shown by the TCS tray
+surface; when the TotalControl GUI is connected it may present the same dialog
+on TCS's behalf. The comparison, the applied choice and the stored policy stay
+in TCS. The decision is stored per unit in TCS settings.
 
-The startup mismatch dialog lists the decoded differences as a bullet list.
-On the UCX it appears after the asynchronous pre-connect dump has been
-compared; the window itself is shown first. The comparison covers the mixer,
-preamp, references and the device-backed Control Room effects: the active
-Speaker B pair, the monitor mutes, Mono and Dim. The Main Out and Speaker B
-assignments, the External Input and Talkback/Listenback sources, and the Mute
-FX flag are host-side and are not device differences. More than six
-differences are shown in a fixed-height scrollable list box instead of letting
-the dialog grow beyond the window.
+The startup mismatch dialog lists the decoded differences as a bullet list. On
+the UCX it appears after the pre-connect read-back has been compared. The
+comparison covers the channel and FX settings first, then the mixer state. The
+Main Out and Speaker B assignments, the External Input and Talkback/Listenback
+sources, and the Mute FX flag are TCS-side and are not device differences. More
+than six differences are shown in a fixed-height scrollable list box instead
+of letting the dialog grow beyond the window.
+
+The dialog choices use TotalControl wording:
+
+| Choice | Effect |
+|---|---|
+| Use TotalControl settings (default) | Write TCS-state to the unit. |
+| Use device settings | Adopt the unit's values in TCS-state and keep them on the unit. |
+| Always use TotalControl settings and do not ask again | Write TCS-state and suppress both dialogs for this unit. |
+
+The channel and FX dialog comes first. Its choice fixes the input link state
+before the mixer dialog compares the sends. “Always” suppresses both dialogs
+and is stored per unit.
 
 ## 15. Control invariants
 
@@ -2458,22 +2462,26 @@ the dialog grow beyond the window.
   monitor flags `0x3f9e` and `0x3f98`; on the UC it rewrites the active
   monitor pair's matrix cells.
 
-## 16. TotalDaemon tray surface
+## 16. TCS tray surface
 
-The TotalDaemon tray is a StatusNotifierItem with an iced popup in the same
-process.  The daemon state is one model: `Stopped`, `Starting`, `Running`,
-`NoDevice`, `Stopping`, `Failed`.  A stopped daemon and a running daemon with
-no device are distinct states.  The server state machine behind this model is
-defined in [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
+The TCS tray is a StatusNotifierItem with an iced popup. The TCS state is one
+model: `Stopped`, `Starting`, `Mismatch`, `Running`, `NoDevice`, `Stopping`,
+`Failed`. A stopped TCS and a running TCS with no device are distinct states.
+The server state machine behind this model is defined in
+[`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
+
+In `Mismatch` the popup shows the pending startup dialog. The comparison and
+the stored choice stay in TCS; the tray only presents the question and returns
+the answer. A foreign GUI such as RME Remote never displays this dialog.
 
 - Left click toggles the popup.  Right click opens the standard menu.  The
   menu carries every action, so a host that never calls `Activate` still has
   the full surface.
 - The popup header shows a state dot, `Connected <model>` or `Disconnected`,
-  and, when there is one, the reason underneath: TotalDaemon stopped,
-  starting, no Fireface connected, or the failure.  `Connected <model>` is
-  shown only when the daemon serves that unit and the unit is present.  A
-  failed start or switch keeps its reason visible until the daemon serves the
+  and, when there is one, the reason underneath: TCS stopped, starting, no
+  Fireface connected, a pending mismatch, or the failure.  `Connected <model>` is
+  shown only when TCS serves that unit and the unit is present. A
+  failed start or switch keeps its reason visible until TCS serves the
   requested unit.
 - Devices are one radio row per connected unit.  The served unit is selected.
   An incompatible unit is listed disabled with its reason.  The list scrolls.
@@ -2494,7 +2502,7 @@ Wayland-only session places the window itself; the popup does not use
 layer-shell.
 
 The Settings entry opens one settings window with five tabs in this order:
-Audio Config, OSC, MIDI, TotalControl and Remote.  The tabs sit at the top.
+Audio Config, OSC, MIDI, Startup and Remote. The tabs sit at the top.
 The selected tab shares the page surface and joins the page below it; an
 unselected tab is a darker face with an outline.  The window keeps the selected
 tab until the user chooses another.  Every tab writes each change immediately
@@ -2505,24 +2513,24 @@ window from the page entries.  A page window has the page title in the window
 title, the page and a Close action, with no tab strip.  A page body does not
 repeat the tab name; the tab strip or the window title names it.  Every window shares one settings document and
 one writer.  The settings process listens on
-`$XDG_RUNTIME_DIR/totaldaemon-settings.sock`.  A second launch sends `show all`,
-`show <page>` or `hide` to the running process and exits.  The page names are
-`audio`, `osc`, `midi`, `totalcontrol` and `remote`.
+`$XDG_RUNTIME_DIR/totalcontrol/tcs-settings.sock`. A second launch sends
+`show all`, `show <page>` or `hide` to the running process and exits. The page
+names are `audio`, `osc`, `midi`, `startup` and `remote`.
 
 All settings tabs use one label column and one control column.  Text uses the
 16 pt dialog tier at scale 1, and row spacing follows the TotalControl surface
 each tab copies.  An editable row's caption and value use the primary text
-colour; a report-only row uses the secondary colour.  The tabs copy the corresponding TotalControl surfaces: the
-OSC tab carries the OSC surface settings from the MIDI and OSC dialog, the MIDI
-tab carries that dialog's controller part, and the TotalControl tab carries the
-app settings sheet rows.
+colour; a report-only row uses the secondary colour. The tabs follow the
+corresponding TotalControl surfaces: the OSC tab carries the OSC surface
+settings from the MIDI and OSC dialog, the MIDI tab carries that dialog's
+controller part, and the Startup tab carries the TCS startup rows.
 
 The Audio Config tab keeps the Audio Configuration inspector's shape.  The left
 column is 360 px at scale 1 and holds DEVICE SETTINGS and AUDIO ENGINE.  A
 vertical rule separates it from DEVICE INFO and DIAGNOSTICS.  DEVICE INFO is at
 the top of the right column and reports the model, serial, firmware and the
 digital-input lock state.  DIAGNOSTICS follows it and reports the card stream
-state, format and channel count, the delay and the ring fill.  When the daemon
+state, format and channel count, the delay and the ring fill. When TCS
 publishes driver diagnostics, it also shows the transport counters in
 Scheduling, This stream and Session groups: underrun/overrun; max stall, USB,
 bad packets and feedback; and recover, gaps, rate mismatch, pointer and events
@@ -2540,17 +2548,22 @@ Line In, Line Out and Phones reference pickers at the bottom of DEVICE
 SETTINGS.
 
 The Remote tab shows the endpoint, the port and the connected client count.
-The port is editable while no daemon answers and read-only while the daemon is
-connected.  An edited port is stored in `totaldaemon.json`; the next daemon
-start binds it.
+The port is editable while no TCS process answers and read-only while TCS is
+connected. An edited port is stored in TCS settings; the next TCS start binds
+it.
 
-The TotalControl tab carries the rows that move to TotalDaemon with the mixer:
-startup sync, audio performance, virtual surround and the VU meter release.
-Startup sync and audio performance edit `host-settings.json` immediately.
-Virtual surround and the RMS bar release are read-only until TotalDaemon owns
-the mixer; they show the values TotalControl last saved in its workspace.
+The Startup tab carries the TCS-owned startup sync and audio performance
+rows. They write TCS settings immediately. Audio performance has the
+`Keep the audio CPUs awake while streaming` checkbox and the `Max sleep time`
+row with `10 µs` and `0 µs`; it holds a kernel latency constraint while the
+card streams and releases it when the stream stops. Virtual surround is
+TCS-state and is edited in the mixer GUI. The VU release is GUI config and is
+edited by the GUI. The OVR full-scale sample count is a TCS setting and is
+exposed in the TCS settings window because every client must observe the same
+OVR rule.
 
-The tray reads the daemon state from the settings socket.  The socket's
-`get`, `set` and `switch` answers carry the Remote endpoint and the connected
-client addresses.  A watcher refreshes the devices and the daemon every two
-seconds; Rescan is the manual fallback.
+The tray reads the TCS state from the settings socket. The socket's `get`,
+`set`, `switch` and pending-mismatch answers carry the Remote endpoint, the
+connected client addresses and the pending startup question. A watcher
+refreshes the devices and TCS every two seconds; Rescan is the manual
+fallback. The tray presents a pending mismatch dialog when TCS reports one.

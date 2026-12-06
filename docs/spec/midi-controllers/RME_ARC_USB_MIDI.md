@@ -42,7 +42,7 @@ mixer through whichever device backend is open.
 | LED | Note On, channel 1 | Host feedback for a key. |
 | note mode | firmware default | Keys and LEDs use notes; the encoder uses CC. |
 | SysEx mode | firmware 7 option | The device communicates only through SysEx. |
-| snapshot | mixer slot | A stored mixer state of the TotalControl workspace. |
+| snapshot | mixer slot | A stored mixer state in TCS-state. |
 | encoder target | model selection | The output whose volume the encoder changes. |
 
 Direction in the tables is relative to the host: `→` is device to host, `←` is
@@ -152,7 +152,7 @@ more than 40 commands; the table lists the functions printed on a new unit.
 | Footswitch | user-assigned | `toggle_window` |
 
 Every key and the footswitch carry any action of §7.3. The map file holds the
-printed default assignment. A user assignment is stored in the host settings
+printed default assignment. A user assignment is stored in TCS settings
 under the protocol id and the control id
 ([`../TOTALCONTROL-CONTROLLER-SPEC.md`](../TOTALCONTROL-CONTROLLER-SPEC.md) §10).
 
@@ -254,7 +254,7 @@ indistinguishable messages. The host drives one ARC and logs a second unit.
 The options are part of the controller definition,
 [`../TOTALCONTROL-CONTROLLER-SPEC.md`](../TOTALCONTROL-CONTROLLER-SPEC.md)
 §4.6. The settings dialog shows them in file order inside their groups. The
-map file carries their defaults; the host settings carry the user's values.
+map file carries their defaults; TCS settings carry the user's values.
 
 ### 8.1 Keys
 
@@ -290,7 +290,7 @@ map file carries their defaults; the host settings carry the user's values.
 
 ### 8.5 Stored values
 
-Each row writes its value to the host settings under the definition id
+Each row writes its value to TCS settings under the definition id
 `rme_arc_usb` and the option key, as
 [`../TOTALCONTROL-CONTROLLER-SPEC.md`](../TOTALCONTROL-CONTROLLER-SPEC.md)
 §10 defines. A missing value reads as the entry's `default`.

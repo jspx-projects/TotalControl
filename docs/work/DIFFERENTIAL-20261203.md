@@ -5,7 +5,7 @@ the reference reset state and the remaining residual differences.
 
 ## Method
 
-The reference is TotalMix FX 2.1 on the UCX; TD is `totalcontrol-server` with
+The reference is TotalMix FX 2.1 on the UCX; TCS is `totalcontrol-server` with
 the UCX mock loaded from the captured state.  Each run:
 
 1. sends Total Reset (5002 plus reset names) to both endpoints;

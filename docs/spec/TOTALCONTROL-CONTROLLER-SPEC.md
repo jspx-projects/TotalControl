@@ -117,7 +117,7 @@ above the engine's is rejected with a clear message.
 | `direction` | string | `duplex` or `input`. |
 
 The port block declares where the controller lives. Which ports are enabled
-is instance state, stored in the host settings (§10), not in the file.
+is instance state, stored in TCS settings (§10), not in the file.
 
 ### 4.3 Control entry
 
@@ -169,7 +169,7 @@ The dialog offers one action picker per assignable control.
 | `controls` | string array | The control ids the user can assign, in row order. |
 | `choices` | string array | The action names offered, from §4.9. |
 
-An assignment is stored in the host settings under the protocol id and the
+An assignment is stored in TCS settings under the protocol id and the
 control id (§10). The definition file keeps the shipped default assignment.
 
 ### 4.6 Option presentation
@@ -399,7 +399,7 @@ Per-user data belongs in the XDG user data directory.
 | `$XDG_DATA_HOME/totalcontrol` | the XDG Base Directory specification |
 | `~/.local/share/totalcontrol` | the fallback when `XDG_DATA_HOME` is unset |
 
-TotalControl uses this path for its workspaces
+The suite uses this path for its TCS-state, TCS settings and GUI config
 (`totalcontrol-core/src/workspace.rs`, `data_dir()`).
 
 Two directories are reserved for other data:
@@ -407,7 +407,7 @@ Two directories are reserved for other data:
 | Path | Owner |
 |---|---|
 | `/etc` | administrator configuration |
-| `$XDG_CONFIG_HOME` | settings the program writes, including `host-settings.json` |
+| `$XDG_CONFIG_HOME` | settings TCS writes, including `tcs-settings.json` |
 
 ### 6.2 Search order
 
@@ -494,10 +494,10 @@ the requirement is off.
 
 | Data | Where | Why |
 |---|---|---|
-| Enable, log switch, per-device in/out and protocol, option values, assignments | host settings, `$XDG_CONFIG_HOME/totalcontrol/host-settings.json` | settings the program writes |
+| Enable, log switch, per-device in/out and protocol, option values, assignments | TCS settings, `$XDG_CONFIG_HOME/totalcontrol/tcs-settings.json` | settings TCS writes |
 | Debug log | memory only | a diagnostic |
 
-The host settings key the device by card id and rawmidi index, the option
+TCS settings key the device by card id and rawmidi index, the option
 values by protocol `id` and option `key`, and the assignments by protocol
 `id` and control `id`. The unit's own ports use the stable key `device:<i>`,
 so the enable state survives a unit switch; a separate USB card uses

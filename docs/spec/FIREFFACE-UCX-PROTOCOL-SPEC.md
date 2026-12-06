@@ -242,7 +242,7 @@ Device-to-host words on `0x8d` use the same layout.
 ### 3.1 Heartbeat
 
 The backend writes `0x3f00 = 0..15` every 100 ms. The heartbeat makes the unit
-stream live state changes.
+stream state changes.
 
 ### 3.2 Decoded state words
 
@@ -1352,7 +1352,7 @@ The playback mask covers channels 2..31. Channel bit `n` is mask bit `n+2`.
    (bit 8 of the word). The bit layout is undecoded; a settings-dialog
    capture changing one level control at a time decides it. The interrupt
    settings apply writes it (`0x3c00`) after the options word and before
-   the DDS quad; the host settings path does not rewrite it.
+   the DDS quad; the TCS settings path does not rewrite it.
 5. Optional audible characterization of the rate transition: the
    two-word ISO rate sequence (§11.1) is bench-verified — the device
    cadence follows the requested rate across family and band changes with
@@ -1451,7 +1451,7 @@ DIM, Talkback, Mono Main Out and stereo mode stay device-owned where they are
 reported.  EQ, dynamics, FX, matrix and fader records are in the requested dump
 and are also written by the host at connect.
 
-Live states are keyed by unit serial. Each unit keeps its own live state file.
+TCS-states are keyed by unit serial. Each unit keeps its own TCS-state file.
 
 ## 15. Capabilities
 

@@ -11,7 +11,7 @@ It complements the authoritative documents:
 - [`spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md`](spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md)
   — profile selection, capabilities, host operations and scene compatibility;
 - [`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md) —
-  workspace and persistence;
+  TCS-state, TCS settings and persistence;
 - [`spec/TOTALCONTROL-GUI-SPEC.md`](spec/TOTALCONTROL-GUI-SPEC.md) — visible
   behaviour;
 - the device protocol specification under `docs/spec/`;
@@ -25,7 +25,7 @@ A new device must share that path:
 - the device is enumerated by `kernel/`;
 - the kernel exposes its ALSA PCM and one hwdep control node;
 - TotalControl controls the mixer through hwdep vendor requests;
-- the device model, scene and workspace live in userspace.
+- the device model, scene and TCS-state live in userspace.
 
 When the mainline kernel already streams a device's vendor-mode audio, the
 contributed module may expose only the hwdep control node (control and
@@ -87,7 +87,7 @@ protocol dump. The contributor is expected to:
 - implement and test the kernel transport against the unit;
 - test the integrated tree, not only the initial branch;
 - report firmware, transport and test conditions with each hardware result;
-- preserve the user scene and workspace, and leave the unit on the user's
+- preserve the user scene and TCS-state, and leave the unit on the user's
   scene;
 - avoid personal data, serial numbers, USB IDs, hostnames and captured device
   state in commits, pull requests and issues.
@@ -140,7 +140,7 @@ the hardware has them:
 - link/split, phase, trim and balance behaviour;
 - EQ, low cut, dynamics and FX;
 - device or documented host meters, over detection and peak hold;
-- scene apply, workspace restore and transport switching;
+- scene apply, TCS-state restore and transport switching;
 - front-panel readback where the unit exposes it;
 - disconnect, reconnect, suspend and resume;
 - a measured latency model where the device path needs one.
@@ -258,10 +258,10 @@ Test at least:
 - one routing change, one fader/mute change and one scene apply;
 - preamps and switches if implemented;
 - meters and overload indication if implemented;
-- scene save, workspace restore and transport switch;
+- scene save, TCS-state restore and transport switch;
 - suspend/resume if the transport claims it.
 
-Use one Fireface at a time. Preserve the user scene and the current workspace,
+Use one Fireface at a time. Preserve the user scene and the current TCS-state,
 and leave the unit on the user's scene at the end.
 
 ### Bug-fix evidence
@@ -303,7 +303,7 @@ Rates/quantum tested:
 Implemented:
 Not implemented:
 Test commands and results:
-Scene/workspace preserved: yes/no
+Scene/TCS-state preserved: yes/no
 ```
 
 ## 10. Keeping future support possible
