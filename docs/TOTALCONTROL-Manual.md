@@ -1162,9 +1162,9 @@ every channel of one type shows the same panel shape:
 
 - Inputs 1/2: `stereo`, `48V`, `autoset`, `gain`, `width`, `send FX`,
   monitor processing (`MS proc`) and phase.
-- Inputs 3/4: the front instrument inputs. They have their own gain preamp,
-  the `inst` switch and the model's level reference control. They are not the
-  line inputs 5–8.
+- Inputs 3/4: the front instrument inputs. They have their own gain preamp
+  and the `inst` switch. The UC adds PAD; the UCX adds the three-level
+  reference. They are not the line inputs 5–8.
 - Inputs 5–8: `stereo`, the reference dropdown, `width`, `send FX`,
   `MS proc` and phase.
 - Inputs from channel 9 on: `stereo`, `width`, `send FX`, `MS proc` and

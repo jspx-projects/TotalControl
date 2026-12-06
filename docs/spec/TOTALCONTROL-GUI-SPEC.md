@@ -1064,7 +1064,8 @@ reference group; `talkback` is omitted on Control Room channels.
 | Channel | Contents, top to bottom |
 |---|---|
 | Input 1/2 | Stereo, space, 48V, AutoSet, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
-| Input 3/4 | Stereo, `ref.`, Inst + reference dropdown, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
+| Input 3/4 (UCX) | Stereo, Inst + reference dropdown, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
+| Input 3/4 (UC) | Stereo, PAD, Inst, Gain, Width, Send FX, MS Proc, Ø L / R Ø |
 | Inputs 5–8 | Stereo, `ref.`, reference dropdown, two empty rows, Width, Send FX, MS Proc, Ø L / R Ø |
 | Inputs 9+ | Stereo, four empty rows, Width, Send FX, MS Proc, Ø L / R Ø |
 | Software playback | Stereo, four empty rows, Width, Send FX, MS Proc, phase slot |
@@ -1136,9 +1137,10 @@ buttons use green text and a green outline.
 
 Gain is a knob in the Settings panel for the four front inputs. Inputs 1/2
 use the microphone range. Inputs 3/4 are the front instrument inputs with
-their own preamp: 0.5 dB steps, 0–12 dB on the UCX and 0–18 dB on the UC.
-They are distinct from the line inputs 5–8. The knob writes the per-channel
-preamp gain and follows the
+their own preamp: 0.5 dB steps, 0–12 dB with Inst and the three-level
+reference on the UCX, and 0–18 dB with PAD and Inst on the UC. They are
+distinct from the line inputs 5–8. The knob writes the per-channel preamp
+gain and follows the
 stereo link. At connect the saved scene gain is written; a state word that
 arrives before the scene is applied does not override it. On the UCX the knob
 then follows physical encoder moves, which the unit reports in the IF1 state
