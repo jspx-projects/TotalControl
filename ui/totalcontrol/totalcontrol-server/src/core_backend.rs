@@ -5915,9 +5915,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let before = self.state.clone();
         for law in order {
             match law {
-                // The display row is already current when the send runs; the
-                // send is the device side of the same transition.
-                LawId::MainScan | LawId::MainMirror => {}
+                LawId::MainScan => self.recompute_main_display(),
+                LawId::MainMirror => self.sync_main_cells(),
                 LawId::MainSend => self.apply_main_to_device_inner(),
                 other => log::warn!("Main row contains an unsupported law: {other:?}"),
             }
@@ -10438,8 +10437,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     handled = self.set_group_flag_inner(kind, group, on);
                 }
                 LawId::GroupMute => {
-                    // The flag path applies the mute override for a mute
-                    // group; the law names the postcondition it establishes.
+                    if kind == crate::groups::GroupKind::Mute {
+                        self.apply_mute_group_override();
+                    }
                 }
                 LawId::GroupMembership | LawId::GroupSolo | LawId::GroupFader => {}
                 LawId::GroupGlobal => {}
@@ -10460,9 +10460,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return true;
         }
         self.groups.set_flag(kind, group, on);
-        if kind == crate::groups::GroupKind::Mute {
-            self.apply_mute_group_override();
-        }
         true
     }
 
@@ -10486,7 +10483,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 LawId::GroupMembership => {
                     handled = self.set_group_members_inner(kind, group, members.clone());
                 }
-                LawId::GroupMute => {}
+                LawId::GroupMute => {
+                    if kind == crate::groups::GroupKind::Mute && self.groups.flag(kind, group) {
+                        self.apply_mute_group_override();
+                    }
+                }
                 LawId::GroupFlag | LawId::GroupSolo | LawId::GroupFader => {}
                 LawId::GroupGlobal => {}
                 other => log::warn!("Group row contains an unsupported law: {other:?}"),
@@ -10506,9 +10507,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return false;
         }
         self.groups.set_members(kind, group, members);
-        if kind == crate::groups::GroupKind::Mute && self.groups.flag(kind, group) {
-            self.apply_mute_group_override();
-        }
         true
     }
 
