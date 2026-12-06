@@ -249,6 +249,9 @@ pub struct UcxComparison {
     backend: CoreBackend<MockDevice>,
     channel_device: Option<Scene>,
     mix_device: Option<Scene>,
+    /// The unit's pre-load cell store.  A choice that does not include the
+    /// mixer sends keeps these cells instead of writing the saved stale ones.
+    device_cells: Option<Vec<crate::live_state::CellStoreDocument>>,
 }
 
 impl UcxComparison {
@@ -273,7 +276,18 @@ impl UcxComparison {
             backend,
             channel_device: None,
             mix_device: None,
+            device_cells: None,
         })
+    }
+
+    /// Keep the unit's pre-load cell store for a non-mixer choice.
+    pub fn with_device_state(mut self, state: &[u8]) -> Self {
+        if let Ok(parsed) = crate::live_state::parse(state) {
+            if let Some(host) = parsed.host {
+                self.device_cells = Some(host.cells);
+            }
+        }
+        self
     }
 
     /// Use a captured pre-connect dump.
@@ -339,6 +353,12 @@ impl UcxComparison {
         // cells to rebuild from.
         self.backend.refresh_state();
         self.backend.refresh_link_leaves();
+        // The mixer-send group is not part of this choice.  Keep the unit's
+        // pre-load cells so the written document does not silence a working
+        // mix (or resurrect a stale one).
+        if let Some(cells) = &self.device_cells {
+            self.backend.replace_cells_from_documents(cells);
+        }
         Ok(self.backend.persist_live_state())
     }
 
@@ -440,6 +460,95 @@ mod tests {
         assert!(!slot.is_pending());
     }
 
+    /// Recovery for a desk whose saved sends/links are stale: relink the
+    /// Phones pair, restore the known unit sends, then rebuild the saved
+    /// document from the unit's cells and the saved channels.
+    ///
+    /// Run with the server stopped and `TOTALCONTROL_STATE_FILE` set.
+    #[test]
+    #[ignore = "needs the UCX, the server stopped and TOTALCONTROL_STATE_FILE"]
+    fn recover_local_scene_from_the_unit() {
+        use totalcontrol_core::fireface::{Fireface, Model};
+        use totalcontrol_core::{ChannelId, RmeDevice};
+        let path = std::env::var("TOTALCONTROL_STATE_FILE").expect("state file");
+        let saved = std::fs::read(&path).expect("read state");
+        let mut device = Fireface::open_model(Some(Model::Ucx)).expect("open UCX");
+        // Establish the real links before a link write, or the model's
+        // default "linked" makes the write a no-op.
+        device
+            .begin_startup_state_dump(std::time::Duration::from_millis(2500))
+            .expect("start dump");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while device.startup_dump_pending() && std::time::Instant::now() < deadline {
+            device.poll_events().expect("poll");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        device.set_output_linked(0, true).expect("link phones");
+        device
+            .set_input_pair_linked(0, true)
+            .expect("link input 1/2");
+        let sends = [
+            (0usize, 0usize, 0.0f32),
+            (1, 0, 0.0),
+            (0, 1, -32.6),
+            (1, 1, -32.6),
+            (0, 3, -5.2),
+            (1, 3, -5.2),
+            (4, 3, -34.4),
+            (5, 3, -34.4),
+            (10, 8, -44.0),
+            (11, 8, -44.0),
+        ];
+        for (input, pair, db) in sends {
+            device
+                .set_volume(ChannelId::Input(input), pair, 10f32.powf(db / 20.0))
+                .expect("send level");
+            device.set_pan(ChannelId::Input(input), pair, 0).expect("send pan");
+        }
+        let backend = CoreBackend::new(device);
+        let device_state = backend.persist_live_state();
+        // The saved document's links are stale; take the unit's links from
+        // the device document.  The sends are taken from the same document
+        // through `with_device_state`.
+        let mut saved_doc: serde_json::Value =
+            serde_json::from_slice(&saved).expect("saved document");
+        let device_doc: serde_json::Value =
+            serde_json::from_slice(&device_state).expect("device document");
+        if let (Some(saved_host), Some(device_host)) = (
+            saved_doc.get_mut("host"),
+            device_doc.get("host"),
+        ) {
+            if let Some(leaves) = device_host.get("link_leaves") {
+                saved_host["link_leaves"] = leaves.clone();
+            }
+        }
+        if let (Some(saved_channels), Some(device_channels)) = (
+            saved_doc
+                .get_mut("mixer")
+                .and_then(|mixer| mixer.get_mut("channels")),
+            device_doc
+                .get("mixer")
+                .and_then(|mixer| mixer.get("channels")),
+        ) {
+            for (key, device_channel) in device_channels.as_object().into_iter().flatten() {
+                if let Some(link) = device_channel
+                    .get("fields")
+                    .and_then(|fields| fields.get("link"))
+                {
+                    if let Some(saved_channel) = saved_channels.get_mut(key) {
+                        saved_channel["fields"]["link"] = link.clone();
+                    }
+                }
+            }
+        }
+        let saved = serde_json::to_vec(&saved_doc).expect("serialize saved document");
+        let mut comparison = UcxComparison::new(Model::Ucx, &saved)
+            .expect("comparison")
+            .with_device_state(&device_state);
+        let document = comparison.document().expect("document");
+        std::fs::write(&path, document).expect("write state");
+    }
+
     #[test]
     #[ignore = "needs a local TCS-state file in TOTALCONTROL_STATE_FILE"]
     fn a_local_state_loads_into_the_offline_model() {
@@ -478,6 +587,40 @@ mod tests {
             CoreBackend::new(MockDevice::open_ucx().expect("mock"));
         restored.load_live_state(&document).expect("load");
         assert_eq!(restored.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn a_channel_choice_keeps_the_units_live_mixer_cells() {
+        use crate::record::{decode_records, f32_value, value_f32};
+        use crate::state_map::cell_key;
+        let mut saved = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        saved.device_mut().set_gain(0, 12).expect("set gain");
+        let saved = saved.persist_live_state();
+
+        let mut device = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        device.apply(&[(cell_key(0, 2, 0, 0), f32_value(-12.0))]);
+        let device = device.persist_live_state();
+
+        let mut words = HashMap::new();
+        words.insert(0x0007, 0);
+        let mut comparison = UcxComparison::new(Model::Ucx, &saved)
+            .expect("comparison")
+            .with_device_state(&device)
+            .with_dump(words);
+        assert!(!comparison.channel_differences().is_empty());
+        comparison.apply_channel_device();
+        let document = comparison.document().expect("document");
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        let cell = decode_records(&restored.blob())
+            .into_iter()
+            .find(|(key, _)| *key == cell_key(0, 2, 0, 0))
+            .map(|(_, value)| value_f32(&value));
+        assert_eq!(
+            cell,
+            Some(-12.0),
+            "the channel choice must keep the unit's live sends"
+        );
     }
 
     #[test]

@@ -726,6 +726,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     ///
     /// A chosen device link must replace the saved leaf in the document, or
     /// the next load would replay the old link transition.
+    /// Replace the authoritative cell store from a typed host document.
+    ///
+    /// A startup choice that does not cover the mixer sends keeps the unit's
+    /// current cells; the saved document must then carry those cells rather
+    /// than the stale saved ones.
+    pub(crate) fn replace_cells_from_documents(
+        &mut self,
+        cells: &[CellStoreDocument],
+    ) {
+        self.cells = cells
+            .iter()
+            .filter(|cell| cell.destination != 0)
+            .map(|cell| {
+                (
+                    (cell.block, cell.source, cell.destination),
+                    CellValue {
+                        level: cell.level,
+                        pan: cell.pan,
+                        flags: cell.flags,
+                        materialised: cell.materialised,
+                    },
+                )
+            })
+            .collect();
+    }
+
     pub(crate) fn refresh_link_leaves(&mut self) {
         self.link_leaves.clear();
         let families = [
@@ -2387,7 +2413,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// A setter that rewrites sends (width, M/S, FX send) changes cells the
     /// action did not address.  The projection is the device ground truth;
     /// replacing the working leaves keeps the served matrix honest.
-    fn refresh_cells_from_device(&mut self) {
+    pub(crate) fn refresh_cells_from_device(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
         let projected = mixer_projection::project(&self.device, profile);
         let mut cells = std::collections::BTreeMap::new();

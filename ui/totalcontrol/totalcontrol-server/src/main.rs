@@ -708,6 +708,10 @@ fn open_core_unit(
         (default_state_blob(unit_model)?, StateSource::Default)
     };
     let mut backend = device.backend_with(extra.clone());
+    // The pre-load document is the unit's ground truth: the dump has already
+    // established its links and stored sends.  A choice that does not cover
+    // the mixer group keeps these cells.
+    let device_state = backend.persist_live_state();
     let mut recovered = false;
     let mut adopted = false;
     let mut sync_error = None;
@@ -722,7 +726,9 @@ fn open_core_unit(
                             .ok()
                             .map(|settings| settings.policy(&unit_key))
                             .unwrap_or_default();
-                        comparison = comparison.with_dump(words);
+                        comparison = comparison
+                            .with_device_state(&device_state)
+                            .with_dump(words);
                         let serial_text = presence
                             .as_ref()
                             .map(|presence| presence.identity.serial.clone())

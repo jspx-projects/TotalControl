@@ -536,6 +536,27 @@ impl UcxDump {
         out
     }
 
+    /// The stored input-mix records: `(input, pair, level_tenths, pan)`.
+    ///
+    /// `pair` is the internal output pair (0 is Phones, 1 is AN 1/2, ...),
+    /// matching the core output array.  A missing record is omitted.
+    pub fn stored_input_mix(&self) -> Vec<(usize, usize, i16, i8)> {
+        let mut out = Vec::new();
+        for pair in 0..9 {
+            for input in 0..18 {
+                if let Some((level, pan)) = self.mix_record(OUTPUT_BLOCKS[pair], input) {
+                    out.push((
+                        input,
+                        pair,
+                        (level as i16) >> 4,
+                        (pan as i16).clamp(-100, 100) as i8,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     /// The stored input-mix record for one hardware input into one output
     /// pair.  The dump carries one block per output pair; the record is the
     /// two words `level, pan` at the addresses listed in the UCX protocol

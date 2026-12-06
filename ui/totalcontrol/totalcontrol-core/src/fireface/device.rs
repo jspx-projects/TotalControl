@@ -3587,6 +3587,86 @@ impl Fireface {
         }
     }
 
+    /// Apply the requested dump's stored input-mix records to the model.
+    ///
+    /// The dump is the only readback of the hardware-input sends.  Without
+    /// it the model starts with the factory routing, and every later save
+    /// drops the unit's real sends.  The model stores the pre-trim value; the
+    /// dump stores the post-trim matrix value, so divide by the input trim
+    /// unless the destination is No Trim.
+    fn apply_ucx_dump_mix(&mut self) {
+        if self.model != Model::Ucx || self.pre_connect_words.len() < 1500 {
+            return;
+        }
+        let records = super::dump::UcxDump::new(self.pre_connect_words.clone())
+            .stored_input_mix();
+        let active: Vec<_> = records
+            .iter()
+            .filter(|(_, _, tenths, _)| *tenths > ucx::MINUS_INF_TENTHS)
+            .collect();
+        log::info!(
+            "UCX stored input mix: {} active record(s): {:?}",
+            active.len(),
+            active
+        );
+        // Convert the post-trim records to the pre-trim model values first.
+        let mut values = std::collections::HashMap::new();
+        let mut pans = std::collections::HashMap::new();
+        for (input, pair, tenths, pan) in records {
+            if input >= self.inputs.len() || pair >= self.inputs[input].volumes.len() {
+                continue;
+            }
+            let linear = if tenths <= ucx::MINUS_INF_TENTHS {
+                0.0
+            } else {
+                10f32.powf(tenths as f32 / 200.0)
+            };
+            let no_trim = self
+                .outputs
+                .get(pair * 2)
+                .map(|output| output.no_trim)
+                .unwrap_or(false);
+            let trim = 10f32.powf(self.inputs[input].trim / 20.0);
+            let volume = if no_trim || trim <= 0.0 {
+                linear
+            } else {
+                linear / trim
+            };
+            values.insert((input, pair), volume.clamp(0.0, 2.0));
+            pans.insert((input, pair), pan);
+        }
+        for input in 0..self.inputs.len() {
+            let linked = self
+                .settings
+                .input_pair_link
+                .get(input / 2)
+                .copied()
+                .unwrap_or(true);
+            for pair in 0..self.inputs[input].volumes.len() {
+                if !linked {
+                    if let Some(volume) = values.get(&(input, pair)) {
+                        self.inputs[input].volumes[pair] = *volume;
+                    }
+                    if let Some(pan) = pans.get(&(input, pair)) {
+                        self.inputs[input].pans[pair] = *pan;
+                    }
+                    continue;
+                }
+                if input % 2 == 1 || input + 1 >= self.inputs.len() {
+                    continue;
+                }
+                let left = values.get(&(input, pair)).copied().unwrap_or(0.0);
+                let right = values.get(&(input + 1, pair)).copied().unwrap_or(0.0);
+                let pair_volume = left.max(right);
+                let balance = crate::device::output_balance_from_volumes(left, right);
+                self.inputs[input].volumes[pair] = pair_volume;
+                self.inputs[input].pans[pair] = balance;
+                self.inputs[input + 1].volumes[pair] = pair_volume;
+                self.inputs[input + 1].pans[pair] = balance;
+            }
+        }
+    }
+
     fn apply_ucx_dump_links(&mut self) {
         if self.model != Model::Ucx || self.pre_connect_words.len() < 1500 {
             return;
@@ -3624,6 +3704,7 @@ impl Fireface {
         self.startup_dump_pending = false;
         self.pre_connect_words = self.state_words.clone();
         self.apply_ucx_dump_links();
+        self.apply_ucx_dump_mix();
         log::info!(
             "captured UCX startup dump: {} words in {:?}",
             self.pre_connect_words.len(),
@@ -9274,6 +9355,25 @@ mod tests {
         dev.apply_ucx_dump_links();
         assert!(!dev.settings.output_link[0]);
         assert!(!dev.settings.input_pair_link[0]);
+    }
+
+    #[test]
+    fn the_startup_dump_establishes_the_stored_input_mix() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        for word in 0..1501u16 {
+            dev.pre_connect_words.insert(word, 1);
+        }
+        // AN1 -> AN 1/2 at -6.0 dB with pan 50.
+        dev.pre_connect_words.insert(0x12a0, 0xfc40);
+        dev.pre_connect_words.insert(0x12a1, 50);
+        dev.pre_connect_words.insert(0x12a2, 0xfc40);
+        dev.pre_connect_words.insert(0x12a3, 50);
+        dev.apply_ucx_dump_links();
+        dev.apply_ucx_dump_mix();
+        let volume = dev.inputs[0].volumes[1];
+        assert!((volume - 10f32.powf(-6.0 / 20.0)).abs() < 0.01, "{volume}");
+        // A linked input pair keeps the pair pan at centre.
+        assert_eq!(dev.inputs[0].pans[1], 0);
     }
 
     #[test]
