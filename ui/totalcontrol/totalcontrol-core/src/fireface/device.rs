@@ -5482,6 +5482,10 @@ impl RmeDevice for Fireface {
         Fireface::set_line_in_ref(self, code)
     }
 
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_line_in_ref_58(self, code)
+    }
+
     fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
         Fireface::set_line_out_ref(self, code)
     }

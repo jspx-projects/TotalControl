@@ -509,6 +509,18 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Set the shared line-input reference for inputs 5-8.
+    ///
+    /// The UCX stores it in one group (`0x0407`..`0x0707`).  On the UC the
+    /// same group is the `0x17` Line In reference; callers use
+    /// [`Self::set_line_in_ref`] there.
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        let _ = code;
+        Err(Error::InvalidChannel(
+            "line-input 5-8 reference is not supported on this backend".into(),
+        ))
+    }
+
     /// Set the line-output reference level (`2` Hi Gain, `3` +4 dBu,
     /// `1` -10 dBV).
     fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {

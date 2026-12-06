@@ -1521,36 +1521,37 @@ fn audio_page(state: &State) -> Element<'_, Message> {
         }
     }
 
+    let ref_row = |label: &'static str,
+                   options: [&'static str; 3],
+                   codes: [u16; 3],
+                   current: u16,
+                   key: &'static str|
+     -> Element<'_, Message> {
+        let opts: Vec<String> = options.iter().map(|option| option.to_string()).collect();
+        let selected = options
+            .iter()
+            .zip(codes)
+            .find(|(_, code)| *code == current)
+            .map(|(option, _)| option.to_string())
+            .unwrap_or_else(|| options[0].to_string());
+        let opts_for_pick = opts.clone();
+        let pick = pick_field_fill(
+            pick_list(opts, Some(selected), move |label: String| {
+                let index = opts_for_pick
+                    .iter()
+                    .position(|option| *option == label)
+                    .unwrap_or(0);
+                Message::AudioLineRef(key, codes[index])
+            }),
+            scale,
+        );
+        row![caption(label, true, LABEL_W, scale), pick]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center)
+            .into()
+    };
+
     if audio.model == "Fireface UC" {
-        let ref_row = |label: &'static str,
-                       options: [&'static str; 3],
-                       codes: [u16; 3],
-                       current: u16,
-                       key: &'static str|
-         -> Element<'_, Message> {
-            let opts: Vec<String> = options.iter().map(|option| option.to_string()).collect();
-            let selected = options
-                .iter()
-                .zip(codes)
-                .find(|(_, code)| *code == current)
-                .map(|(option, _)| option.to_string())
-                .unwrap_or_else(|| options[0].to_string());
-            let opts_for_pick = opts.clone();
-            let pick = pick_field_fill(
-                pick_list(opts, Some(selected), move |label: String| {
-                    let index = opts_for_pick
-                        .iter()
-                        .position(|option| *option == label)
-                        .unwrap_or(0);
-                    Message::AudioLineRef(key, codes[index])
-                }),
-                scale,
-            );
-            row![caption(label, true, LABEL_W, scale), pick]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center)
-                .into()
-        };
         device = device
             .push(ref_row(
                 "Line In",

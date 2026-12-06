@@ -66,6 +66,10 @@ pub struct AudioSnapshot {
     pub pitch_percent: f32,
     #[serde(default)]
     pub line_in_ref: Option<u16>,
+    /// Shared reference for inputs 5-8.  The UC exposes it as
+    /// `line_in_ref`; the UCX as `line_in_ref_58`.
+    #[serde(default)]
+    pub line_in_ref_58: Option<u16>,
     #[serde(default)]
     pub line_out_ref: Option<u16>,
     #[serde(default)]

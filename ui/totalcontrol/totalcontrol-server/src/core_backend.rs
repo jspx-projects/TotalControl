@@ -4771,6 +4771,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .set_line_in_ref(value as u16)
                 .map_err(|error| error.to_string())?;
         }
+        if let Some(value) = change.get("line_in_ref_58").and_then(|v| v.as_u64()) {
+            if mixer_profile::for_device(&self.device).model == "Fireface UC" {
+                self.device
+                    .set_line_in_ref(value as u16)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                self.device
+                    .set_line_in_ref_58(value as u16)
+                    .map_err(|error| error.to_string())?;
+            }
+        }
         if let Some(value) = change.get("line_out_ref").and_then(|v| v.as_u64()) {
             self.device
                 .set_line_out_ref(value as u16)
@@ -8924,6 +8935,12 @@ fn input_sync_json<D: RmeDevice>(device: &D) -> serde_json::Value {
 fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
     let settings = device.settings();
     let caps = device.capabilities();
+    let profile = mixer_profile::for_device(device);
+    let line_in_ref_58 = if profile.model == "Fireface UC" {
+        settings.line_in_ref
+    } else {
+        settings.line_in_ref_58
+    };
     serde_json::json!({
         "model": device.model_name(),
         "serial": device.serial_number(),
@@ -8940,6 +8957,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
         "input_sync": input_sync_json(device),
         "pitch_percent": settings.pitch_percent,
         "line_in_ref": settings.line_in_ref,
+        "line_in_ref_58": line_in_ref_58,
         "line_out_ref": settings.line_out_ref,
         "phones_ref": settings.phones_ref,
         "diagnostics": device
@@ -16056,6 +16074,28 @@ mod tests {
         assert_eq!(after["line_in_ref"], serde_json::json!(3));
         assert_eq!(after["line_out_ref"], serde_json::json!(1));
         assert_eq!(after["phones_ref"], serde_json::json!(2));
+    }
+
+    #[test]
+    fn the_ucx_line_in_reference_58_is_one_shared_group() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let before = backend.audio_snapshot().expect("device");
+        assert_eq!(before["line_in_ref_58"], serde_json::json!(0));
+        let after = backend
+            .apply_audio(&serde_json::json!({"line_in_ref_58": 2}))
+            .expect("line in 5-8 reference write");
+        assert_eq!(after["line_in_ref_58"], serde_json::json!(2));
+        assert_eq!(backend.device().settings().line_in_ref_58, 2);
+
+        // On the UC the same shared group is the UC `line_in_ref` word.
+        let mut uc = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let before = uc.audio_snapshot().expect("device");
+        assert_eq!(before["line_in_ref_58"], serde_json::json!(0));
+        let after = uc
+            .apply_audio(&serde_json::json!({"line_in_ref_58": 3}))
+            .expect("UC line in 5-8 reference write");
+        assert_eq!(after["line_in_ref_58"], serde_json::json!(3));
+        assert_eq!(uc.device().settings().line_in_ref, 3);
     }
 
     #[test]

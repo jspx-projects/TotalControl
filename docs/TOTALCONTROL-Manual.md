@@ -324,9 +324,11 @@ and a Close action. The page body does not repeat the name.
 
 - **Audio Config** has two columns. The left column holds **DEVICE SETTINGS**
   and the live **AUDIO ENGINE** group: clock source, sample rate, current rate,
-  optical and S/PDIF format, word clock, pitch, the Line In, Line Out and Phones
-  reference levels, and the engine in use with its graph rate, quantum, latency,
-  card stream and owner. The right column starts with **DEVICE INFO** (model,
+  optical and S/PDIF format, word clock, pitch, and the engine in use with its
+  graph rate, quantum, latency, card stream and owner. The UC adds the Line In,
+  Line Out and Phones reference pickers. The UCX exposes those references on
+  its channel panels instead: inputs 3/4 individually, inputs 5-8 as one
+  shared group, outputs 1-6 as one shared group and Phones separately. The right column starts with **DEVICE INFO** (model,
   serial, firmware and digital-input lock) and continues with **DIAGNOSTICS**
   (card state, format, channels, delay and ring fill, plus the driver transport
   counters: underrun/overrun, max stall, USB, bad packets, feedback, recoveries,

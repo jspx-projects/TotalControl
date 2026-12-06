@@ -529,6 +529,15 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        if self.is_uc() {
+            self.settings.line_in_ref = code;
+        } else {
+            self.settings.line_in_ref_58 = code;
+        }
+        Ok(())
+    }
+
     fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
         self.settings.line_out_ref = code;
         Ok(())
