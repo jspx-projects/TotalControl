@@ -491,6 +491,16 @@ fn default_state_blob(
     Ok(backend.persist_live_state())
 }
 
+/// Reject a load whose device plan did not complete.
+fn load_clean(backend: &dyn Backend) -> Result<(), String> {
+    match backend.load_failure() {
+        Some(key) => Err(format!(
+            "state load device plan failed at {key:02x?}; the requested state was not applied"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Offer the two UCX comparison groups and apply the answers.
 ///
 /// The channel group comes first because it settles the input link state,
@@ -738,11 +748,15 @@ fn open_core_unit(
                             settings,
                         )?;
                         let document = comparison.document()?;
-                        break backend.load_live_state(&document)?;
+                        let changed = backend.load_live_state(&document)?;
+                        load_clean(&*backend)?;
+                        break changed;
                     }
                     // No dump: the unit has no readable state.  Write the
                     // loaded TCS-state, as the UC path does.
-                    break backend.load_live_state(&blob)?;
+                    let changed = backend.load_live_state(&blob)?;
+                    load_clean(&*backend)?;
+                    break changed;
                 }
                 Err(error) if seed.is_none() && !recovered => {
                     log::warn!(
@@ -777,7 +791,10 @@ fn open_core_unit(
         Vec::new()
     } else {
         match backend.load_live_state(&blob) {
-            Ok(changed) => changed,
+            Ok(changed) => {
+                load_clean(&*backend)?;
+                changed
+            }
             Err(error) if seed.is_none() => {
                 log::warn!(
                     "state: {} could not be loaded: {error}; using the default TCS-state",

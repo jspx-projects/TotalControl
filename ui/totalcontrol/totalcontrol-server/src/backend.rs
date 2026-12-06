@@ -104,6 +104,14 @@ pub trait Backend: Send {
         Ok(self.load_state(&decode_records(data)))
     }
 
+    /// The first record a load could not apply, if any.
+    ///
+    /// A caller checks this after `load_live_state` and must not save or serve
+    /// the load as clean when it is set.
+    fn load_failure(&self) -> Option<Key> {
+        None
+    }
+
     /// Apply a scene and report how far it reached.
     ///
     /// A backend without a typed scene path rejects the request.

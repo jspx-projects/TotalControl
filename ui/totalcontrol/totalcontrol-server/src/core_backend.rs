@@ -5653,6 +5653,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.load_state_with(records, false)
     }
 
+    fn load_failure(&self) -> Option<Key> {
+        self.last_load_failure
+    }
+
     fn poll_changes(&mut self) -> Vec<Record> {
         let _ = self.device.poll_events();
         self.reconcile_input_bools();
