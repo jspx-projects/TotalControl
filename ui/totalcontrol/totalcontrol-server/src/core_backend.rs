@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 use totalcontrol_core::fireface::{dump::output_pair_label, protocol::ucx, UcxDump};
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice, TalkbackConfig};
 use totalcontrol_mixer::laws::{
-    compile_row, resolve, Direction, LawContext, LawId, TransitionKind,
+    compile_row, plan, resolve, Change, ChangeSet, Direction, LawContext, LawId, TransitionKind,
 };
 
 use crate::backend::Backend;
 use crate::mixer_model::{
-    Authority, CellFlags, CellState, Destination, Family, FieldId, FieldValue, Hazard,
+    Address, Authority, CellFlags, CellState, Destination, Family, FieldId, FieldValue, Hazard,
     MixerState, Persistence, Source, Storage, Sync, Value, ValueMeta, WriteOutcome,
 };
 use crate::live_state::{
@@ -335,6 +335,9 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// model is a leaf store: the state builder serves these three values
     /// directly and does not project them from the device matrix.
     cells: std::collections::BTreeMap<(u8, u8, u8), CellValue>,
+    /// When a Cell transition is running, the value of every touched cell
+    /// before the laws ran.  The log becomes the cell change set.
+    cell_undo: Option<std::collections::BTreeMap<(u8, u8, u8), Option<CellValue>>>,
     /// The stored field-0 leaf of every channel.  The pair link is displayed
     /// on the even channel, but both members carry their own leaf; the host
     /// copies the even fields to the odd member only while the pair is
@@ -745,6 +748,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             pfl_mode: false,
             pfl_exclusive: false,
             cells: std::collections::BTreeMap::new(),
+            cell_undo: None,
             link_leaves: std::collections::BTreeMap::new(),
             host_fields: std::collections::BTreeMap::new(),
             name_buffers: std::collections::BTreeMap::new(),
@@ -3835,11 +3839,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .unwrap_or_default()
     }
 
+    /// Record the value a cell had before a Cell transaction touched it.
+    fn record_cell_before(&mut self, key: (u8, u8, u8)) {
+        if self.cell_undo.is_none() {
+            return;
+        }
+        let before = self.cells.get(&key).copied();
+        if let Some(undo) = self.cell_undo.as_mut() {
+            undo.entry(key).or_insert(before);
+        }
+    }
+
     /// One store cell, mutably.
     fn cell_mut(&mut self, source_block: u8, source: usize, dest: usize) -> &mut CellValue {
-        self.cells
-            .entry((source_block, source as u8, dest as u8))
-            .or_default()
+        let key = (source_block, source as u8, dest as u8);
+        self.record_cell_before(key);
+        self.cells.entry(key).or_default()
     }
 
     /// Store one complete cell value.
@@ -3852,8 +3867,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         pan: f32,
         flags: f32,
     ) {
+        let key = (source_block, source as u8, dest as u8);
+        self.record_cell_before(key);
         self.cells.insert(
-            (source_block, source as u8, dest as u8),
+            key,
             CellValue {
                 level,
                 pan,
@@ -4580,6 +4597,62 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .get(dest - HARDWARE_DESTINATION_BASE)
             .copied()
             .map(Destination::Output)
+    }
+
+    /// Turn the cell undo log into the typed change set of one Cell
+    /// transaction.
+    fn cell_change_set(
+        &self,
+        undo: &std::collections::BTreeMap<(u8, u8, u8), Option<CellValue>>,
+    ) -> ChangeSet {
+        let mut changes = ChangeSet::default();
+        let profile = mixer_profile::for_device(&self.device);
+        for (key, before) in undo {
+            let (block, source, dest) = *key;
+            let Some(channel) = (match block {
+                0 => mixer_projection::family_id(profile, Family::Input, source as usize),
+                1 => mixer_projection::family_id(profile, Family::Playback, source as usize),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let Some(destination) = self.model_destination(dest as usize) else {
+                continue;
+            };
+            let source = Source::Channel(channel);
+            let after = self.cells.get(key).copied();
+            let field_value = |cell: Option<CellValue>, field: FieldId| {
+                let value = match field {
+                    FieldId::CellLevel => cell?.level,
+                    FieldId::CellPan => cell?.pan,
+                    FieldId::CellFlags => cell?.flags,
+                    _ => return None,
+                };
+                Some(FieldValue {
+                    value: Value::Number(value),
+                    meta: ValueMeta::default(),
+                })
+            };
+            for field in [FieldId::CellLevel, FieldId::CellPan, FieldId::CellFlags] {
+                let before_value = field_value(*before, field);
+                let after_value = field_value(after, field);
+                if before_value == after_value {
+                    continue;
+                }
+                changes.insert(
+                    Address::Cell {
+                        source,
+                        destination,
+                        field,
+                    },
+                    Change {
+                        before: before_value,
+                        after: after_value,
+                    },
+                );
+            }
+        }
+        changes
     }
 
     /// The wire destination of one model destination.
@@ -7549,22 +7622,36 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field: u16,
         number: f32,
     ) -> bool {
-        let Some(order) =
-            compiled_law_order(TransitionKind::Cell, Direction::Any, LawContext::ANY)
-        else {
-            return false;
+        let row = match resolve(TransitionKind::Cell, Direction::Any, LawContext::ANY) {
+            Ok(row) => row,
+            Err(error) => {
+                log::warn!("cell law row is missing: {error:?}");
+                return false;
+            }
         };
+        let order = match compile_row(row) {
+            Ok(order) => order,
+            Err(error) => {
+                log::warn!("cell law row does not compile: {error:?}");
+                return false;
+            }
+        };
+        // The Cell transaction records the previous value of every touched
+        // cell, runs the compiled laws, then validates the typed change set
+        // against the row's declared writes.
+        let previous_undo = self.cell_undo.take();
+        self.cell_undo = Some(std::collections::BTreeMap::new());
         let mut handled = false;
         for law in order {
             match law {
                 LawId::CellLevelStore if field == 0 => {
-                    handled = self.write_cell_record(source_block, source, dest, field, number);
+                    handled = self.cell_store_law(source_block, source, dest, field, number);
                 }
                 LawId::CellPanStore if field == 1 => {
-                    handled = self.write_cell_record(source_block, source, dest, field, number);
+                    handled = self.cell_store_law(source_block, source, dest, field, number);
                 }
                 LawId::CellFlagsStore if field == 2 => {
-                    handled = self.write_cell_record(source_block, source, dest, field, number);
+                    handled = self.cell_store_law(source_block, source, dest, field, number);
                 }
                 LawId::CellLevelStore
                 | LawId::CellPanStore
@@ -7579,11 +7666,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
+        let undo = self.cell_undo.take().unwrap_or_default();
+        self.cell_undo = previous_undo;
+        let changes = self.cell_change_set(&undo);
+        if let Err(error) = changes.validate(row) {
+            log::warn!("cell transaction wrote outside its row: {error:?}");
+            for (key, before) in &undo {
+                match before {
+                    Some(value) => {
+                        self.cells.insert(*key, *value);
+                    }
+                    None => {
+                        self.cells.remove(key);
+                    }
+                }
+            }
+            return false;
+        }
+        let intents = plan(&changes);
+        log::trace!("cell transition: {} intent(s)", intents.len());
         handled
     }
 
-    /// Apply one mixer-cell field to the store and derive its Main row.
-    fn write_cell_record(
+    /// The Cell row's level/pan/flags body.
+    ///
+    /// Only `run_cell_laws` calls this.  A direct action never reaches the
+    /// cell store without resolving and compiling the Cell row first.
+    fn cell_store_law(
         &mut self,
         source_block: u8,
         source: usize,

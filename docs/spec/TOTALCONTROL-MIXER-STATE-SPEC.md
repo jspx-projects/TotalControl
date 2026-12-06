@@ -1361,12 +1361,19 @@ crosses it.
 
 The per-action law path in §7 is implemented. The law matrix in this section is
 the application point for every transition. The pure `totalcontrol-mixer`
-crate owns the row table, the resolver and the compiled law order. Every
-transition kind resolves its row and compiles its order through the server's
-single bridge. A state transition runs its compiled laws in order. A scripted
-transition (typed load, scene, reset) executes the declared action script and
-the compiled row supplies its laws and postcondition. The rows with open items
-in §14 are not yet authoritative.
+crate owns the row table, the resolver, the transaction, the change set, the
+observed read-back, the planner and the compiled law order. Every transition
+kind resolves its row and compiles its order through the server's single bridge.
+A state transition runs its compiled laws in order. A scripted transition
+(typed load, scene, reset) executes the declared action script and the compiled
+row supplies its laws and postcondition.
+
+The Cell row carries real write and read patterns and compiles its store,
+mirror and Main order. The server Cell transition records the previous value of
+every touched cell, builds the typed change set, validates it against the row's
+declared writes and plans the resulting write intents. The other rows still
+dispatch their existing action bodies and declare no read or write patterns.
+The rows with open items in §14 are not yet authoritative.
 
 The matrix is a total function from one transition to one ordered derivation.
 It is not a rewrite relation. A change set is output, never a new transition.
@@ -1550,6 +1557,7 @@ is not a reason to start another pass.
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
 | Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the leaf coupling is open |
+| Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition | §7.1; the channel-scalar conversion is the next slice |
 
 A law id without a row is a design error. A row whose write set is unknown is
 not a row.
@@ -1807,6 +1815,10 @@ same identities.
 | `OutputFaderColumn` | Event | output fader column level or balance | the served output fader is the matrix fader column | `get_cell.c`; output fader tests |
 | `OutputStripLeaf` | Event | output DSP strip leaf | the strip leaf follows its own write path | `cell_main_law_ucx.c` §6.4.7; DSP tests |
 | `OutputReference` | Event | output reference-level leaf | the host reference level is stored and served | output reference projection; settings tests |
+| `SetFieldStore` | Event | one channel field | the addressed field takes the requested value | §7.1; channel set tests |
+| `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal | linked-strip tests |
+| `SetDerivedReconcile` | Derivation | derived cells or Main row | a dependent send or display is refreshed | §7.1 and `Cell` row |
+| `SetPostcondition` | Validation | none | the stored field and the device read-back agree | failure matrix |
 
 A law id without a row is a design error. Every row resolves from a concrete
 transition, compiles to a deterministic order and fails closed when a law is
