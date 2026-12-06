@@ -1765,6 +1765,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::Acked,
                 Some(requested),
             );
+            if field_id == FieldId::Width {
+                self.reconcile_width_partner(
+                    Family::Playback,
+                    index,
+                    requested,
+                    WriteOutcome::Acked,
+                    Some(requested),
+                );
+            }
             return WriteOutcome::Acked;
         }
         self.state
@@ -1794,6 +1803,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let outcome = plan.execute(&mut self.device);
         let actual = self.playback_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
+        if field_id == FieldId::Width {
+            self.reconcile_width_partner(
+                Family::Playback,
+                index,
+                requested,
+                outcome,
+                actual,
+            );
+        }
         if outcome == WriteOutcome::Acked {
             self.refresh_cells_from_device();
         }
@@ -2589,6 +2607,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::Acked,
                 Some(requested),
             );
+            if field_id == FieldId::Width {
+                self.reconcile_width_partner(
+                    Family::Input,
+                    index,
+                    requested,
+                    WriteOutcome::Acked,
+                    Some(requested),
+                );
+            }
             return WriteOutcome::Acked;
         }
         self.state
@@ -2618,6 +2645,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let outcome = plan.execute(&mut self.device);
         let actual = self.input_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
+        if field_id == FieldId::Width {
+            self.reconcile_width_partner(
+                Family::Input,
+                index,
+                requested,
+                outcome,
+                actual,
+            );
+        }
         outcome
     }
 
@@ -2656,6 +2692,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
+    }
+
+    /// Mirror a confirmed pair-width value to the other model channel.
+    ///
+    /// Width is a stereo-pair control.  The device applies one value to both
+    /// sides of a linked pair, so the model must carry the same value on both
+    /// channels even though only one side is displayed.
+    fn reconcile_width_partner(
+        &mut self,
+        family: Family,
+        index: usize,
+        requested: f32,
+        outcome: WriteOutcome,
+        actual: Option<f32>,
+    ) {
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(partner) =
+            mixer_projection::family_id(profile, family, index ^ 1)
+        else {
+            return;
+        };
+        self.reconcile_channel_number(
+            partner,
+            FieldId::Width,
+            requested,
+            outcome,
+            actual,
+        );
     }
 
     /// Confirm the model's input numeric fields from the device read-back.
@@ -13638,6 +13702,51 @@ mod tests {
         let served: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(served.get(&key).copied(), Some(f32_value(0.5)));
+    }
+
+    #[test]
+    fn a_width_on_a_linked_input_pair_updates_both_model_channels() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(backend.device().input_pair_linked(1));
+        let key = channel_key(0, 2, 0x0009, 0);
+        let changed = backend.apply(&[(key, f32_value(0.5))]);
+        assert_eq!(changed, vec![(key, f32_value(0.5))]);
+        assert_eq!(backend.device().inputs()[2].width, 0.5);
+        assert_eq!(backend.device().inputs()[3].width, 0.5);
+        let profile = mixer_profile::for_device(backend.device());
+        for index in [2, 3] {
+            let id = mixer_projection::family_id(profile, Family::Input, index)
+                .expect("input");
+            let width = backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&FieldId::Width))
+                .expect("model width");
+            assert_eq!(width.value, Value::Number(0.5), "input {index}");
+            assert_eq!(width.meta.sync, Sync::InSync, "input {index}");
+        }
+    }
+
+    #[test]
+    fn width_is_rejected_on_each_unlinked_input_pair() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in 0..9 {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split pair");
+            backend.refresh_state();
+            let before = backend.device().inputs()[pair * 2].width;
+            let key = channel_key(0, (pair * 2) as u8, 0x0009, 0);
+            let changed = backend.apply(&[(key, f32_value(0.5))]);
+            assert!(changed.is_empty(), "pair {pair}");
+            assert_eq!(backend.device().inputs()[pair * 2].width, before);
+        }
     }
 
     #[test]
