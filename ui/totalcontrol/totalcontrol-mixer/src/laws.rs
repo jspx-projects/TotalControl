@@ -30,6 +30,24 @@ pub enum TransitionKind {
     Output,
 }
 
+impl TransitionKind {
+    /// Every semantic transition the application point must resolve.
+    pub const ALL: &'static [TransitionKind] = &[
+        Self::SourceLink,
+        Self::OutputLink,
+        Self::Cell,
+        Self::Main,
+        Self::Monitor,
+        Self::Group,
+        Self::Reset,
+        Self::Scene,
+        Self::Reconfigure,
+        Self::TypedLoad,
+        Self::InputMix,
+        Self::Output,
+    ];
+}
+
 /// The direction of a link or cell transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
@@ -363,7 +381,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 &[],
             ),
             LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::CellReconcile, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::CellReconcile, LawKind::Derivation, &[], &[]),
         ],
         write_set: &[],
         postcondition: "link leaves, cells, mirror and Main display agree",
@@ -387,7 +405,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 &[],
             ),
             LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::CellReconcile, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::CellReconcile, LawKind::Derivation, &[], &[]),
         ],
         write_set: &[],
         postcondition: "output link, cells, mirror and Main display agree",
@@ -409,8 +427,8 @@ pub static LAW_MATRIX: &[LawRow] = &[
             ),
             LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
             LawDescriptor::new(LawId::MainMirror, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::MainSend, LawKind::Validation, &[], &[]),
-            LawDescriptor::new(LawId::CellReconcile, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::MainSend, LawKind::Event, &[], &[]),
+            LawDescriptor::new(LawId::CellReconcile, LawKind::Derivation, &[], &[]),
         ],
         write_set: &[],
         postcondition: "cell, mirror and Main display agree",
@@ -423,7 +441,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         laws: &[
             LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
             LawDescriptor::new(LawId::MainMirror, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::MainSend, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::MainSend, LawKind::Event, &[], &[]),
         ],
         write_set: &[],
         postcondition: "Main display and assigned Main send agree",
@@ -503,7 +521,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         laws: &[
             LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
             LawDescriptor::new(LawId::MainMirror, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::MainSend, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::MainSend, LawKind::Event, &[], &[]),
         ],
         write_set: &[],
         postcondition: "retained and restored state agree with the topology",
@@ -668,6 +686,16 @@ mod tests {
                 resolve(row.kind, row.direction, row.context).is_ok(),
                 "{:?} does not resolve",
                 row.kind
+            );
+        }
+    }
+
+    #[test]
+    fn every_transition_kind_has_a_row() {
+        for kind in TransitionKind::ALL {
+            assert!(
+                resolve(*kind, Direction::Any, LawContext::ANY).is_ok(),
+                "{kind:?} has no row"
             );
         }
     }

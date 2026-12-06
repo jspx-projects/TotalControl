@@ -396,8 +396,9 @@ level = tenths_db << 4        (-650 .. +60)
 pan   = (pan << 4) | 0x8      (-100 .. +100)
 ```
 
-The level and pan are one ordered record. The transport sends both words in
-one burst and does not coalesce them by address.
+The level and pan are one ordered record. The transport keeps the two words
+adjacent inside a burst and does not coalesce them by address. A scene packs
+many records into ABI-sized bursts; the burst boundary never splits a record.
 
 The fader base is submix-dependent: the selected hardware output chooses the
 `0x12e0` / `0x22e0` family.  Both sides of a stereo output have their own

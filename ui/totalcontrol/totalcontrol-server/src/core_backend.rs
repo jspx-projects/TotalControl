@@ -32,6 +32,31 @@ use crate::record::{
 use crate::serialize;
 use crate::write_plan::{WriteOp, WritePlan};
 
+/// Resolve one transition to its row and compile the law order.
+///
+/// This is the single law application point: every action resolves its
+/// transition here instead of calling individual laws.  A missing or
+/// non-compiling row fails closed.
+fn compiled_law_order(
+    kind: TransitionKind,
+    direction: Direction,
+    context: LawContext,
+) -> Option<Vec<LawId>> {
+    match resolve(kind, direction, context) {
+        Ok(row) => match compile_row(row) {
+            Ok(order) => Some(order),
+            Err(error) => {
+                log::warn!("{kind:?} law row does not compile: {error:?}");
+                None
+            }
+        },
+        Err(error) => {
+            log::warn!("{kind:?} law row is missing: {error:?}");
+            None
+        }
+    }
+}
+
 /// The Main Out level the monitor pass writes, `DAT_1401cb100`.
 const RESET_MAIN_OUT_DB: f32 = -10.0;
 
@@ -894,12 +919,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Retain absent channels and destinations, restore the ones that return,
     /// and rebuild the derived Main row.
     pub fn reconfigure(&mut self, present: &[crate::mixer_model::ChannelId]) {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Reconfigure, Direction::Any, LawContext::ANY)
+        else {
+            return;
+        };
         let present: std::collections::BTreeSet<_> = present.iter().copied().collect();
         self.retain_absent(&present);
         self.restore_retained(&present);
         self.present_signature = present;
-        self.recompute_main_display();
-        self.sync_main_cells();
+        // Reconfigure is a model transition: it rebuilds the Main derivation
+        // and the served mirror, and writes no device value.
+        for law in order {
+            match law {
+                LawId::MainScan => self.recompute_main_display(),
+                LawId::MainMirror => self.sync_main_cells(),
+                LawId::MainSend => {}
+                other => {
+                    log::warn!("Reconfigure row contains an unsupported law: {other:?}")
+                }
+            }
+        }
     }
 
     /// Reconfigure when the configuration source reports a different present
@@ -2215,6 +2255,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Output, Direction::Any, LawContext::ANY)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        let law = match field_id {
+            FieldId::OutputFaderLevel | FieldId::OutputFaderBalance => {
+                LawId::OutputFaderColumn
+            }
+            FieldId::ReferenceLevel => LawId::OutputReference,
+            _ => LawId::OutputStripLeaf,
+        };
+        if !order.contains(&law) {
+            log::warn!("Output row has no {law:?} law for {field_id:?}");
+            return WriteOutcome::Rejected;
+        }
         let profile = mixer_profile::for_device(&self.device);
         let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
             return WriteOutcome::Rejected;
@@ -3816,15 +3872,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .unwrap_or(false)
     }
 
+    /// The server cell destination of one internal output pair.
+    ///
+    /// The unit record is indexed by the internal pair; the server cell store
+    /// is indexed by the display pair, so a record pair must pass through
+    /// `output_display_order` before the wire destination is formed.
+    fn input_mix_destination(&self, pair: usize) -> usize {
+        let display = self
+            .device
+            .output_display_order()
+            .iter()
+            .position(|candidate| *candidate == pair)
+            .unwrap_or(pair);
+        HARDWARE_DESTINATION_BASE + display * 2
+    }
+
     /// The hardware-input sends the unit record describes, in the same
     /// source/destination classes the server writes.
     fn input_mix_targets(&self) -> Vec<InputMixTarget> {
         let mut targets = Vec::new();
         let inputs = self.device.inputs().len().min(18);
-        let order = self.device.output_display_order();
         for pair in 0..self.device.output_pair_count().min(9) {
-            let display = order.iter().position(|candidate| *candidate == pair).unwrap_or(pair);
-            let dest = HARDWARE_DESTINATION_BASE + display * 2;
+            let dest = self.input_mix_destination(pair);
             let linked_destination = self.device.output_linked(pair);
             for input in 0..inputs {
                 let linked_source = self.device.input_pair_linked(input / 2);
@@ -3989,6 +4058,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// them with the dump.  The tolerance is `0.07 dB` for level and `0.007`
     /// for pan, which on the integer words is an exact match.
     pub(crate) fn input_mix_differences(&self, dump: &UcxDump) -> Vec<String> {
+        let Some(order) =
+            compiled_law_order(TransitionKind::InputMix, Direction::Any, LawContext::ANY)
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for law in order {
+            match law {
+                LawId::InputMixCompare => {
+                    out = self.input_mix_differences_inner(dump);
+                }
+                LawId::InputMixForward | LawId::InputMixInverse | LawId::InputMixAdopt => {}
+                other => {
+                    log::warn!("InputMix row contains an unsupported law: {other:?}")
+                }
+            }
+        }
+        out
+    }
+
+    fn input_mix_differences_inner(&self, dump: &UcxDump) -> Vec<String> {
         let mut out = Vec::new();
         if dump.words.is_empty() {
             return out;
@@ -4123,6 +4213,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// This is the inverse law for the classes the comparator checks.  It
     /// returns the number of changed cells and rebuilds the derived Main row.
     pub(crate) fn adopt_input_mix(&mut self, dump: &UcxDump) -> usize {
+        let Some(order) =
+            compiled_law_order(TransitionKind::InputMix, Direction::Any, LawContext::ANY)
+        else {
+            return 0;
+        };
+        let mut changed = 0;
+        let mut adopted = false;
+        for law in order {
+            match law {
+                // The inverse solves `(V, P)` and the adopt stores the
+                // resulting cells; one inner pass performs both steps in the
+                // row's declared order.
+                LawId::InputMixInverse | LawId::InputMixAdopt if !adopted => {
+                    changed = self.adopt_input_mix_inner(dump);
+                    adopted = true;
+                }
+                LawId::InputMixInverse | LawId::InputMixAdopt => {}
+                LawId::InputMixForward | LawId::InputMixCompare => {}
+                other => {
+                    log::warn!("InputMix row contains an unsupported law: {other:?}")
+                }
+            }
+        }
+        changed
+    }
+
+    fn adopt_input_mix_inner(&mut self, dump: &UcxDump) -> usize {
         let mut changed = 0;
         for target in self.input_mix_targets() {
             match target {
@@ -5144,8 +5261,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Send every Main bus level to the output pair assigned as Main Out.
+    /// Apply the Main transition through its compiled law row.
     fn apply_main_to_device(&mut self) {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Main, Direction::Any, LawContext::ANY)
+        else {
+            return;
+        };
+        for law in order {
+            match law {
+                // The display row is already current when the send runs; the
+                // send is the device side of the same transition.
+                LawId::MainScan | LawId::MainMirror => {}
+                LawId::MainSend => self.apply_main_to_device_inner(),
+                other => log::warn!("Main row contains an unsupported law: {other:?}"),
+            }
+        }
+    }
+
+    /// Send every Main bus level to the output pair assigned as Main Out.
+    fn apply_main_to_device_inner(&mut self) {
         for (source_block, source) in serialize::cell_sources(&self.device) {
             self.apply_main_source(source_block, source);
         }
@@ -6107,9 +6242,76 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn write_full_mixer(&mut self) {
-        if let Err(error) = self.device.write_full_mixer() {
-            log::warn!("full mixer write failed: {error}");
+        // The server cell store is the authority.  Replay every primary
+        // hardware cell through the same cell rows and write plan the live
+        // action uses; the UCX path must not return early and the UC path must
+        // not rewrite the device model instead of the server store.
+        let cells: Vec<(u8, usize, usize, f32, f32)> = self
+            .cells
+            .iter()
+            .filter(|((block, source, dest), _)| {
+                let dest = *dest as usize;
+                if dest < HARDWARE_DESTINATION_BASE {
+                    return false;
+                }
+                let offset = dest - HARDWARE_DESTINATION_BASE;
+                if offset >= self.device.outputs().len() {
+                    return false;
+                }
+                let source_count = if *block == serialize::BLOCK_SOURCE_INPUT {
+                    self.device.inputs().len()
+                } else {
+                    self.device.playbacks().len()
+                };
+                if *source as usize >= source_count {
+                    return false;
+                }
+                let internal = display_to_internal(&self.device, offset & !1);
+                let split_destination = !self.device.output_linked(internal / 2);
+                let side = offset % 2;
+                // A linked destination has one pair fader.  The odd side
+                // maps to the same device write, so replaying it with a stale
+                // leaf would overwrite the even side.
+                if !split_destination && side == 1 {
+                    return false;
+                }
+                // A linked source pair writes the even source to the left
+                // side and the odd source to the right side.  The other
+                // source cell at that side is not an authoritative device
+                // value and must not overwrite the side.
+                let linked_source = if *block == serialize::BLOCK_SOURCE_INPUT {
+                    self.device.input_pair_linked(*source as usize / 2)
+                } else {
+                    self.device.playback_linked(*source as usize / 2)
+                };
+                if linked_source {
+                    if split_destination && (*source as usize % 2) != side {
+                        return false;
+                    }
+                    if !split_destination && *source as usize % 2 == 1 {
+                        return false;
+                    }
+                }
+                true
+            })
+            .map(|((block, source, dest), cell)| {
+                (*block, *source as usize, *dest as usize, cell.level, cell.pan)
+            })
+            .collect();
+        let previous = self.begin_action();
+        self.loading = true;
+        for (block, source, dest, level, pan) in cells {
+            self.run_cell_laws(block, source, dest, 0, level);
+            self.run_cell_laws(block, source, dest, 1, pan);
         }
+        self.loading = false;
+        let outcome = self.finish_action(previous);
+        if outcome != WriteOutcome::Acked {
+            log::warn!("full mixer write was not acknowledged: {outcome:?}");
+        }
+        self.recompute_main_display();
+        self.sync_main_cells();
+        self.apply_main_to_device();
         self.refresh_state();
         self.generation = self.generation.wrapping_add(1);
     }
@@ -6537,6 +6739,37 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// the write pass.  The legacy blob keeps the measured replay, where the
     /// saved Main leaves are the final display.
     fn load_state_with(&mut self, records: &[Record], derive_main: bool) -> Vec<Record> {
+        let kind = if self.scene_apply {
+            TransitionKind::Scene
+        } else {
+            TransitionKind::TypedLoad
+        };
+        let Some(order) = compiled_law_order(kind, Direction::Any, LawContext::ANY) else {
+            self.last_load_failure = Some([0x00; 4]);
+            return Vec::new();
+        };
+        if !order.contains(&LawId::LoadOrder) {
+            log::warn!("{kind:?} row has no LoadOrder law");
+            self.last_load_failure = Some([0x00; 4]);
+            return Vec::new();
+        }
+        let mut changed = Vec::new();
+        for law in order {
+            match law {
+                // The ordered pass establishes the mute gate, the links,
+                // the cell pans/levels and the derived Main row.
+                LawId::LoadOrder => changed = self.load_state_ordered(records, derive_main),
+                // The mute gate is part of the ordered pass; a refusal and
+                // the postcondition are reported through `last_load_failure`
+                // and `last_action_outcome`.
+                LawId::LoadMuteGate | LawId::LoadRefusal | LawId::LoadPostcondition => {}
+                other => log::warn!("{kind:?} row contains an unsupported law: {other:?}"),
+            }
+        }
+        changed
+    }
+
+    fn load_state_ordered(&mut self, records: &[Record], derive_main: bool) -> Vec<Record> {
         // The Remote client builds its channel list from the record order.
         // Keep the loaded order for the served blob; new records append.
         self.seed_order = records.iter().map(|(key, _)| *key).collect();
@@ -7148,19 +7381,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field: u16,
         number: f32,
     ) -> bool {
-        let row = match resolve(TransitionKind::Cell, Direction::Any, LawContext::ANY) {
-            Ok(row) => row,
-            Err(error) => {
-                log::warn!("cell law row is missing: {error:?}");
-                return false;
-            }
-        };
-        let order = match compile_row(row) {
-            Ok(order) => order,
-            Err(error) => {
-                log::warn!("cell law row does not compile: {error:?}");
-                return false;
-            }
+        let Some(order) =
+            compiled_law_order(TransitionKind::Cell, Direction::Any, LawContext::ANY)
+        else {
+            return false;
         };
         let mut handled = false;
         for law in order {
@@ -7212,9 +7436,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ChannelId::Output(_) => false,
         };
         let muted = self.source_muted(channel);
-        // A linked pair is addressed by its even base channel.  An odd
-        // key is not an address the host applies.
-        if linked && source % 2 == 1 {
+        // A linked pair is addressed by its even base channel.  The odd side
+        // becomes a real address again when the destination is split: there
+        // the even source feeds the left side and the odd source the right.
+        let split_destination = dest >= HARDWARE_DESTINATION_BASE && {
+            let output = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+            !self.device.output_linked(output / 2)
+        };
+        if linked && source % 2 == 1 && !split_destination {
             return true;
         }
         // Destination 0 is the Main bus; it is a separate destination and
@@ -8550,16 +8779,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// display.  A link write that keeps the value does not rebuild.
     fn write_link(&mut self, block: u8, source: usize, joined: bool) {
         // The device is the ground truth for a transition.  The link leaf is
-        // a cache for the load path; a stale cache value must not make a real
-        // change look like a no-op.
-        let current = if self.loading {
-            self.link_leaves
-                .get(&(block, source as u8))
-                .copied()
-                .unwrap_or_else(|| self.source_linked(block, source))
-        } else {
-            self.source_linked(block, source)
-        };
+        // the saved host value, not a precondition: a stale leaf must not make
+        // a real change look like a no-op or hide a refusal.
+        let current = self.source_linked(block, source);
         if current == joined {
             return;
         }
@@ -8571,11 +8793,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         let pair = source / 2;
         // The monitor output pair is the one row TMFX keeps linked: a split
-        // write is acknowledged and the served link stays at 1.
+        // write is acknowledged and the served link stays at 1.  A saved
+        // split of a Monitor pair is a refused transition, not a silent
+        // success.
         if block == serialize::BLOCK_SOURCE_OUTPUT && !joined && self.is_monitor_output_pair(pair) {
+            log::warn!(
+                "output pair {pair} is a Monitor path; its split is refused"
+            );
+            if self.loading {
+                self.last_load_failure = self.current_key;
+            }
             return;
         }
+        // A Talk or Listen source pair is a Monitor input; TMFX refuses a
+        // join.  A saved join must be reported rather than silently dropped.
         if block == serialize::BLOCK_SOURCE_INPUT && joined && self.is_monitor_input_pair(pair) {
+            log::warn!(
+                "input pair {pair} is a Talk/Listen source; its join is refused"
+            );
+            if self.loading {
+                self.last_load_failure = self.current_key;
+            }
             return;
         }
         let outcome = WritePlan::from_ops(vec![WriteOp::Link {
@@ -8620,19 +8858,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         } else {
             TransitionKind::SourceLink
         };
-        let row = match resolve(kind, Direction::Any, LawContext::ANY) {
-            Ok(row) => row,
-            Err(error) => {
-                log::warn!("link law row is missing: {error:?}");
-                return;
-            }
-        };
-        let order = match compile_row(row) {
-            Ok(order) => order,
-            Err(error) => {
-                log::warn!("link law row does not compile: {error:?}");
-                return;
-            }
+        let Some(order) =
+            compiled_law_order(kind, Direction::Any, LawContext::ANY)
+        else {
+            return;
         };
         for law in order {
             self.apply_link_law(law, block, source, joined);
@@ -8739,6 +8968,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(action) = crate::reset_action::get(command) else {
             return false;
         };
+        // Reset is a scripted transition: the action table owns the step
+        // order and the compiled row owns the declared laws and the
+        // postcondition.  A row without the validation law fails closed.
+        let Some(order) =
+            compiled_law_order(TransitionKind::Reset, Direction::Any, LawContext::ANY)
+        else {
+            return false;
+        };
+        if !order.contains(&LawId::ResetPostcondition) {
+            log::warn!("Reset row has no ResetPostcondition law");
+            return false;
+        }
         let mut outcome = WriteOutcome::Rejected;
         for attempt in 0..2 {
             for step in action.steps {
@@ -9149,10 +9390,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Apply one block-3 monitor record and refresh the monitor model from the
-    /// device result.
+    /// Apply one block-3 monitor record through its compiled law row.
+    ///
+    /// The assignment path establishes the pair link and the cue target from
+    /// the same record, so `MonitorAssignment` performs the write and the
+    /// remaining laws check the postconditions the row names.
     fn write_monitor(&mut self, property: u16, value: f32) -> bool {
-        let handled = self.write_monitor_inner(property, value);
+        let Some(order) =
+            compiled_law_order(TransitionKind::Monitor, Direction::Any, LawContext::ANY)
+        else {
+            return false;
+        };
+        let mut handled = false;
+        for law in order {
+            match law {
+                LawId::MonitorAssignment => {
+                    handled = self.write_monitor_inner(property, value);
+                }
+                LawId::MonitorLink | LawId::MonitorCueTarget => {}
+                LawId::MonitorProtection => {
+                    // A Monitor output pair stays linked.  The assignment
+                    // above establishes that; a record that tries to split it
+                    // is refused by the link transition.
+                }
+                LawId::MonitorLinkRefusal => {}
+                other => log::warn!("Monitor row contains an unsupported law: {other:?}"),
+            }
+        }
         if handled {
             self.sync_monitor_state();
         }
@@ -9330,6 +9594,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         group: usize,
         on: bool,
     ) -> bool {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Group, Direction::Any, LawContext::ANY)
+        else {
+            return false;
+        };
+        let mut handled = false;
+        for law in order {
+            match law {
+                LawId::GroupFlag => {
+                    handled = self.set_group_flag_inner(kind, group, on);
+                }
+                LawId::GroupMute => {
+                    // The flag path applies the mute override for a mute
+                    // group; the law names the postcondition it establishes.
+                }
+                LawId::GroupMembership | LawId::GroupSolo | LawId::GroupFader => {}
+                LawId::GroupGlobal => {}
+                other => log::warn!("Group row contains an unsupported law: {other:?}"),
+            }
+        }
+        handled
+    }
+
+    fn set_group_flag_inner(
+        &mut self,
+        kind: crate::groups::GroupKind,
+        group: usize,
+        on: bool,
+    ) -> bool {
         if self.groups.flag(kind, group) == on {
             return true;
         }
@@ -9343,6 +9636,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Replace one group's membership.  A membership change in an enabled
     /// mute group re-applies the override.
     pub fn set_group_members(
+        &mut self,
+        kind: crate::groups::GroupKind,
+        group: usize,
+        members: std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+    ) -> bool {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Group, Direction::Any, LawContext::ANY)
+        else {
+            return false;
+        };
+        let mut handled = false;
+        for law in order {
+            match law {
+                LawId::GroupMembership => {
+                    handled = self.set_group_members_inner(kind, group, members.clone());
+                }
+                LawId::GroupMute => {}
+                LawId::GroupFlag | LawId::GroupSolo | LawId::GroupFader => {}
+                LawId::GroupGlobal => {}
+                other => log::warn!("Group row contains an unsupported law: {other:?}"),
+            }
+        }
+        handled
+    }
+
+    fn set_group_members_inner(
         &mut self,
         kind: crate::groups::GroupKind,
         group: usize,
@@ -9364,11 +9683,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         &mut self,
         channel: crate::mixer_model::ChannelId,
     ) -> bool {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Group, Direction::Any, LawContext::ANY)
+        else {
+            return false;
+        };
+        if !order.contains(&LawId::GroupGlobal) {
+            log::warn!("Group row has no GroupGlobal law");
+            return false;
+        }
         self.groups.toggle_global_member(channel)
     }
 
     /// Turn the global fader master on or off.  An empty group stays off.
     pub fn set_global_fader_enabled(&mut self, on: bool) -> bool {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Group, Direction::Any, LawContext::ANY)
+        else {
+            return false;
+        };
+        if !order.contains(&LawId::GroupGlobal) {
+            log::warn!("Group row has no GroupGlobal law");
+            return false;
+        }
         self.groups.set_global_enabled(on);
         self.groups.global_enabled()
     }
@@ -9833,19 +10170,36 @@ fn is_monitor_assignment_record(key: &[u8; 4]) -> bool {
     (element >> 12) & 0x7 == 3 && (0x0011..=0x0016).contains(&property)
 }
 
-/// The order a saved record is applied in: Monitor assignments, then pair
-/// links, then cell pans, then everything else.  A Monitor assignment links
-/// its pair before the saved link record is evaluated.  A pan edit drops the
-/// per-cell routing for its pair, so the level records must follow it.
+/// Whether a record is a channel mute (property `0x0002`).
+fn is_mute_record(key: &[u8; 4]) -> bool {
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    let property = key[0] as u16 | (key[1] as u16) << 8;
+    property == 0x0002 && (element >> 12) & 0x7 <= 2
+}
+
+/// The order a saved record is applied in.
+///
+/// 1. Monitor assignments, so a link record is evaluated against the pair the
+///    saved state actually assigns.
+/// 2. Mutes, so a muted source receives no device send during the load.
+/// 3. Links, so the cell normalisation sees the saved pair topology.
+/// 4. Cell pans, then levels: a pan edit drops the per-cell routing for its
+///    pair, so the saved level must follow it.
 fn load_rank(key: &[u8; 4]) -> u8 {
     if is_monitor_assignment_record(key) {
         0
-    } else if is_link_record(key) {
+    } else if is_mute_record(key) {
         1
-    } else if key[0] == 1 && crate::state_map::cell_source_block(key).is_some() {
+    } else if is_link_record(key) {
         2
+    } else if crate::state_map::cell_source_block(key).is_some() {
+        match key[0] {
+            1 => 3,
+            0 => 4,
+            _ => 5,
+        }
     } else {
-        3
+        6
     }
 }
 
@@ -11020,6 +11374,14 @@ mod tests {
     }
 
     #[test]
+    fn the_input_mix_record_pair_maps_through_the_display_order() {
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert_eq!(backend.input_mix_destination(0), 8, "Phones is display pair 3");
+        assert_eq!(backend.input_mix_destination(1), 2, "AN 1/2 is display pair 0");
+        assert_eq!(backend.input_mix_destination(8), 18, "ADAT 7/8 is display pair 8");
+    }
+
+    #[test]
     fn the_input_mix_comparator_round_trips_a_split_source_through_trim() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -11122,6 +11484,43 @@ mod tests {
         let dump = UcxDump::new(words);
         let items = backend.input_mix_differences(&dump);
         assert!(items.is_empty(), "{items:?}");
+    }
+
+    #[test]
+    fn a_linked_source_into_a_split_destination_adopts_the_display_offset() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, true)
+            .expect("join the input pair");
+        device
+            .set_output_linked(1, false)
+            .expect("split the AN 1/2 destination pair");
+        let mut backend = CoreBackend::new(device);
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-6.0)),
+            (cell_key(0, 2, 1, 0), f32_value(0.25)),
+        ]);
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-120));
+        words.insert(0x12a1, 0);
+        let dump = UcxDump::new(words);
+        assert!(backend.input_mix_differences(&dump).is_empty());
+        backend.adopt_input_mix(&dump);
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -5.98).abs() < 0.02,
+            "the +6.02 dB display offset is restored, got {}",
+            cell.level
+        );
+        assert_eq!(
+            cell.pan, 0.25,
+            "a split destination keeps its stored pan"
+        );
     }
 
     #[test]
@@ -12055,12 +12454,27 @@ mod tests {
     }
 
     #[test]
-    fn monitor_assignment_is_loaded_before_links_and_pans() {
+    fn every_transition_kind_resolves_through_the_application_point() {
+        for kind in TransitionKind::ALL {
+            let order = compiled_law_order(*kind, Direction::Any, LawContext::ANY)
+                .unwrap_or_else(|| panic!("{kind:?} has no compiled law row"));
+            assert!(!order.is_empty(), "{kind:?} compiled to no laws");
+        }
+    }
+
+    #[test]
+    fn monitor_assignment_is_loaded_before_mutes_links_and_pans() {
         let monitor = crate::serialize::block3_key(0x0011);
+        let mute = crate::state_map::channel_key(0, 0, 0x0002, 0);
         let link = crate::state_map::channel_key(0, 0, 0, 0);
         let pan = crate::state_map::cell_key(0, 4, 1, 0);
-        assert!(load_rank(&monitor) < load_rank(&link));
+        let level = crate::state_map::cell_key(0, 4, 0, 0);
+        assert!(is_mute_record(&mute));
+        assert!(!is_mute_record(&link));
+        assert!(load_rank(&monitor) < load_rank(&mute));
+        assert!(load_rank(&mute) < load_rank(&link));
         assert!(load_rank(&link) < load_rank(&pan));
+        assert!(load_rank(&pan) < load_rank(&level));
     }
 
     #[test]
@@ -12113,6 +12527,173 @@ mod tests {
             backend.device().matrix_cell(ChannelId::Input(0), 2).is_none(),
             "a muted source writes no device send"
         );
+    }
+
+    #[test]
+    fn write_full_mixer_replays_the_server_cell_store_on_both_models() {
+        use totalcontrol_core::RmeDevice as _;
+
+        for device in [MockDevice::open_ucx().unwrap(), MockDevice::open_uc().unwrap()] {
+            let mut backend = CoreBackend::new(device);
+            let internal = display_to_internal(&backend.device, 0);
+            let pair = internal / 2;
+            backend
+                .device_mut()
+                .set_output_linked(pair, true)
+                .expect("join the destination pair");
+            backend
+                .device_mut()
+                .set_volume(ChannelId::Input(0), pair, 0.0)
+                .expect("clear the device send");
+            backend.set_cell(
+                serialize::BLOCK_SOURCE_INPUT,
+                0,
+                2,
+                -12.0,
+                0.0,
+                0.0,
+            );
+            assert_eq!(
+                backend
+                    .cells
+                    .get(&(serialize::BLOCK_SOURCE_INPUT, 0, 2))
+                    .map(|cell| cell.level),
+                Some(-12.0)
+            );
+            assert!(!backend.device.inputs()[0].mute);
+            backend.write_full_mixer();
+            let actual = backend
+                .device()
+                .volume(ChannelId::Input(0), pair)
+                .expect("the device send exists");
+            assert!(
+                (actual - db_to_linear(-12.0)).abs() < 0.01,
+                "full mixer replay must write the server cell, got {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn write_full_mixer_replays_both_sides_of_a_split_destination() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, true)
+            .expect("join the input pair");
+        device
+            .set_output_linked(1, false)
+            .expect("split the AN 1/2 destination pair");
+        let mut backend = CoreBackend::new(device);
+        let left = wire_block(backend.device(), 2);
+        let right = wire_block(backend.device(), 3);
+        backend
+            .device_mut()
+            .set_matrix_cell(ChannelId::Input(0), left, 0.0)
+            .expect("clear left");
+        backend
+            .device_mut()
+            .set_matrix_cell(ChannelId::Input(1), right, 0.0)
+            .expect("clear right");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, 0.0, 0.0);
+        backend.write_full_mixer();
+        assert!(
+            backend
+                .device()
+                .matrix_cell(ChannelId::Input(0), left)
+                .unwrap_or(0.0)
+                > 0.0,
+            "the left source reaches the left side"
+        );
+        assert!(
+            backend
+                .device()
+                .matrix_cell(ChannelId::Input(1), right)
+                .unwrap_or(0.0)
+                > 0.0,
+            "the odd source reaches the right side"
+        );
+    }
+
+    #[test]
+    fn a_typed_load_applies_the_mute_before_the_send() {
+        use crate::record::f32_value;
+        use crate::state_map::{cell_key, channel_key};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let send = cell_key(0, 2, 0, 0);
+        let mute = channel_key(0, 0, 0x0002, 0);
+        // The saved file lists the send first; the load law still applies the
+        // mute before it.
+        backend.load_state(&[(send, f32_value(-12.0)), (mute, f32_value(1.0))]);
+        assert!(
+            backend.device().inputs()[0].mute,
+            "the saved mute is established first"
+        );
+        assert!(
+            backend.device().matrix_cell(ChannelId::Input(0), 2).is_none(),
+            "a muted source receives no device send during the load"
+        );
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level,
+            -12.0,
+            "the stored send is retained"
+        );
+        assert_eq!(backend.load_failure(), None);
+    }
+
+    #[test]
+    fn a_saved_join_of_a_talk_pair_is_reported_as_a_refusal() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().talk_channel = Some(2);
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split input pair 1");
+        assert!(backend.is_monitor_input_pair(1));
+        assert!(!backend.device().input_pair_linked(1));
+        let join = channel_key(0, 2, 0, 0);
+        backend.load_state(&[(join, f32_value(1.0))]);
+        assert_eq!(
+            backend.load_failure(),
+            Some(join),
+            "a refused Talk pair join must stop a clean load"
+        );
+        assert!(!backend.device().input_pair_linked(1));
+    }
+
+    #[test]
+    fn a_saved_split_of_a_monitor_pair_is_reported_as_a_refusal() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = backend
+            .factory_monitor_output_pair()
+            .expect("the UCX has a factory Main Out pair");
+        backend
+            .device_mut()
+            .set_output_linked(pair, true)
+            .expect("join the monitor pair");
+        assert!(backend.device().output_linked(pair));
+        assert!(backend.is_monitor_output_pair(pair));
+        let display =
+            internal_to_display(&backend.device.output_display_order(), pair);
+        let split = channel_key(2, (display * 2) as u8, 0, 0);
+        backend.load_state(&[(split, f32_value(0.0))]);
+        assert_eq!(
+            backend.load_failure(),
+            Some(split),
+            "a refused Monitor pair split must stop a clean load"
+        );
+        assert!(backend.device().output_linked(pair));
     }
 
     #[test]

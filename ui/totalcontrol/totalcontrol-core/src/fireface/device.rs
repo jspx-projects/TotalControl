@@ -1671,16 +1671,16 @@ impl Fireface {
         if self.dry_run {
             return Ok(());
         }
-        if self.model == Model::Ucx {
-            if self.queue_fader(addr, level, pan) {
-                return Ok(());
-            }
-            if let Some(writer) = &self.async_writer {
-                return writer.send_fader(addr, level, pan);
-            }
-            return self.write_words_paced(&[(addr, level), (addr, pan)]);
+        if self.model == Model::Ucx && self.queue_fader(addr, level, pan) {
+            return Ok(());
         }
-        let result = self.send_or_queue(&[(addr, level), (addr, pan)]);
+        // The level and pan share one address, so they must reach the
+        // control-I/O worker as one ordered record.  Sending them as two
+        // plain words would coalesce them and drop the level.
+        if let Some(writer) = &self.async_writer {
+            return writer.send_fader(addr, level, pan);
+        }
+        let result = self.write_words_paced(&[(addr, level), (addr, pan)]);
         if let Err(e) = &result {
             log::warn!(
                 "IF1 fader record 0x{addr:04x}=0x{level:04x}/0x{pan:04x} failed: {e:?}"

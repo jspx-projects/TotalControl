@@ -1359,11 +1359,12 @@ crosses it.
 
 The per-action law path in §7 is implemented. The law matrix in this section is
 the application point for every transition. The pure `totalcontrol-mixer`
-crate owns the row table, the resolver and the compiled law order. Link and
-cell transitions resolve their row, compile its order and run the laws through
-one bridge. The other transition kinds still use the per-action path; their
-rows are declared and are wired in later slices. The rows with open items in
-§14 are not yet authoritative.
+crate owns the row table, the resolver and the compiled law order. Every
+transition kind resolves its row and compiles its order through the server's
+single bridge. A state transition runs its compiled laws in order. A scripted
+transition (typed load, scene, reset) executes the declared action script and
+the compiled row supplies its laws and postcondition. The rows with open items
+in §14 are not yet authoritative.
 
 The matrix is a total function from one transition to one ordered derivation.
 It is not a rewrite relation. A change set is output, never a new transition.
@@ -1591,10 +1592,14 @@ publishes the actual state with a divergence report. It is not persisted or
 served as the requested target. A scene apply keeps the applied prefix; it does
 not roll back the device.
 
+A refused Monitor-pair split and a refused Talk/Listen input-pair join are
+reported as load failures. They are not silent successes.
+
 The server cell store is the authority for `write_full_mixer`. The action
-replays the stored cells through the same cell rows and write plan. The UCX
-path does not return early. The UC path does not write the device model instead
-of the server store.
+replays every primary hardware cell through the same cell rows and write plan.
+A linked destination has one pair fader: the even side is replayed and the odd
+side is not replayed over it. The UCX path does not return early. The UC path
+does not write the device model instead of the server store.
 
 ### 12.7 Startup input-mix law
 
@@ -1634,7 +1639,7 @@ Adoption stores the display value the served cell carries:
 | split | linked | level is the record level divided by the destination trim; pan is the record pan |
 | linked | linked | one source level `V = max(a, b)` and one balance `P` solved from both records; both source cells take `V` and `P` |
 | linked | split | level is the even-side record plus the `+6.02 dB` display offset; no trim and no pan record |
-| split | split | level is the even-side record; the pan is stored and not compared |
+| split | split | level is the even-side record; the cell keeps its stored pan, which is not compared |
 | any, missing record | any | off: `-300 dB`, or `-293.98 dB` for a split-destination linked source |
 
 The split-destination even side is the compared side. Its odd side remains in
@@ -1749,6 +1754,59 @@ routine scalar set has bounded work; zero allocation is not a requirement.
 13. Guard-false outcome is declared reject or ignore.
 14. No state derivation references `ViewContext`.
 15. No device write is derived from a profile default.
+
+### 12.10 Law summary
+
+The compiled row is the authority for the law order. This table defines each
+law once: its kind, the state it writes, its postcondition and the evidence
+that owns it. The row tables in `totalcontrol-mixer/src/laws.rs` carry the
+same identities.
+
+| Law | Kind | Writes | Postcondition | Evidence |
+|---|---|---|---|---|
+| `SourceLinkNormalise` | Event | linked-source cell levels, pans, flags | a source join/split leaves both source cells and every destination cell consistent | `cell_main_law_ucx.c` §6; link rebuild tests |
+| `OutputLinkNormalise` | Event | linked-destination cell levels and pans | an output join/split folds or unfolds the pair at every source | `cell_main_law_ucx.c` §6; split/join differential |
+| `MirrorLinkedSource` | Derivation | odd-source cells of every linked pair | the hidden odd cell equals the even cell at every served destination | `FUN_140009d10`; typed-load mirror test |
+| `MonitorLinkRefusal` | Validation | none | a Monitor output-pair split and a Talk/Listen input join are refused and reported | `monitor_assignment_law.c`; refusal tests |
+| `CellLevelStore` | Event | one cell level | an off value removes the route; a live value writes the send and stores the display leaf | `cell_main_law_ucx.c` §4 |
+| `CellPanStore` | Event | one cell pan | a linked destination writes one pair balance; a split destination stores the pan only | `cell_main_law_ucx.c` §5 |
+| `CellFlagsStore` | Event | one cell flag word | solo and fader-group bits keep their stored positions | cell flag decode; group tests |
+| `MainScan` | Derivation | one source Main level and pan | the Main display is the routed maximum level and the mean of the contributing pans | `cell_helper_a`; Main-display tests |
+| `MainMirror` | Derivation | odd-source Main row of a linked pair | the hidden Main row equals the even Main row | `cell_helper_a`; mirror tests |
+| `MainSend` | Event | Main bus coefficients at the assigned Main Out pair | the Main bus is sent to the assigned Main Out pair | `cell_helper_a` tail; monitor tests |
+| `CellReconcile` | Derivation | served cell leaves | the served cell leaves equal the device read-back | read-back tests |
+| `MonitorAssignment` | Event | block-3 assignment leaf and its pair link | the assignment, pair link and cue target agree with the device | `monitor_assignment_law.c`; monitor tests |
+| `MonitorLink` | Event | assigned pair link | a Monitor output pair is linked | `monitor_assignment_law.c` |
+| `MonitorCueTarget` | Event | cue target code and pair | the cue target follows the assignment code | monitor decode; cue tests |
+| `MonitorProtection` | Validation | none | a Monitor pair is not split | factory Main Out test |
+| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group decode; group tests |
+| `GroupMute` | Event | member mute leaves | the device holds the OR of the individual mute and the group override | group tests |
+| `GroupMembership` | Event | one group member set | membership changes re-apply the enabled group | group tests |
+| `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests |
+| `GroupFader` | Event | member fader leaves | every member moves by the same dB delta | group tests |
+| `GroupGlobal` | Event | global member set and enable | the shift-click group survives a stored-group reset | group tests |
+| `ResetLink` | Event | pair links | the reset link mode is reached | `reset_mix_link.c`; reset tests |
+| `ResetRouting` | Event | matrix cells and widths | the reset routing mode is reached | `reset_routing_cells.c`; reset tests |
+| `ResetMonitor` | Event | output fader levels and Main Out level | the reset monitor mode is reached | `reset_mix_law.c`; reset tests |
+| `ResetField` | Event | channel default fields | the reset field range is at its defaults | `reset_state_law_ucx.c`; reset tests |
+| `ResetSettings` | Event | block-3 settings and stored groups | the settings pass is at its defaults | `reset_mix_law.c`; reset tests |
+| `ResetSolo` | Event | cell and channel solo flags | every solo flag is clear | reset tests |
+| `ResetPostcondition` | Validation | none | the reset mode, routing, monitor and solo postconditions hold | `reset_action` verification |
+| `LoadOrder` | Event | every record in the declared order | Monitor assignments, mutes, links, cell pans and cell levels run in law order | §12.6; load tests |
+| `LoadMuteGate` | Event | muted-source send writes | a muted source receives no device send while its stored send is retained | muted-source load test |
+| `LoadRefusal` | Validation | none | a refused link or a failed plan stops a clean save and serve | refusal tests |
+| `LoadPostcondition` | Validation | none | the device holds the queued state after the drain | drain and load tests |
+| `InputMixForward` | Event | record level and pan words | the input writer produces the record the device stores | `input_mix_law.c`; comparator tests |
+| `InputMixInverse` | Event | source fader and balance | the records recover `(V, P)` for the linked classes | `input_mix_law.c`; linked-pair test |
+| `InputMixCompare` | Validation | none | the device record and the stored cell agree within `0.07 dB` and `0.007` | §12.7; comparator tests |
+| `InputMixAdopt` | Event | hardware-input cell levels and pans | the chosen device record is stored and the Main row is rebuilt | §12.7; adoption test |
+| `OutputFaderColumn` | Event | output fader column level or balance | the served output fader is the matrix fader column | `get_cell.c`; output fader tests |
+| `OutputStripLeaf` | Event | output DSP strip leaf | the strip leaf follows its own write path | `cell_main_law_ucx.c` §6.4.7; DSP tests |
+| `OutputReference` | Event | output reference-level leaf | the host reference level is stored and served | output reference projection; settings tests |
+
+A law id without a row is a design error. Every row resolves from a concrete
+transition, compiles to a deterministic order and fails closed when a law is
+missing. The open evidence items in §14.1 remain open for the rows they name.
 
 ## 13. Failure matrix
 

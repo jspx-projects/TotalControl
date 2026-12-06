@@ -341,11 +341,10 @@ impl UcxComparison {
             .device_mut()
             .apply_scene(&scene)
             .map_err(|error| error.to_string())?;
-        // The offline backend still holds the saved cell leaves.  Rebuild the
-        // model and the link leaves from the applied scene so the chosen
-        // channel values win, but keep the saved cell store: the mixer-send
-        // group is not offered yet, and the temporary mock has no device
-        // cells to rebuild from.
+        // The offline backend holds the saved cell leaves plus any adopted
+        // mixer records.  Rebuild the model and the link leaves from the
+        // applied scene so the chosen channel values win, while the cell
+        // store carries the chosen mixer sends.
         self.backend.refresh_state();
         self.backend.refresh_link_leaves();
         Ok(self.backend.persist_live_state())
