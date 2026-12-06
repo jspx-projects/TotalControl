@@ -5,15 +5,15 @@ layers that read and write it. It is the owning specification for the field
 registry, the device profile, the mixer state, the action and write-plan
 layers, and the failure matrix.
 
-It defines a model, not a protocol encoding and not a file format. The live
-state file, workspace and GUI state remain owned by
+It defines a model, not a protocol encoding and not a file format. The
+TCS-state file and GUI config remain owned by
 [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md); the scene remains
 owned by [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md); the
 visible controls remain owned by
 [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md).
 
 The field registry data, the UCX and UC profiles, the protocol maps, the read
-projection and the typed live-state document are implemented. The
+projection and the typed TCS-state document are implemented. The
 authoritative model owns the input mute and input phase fields end to end:
 model transition, write plan, device write, read-back reconciliation, served
 state and typed persistence. The remaining fields and actions are named in
@@ -38,7 +38,7 @@ state and typed persistence. The remaining fields and actions are named in
 | Output fader | The served per-output level and balance. |
 | Output strip level | The internal output-strip DSP leaf, separate from the served output fader. |
 | Monitor | The control-room and monitoring paths. |
-| Processor | A semantic label for a group of effect fields. It is not a live-state scope. |
+| Processor | A semantic label for a group of effect fields. It is not a state scope. |
 | Preset pool | Saved effect parameter values in the library or device store. |
 | Scope | An address-space kind: channel, cell, monitor or setting. |
 | Address | A scope instance plus a field identifier. |
@@ -47,22 +47,21 @@ state and typed persistence. The remaining fields and actions are named in
 | Device instance | One physical unit: profile, serial, firmware, configuration and sync state. |
 | Device settings | Unit-owned values: preamp gain, 48 V, PAD, Inst, references, clock source, rate and the switch register. |
 | Device read-back | A transient snapshot of the unit's current settings, read at connect and on a device change. |
-| Device mirror | The last applied device values kept in the live state for comparison and mismatch detection. |
+| Device mirror | The last applied device values kept in TCS-state for comparison and mismatch detection. |
 | Mixer state | The live mixer model: channels, cells, monitor, settings and host-owned values. |
-| Live state | TD's complete current host state. It contains the mixer state, host stores, opaque records and the optional device observation. The live state is owned by the state specification. |
+| TCS-state | TCS's complete current state for one unit. It contains the mixer state, host stores, opaque records and the optional device observation. TCS-state is owned by the state specification. |
 | Action | A transition that changes mixer state. |
 | Write plan | The ordered physical writes an action needs. |
-| Scene | A saved projection of the live state, optionally sparse. |
-| Snapshot | A scene stored in a library slot. |
-| Workspace | A saved presentation document. |
-| Presentation state | The GUI-owned layout, selection, colours and ordering. It is GUI state. |
-| Library | Host-side saved scenes, snapshots, presets and workspaces. |
+| Scene | A saved projection of TCS-state, optionally sparse. |
+| Snapshot | A scene stored in a TCS-state slot. |
+| Presentation state | The GUI-owned layout, selection, colours and ordering. It is GUI config. |
+| Library | TCS-state snapshots and preset slots, plus explicit scene files. |
 | Device store | Device-resident saved state. |
 | Session | Per-connection server and client state. |
 | Protocol map | One protocol's projection of state to its own codes. |
 | Remote code | The property number used by the TotalMix Remote protocol. |
 | View context | Client-local view input, for example the selected submix. |
-| Opaque record | A live-state record whose field the model does not interpret. It is stored and served unchanged. |
+| Opaque record | A TCS-state record whose field the model does not interpret. It is stored and served unchanged. |
 | Hazard | A field whose wrong value can cause hearing, physical or safety harm. |
 
 One term names one concept. Family is the only name for the three channel
@@ -77,17 +76,17 @@ The model separates five layers:
 | Layer | Owner | Role |
 |---|---|---|
 | Device profile | Model data | Declares topology, presence, ranges, defaults, names, capabilities and reset-table reference. |
-| Mixer state | TD | Holds the live mixer values with per-field authority. |
-| Action | TD | Validates and performs a transition over mixer state. |
-| Write plan | TD | Orders the physical writes an action needs. |
+| Mixer state | TCS | Holds the live mixer values with per-field authority. |
+| Action | TCS | Validates and performs a transition over mixer state. |
+| Write plan | TCS | Orders the physical writes an action needs. |
 | Protocol map | Each protocol | Projects mixer state to codes and redirects writes to actions. |
 
 The mixer state contains the mixer only. The following are separate and are
-persisted in the live state file or their own stores:
+persisted in the TCS-state file or their own stores:
 
-- snapshots, layouts, the preset pool and explicit workspaces;
-- group membership, mute/solo masters and temporary group state;
-- presentation state;
+- snapshots, layouts, the preset pool and explicit scene files;
+- group membership and mute/solo masters;
+- temporary group state and presentation state in the GUI config;
 - session state;
 - device settings and the device read-back;
 - opaque records.
@@ -96,8 +95,8 @@ A protocol code is not a field identity. A remote code, an OSC address, a MIDI
 control and a device register are external. The field registry is
 protocol-independent.
 
-The live state uses one value per field. A field never has two owners. The
-authority axis records whether the device or the host is the source of truth.
+TCS-state uses one value per field. A field never has two owners. The
+authority axis records whether the device or TCS is the source of truth.
 
 ## 3. Identity and address
 
@@ -371,7 +370,7 @@ Rules:
 
 Implemented behaviour:
 
-- a hazard field is always stored explicitly in the sparse live-state
+- a hazard field is always stored explicitly in the sparse TCS-state
   document; the reader never materializes a hazard default;
 - a hazard action is rejected while the device state has not been reconciled
   or the field value is `Unknown`;
@@ -487,8 +486,8 @@ pair-sum offset and the hard split pans.
 A client write of an input or playback hardware cell runs one set action.
 The model cell moves to `Pending`, the write plan executes the matrix step, and
 an acknowledged plan confirms the written leaf. A failed step replaces the
-leaf with the device projection and marks the field `Divergent`. The typed
-live state persists those cells in the mixer map.
+leaf with the device projection and marks the field `Divergent`. Typed
+TCS-state persists those cells in the mixer map.
 
 A field action that rewrites sends (playback width, M/S and FX send) refreshes
 the working cell leaves from the device projection. The model follows those
@@ -816,7 +815,7 @@ Derivations terminate by construction. The dependency graph is acyclic. There
 is no fixpoint iteration. A cycle or an open law fails the apply as
 `Unresolved`.
 
-The typed live-state load validates before it writes. Every present channel,
+The typed TCS-state load validates before it writes. Every present channel,
 cell, setting and monitor field is checked against the profile and the field
 registry. A document that names a channel or destination outside the profile,
 uses a field in the wrong scope or family, or carries a non-finite number is
@@ -992,24 +991,26 @@ input and playback controls redirect to a cell.
 
 | Store | Content | Owner | Definition |
 |---|---|---|---|
-| Mixer state | Live mixer model | TD, with per-field authority | This specification |
-| Live state | Mixer state, host stores, opaque records and optional device observation | TD | State specification |
+| Mixer state | Live mixer model | TCS, with per-field authority | This specification |
+| TCS-state | Mixer state, host stores, opaque records and optional device observation | TCS | State specification |
+| TCS settings | Global and per-unit operational settings that change TCS behaviour | TCS | State specification |
 | Device settings | Unit-owned clock, rate, pitch, preamp and reference values | Device | State and device specifications |
-| Device mirror | Last applied device values for comparison and mismatch detection | TD | State specification |
-| Library | Host scenes, snapshots, presets and explicit workspaces | Host | State and scene specifications |
-| Presentation | GUI layout, selection, colours and ordering | TotalControl | GUI and state specifications |
+| Device mirror | Last applied device values for comparison and mismatch detection | TCS | State specification |
+| Library | TCS-state scenes, snapshots, presets and explicit scene files | TCS | State and scene specifications |
+| Presentation | GUI layout, selection, colours and ordering | TotalControl GUI | GUI and state specifications |
 | Device store | Device-resident saved state | Device | This specification and the device specifications |
-| Session | Per-connection server and client state | Server and client | Protocol specifications |
+| Session | Per-connection server and client state | TCS and client | Protocol specifications |
 
-The live state file persists the mixer state, the host stores, the opaque
-records and the transient device observation. The typed document is defined
-here; the host-store contents are defined by the state and scene
-specifications.
+The TCS-state file persists the mixer state, the host stores, the opaque
+records and the transient device observation. The per-unit startup policy is
+a TCS setting.
+The typed document is defined here; the host-store contents are defined by the
+state and scene specifications.
 
-### 9.1 Typed live-state document
+### 9.1 Typed TCS-state document
 
-The live state is a JSON object with a schema version. The mixer section is
-the typed `MixerState`; the host stores are carried beside it.
+TCS-state is a JSON object with a schema version. The mixer section is the
+typed `MixerState`; the host stores are carried beside it.
 
 | Field | Contents |
 |---|---|
@@ -1036,7 +1037,7 @@ The `host` section carries the stores the mixer owns:
 | `sequence` | The served state sequence. |
 | `retained` | State for channels and destinations absent from the current configuration, as a sparse mixer document. It is not served. |
 
-The snapshot, layout, group and master libraries are separate live-state
+The snapshot, layout, group and master libraries are separate TCS-state
 stores. They are not mixer-state fields and are migrated separately.
 
 
@@ -1103,7 +1104,7 @@ write removes the matching opaque record.
   diagnostic. They do not replace the transient device read-back and never
   authorize a write.
 
-Snapshots store scenes. Workspaces store presentation state. A snapshot,
+Snapshots store scenes. GUI config stores presentation state. A snapshot,
 layout or preset is not a mixer-state field.
 
 A record the model does not interpret is an opaque record. It is persisted and
@@ -1125,7 +1126,7 @@ remote code. A protocol map reads the mixer state through a read projection
 and writes through a write redirection. It does not own state.
 
 The served state is a read projection of the mixer state plus the seed/status
-records the model does not interpret. The served state is not the live state.
+records the model does not interpret. The served state is not TCS-state.
 
 ## 11. Write plan
 
@@ -1260,4 +1261,4 @@ These items need evidence. None changes the model shape.
 | Model profiles | Device profile | UC and UCX are implemented. UFX III, UCX II, UFX/UFX II and Babyface Pro are profile data to be captured. |
 | Main display pan on transitions | Derivation | The stable resets settle the level and pan. Ten pan rows on link transitions `4/5/6`, field passes `1/7` and fader-only `4000` are not settled. |
 | Semantic name and preset stores | Host stores | The `block5` host section is the current protocol-shaped carrier. Channel labels, snapshot and layout names, and preset payloads need semantic sections; the raw 32-byte slots then belong only to the Remote map. |
-| Library stores | Live state | Snapshot, layout, group and master libraries are not yet typed host sections. |
+| Library stores | TCS-state | Snapshot, layout, group and master libraries are not yet typed host sections. TODO. |

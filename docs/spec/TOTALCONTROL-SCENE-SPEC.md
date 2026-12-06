@@ -1,8 +1,8 @@
 # Scene
 
-This specification defines the scene: a saved projection of the live state,
-used for recall. It carries the mixer state and the recallable device
-settings. The live state is defined in
+This specification defines the scene: a saved projection of TCS-state, used
+for recall. It carries the mixer state and the recallable device settings.
+TCS-state is defined in
 [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md); the mixer state
 model is in
 [`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md);
@@ -12,15 +12,16 @@ device settings are defined there and in the device protocol specifications.
 
 | Term | Shape | Definition |
 |---|---|---|
-| Live state | JSON object | The complete current host state managed by TD: mixer, Control Room, snapshots, layouts, groups and masters, opaque Remote records and the optional device observation. |
-| Live state file | `state-<unit-key>.tcstate` | TD's persistence of the live state. |
-| Scene | JSON object | A saved projection of the live state that is meaningful to recall: channels, matrix overrides, mixer settings and the recallable device settings. |
+| TCS | Process and tray surface | TotalControl Server: the owner of the device, TCS-state, TCS settings and the Remote listeners. |
+| TCS-state | JSON object | The complete state TCS owns for one unit: mixer, Control Room, snapshots, layouts, groups and masters, labels, opaque Remote records and the optional device observation. |
+| TCS-state file | `state-<unit-key>.tcstate` | TCS's persistence of TCS-state. |
+| Scene | JSON object | A saved projection of TCS-state that is meaningful to recall: channels, matrix overrides, mixer settings and the recallable device settings. |
 | Scene file | `scene-<name>.tcscene` | A saved scene, exported or stored as a user artifact. |
-| Unit key | `<model>-<serial>` | File-safe identity of one unit. |
-| Snapshot | Scene copy | A scene stored in a slot. The slot and its name are live state; the data is a scene. |
+| Unit key | `<model>-<serial>` | File-safe identity of one unit. A unit without a serial uses its model. |
+| Snapshot | Scene copy | A scene stored in a slot. The slot and its name are TCS-state; the data is a scene. |
 | Device setup | Unit memory slot | A scene plus the device-held settings the scene does not carry, stored in the unit and recallable from its front panel. |
 | Device settings | Unit state | Preamp gain, 48 V, PAD, Inst, input and output reference levels, the `0x17` switch register, clock source and rate. The unit owns the physical value. Gain, 48 V, PAD, Inst, references and the switch register are recallable and live in a scene's `device` section; clock source and rate are device state, not scene state. |
-| Device service | Process | The process that holds the device, owns the live state and is the only writer of live state and snapshot slots. |
+| Device service | TCS function | The code that holds the device, owns TCS-state and is the only writer of TCS-state and snapshot slots. |
 
 ## 2. Contents
 
@@ -66,10 +67,10 @@ unit's device settings unchanged.
 
 The default scene is the result of TotalControl's
 **Options > Reset Mix > Total reset**, captured on the connected model. It is
-used when no scene exists. The reset rewrites the routing, playback, effects
-and output levels of the current scene; the default is built on a clean model,
-so mutes, solos and names also start at their factory state. The reset is
-deterministic:
+used when no TCS-state exists. The reset rewrites the routing, playback,
+effects and output levels of the current scene; the default is built on a
+clean model, so mutes, solos and names also start at their factory state. The
+reset is deterministic:
 
 | Item | Value |
 |---|---|
@@ -92,76 +93,87 @@ written as off.
 
 | State | Owner | Where |
 |---|---|---|
-| Live state | TD | Memory and `state-<unit-key>.tcstate` |
-| Snapshots and their slot names | TD | Live state; explicit workspace copies |
-| Layouts, groups and masters | TD | Live state; explicit workspace copies |
-| Scene | TD | A saved projection of live state; snapshot slot or explicit `.tcscene` |
-| GUI state | TotalControl | `current-<unit-key>.tcgui`; explicit `.tcws` bundle |
-| Device settings | The unit | Unit memory; recallable values mirrored in the live state and a scene's `device` section |
-| Device read-back | TD | Transient, for comparison |
+| TCS-state | TCS | Memory and `state-<unit-key>.tcstate` |
+| Snapshots and their slot names | TCS | TCS-state |
+| Layouts, groups and masters | TCS | TCS-state |
+| Scene | TCS | A saved projection of TCS-state; snapshot slot or `.tcscene` |
+| GUI config | TotalControl GUI | `gui/current-<unit-key>.tcgui` |
+| Device settings | The unit | Unit memory; recallable values mirrored in TCS-state and a scene's `device` section |
+| Device read-back | TCS | Transient, for comparison |
 | Device setups | The unit | Unit memory |
-| Remote block 3/5 records | TD | Live state |
+| Remote block 3/5 records | TCS | TCS-state |
 
-TD is the only writer of live state and snapshot slots. TotalControl restores
-a snapshot by sending the scene to TD; it does not write the live state file.
-A field that TD controls is live state, whether or not it is recallable. A
-field that only the TotalControl GUI can change is GUI state. Clock source,
+TCS is the only writer of TCS-state and snapshot slots. The TotalControl GUI
+restores a snapshot by sending the scene to TCS; it does not write the
+TCS-state file. A field that TCS controls is TCS-state, whether or not it is
+recallable. A field that only a GUI can change is GUI config. Clock source,
 sample rate and pitch, device identity, the six setups and telemetry are
-device state, not scene state. No field is persisted by both TD and TC.
+device state, not scene state. No field is persisted by both TCS-state and a
+GUI config.
 
-The live state is complete relative to the Remote client state. It also
-carries the block 3 and block 5 records TD does not model, including user
-names and preset/layout tables. Those records are persisted and served back
-on startup. The snapshot, preset and layout libraries are live state; a scene
-recall does not change them. A preset assignment that changes a channel value
-is live state and can be part of a scene through that channel.
+TCS-state is complete relative to the Remote client state. It also carries the
+block 3 and block 5 records TCS does not model, including user names and
+preset/layout tables. Those records are persisted and served back on startup.
+The snapshot, preset and layout libraries are TCS-state; a scene recall does
+not change them. A preset assignment that changes a channel value is TCS-state
+and can be part of a scene through that channel.
 
 ## 5. Persistence
 
-The live state file is `<data>/state/state-<unit-key>.tcstate`. The typed
+The TCS-state file is `<data>/state/state-<unit-key>.tcstate`. The typed
 document and its versioning are defined in
 [`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §9.
 Writes are atomic through a sibling temporary file and a rename.
 
-The live state is marked dirty on every accepted change: a client write, a
-front-panel event that changes the model, or a restored scene. A 60-second
-periodic check writes a dirty live state. The write is forced on device
-disconnect, on clean shutdown and on the session-end signal. A clean live
-state is not rewritten.
+TCS-state is marked dirty on every accepted change: a client write, a
+front-panel event that changes the model, a restored scene or an accepted
+mismatch choice. A 60-second periodic check writes a dirty TCS-state. The
+write is forced on device disconnect, on unit switch, on mismatch adoption, on
+clean shutdown and on the session-end signal. A clean TCS-state is not
+rewritten. A failed write remains dirty and is retried.
 
-Snapshot data is stored in the live state's snapshot slots. An explicit
-workspace carries a portable copy. A standalone `.tcscene` file is an
-exported scene.
+Snapshot data is stored in the TCS-state snapshot slots. A standalone
+`.tcscene` file is an exported scene. There is no combined workspace file.
 
 A scene is validated before it is applied: the model must match the connected
 unit, the channel counts must match the profile, and every level and balance
 must be inside its range. A scene that fails validation is rejected without
-changing the device or the live state.
+changing the device or TCS-state.
 
-TD applies a scene as a typed document through the same semantic actions as a
-client write. A record whose value equals the live state is not a change and is
-skipped. The first change the device rejects stops the apply; the report carries
-the applied prefix and the failed address, and the device is not rolled back.
-The configuration source calls `note_configuration` when the present set
-changes; a reconfigure retains absent addresses, restores returning addresses
-and rebuilds the Main row before the scene values are applied.
+TCS applies a scene as a typed document through the same semantic actions as
+a client write. A record whose value equals TCS-state is not a change and is
+skipped. The first change the device rejects stops the apply; the report
+carries the applied prefix and the failed address, and the device is not
+rolled back. The configuration source calls `note_configuration` when the
+present set changes; a reconfigure retains absent addresses, restores
+returning addresses and rebuilds the Main row before the scene values are
+applied.
 
 ## 6. Startup sync
 
-TD compares the live state with the unit where the unit can report state.
+TCS compares TCS-state with the unit where the unit can report state.
 
 | Model | Comparison | Prompt |
 |---|---|---|
-| UC | No mixer readback. Write the live state, then read the device settings and the queued front-panel output levels. | None |
-| UCX | Compare the decoded pre-connect dump subset with the live state. | Show the mismatch dialog when the subset differs. |
+| UC | No mixer readback. Write TCS-state, then read the device settings and the queued front-panel output levels. | None |
+| UCX | Compare the decoded pre-connect dump subset with TCS-state. | Show the mismatch dialog when the subset differs. |
 
-The dialog offers the saved scene, the device state, or always the saved
-scene. The choice is stored in the per-unit host settings and is used when no
-UI is attached.
+If TCS-state is missing or invalid, TCS builds the default TCS-state before
+the comparison.
+
+The dialog offers the TotalControl settings (default), the device state, or
+always the TotalControl settings. The choice is stored per unit in TCS
+settings and is used when no UI is attached. “Use device state” replaces the
+device-owned groups in TCS-state and saves it. “Use TotalControl settings”
+writes TCS-state to the unit.
+
+TCS does not advertise the unit until the chosen state is confirmed.
 
 ## 7. Open items
 
 | Item | Condition | Missing |
 |---|---|---|
-| Live state file and API | Device service | The file, the `get_live_state`/`apply_scene` interface and the autosave are implemented in the device-service work |
+| TCS-state file and API | TCS | The file, the `get_state`/`apply_scene` interface and the autosave are implemented in the TCS work. TODO. |
 | Default Control Room values | Model | The exact default assignments for each model are taken from its factory state |
+| Snapshot, layout and group libraries | TCS-state | The typed host store does not yet carry the snapshot library. TODO. |
+| Startup mismatch dialogs | TCS | The comparison, pending-dialog state and per-unit policy are not implemented. TODO. |

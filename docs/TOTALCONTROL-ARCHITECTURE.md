@@ -66,10 +66,10 @@ contradicts a rule revises the rule.
 | `TOTALCONTROL-ARCHITECTURE.md` | runtime structure, threads, data flow, state ownership, control-surface boundary and host latency model |
 | `spec/DRIVER-DESIGN.md` | kernel transport contract, URB engines, hwdep ABI, quirks and driver extension |
 | `spec/TOTALCONTROL-GUI-SPEC.md` | layout, controls, panels, gestures, motion and visible state |
-| `spec/TOTALCONTROL-SERVER-SPEC.md` | TD lifecycle, unit ownership, serving states, candidate selection, advertising and release |
-| `spec/TOTALCONTROL-STATE-SPEC.md` | live state, GUI state and workspace ownership, autosave, restore, host settings and layout files |
+| `spec/TOTALCONTROL-SERVER-SPEC.md` | TCS lifecycle, unit ownership, serving states, candidate selection, advertising and release |
+| `spec/TOTALCONTROL-STATE-SPEC.md` | TCS-state, TCS settings and GUI config ownership, autosave, restore, tray settings and layout files |
 | `spec/TOTALCONTROL-SCENE-SPEC.md` | mixer scene contents, default scene, ownership, persistence and startup sync |
-| `spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` | profile table, selection, host operations, capabilities and scene compatibility |
+| `spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` | profile table, selection, TCS operations, capabilities and scene compatibility |
 | `spec/FIREFFACE-UCX-PROTOCOL-SPEC.md` | Fireface UCX transport, registers, writes and readback |
 | `spec/FIREFFACE-UC-PROTOCOL-SPEC.md` | Fireface UC transport, registers, writes and readback |
 | `spec/BABYFACE-CLASSIC-PROTOCOL-SPEC.md` | Babyface-classic transport, channel model, mixer writes, preamps, metering and hwdep ABI |
@@ -368,62 +368,68 @@ OSC uses the RME dialect because its bank/page/submix model maps onto
 the mixer's channel rows and send matrix. The address space is defined in
 `spec/TOTALCONTROL-OSC-SPEC.md`.
 
-## 9. State, scenes and persistence
+## 9. State ownership and persistence
 
-The device model is the runtime state. TD's complete current host state is
-the live state. A scene is a saved projection of the live state. Their
-contents and the default scene are defined in
+The device model is runtime state. TCS owns the complete current host state,
+the **TCS-state**. A scene is a saved projection of TCS-state. Their contents
+and the default scene are defined in
 [`spec/TOTALCONTROL-SCENE-SPEC.md`](spec/TOTALCONTROL-SCENE-SPEC.md).
 
-The suite keeps one owner per file and per abstraction:
+Every value has exactly one owner. TCS owns the mixer and every value that
+changes the device, a client or a protocol. A GUI owns only its own GUI
+configuration. TCS starts, restores, saves, serves and reconciles state with
+no GUI process running.
 
 | Layer | Owner | Storage |
 |---|---|---|
-| Device settings | The unit | Read at connect; written by the device path |
-| Live state | TD | `state-<unit-key>.tcstate` |
-| GUI state | TotalControl (TC) | `current-<unit-key>.tcgui` |
-| Scene | TD | Saved projection of live state; snapshot slot or explicit file |
-| Snapshot | TD live state | Scene copy in a live-state slot; explicit workspace copy |
-| Workspace | TD and TC | Union of live state and GUI state; explicit `.tcws` bundle |
+| Device settings | The unit | Unit memory; read at connect and written by the device path |
+| TCS-state | TCS | `state/state-<unit-key>.tcstate` |
+| TCS settings | TCS | `tcs-settings.json` |
+| GUI config | TotalControl GUI | `gui/current-<unit-key>.tcgui` |
+| GUI layout | TotalControl GUI | `gui-layout.json` |
+| Tray config | TCS tray surface | `tray.json` |
+| Scene | TCS | Projection of TCS-state; snapshot slot or `.tcscene` file |
+| Snapshot | TCS-state | Scene copy in a TCS-state slot |
 | Device setup | The unit | Unit memory slot |
 
-TD is the only writer of live state and snapshot slots. TC never writes the
-live state file. It restores a snapshot by sending the scene to TD. TC never
-holds the device while TD holds it. A field the Remote client can change is
-live state. A field only TC can change is GUI state. No field is live in both.
+`unit-key` is the canonical model and serial. A unit without a serial uses the
+model as its key.
 
-The workspace is the union of the live state and the GUI state. TD owns the
-live state: the mixer, Control Room, eight snapshots and their names,
+No field is persisted by two owners. The combined `.tcws` workspace file is
+retired; TCS-state and GUI config are separate stores with separate owners.
+
+TCS is the only writer of TCS-state, TCS settings and snapshot slots. The
+TotalControl GUI reads TCS-state and sends actions. It never writes TCS-state.
+RME Remote and every other client are read/write views of the same TCS-state.
+
+TCS-state carries the mixer, Control Room, eight snapshots and their names,
 channel-label copies, four groups, six layout slots, mute/solo master sets,
-virtual-surround settings and the opaque Remote records. TC owns the GUI
-state: view and window state, temporary selection and group, Control Room
-panel open state, name-display choice and the workspace display name. An
-explicit `.tcws` workspace is a portable bundle of both. The unit's six
-device setups and the device serial number remain device state.
+virtual-surround settings and the opaque Remote records. The per-unit startup
+policy is a TCS setting. The GUI config carries view and window state, temporary selection and
+group, Control Room panel open state, name-display choice, zoom, last file
+folder, VU display and the GUI configuration name.
 
-TotalControl keeps its direct device path until the device service is
-complete. The switch is one change: TC stops opening the device and becomes a
-client of TD. Until then the two never hold the device at the same time, and
-the first TD start imports the TC workspace into the live state and the GUI
-state once.
+The unit's six device setups and the device serial number are device state.
 
-The live and GUI state models are defined in
+The TCS-state, TCS settings and GUI config models are defined in
 [`spec/TOTALCONTROL-STATE-SPEC.md`](spec/TOTALCONTROL-STATE-SPEC.md). The mixer
 state model is defined in
 [`spec/TOTALCONTROL-MIXER-STATE-SPEC.md`](spec/TOTALCONTROL-MIXER-STATE-SPEC.md).
-The live state and the GUI state are each stored by their owner and autosaved
-while dirty. An explicit `.tcws` workspace is a portable bundle of both. Host
-settings hold installation and per-unit operational values, while the GUI
-layout document holds the presentation definitions.
+The GUI layout document is GUI-owned presentation.
 
+TCS saves TCS-state while dirty at most once per 60 seconds. It also saves
+before it releases a unit (USB removal, switch or stop), on a clean
+`SIGTERM`/`SIGINT`, and after a mismatch choice changes TCS-state. `SIGKILL`
+cannot be handled; the last successful save is the recovery point. A failed
+save remains dirty and is retried.
 
-Factory surround Workspaces are `Workspace` values built in memory and
-applied through the same `apply_workspace` scene path as a `.tcws` file.  They
-start from a clean mixer (no sends, FX returns, Reverb/Echo, EQ, dynamics,
-mutes, solos, labels, groups, layouts or snapshots) while retaining the
-device topology and device-owned clock, rate, references and preamps.  They
-have no file path, so the next Save opens Save As.  The layout code only
-writes the mixer scene, labels and group; it does not add a second
+Factory surround scenes are built in memory and applied through the same
+`apply_scene` path as a `.tcscene` file. They start from a clean mixer (no
+sends, FX returns, Reverb/Echo, EQ, dynamics, mutes, solos or labels) while
+retaining the device topology and device-owned clock, rate, references and
+preamps. The snapshot, layout and group libraries are TCS-state and are not
+part of a scene. They have no file path, so the next Save opens Save As. The
+layout code only writes the mixer scene and labels; it does not add a second
 persistence format or a device setup.
 
 The direct 5.1/7.1 layouts use pair sends.  The 5.1/7.1 → 4.0 layouts also
@@ -434,24 +440,28 @@ selected split output channel is stored with its pair and side, so the UI can
 address and display the mono bus rather than both sides of the pair.
 
 Control Room assignments, the External Input source and the Cue target are
-live state; the Remote client can change them. Active Talkback and Listenback
-are transient. A snapshot stores the mixer scene; the live state also stores
-the active monitoring controls that are not sent to the unit.
+TCS-state; the Remote client can change them. Active Talkback and Listenback
+are transient. A snapshot stores the mixer scene; TCS-state also stores the
+active monitoring controls that are not sent to the unit.
 
-Startup sync belongs to TD. It compares the live state with the unit where the
-backend can read state back. Groups without readback are
-written from the saved live state. The mismatch dialog is shown by the TD tray
-surface; when TC is the visible window it presents the dialog on TD's behalf,
-but the comparison, the applied choice and the stored policy stay in TD. The
-choice is stored per unit in the host settings.
+Startup sync belongs to TCS. At connect TCS captures the unit's pre-connect
+state before any write and compares it with TCS-state. If TCS-state is missing
+or invalid, TCS builds the default TCS-state. Groups without readback are
+written from TCS-state.
 
-For the UCX the window is built from the saved scene model without writing the
-device.  The pre-connect dump is requested asynchronously, collected while the
-window opens, and decoded before any scene write.  This keeps dump words and
-scene-write echoes from mixing on the same state stream.  If the decoded state
-matches, the scene is written and startup continues; otherwise the mismatch
-dialog is shown.  The device handle stays in TD; the comparison happens before
-any scene write.
+If the captured state differs, TCS does not advertise the unit. It publishes
+the pending mismatch and waits for a choice. The tray shows the dialog; a
+connected TotalControl GUI may present the same dialog on TCS's behalf. The
+comparison, the applied choice and the stored policy stay in TCS. The choice
+is stored per unit in TCS settings.
+
+For the UCX the comparison window is built from the saved scene model without
+writing the device. The pre-connect dump is requested before any scene write
+and decoded before startup continues. This keeps dump words and scene-write
+echoes from mixing on the same state stream. If the decoded state matches,
+the scene is written and startup continues; otherwise the mismatch dialog is
+shown. The device handle stays in TCS; the comparison happens before any
+scene write. The same transition runs after a USB reconnect.
 
 A connect restore leaves output registers that match the pre-connect dump
 unchanged.  A reapply after a runtime rate change or stream restart writes the

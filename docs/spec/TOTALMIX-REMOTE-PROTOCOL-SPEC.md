@@ -137,7 +137,7 @@ id; `--id` fixes it for a development run. A restart therefore makes the
 client reload the state and take the new session nonce, even when two starts
 fall in the same second.
 
-TD advertises the name of the unit it holds. While TD holds no unit it
+TCS advertises the name of the unit it holds. While TCS holds no unit it
 answers `?t=deviceList` and `?t=all` with `HTTP 503` and an empty body. The
 client then shows `(offline)` and keeps polling. The server lifecycle is
 defined in [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
@@ -538,7 +538,7 @@ and pan. A Main cell write shifts every routed send by the delta, and the Main
 bus audio follows the fader on the assigned Main Out pair. A linked source
 pair is addressed by its even base channel; an odd key is not applied.
 
-The client sets Solo on the cell of the current submix. TD solos the source
+The client sets Solo on the cell of the current submix. TCS solos the source
 in that destination pair and silences every other source into the same pair.
 Other pairs keep their mix. Bit 6 is set only on the cells of the soloed pair.
 
@@ -549,7 +549,7 @@ phones pair (AN 7/8) is hardware pair 3 at destination 8.
 The Main bus is a separate destination. Every captured state (UC, UCX II and
 UFX) carries the same default cells for it: every hardware input at -65 dB
 and every playback at 0 dB. The output pair assigned as Main Out keeps its
-own cells; the Main bus does not copy them. TD serves the Main bus from its
+own cells; the Main bus does not copy them. TCS serves the Main bus from its
 own cells, keeps the assigned pair's cells unchanged, and writes the Main
 levels to that pair's DSP coefficients.
 
@@ -686,7 +686,7 @@ set. The value is the new channel. The server runs the shared Control Room
 action; it does not write the selector record alone.
 
 The master volume and dim act on the monitor output fader. In the captured
-live state that is `out 6 volume` (`00 00 06 c2`).
+TCS-state that is `out 6 volume` (`00 00 06 c2`).
 
 ### 4.9 Value scales
 
@@ -801,7 +801,7 @@ is the table index. The record group follows the table index:
 group = 1 ^ parity(property)
 ```
 
-A live state carries 1012 block 5 records:
+A TCS-state carries 1012 block 5 records:
 
 | Region | Records | Role |
 |---|---:|---|
@@ -941,7 +941,7 @@ The server must treat that set as an undo command, not as a sequence write.
 The redo command is not captured.
 
 The actions are consumed. A snapshot recall sets block 3 property `0x0000`
-to the one-based slot and changes the live state; the `0x0008` record itself
+to the one-based slot and changes TCS-state; the `0x0008` record itself
 stays at its previous value. The store action captures the current state into
 the slot without changing the mixer.
 
@@ -1164,7 +1164,7 @@ not expose Room EQ.
 
 | Item | Observation | Missing mapping |
 |---|---|---|
-| Menu-name mapping | The client constants and the host case order are not proven to follow the visible menu order for the effects group. TD applies the value transition, not the name | A host probe per value settles the names |
+| Menu-name mapping | The client constants and the host case order are not proven to follow the visible menu order for the effects group. TCS applies the value transition, not the name | A host probe per value settles the names |
 | Room EQ class | The UCX does not expose it. The reset handler runs a model-class output pass on models that do | The UCX II and UFX III class range |
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
@@ -1451,7 +1451,7 @@ acknowledgement with that sequence completes the set.
 The server retransmits an unacknowledged `0b` delta as another `0b` with the
 same sequence. It waits five heartbeats, retransmits up to fifteen times,
 then closes the session. The server can also close a session directly with
-`11`; the client then stops the session and keeps no live state.
+`11`; the client then stops the session and keeps no state.
 
 ### 5.3 Heartbeat
 
@@ -1595,7 +1595,7 @@ The server answers every registration with `09`. The `09` completes the
 pending set and frees its retransmit body; it does not clear the session
 watchdog. A `0b` state delta clears the watchdog. The client retransmits the
 registration as `05` with the same sequence until the acknowledgement arrives;
-TotalMix FX 2.1 sends no registration delta. The TD server also echoes the
+TotalMix FX 2.1 sends no registration delta. The TCS server also echoes the
 registration record in a `0b` delta, and a client treats it as ordinary state.
 A session that receives no state delta for 250 session ticks re-registers; at
 the 30 ms tick this is 7.5 s. A set is accepted before the first delta, and a
@@ -1862,24 +1862,24 @@ pair per second. State deltas are asynchronous.
 
 ### 6.6 Server startup state
 
-The server is the host: it holds the live state and the client mirrors it.
-The client never supplies the initial state. The live state, its file and its
-default are defined in
-[`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md).
+The server is the host: it holds TCS-state and the client mirrors it. The
+client never supplies the initial state. TCS-state, its file and its default
+are defined in [`TOTALCONTROL-SCENE-SPEC.md`](TOTALCONTROL-SCENE-SPEC.md).
 
-At open the server restores its live state, then writes the complete mixer to
-the unit: every crosspoint, every output level and the loopback bank. A state
-loaded from a saved blob carries the level each Control Room action produced,
-so a load skips the level-moving actions (Recall and Dim) and keeps their
-level records. A client action after the load still runs the action.
+At open TCS restores TCS-state, compares it with the unit's captured
+pre-connect state, and only then writes the complete mixer to the unit: every
+crosspoint, every output level and the loopback bank. A state loaded from a
+saved document carries the level each Control Room action produced, so a load
+skips the level-moving actions (Recall and Dim) and keeps their level records.
+A client action after the load still runs the action.
 
-The live state is kept per served device name under
-`<data>/remote/<device>.bin`. `--state` seeds that file once and copies it
-there; later starts load it without a flag. The daemon saves at most once a
-minute while the state is dirty, immediately when a client session
-disconnects, and on SIGTERM/SIGINT. A missing or invalid live state fails the
-open. TD remains in `Waiting` and reports the failure; it does not write an
-empty model. The Total Mixer Reset default is the planned zero-configuration
+TCS-state is kept per unit under
+`<data>/state/state-<unit-key>.tcstate`, where `unit-key` is the canonical
+model and serial. `--state` seeds the per-unit file once; later starts load it
+without a flag. TCS saves at most once a minute while the state is dirty,
+immediately when a client session disconnects, on USB removal, on a unit
+switch and on SIGTERM/SIGINT. A missing or invalid TCS-state is replaced by
+the default TCS-state. The Total Mixer Reset default is the zero-configuration
 seed.
 
 The saved blob is the model serialization plus every seed key the serializer
@@ -1944,7 +1944,7 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 |---|---|
 | The state-session 750-tick countdown and the live UDP delta path share the ten-session table. The reset or refresh rule for a session that stays live for more than 15 s is not decoded. | One session held for 30 s with periodic deltas, recording whether the state session is reallocated. |
 | The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | A state capture with the host device connected and disconnected. |
-| Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TD's own. |
+| Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TCS's own. |
 
 ## 7. Decode status
 
@@ -1963,8 +1963,8 @@ without interpreting the device operation.
 |---|---|
 | Factory names | The client draws factory names from its own table (`AN 1`, `ADAT 1`, …). The server sends empty name records. A user rename writes the four name-chunk records of §4.5.1 |
 | Control Room device keys | The block-3 keys of §4.8 are the Control Room controls. The server runs the shared Control Room action; the device writes are the monitor actions in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
-| Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable live state, stored in a scene's `device` section. Clock source, sample rate and pitch are not scene state |
-| Channel status properties | `0x0005` on playback and output, `0x0006`, `0x000c`, `0x000d`, `0x000e`, `0x0012`, `0x0013`, `0x0014` and `0x0032` are status or static records. They are not bound to a client control and no client set for them is observed. The live state carries them from the seed |
+| Device settings | Preamp gain, 48 V, PAD, Inst, input and output reference levels and the `0x17` switch register are recallable TCS-state, stored in a scene's `device` section. Clock source, sample rate and pitch are not scene state |
+| Channel status properties | `0x0005` on playback and output, `0x0006`, `0x000c`, `0x000d`, `0x000e`, `0x0012`, `0x0013`, `0x0014` and `0x0032` are status or static records. They are not bound to a client control and no client set for them is observed. TCS-state carries them from the seed |
 | Channel Layout state | `0x0030` is the current hide state and `0x0033` is the six-layout membership mask. A layout store captures `0x0030` and sets the slot bit in `0x0033`; a layout recall writes `0x0030`. Layout state is not mixer undo |
 | PFL device write | A Remote set of `0x000a` runs the shared PFL action; the device write is the matrix transition in `FIREFFACE-UC-PROTOCOL-SPEC.md` §10 |
 | Solo device write | A Remote cell property-2 set with bit 6 runs the shared solo action for the cell's source in the cell's destination pair. Every other source into that pair is silenced; other pairs keep their mix. Bit 6 is serialized on the cells of the soloed pair only |
@@ -1978,7 +1978,7 @@ without interpreting the device operation.
 | Writable records | The client sends records from the state map plus the registration key. The server applies the records its setter maps; a record outside that map remains state-only |
 
 The channel-name table, the Control Room mapping and the block 5 label tails
-are device or UI details, not protocol decisions. The live state preserves
+are device or UI details, not protocol decisions. TCS-state preserves
 every record the serializer does not emit, including the channel status and
 block-3 rows above.
 

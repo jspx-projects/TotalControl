@@ -10,8 +10,8 @@ ranges, defaults, write capability, reset-table reference, evidence and hazard
 [`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md).
 
 Visible behaviour is in
-[`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md). Workspace, autosave and
-host settings are in [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md).
+[`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md). TCS-state, autosave and
+TCS settings are in [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md).
 Wire formats, registers, decode laws and transport sequences are in the device
 protocol specifications.
 
@@ -84,7 +84,7 @@ profile owns interpretation.
 | Reported fact | driver | Read from `HwdepInfo`. |
 | Requirement | profile | Checked once at connect against the reported fact. A failed requirement blocks the connection and is reported as a profile/connection mismatch. |
 | Profile data | profile | The only source. Includes names, order, maps, scales, ranges, operations, template selection and defaults. |
-| Host setting | host settings | Overrides a profile default where the setting is defined. |
+| TCS setting | TCS settings | Overrides a profile default where the setting is defined. |
 
 The reported value is authoritative at runtime. The protocol specification is
 authoritative for the meaning of that value. A requirement gates the
@@ -115,7 +115,7 @@ application reads it from the card associated with the hwdep node.
 | `requires` | Preconditions on reported facts |
 
 The profile contains device data. Geometry belongs to the layout document;
-user state belongs to the workspace.
+user state belongs to TCS-state or GUI config.
 
 ## 6. Accessible channels
 
@@ -134,7 +134,7 @@ Channel ids are the device ids: input `i`, playback `2p`/`2p+1`, output pair
 A profile lists every row the host can address. The device protocol
 specification documents the unit's front panel.
 
-User channel labels are live state; the profile supplies the factory names.
+User channel labels are TCS-state; the profile supplies the factory names.
 
 ## 7. Host operations
 
@@ -255,20 +255,20 @@ selects which template and which controls are present. The profile's host operat
 are authoritative: a layout override selects among the controls the profile
 supports.
 
-## 11. Scene and workspace compatibility
+## 11. Scene and unit-state compatibility
 
 The scene schema is single and model-independent. The profile supplies the
 host operations that gate its field groups.
 
 | Rule | Behaviour |
 |---|---|
-| Workspace compatibility | Canonical model |
+| Unit-state compatibility | Canonical model |
 | Unit selection | Serial when available |
-| Workspace load | The canonical model must match; a different model refuses the load |
+| State load | The canonical model must match; a different model refuses the load |
 | Scene apply | Fields gated off by the active profile are skipped and counted |
 | Reporting | The GUI reports the number of skipped settings |
-| Transport switch | PC/AP or IF0/IF5 on the same unit reuses the same workspace |
-| Profile selection | Uses the unit's existing workspace |
+| Transport switch | PC/AP or IF0/IF5 on the same unit reuses the same TCS-state |
+| Profile selection | Uses the unit's existing TCS-state |
 
 A profile switch preserves the saved state of the other transport mode.
 Settings outside the active profile's host operations are skipped and reported;

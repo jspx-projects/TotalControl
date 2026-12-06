@@ -57,8 +57,8 @@ that own the affected behaviour. The minimum set is:
 
 - this file;
 - `docs/TOTALCONTROL-ARCHITECTURE.md` for runtime layers and data flow;
-- `docs/spec/TOTALCONTROL-STATE-SPEC.md` for persistence, workspaces and host
-  settings;
+- `docs/spec/TOTALCONTROL-STATE-SPEC.md` for persistence, TCS-state, TCS
+  settings and GUI config;
 - `docs/spec/TOTALCONTROL-MIXER-STATE-SPEC.md` for the mixer state model, the
   field registry and the write plan;
 - `docs/spec/TOTALCONTROL-GUI-SPEC.md` for visible behaviour;
@@ -175,17 +175,17 @@ Authoritative files:
   hwdep ABI, quirks, recovery and driver extension.
 - `docs/spec/TOTALCONTROL-GUI-SPEC.md` — visible UI, panels, gestures and
   visible state.
-- `docs/spec/TOTALCONTROL-SERVER-SPEC.md` — TD lifecycle, unit ownership,
-  serving states, candidate selection, advertising and release.
-- `docs/spec/TOTALCONTROL-STATE-SPEC.md` — state ownership, current
-  workspace, autosave, restore, host settings and layout files.
+- `docs/spec/TOTALCONTROL-SERVER-SPEC.md` — TCS lifecycle, unit ownership,
+  serving states, startup mismatch, candidate selection, advertising and release.
+- `docs/spec/TOTALCONTROL-STATE-SPEC.md` — TCS-state, TCS settings and GUI
+  config ownership, autosave, restore and layout files.
 - `docs/spec/TOTALCONTROL-MIXER-STATE-SPEC.md` — the device-independent mixer
   state model, field registry, device profile, actions, write plans and
   failure matrix.
 - `docs/spec/TOTALCONTROL-SCENE-SPEC.md` — the mixer scene, its default,
   ownership and persistence.
 - `docs/spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` — profile table, selection,
-  host operations, capabilities and scene compatibility.
+  TCS operations, capabilities and scene compatibility.
 - `docs/spec/TOTALCONTROL-OSC-SPEC.md` — OSC 1.96 and Global OSC transport,
   address spaces, scales, feedback and mapping.
 - `docs/spec/TOTALCONTROL-MIDI-SPEC.md` — USB-MIDI transport, rawmidi

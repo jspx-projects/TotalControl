@@ -1180,7 +1180,7 @@ paragraph in §4.1.1). The device clock therefore has two owners:
 - **Pitch** — the host's clock-pitch reconcile: nominal under any external
   clock source (the unit is slaved), the user's pitch on the internal clock
   after the IRQ policy is confirmed. Pitch starts at nominal (0 %) and is reset
-  to 0 on a clock-source change, startup and workspace load; a saved pitch is
+  to 0 on a clock-source change, startup and scene load; a saved pitch is
   not auto-restored. The host writes one DDS word for the active family on
   the ISO transport and the four-word quad on interrupt. On ISO the driver
   stores each family's last host word and re-sends it at engine start, so a
@@ -1273,7 +1273,7 @@ model, never the card index) on a periodic probe, independent of boot order.
   (unchecked INFO) so the selector can show it prefixed with a red "!" and a
   hover tooltip "incompatible driver"; opening it for use is refused.
 - On loss of the active unit (unplug, VM claim) or on incompatibility, the
-  host saves the workspace and switches to the next usable unit in the list;
+  TCS saves TCS-state and switches to the next usable unit in the list;
   if none is usable it selects the default simulation. A compatible real unit
   that (re)appears takes over from a simulation. An explicit user-chosen
   simulation is never auto-overridden.

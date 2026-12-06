@@ -73,8 +73,8 @@ and restart WirePlumber.
   [controller specification](docs/spec/TOTALCONTROL-CONTROLLER-SPEC.md).
 - [TotalMix Remote protocol specification](docs/spec/TOTALMIX-REMOTE-PROTOCOL-SPEC.md)
   — the Remote server wire protocol.
-- [State specification](docs/spec/TOTALCONTROL-STATE-SPEC.md) — workspaces,
-  autosave, restore and host settings.
+- [State specification](docs/spec/TOTALCONTROL-STATE-SPEC.md) — TCS-state, TCS
+  settings and GUI config, autosave and restore.
 - [Scene specification](docs/spec/TOTALCONTROL-SCENE-SPEC.md) — the mixer
   scene, its default, ownership and persistence.
 - [User manual](docs/TOTALCONTROL-Manual.md).
@@ -92,13 +92,13 @@ The kernel module is a transport core:
 - the ALSA PCM device;
 - one `snd-hwdep` control node per card.
 
-TotalControl owns the device model: matrix routing, faders, preamps, EQ/dynamics,
-meters, clock/options and scenes. The TotalDaemon process owns the live device
-state and serves the GUI, the Remote client and the settings tools.
+TCS owns the device model: matrix routing, faders, preamps, EQ/dynamics,
+meters, clock/options and scenes. The TCS process owns the device and TCS-state
+and serves the GUI, the Remote client and the settings tools.
 
 - `kernel/` — the kernel transport module.
 - `ui/totalcontrol/` — TotalControl core, GUI, TUI, Remote server, settings
-  tools and the TotalDaemon.
+  tools and the TCS server.
 - `docs/spec/` — authoritative specifications.
 
 ## Devices
