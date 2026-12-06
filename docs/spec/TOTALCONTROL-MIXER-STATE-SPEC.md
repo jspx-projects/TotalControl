@@ -1594,6 +1594,11 @@ transitions. They run in their measured order. The row supplies the law
 inventory and the postcondition. Recasting every step as a law sub-transition
 is an open item in §14.1.
 
+The Windows state blob is built as block-5 scalars, input strips, playback
+strips, output strips, matrix cells, block-3 settings and block-5 names. The
+set body is applied in wire order. The TCS load order below is a semantic
+order, not a copy of the Windows sender order.
+
 The load order is part of the law:
 
 ```text
@@ -1946,7 +1951,7 @@ These items need evidence. None changes the model shape.
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
 | Monitor global ownership | Block-3 global fields | Block-3 globals are `Set` on monitor addresses; the Monitor row keeps assignment, link, cue, protection and refusal. Speaker B, External Input, Talkback and Talk/Listen source apply their device side effect from `SetDerivedReconcile`. The persisted model field for the Talkback on/off property is open. |
-| Reset and load law transform | Reset, Scene, TypedLoad | The measured reset is one ordered phase script. The load applies records in wire order. The measured scripts remain authoritative. Expressing each phase as a law sub-transition needs the full saved-state sender order and a decision on the Reset row shape. |
+| Reset and load law transform | Reset, Scene, TypedLoad | The measured reset is one ordered phase script. The load applies records in wire order. The Windows sender order is decoded: block-5 scalars, input/playback/output strips, matrix cells, block-3 settings and block-5 names. The measured scripts remain authoritative. Expressing each phase as a law sub-transition, and deciding the Reset row shape, is open. |
 
 ### 14.2 Review questions
 
