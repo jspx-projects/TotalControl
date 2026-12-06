@@ -154,6 +154,11 @@ scale 1.0; long Reset Mix labels wrap inside the item.  Settings use standard
 controls: independent switches are checkboxes, mutually exclusive choices are
 radio buttons, and buttons are reserved for actions.
 
+An unchecked checkbox is drawn with a 1.5 px outline in the secondary text
+colour, distinct from the dialog surface. The checkbox fill stays the surface
+colour and the dialog background is unchanged. A checked box uses the accent
+mark.
+
 **Display truthfulness.** Displayed information is always correct, or a
 transitory state is marked (orange). A state that is known not to be
 transitory is never shown as pending: the actual value is displayed and a
@@ -2401,11 +2406,20 @@ in TCS. The decision is stored per unit in TCS settings.
 
 The startup mismatch dialog lists the decoded differences as a bullet list. On
 the UCX it appears after the pre-connect read-back has been compared. The
-comparison covers the channel and FX settings first, then the mixer state. The
-Main Out and Speaker B assignments, the External Input and Talkback/Listenback
-sources, and the Mute FX flag are TCS-side and are not device differences. More
-than six differences are shown in a fixed-height scrollable list box instead
-of letting the dialog grow beyond the window.
+comparison covers the channel and FX settings. The hardware-input mixer-send
+group is decoded from the same dump; its typed cell comparison is open, so the
+server does not offer it yet. The Main Out and Speaker B assignments, the
+External Input and Talkback/Listenback sources, and the Mute FX flag are
+TCS-side and are not device differences. More than six differences are shown
+in a fixed-height scrollable list box instead of letting the dialog grow
+beyond the window.
+
+The tray presents the pending question as a card with the unit name, the
+decoded bullet list and the three choices. The chosen answer is applied before
+the unit is advertised; the choices are disabled and the card reads
+`Applying the chosen state` while it is written. A decoded difference that
+remains after the write is shown as a synchronization warning on the served
+unit; TCS does not hide it.
 
 The dialog choices use TotalControl wording:
 
@@ -2474,9 +2488,10 @@ model: `Stopped`, `Starting`, `Mismatch`, `Running`, `NoDevice`, `Stopping`,
 The server state machine behind this model is defined in
 [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
 
-In `Mismatch` the popup shows the pending startup dialog. The comparison and
-the stored choice stay in TCS; the tray only presents the question and returns
-the answer. A foreign GUI such as RME Remote never displays this dialog.
+In `Mismatch` the popup shows the pending startup card with the decoded
+differences and the three choices. The comparison and the stored choice stay
+in TCS; the tray only presents the question and returns the answer. A foreign
+GUI such as RME Remote never displays this card.
 
 - Left click toggles the popup.  Right click opens the standard menu.  The
   menu carries every action, so a host that never calls `Activate` still has
@@ -2491,7 +2506,8 @@ the answer. A foreign GUI such as RME Remote never displays this dialog.
   An incompatible unit is listed disabled with its reason.  The list scrolls.
 - Remote shows the listening endpoint and the connected client addresses,
   with a copy action.
-- Mixer GUI shows whether TotalControl runs and opens it.
+- Mixer GUI is a `Show TotalControl GUI` checkbox. It is checked while the
+  mixer GUI process runs; checking it opens the GUI.
 - The top-right controls are settings, pin and the action menu.  The pin
   keeps the popup open; an unpinned popup closes on focus loss or Escape.
 - The action menu holds Start or Stop, Rescan, Start with session, Open

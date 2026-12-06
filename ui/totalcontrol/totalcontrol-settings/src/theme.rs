@@ -255,23 +255,23 @@ pub const ON_ACTIVE: Color = Color::from_rgb8(0x10, 0x10, 0x12);
 /// Canvas-drawn ruler tick labels on the fader — the smallest legible
 /// size, only used where the fader canvas has no room for anything
 /// bigger.
-pub const TEXT_MICRO: f32 = 8.0;
+pub const TEXT_MICRO: f32 = 9.0;
 /// Tertiary annotations: type tags, dB readouts, the pan L/R/C label,
 /// matrix-view row/column labels.
-pub const TEXT_XS: f32 = 10.0;
+pub const TEXT_XS: f32 = 11.0;
 /// Buttons and compact controls: M/S, 48V/PAD, the collapse toggle,
 /// the dB edit input.
-pub const TEXT_SM: f32 = 11.0;
+pub const TEXT_SM: f32 = 13.0;
 /// Default body text: channel names, section headers, top-bar labels,
 /// pick lists, and the sidebar's device-chip model name (originally
 /// sized a tier up for emphasis, but that read as too big for the
 /// sidebar's dense 210px column — dropped back down to this tier).
-pub const TEXT_MD: f32 = 13.0;
+pub const TEXT_MD: f32 = 15.0;
 /// One size for menu items and dialog text, matching the Control Room
 /// Settings dialog.
-pub const TEXT_DIALOG: f32 = 16.0;
+pub const TEXT_DIALOG: f32 = 18.0;
 /// The "TotalControl" wordmark.
-pub const TEXT_XL: f32 = 22.0;
+pub const TEXT_XL: f32 = 25.0;
 
 /// Adaptive UI scale — recomputed on every window resize (see
 /// `recompute_ui_scale`) so the widest strip row always fits the window
@@ -1319,8 +1319,10 @@ pub fn checkbox(
         }),
         icon_color: if disabled { disabled_text() } else { ACCENT },
         border: Border {
-            color: border(),
-            width: 1.0,
+            // The unchecked box needs a contrasting outline; the dialog
+            // surface and the default border are too close in value.
+            color: if disabled { disabled_text() } else { text_sec() },
+            width: 1.5,
             radius: RADIUS_SM.into(),
         },
         text_color: Some(if disabled {

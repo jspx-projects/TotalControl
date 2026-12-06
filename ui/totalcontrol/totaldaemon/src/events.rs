@@ -33,6 +33,8 @@ pub enum Event {
     Stop,
     /// A blocking daemon operation finished.
     Finished(RunState),
+    /// A startup-mismatch answer was refused.
+    MismatchFailed(String),
     /// Open the settings application, optionally on one page.
     OpenSettings(Option<String>),
     OpenMixer,

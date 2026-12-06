@@ -259,7 +259,8 @@ stopped, starting, no Fireface connected, a pending startup mismatch, or the
 failure. The device list holds one radio row per connected unit and scrolls
 as the list grows. The Remote line shows the endpoint TotalMix Remote connects
 to and the addresses of the connected clients, with a copy action. The mixer
-line shows whether the TotalControl GUI is running and opens it. The settings
+line is a **Show TotalControl GUI** checkbox, checked while the mixer runs;
+checking it opens the GUI. The settings
 icon opens the tabbed settings window, the pin keeps the popup open, and the
 hamburger holds Start or Stop, Rescan, Start with session, Open TotalControl,
 Settings, the version line and Quit. An unpinned popup closes when it loses
@@ -281,9 +282,9 @@ warning and cannot be selected. **Start TCS** and **Stop TCS** control the
 server directly, and the status line names the served unit.
 
 When TCS starts on a unit it compares the unit's stored mix with its own
-current mix. If they differ it shows the startup mismatch dialogs before it
-advertises the unit. The tray presents the dialogs; TotalMix Remote is never
-asked to display them. The same comparison runs when a unit is reconnected
+current mix. If they differ it shows the startup mismatch card before it
+advertises the unit. The tray presents the card; TotalMix Remote is never
+asked to display it. The same comparison runs when a unit is reconnected
 after a USB removal.
 
 Several TotalMix Remote clients can connect at once. They share the current
@@ -2185,12 +2186,8 @@ audio stack, building from source and project status.
 ## 17. Device settings at startup
 
 At connect TCS compares the unit's stored state with TCS-state. If they differ
-it shows one or two dialogs before it advertises the unit:
-
-1. **Channel and FX settings**
-2. **Mixer state**
-
-Each dialog offers the same choices:
+the tray shows a **Startup mismatch** card before it advertises the unit. The
+card lists the decoded differences and offers:
 
 - **Use TotalControl settings (default)** — write TCS-state to the unit.
 - **Use device settings** — adopt the unit's values in TCS-state and keep
@@ -2199,23 +2196,18 @@ Each dialog offers the same choices:
   and stop asking for this unit.
 
 The choice is stored per unit in TCS settings. TotalMix Remote never displays
-these dialogs; the tray presents them, and a connected TotalControl GUI may
-present the same dialog on TCS's behalf.
+this card; the tray presents it, and a connected TotalControl GUI may present
+the same question on TCS's behalf. While the chosen state is written the card
+reads `Applying the chosen state` and the choices are disabled.
 
 On the UCX TCS captures the pre-connect state before any write and compares
-it with TCS-state. The first dialog covers preamp gain, 48 V, Level, Inst,
-AutoSet, input mute, FX send, phase, M/S and input link; input EQ/low cut and
-dynamics; output volume, balance, mute, FX return, phase, EQ and dynamics;
-output link and output reference; Reverb and Echo; and the device-backed
-Control Room effects (Speaker B, the monitor mutes, Mono and Dim). The second
-dialog covers the stored input-mix sends: the eighteen hardware inputs on each
-of the nine output pairs.
-
-The first dialog is answered before the second comparison runs, so its input
-link choice fixes how the sends are compared. “Always” suppresses both
-dialogs. The dialog lists every decoded difference. When more than six are
-shown, the list gets its own scrollbar and a fixed height so the dialog does
-not grow beyond the window.
+it with TCS-state. The comparison covers the channel and FX settings: preamp
+gain, 48 V, Level, Inst, AutoSet, input mute, FX send, phase, M/S and input
+link; input EQ/low cut and dynamics; output volume, balance, mute, FX return,
+phase, EQ and dynamics; output link; and the device-backed Control Room
+effects (Speaker B, the monitor mutes, Mono and Dim). The stored input-mix
+sends are decoded from the same dump, but their typed comparison is still
+being completed, so TCS does not offer that group yet.
 
 The dump does not include the options word (clock source, optical format,
 SPDIF professional, word-clock rate and termination, EQ + D for record),
@@ -2223,12 +2215,14 @@ channel names, trims, loopback or the software-playback sends. TCS reads the
 options word from the unit with a separate request and keeps the live value;
 channel names, trims, loopback and the playback sends stay with TCS-state. On
 the UCX the `48 V`, Inst, Level and reference settings are in the dump and are
-compared. The second dialog is the hardware-input mix only; playback sends,
-loopback and the output fader are not read back by the dump.
+compared.
+
+If a decoded difference remains after the chosen state is written, TCS serves
+the unit and shows the remaining fields as a synchronization warning on the
+tray. It does not claim a silent sync.
 
 The UC has no mixer readback. TCS writes TCS-state, then reads the device
-settings and the queued front-panel output levels; there is no startup
-dialog.
+settings and the queued front-panel output levels; there is no startup card.
 
 ## 18. The UCX front knob
 

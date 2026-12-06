@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use iced::keyboard;
 use iced::widget::{
-    button, column, container, radio, row, scrollable, text, tooltip, Space,
+    button, checkbox, column, container, radio, row, scrollable, text, tooltip, Space,
 };
 use iced::window;
 use iced::{Alignment, Border, Color, Element, Length, Point, Size, Subscription, Task, Theme};
@@ -29,8 +29,8 @@ use crate::icons::{self, Glyph};
 use crate::launcher;
 use crate::tray::{self, Snapshot};
 
-const WIDTH: f32 = 360.0;
-const HEIGHT: f32 = 520.0;
+const WIDTH: f32 = 420.0;
+const HEIGHT: f32 = 600.0;
 const ICON: f32 = 20.0;
 
 const BG: Color = Color::from_rgb(0.086, 0.094, 0.110);
@@ -53,6 +53,7 @@ pub struct Model {
     window: Option<window::Id>,
     focused: bool,
     pending_position: Option<Point>,
+    mismatch_error: Option<String>,
     published: Snapshot,
 }
 
@@ -64,6 +65,7 @@ pub enum Message {
     Unfocused(window::Id),
     Escape,
     CopyEndpoint(String),
+    MismatchChoice(&'static str),
     Noop,
 }
 
@@ -147,6 +149,7 @@ impl Model {
             window: None,
             focused: false,
             pending_position: None,
+            mismatch_error: None,
             published: snapshot,
         }
     }
@@ -168,7 +171,11 @@ impl Model {
         self.units = snapshot.units;
         self.mixer_running = snapshot.mixer_running;
         self.autostart = snapshot.autostart;
-        if self.state.busy() {
+        let mismatch = matches!(snapshot.state, RunState::Mismatch { .. });
+        // A switch blocks in the daemon while a startup question is pending.
+        // The question must replace the temporary `Starting` state even
+        // though that state is marked busy.
+        if self.state.busy() && !mismatch {
             return;
         }
         let failed = matches!(self.state, RunState::Failed(_));
@@ -321,6 +328,16 @@ pub fn update(state: &mut Model, message: Message) -> Task<Message> {
         }
         Message::Escape => close_window(state),
         Message::CopyEndpoint(endpoint) => iced::clipboard::write(endpoint),
+        Message::MismatchChoice(choice) => {
+            state.mismatch_error = None;
+            std::thread::spawn(move || {
+                if let Err(error) = daemon::answer(choice) {
+                    events::send(Event::MismatchFailed(error));
+                }
+                events::send(Event::Refresh);
+            });
+            Task::none()
+        }
         Message::Noop => Task::none(),
     };
     let snapshot = state.snapshot();
@@ -371,6 +388,10 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
         Event::Finished(next) => {
             state.state = next;
             refresh();
+            Task::none()
+        }
+        Event::MismatchFailed(error) => {
+            state.mismatch_error = Some(error);
             Task::none()
         }
         Event::OpenSettings(page) => {
@@ -487,6 +508,10 @@ fn global_event(
 
 pub fn view(state: &Model, _window: window::Id) -> Element<'_, Message> {
     let mut body = column![header(state), Space::new().height(12)].spacing(0);
+    if let Some(pending) = state.state.mismatch() {
+        body = body.push(mismatch(pending, state.mismatch_error.as_deref()));
+        body = body.push(Space::new().height(12));
+    }
     if state.menu_open {
         body = body.push(menu(state));
         body = body.push(Space::new().height(12));
@@ -524,9 +549,9 @@ fn header(state: &Model) -> Element<'_, Message> {
             ..Default::default()
         });
     let detail = state.state.detail();
-    let mut labels = column![text(state.state.title()).size(16).color(TEXT)];
+    let mut labels = column![text(state.state.title()).size(18).color(TEXT)];
     if !detail.is_empty() {
-        labels = labels.push(text(detail).size(12).color(TEXT_SEC));
+        labels = labels.push(text(detail).size(16).color(TEXT_SEC));
     }
     let labels = labels.spacing(2);
     row![
@@ -557,9 +582,71 @@ fn header(state: &Model) -> Element<'_, Message> {
     .into()
 }
 
+/// The startup question: the decoded differences and the three choices.
+fn mismatch<'a>(
+    pending: &'a daemon::Mismatch,
+    error: Option<&'a str>,
+) -> Element<'a, Message> {
+    let mut list = column![].spacing(6);
+    for group in &pending.groups {
+        list = list.push(text(group.label.clone()).size(15).color(TEXT_SEC));
+        for item in &group.items {
+            list = list.push(
+                row![
+                    text("•").size(15).color(TEXT_SEC),
+                    text(item.clone()).size(15).color(TEXT),
+                ]
+                .spacing(6),
+            );
+        }
+        list = list.push(Space::new().height(4));
+    }
+    let items: Element<'_, Message> = if pending.items().len() > 6 {
+        scrollable(list).height(Length::Fixed(280.0)).into()
+    } else {
+        list.into()
+    };
+    let mut card = column![
+        text(format!("Startup mismatch — {}", pending.model))
+            .size(18)
+            .color(TEXT),
+        text("The device and TCS-state differ. Choose which state to keep.")
+            .size(14)
+            .color(TEXT_SEC),
+        items,
+    ]
+    .spacing(8);
+    if let Some(error) = pending.error.as_deref().or(error) {
+        card = card.push(text(error.to_string()).size(14).color(RED));
+    }
+    if pending.applying {
+        card = card.push(text("Applying the chosen state…").size(14).color(AMBER));
+    }
+    let enabled = !pending.applying;
+    for (label, choice) in [
+        ("Use TotalControl settings", "totalcontrol"),
+        ("Use device settings", "device"),
+        ("Always use TotalControl settings", "always"),
+    ] {
+        let mut face = button(text(label).size(15).width(Length::Fill))
+            .style(menu_button)
+            .width(Length::Fill)
+            .padding([6, 10]);
+        if enabled {
+            face = face.on_press(Message::MismatchChoice(choice));
+        }
+        card = card.push(face);
+    }
+    container(card)
+        .style(card_style)
+        .padding(10)
+        .width(Length::Fill)
+        .into()
+}
+
 fn devices(state: &Model) -> Element<'_, Message> {
     if state.units.is_empty() {
-        return text("No Fireface connected").size(13).color(TEXT_SEC).into();
+        return text("No Fireface connected").size(15).color(TEXT_SEC).into();
     }
     let served = state.served_index();
     let mut list = column![].spacing(6);
@@ -585,8 +672,8 @@ fn devices(state: &Model) -> Element<'_, Message> {
         } else {
             list = list.push(
                 row![
-                    text("○").size(13).color(TEXT_SEC),
-                    text(unit.label()).size(13).color(TEXT_SEC),
+                    text("○").size(15).color(TEXT_SEC),
+                    text(unit.label()).size(15).color(TEXT_SEC),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -605,18 +692,18 @@ fn remote(state: &Model) -> Element<'_, Message> {
     let endpoint = remote.endpoint.clone();
     column![
         row![
-            text("Endpoint").size(13).color(TEXT_SEC),
+            text("Endpoint").size(15).color(TEXT_SEC),
             Space::new().width(Length::Fill),
-            text(remote.endpoint).size(13).color(TEXT),
+            text(remote.endpoint).size(15).color(TEXT),
         ],
         row![
-            text("Clients").size(13).color(TEXT_SEC),
+            text("Clients").size(15).color(TEXT_SEC),
             Space::new().width(Length::Fill),
-            text(clients).size(13).color(TEXT),
+            text(clients).size(15).color(TEXT),
         ],
         row![
             Space::new().width(Length::Fill),
-            button(text("Copy endpoint").size(12))
+            button(text("Copy endpoint").size(16))
                 .style(menu_button)
                 .padding([4, 8])
                 .on_press(Message::CopyEndpoint(endpoint)),
@@ -627,23 +714,19 @@ fn remote(state: &Model) -> Element<'_, Message> {
 }
 
 fn mixer(state: &Model) -> Element<'_, Message> {
-    row![
-        text(if state.mixer_running {
-            "TotalControl running"
-        } else {
-            "TotalControl not running"
+    checkbox(state.mixer_running)
+        .label("Show TotalControl GUI")
+        .on_toggle(|show| {
+            if show {
+                Message::Event(Event::OpenMixer)
+            } else {
+                Message::Noop
+            }
         })
-        .size(13)
-        .color(if state.mixer_running { TEXT } else { TEXT_SEC }),
-        Space::new().width(Length::Fill),
-        button(text("Open").size(12))
-            .style(menu_button)
-            .padding([4, 10])
-            .on_press(Message::Event(Event::OpenMixer)),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .into()
+        .style(checkbox_style)
+        .size(20)
+        .text_size(15)
+        .into()
 }
 
 fn menu(state: &Model) -> Element<'_, Message> {
@@ -697,7 +780,7 @@ fn menu(state: &Model) -> Element<'_, Message> {
 }
 
 fn menu_row(label: &str, enabled: bool, message: Message) -> Element<'_, Message> {
-    let text = text(label.to_string()).size(13).width(Length::Fill);
+    let text = text(label.to_string()).size(15).width(Length::Fill);
     let mut button = button(text).style(menu_button).width(Length::Fill);
     if enabled {
         button = button.on_press(message);
@@ -717,7 +800,7 @@ fn icon_button(
         .on_press(message);
     tooltip(
         face,
-        text(tip).size(11),
+        text(tip).size(15),
         tooltip::Position::Bottom,
     )
     .gap(4)
@@ -726,7 +809,7 @@ fn icon_button(
 
 fn section(label: &str) -> Element<'_, Message> {
     text(label.to_string())
-        .size(12)
+        .size(16)
         .color(TEXT_SEC)
         .into()
 }
@@ -734,6 +817,7 @@ fn section(label: &str) -> Element<'_, Message> {
 fn state_color(state: &RunState) -> Color {
     match state {
         RunState::Running(_) => GREEN,
+        RunState::Mismatch { .. } => AMBER,
         RunState::NoDevice { .. } => AMBER,
         RunState::Starting(_) | RunState::Stopping => AMBER,
         RunState::Failed(_) => RED,
@@ -773,6 +857,30 @@ fn icon_button_style(_theme: &Theme, status: button::Status) -> button::Style {
         text_color: TEXT,
         border: Border::default().rounded(6),
         ..Default::default()
+    }
+}
+
+/// A high-contrast checkbox for the popup surface.  The default iced dark
+/// theme draws the outline close to the card fill, which makes an unchecked
+/// box hard to find.  The fill stays the card colour; only the outline and
+/// mark are strengthened.
+fn checkbox_style(_theme: &Theme, status: checkbox::Status) -> checkbox::Style {
+    use iced::widget::checkbox::Status;
+    let disabled = matches!(status, Status::Disabled { .. });
+    let hovered = matches!(status, Status::Hovered { .. });
+    checkbox::Style {
+        background: iced::Background::Color(if hovered && !disabled {
+            Color { a: 0.10, ..TEXT }
+        } else {
+            CARD
+        }),
+        icon_color: if disabled { TEXT_SEC } else { GREEN },
+        border: Border {
+            color: if disabled { TEXT_SEC } else { TEXT },
+            width: 1.5,
+            radius: 4.0.into(),
+        },
+        text_color: Some(if disabled { TEXT_SEC } else { TEXT }),
     }
 }
 
