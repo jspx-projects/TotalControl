@@ -6746,6 +6746,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 ChannelId::Playback(i) => self.device.playback_linked(i / 2),
                 ChannelId::Output(_) => false,
             };
+            let muted = self.source_muted(channel);
             // A linked pair is addressed by its even base channel.  An odd
             // key is not an address the host applies.
             if linked && source % 2 == 1 {
@@ -6884,35 +6885,37 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     };
                     let was_unrouted = self.device.routed_pairs_for(channel).is_empty();
                     let reference = dest - HARDWARE_DESTINATION_BASE < 2;
-                    if !split {
-                        // A linked output pair has one pair-level send.
-                        for target in &sources {
-                            self.emit(WriteOp::PairVolume {
-                                channel: *target,
-                                pair,
+                    if !muted {
+                        if !split {
+                            // A linked output pair has one pair-level send.
+                            for target in &sources {
+                                self.emit(WriteOp::PairVolume {
+                                    channel: *target,
+                                    pair,
+                                    gain,
+                                });
+                            }
+                        } else {
+                            // A split output pair has one cell per side.  A
+                            // linked source pair puts the even source on the
+                            // left side and the odd source on the right side;
+                            // the addressed cell writes only its own side.
+                            let target = if linked {
+                                Self::source_for_destination_side(channel, side)
+                            } else {
+                                channel
+                            };
+                            self.emit(WriteOp::MatrixCell {
+                                channel: target,
+                                block,
+                                gain,
+                            });
+                            self.emit(WriteOp::SplitSourceFader {
+                                channel: target,
+                                block,
                                 gain,
                             });
                         }
-                    } else {
-                        // A split output pair has one cell per side.  A linked
-                        // source pair puts the even source on the left side and
-                        // the odd source on the right side; the addressed cell
-                        // writes only its own side.
-                        let target = if linked {
-                            Self::source_for_destination_side(channel, side)
-                        } else {
-                            channel
-                        };
-                        self.emit(WriteOp::MatrixCell {
-                            channel: target,
-                            block,
-                            gain,
-                        });
-                        self.emit(WriteOp::SplitSourceFader {
-                            channel: target,
-                            block,
-                            gain,
-                        });
                     }
                     for &index in &source_indexes {
                         let materialised = self.cell_displayed(source_block, index, dest);
@@ -6969,7 +6972,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 1 => {
                     let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
-                    if self.device.output_linked(pair) {
+                    if !muted && self.device.output_linked(pair) {
                         for target in &sources {
                             self.emit(WriteOp::PairPan {
                                 channel: *target,
@@ -7585,6 +7588,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Output pairs that the link transition leaves alone: the monitor
     /// assignments.
+    /// Whether a source has no audible send because its mute is on.
+    fn source_muted(&self, channel: ChannelId) -> bool {
+        match channel {
+            ChannelId::Input(index) => self
+                .device
+                .inputs()
+                .get(index)
+                .map(|channel| channel.mute)
+                .unwrap_or(false),
+            ChannelId::Playback(index) => self
+                .device
+                .playbacks()
+                .get(index)
+                .map(|channel| channel.mute)
+                .unwrap_or(false),
+            ChannelId::Output(_) => false,
+        }
+    }
+
     fn is_monitor_output_pair(&self, pair: usize) -> bool {
         let settings = self.device.settings();
         let main = settings
@@ -11344,6 +11366,32 @@ mod tests {
         assert!(
             !backend.is_monitor_output_pair(pair ^ 1),
             "the neighbour pair is not a Monitor path"
+        );
+    }
+
+    #[test]
+    fn a_muted_source_keeps_the_cell_without_a_device_send() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_mute(ChannelId::Input(0), true)
+            .expect("mute input 0");
+        let key = cell_key(0, 2, 0, 0);
+        backend.apply(&[(key, f32_value(-12.0))]);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&blob[&key]),
+            -12.0,
+            "the stored send is retained while muted"
+        );
+        assert!(
+            backend.device().matrix_cell(ChannelId::Input(0), 2).is_none(),
+            "a muted source writes no device send"
         );
     }
 
