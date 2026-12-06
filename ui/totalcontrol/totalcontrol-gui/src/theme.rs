@@ -1260,8 +1260,10 @@ pub fn checkbox(
         }),
         icon_color: if disabled { disabled_text() } else { ACCENT },
         border: Border {
-            color: border(),
-            width: 1.0,
+            // The unchecked box needs a contrasting outline; the dialog
+            // surface and the default border are too close in value.
+            color: if disabled { disabled_text() } else { text_sec() },
+            width: 1.5,
             radius: RADIUS_SM.into(),
         },
         text_color: Some(if disabled {

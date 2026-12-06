@@ -97,6 +97,29 @@ addresses.
 The ALSA card id used to locate the audio card is a system fact. The
 application reads it from the card associated with the hwdep node.
 
+### 4.1 Model state tables
+
+The profile's `state` rows are the per-field source for these groups. The
+model's protocol specification owns the read path and the evidence.
+
+| Group | UCX | UC |
+|---|---|---|
+| Input preamp | Requested dump; stored | `0x17` for 48 V, PAD, Inst and references; gain is live-only |
+| Input channel DSP | Requested dump; stored | Not readable; the mixer is host-written |
+| Output channel | Requested dump; stored; loopback hidden | Output fader is live-only; the other mixer fields are hidden; references are read with `0x17` |
+| Playback | Hidden | Hidden; EQ, dynamics and FX are absent |
+| Matrix cells | Hidden | Hidden |
+| Reverb/Echo | Requested dump; stored | Absent |
+| Dim, Speaker B | Requested dump; stored | Host-side |
+| Mono | Live monitor word | Host-side |
+| Clock, optical, S/PDIF, word clock | `0x10`, `0x3dxx` | `0x10` |
+| Rate | `0x11`, `0x3d21` | `0x11` |
+| Pitch | Write-only; not stored | Write-only; not stored |
+| Record arm, play channel, DURec | Absent on the first-generation UCX | Absent |
+
+A startup mismatch candidate requires an on-request read path. A live-only
+field is reconciled when its event arrives; it is not a startup difference.
+
 ## 5. Schema
 
 | Field | Contents |

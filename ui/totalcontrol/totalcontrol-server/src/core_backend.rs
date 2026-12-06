@@ -3,7 +3,9 @@
 //! The state blob is serialized from the live model, so one model serves the
 //! Remote client today and the native front-ends later.
 
+use std::collections::HashMap;
 use std::io;
+use std::time::{Duration, Instant};
 
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice, TalkbackConfig};
 
@@ -475,6 +477,34 @@ impl Device {
         };
         totalcontrol_core::workspace::unit_key(model, serial)
     }
+
+    /// Request and collect the unit's pre-connect state, before any write.
+    ///
+    /// The UCX returns its requested full dump.  The UC has no full
+    /// readback, so it returns `None` and the saved TCS-state is written.
+    pub fn capture_pre_connect(&mut self) -> Result<Option<HashMap<u16, u16>>, String> {
+        match self {
+            Device::Mock(_) => Ok(None),
+            #[cfg(feature = "alsa")]
+            Device::Fireface(device) => {
+                if !device
+                    .begin_connect_capture()
+                    .map_err(|error| error.to_string())?
+                {
+                    return Ok(None);
+                }
+                let deadline = Instant::now() + Duration::from_secs(4);
+                while device.connect_capture_pending() {
+                    device.poll_events().map_err(|error| error.to_string())?;
+                    if Instant::now() >= deadline {
+                        return Err("the unit's pre-connect state dump timed out".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(Some(device.connect_capture_words()))
+            }
+        }
+    }
 }
 
 
@@ -692,7 +722,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.present_signature.is_empty() || self.present_signature.contains(id)
     }
 
-    fn refresh_state(&mut self) {
+    /// Rebuild the saved link leaves from the device's current pair links.
+    ///
+    /// A chosen device link must replace the saved leaf in the document, or
+    /// the next load would replay the old link transition.
+    pub(crate) fn refresh_link_leaves(&mut self) {
+        self.link_leaves.clear();
+        let families = [
+            (0u8, self.device.inputs().len()),
+            (1, self.device.playbacks().len()),
+            (2, self.device.outputs().len()),
+        ];
+        for (block, count) in families {
+            for channel in 0..count {
+                let linked = match block {
+                    0 => self.device.input_pair_linked(channel / 2),
+                    1 => self.device.playback_linked(channel / 2),
+                    2 => self.device.output_linked(channel / 2),
+                    _ => false,
+                };
+                self.link_leaves.insert((block, channel as u8), linked);
+            }
+        }
+    }
+
+    pub(crate) fn refresh_state(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
         self.state = mixer_projection::project(&self.device, profile);
         if !self.present_signature.is_empty() {
@@ -2317,7 +2371,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// A setter that rewrites sends (width, M/S, FX send) changes cells the
     /// action did not address.  The projection is the device ground truth;
     /// replacing the working leaves keeps the served matrix honest.
-    fn refresh_cells_from_device(&mut self) {
+    pub(crate) fn refresh_cells_from_device(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
         let projected = mixer_projection::project(&self.device, profile);
         let mut cells = std::collections::BTreeMap::new();
@@ -4737,6 +4791,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn device_present(&self) -> bool {
         self.device.is_connected()
+    }
+
+    fn capture_pre_connect(&mut self) -> Result<Option<HashMap<u16, u16>>, String> {
+        if !self
+            .device
+            .begin_connect_capture()
+            .map_err(|error| error.to_string())?
+        {
+            return Ok(None);
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while self.device.connect_capture_pending() {
+            self.device
+                .poll_events()
+                .map_err(|error| error.to_string())?;
+            if Instant::now() >= deadline {
+                return Err("the unit's pre-connect state dump timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(Some(self.device.connect_capture_words()))
     }
 
     fn audio_snapshot(&self) -> Option<serde_json::Value> {

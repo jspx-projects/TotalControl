@@ -86,6 +86,38 @@ pub struct Running {
     pub serial: Option<String>,
     pub pid: u32,
     pub remote: RemoteInfo,
+    /// A post-write difference the daemon still reports.
+    pub sync_error: Option<String>,
+}
+
+/// One group of decoded startup differences.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MismatchGroup {
+    pub id: String,
+    pub label: String,
+    pub items: Vec<String>,
+}
+
+/// A pending startup question the tray presents.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Mismatch {
+    pub model: String,
+    pub serial: Option<String>,
+    pub unit: String,
+    pub groups: Vec<MismatchGroup>,
+    pub error: Option<String>,
+    /// The chosen answer is being applied; the buttons are disabled.
+    pub applying: bool,
+}
+
+impl Mismatch {
+    /// The differences in the order the daemon sent them.
+    pub fn items(&self) -> Vec<&str> {
+        self.groups
+            .iter()
+            .flat_map(|group| group.items.iter().map(String::as_str))
+            .collect()
+    }
 }
 
 /// The daemon's answer on the settings socket.
@@ -99,6 +131,13 @@ pub enum Probe {
         error: String,
         remote: RemoteInfo,
     },
+    /// The daemon holds a unit for a startup comparison and waits for a
+    /// choice.  It is not advertised.
+    Mismatch {
+        pid: u32,
+        pending: Mismatch,
+        remote: RemoteInfo,
+    },
     /// The daemon answers and serves a unit.
     Running(Running),
 }
@@ -110,6 +149,11 @@ pub enum RunState {
     Starting(String),
     Stopping,
     Running(Running),
+    Mismatch {
+        pid: u32,
+        pending: Mismatch,
+        remote: RemoteInfo,
+    },
     NoDevice {
         pid: u32,
         error: String,
@@ -131,7 +175,24 @@ impl RunState {
                 error,
                 remote,
             },
+            Probe::Mismatch {
+                pid,
+                pending,
+                remote,
+            } => Self::Mismatch {
+                pid,
+                pending,
+                remote,
+            },
             Probe::Running(running) => Self::Running(running),
+        }
+    }
+
+    /// The pending startup question, when one is shown.
+    pub fn mismatch(&self) -> Option<&Mismatch> {
+        match self {
+            Self::Mismatch { pending, .. } => Some(pending),
+            _ => None,
         }
     }
 
@@ -144,6 +205,7 @@ impl RunState {
     pub fn title(&self) -> String {
         match self {
             Self::Running(running) => format!("Connected {}", running.model),
+            Self::Mismatch { .. } => "Startup mismatch".into(),
             _ => "Disconnected".into(),
         }
     }
@@ -156,7 +218,11 @@ impl RunState {
             Self::Stopping => "Stopping TotalDaemon…".into(),
             // The Remote section carries the endpoint; a running daemon needs
             // no second line under the headline.
-            Self::Running(_) => String::new(),
+            Self::Running(running) => running.sync_error.clone().unwrap_or_default(),
+            Self::Mismatch { pending, .. } => pending
+                .error
+                .clone()
+                .unwrap_or_else(|| format!("Choose how to reconcile {}", pending.model)),
             Self::NoDevice { error, .. } => {
                 if error.contains("no device") {
                     "No Fireface connected".into()
@@ -182,6 +248,7 @@ impl RunState {
     pub fn remote(&self) -> RemoteInfo {
         match self {
             Self::Running(running) => running.remote.clone(),
+            Self::Mismatch { remote, .. } => remote.clone(),
             Self::NoDevice { remote, .. } => remote.clone(),
             _ => RemoteInfo {
                 endpoint: remote_endpoint(),
@@ -194,6 +261,7 @@ impl RunState {
     pub fn pid(&self) -> Option<u32> {
         match self {
             Self::Running(running) => Some(running.pid),
+            Self::Mismatch { pid, .. } => Some(*pid),
             Self::NoDevice { pid, .. } => Some(*pid),
             _ => None,
         }
@@ -218,7 +286,37 @@ struct Response {
     #[serde(default)]
     error: Option<String>,
     #[serde(default)]
+    mismatch: Option<MismatchResponse>,
+    #[serde(default)]
+    sync_error: Option<String>,
+    #[serde(default)]
     remote: Option<RemoteResponse>,
+}
+
+#[derive(Deserialize)]
+struct MismatchResponse {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    unit: String,
+    #[serde(default)]
+    groups: Vec<MismatchGroupResponse>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    applying: bool,
+}
+
+#[derive(Deserialize)]
+struct MismatchGroupResponse {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    items: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -287,12 +385,40 @@ pub fn probe() -> Probe {
     parse_probe(&line)
 }
 
+impl MismatchResponse {
+    fn into_info(self) -> Mismatch {
+        Mismatch {
+            model: self.model,
+            serial: self.serial,
+            unit: self.unit,
+            groups: self
+                .groups
+                .into_iter()
+                .map(|group| MismatchGroup {
+                    id: group.id,
+                    label: group.label,
+                    items: group.items,
+                })
+                .collect(),
+            error: self.error,
+            applying: self.applying,
+        }
+    }
+}
+
 fn parse_probe(line: &str) -> Probe {
     let Ok(response) = serde_json::from_str::<Response>(line) else {
         return Probe::Stopped;
     };
     let pid = response.pid.unwrap_or(0);
     let remote = remote_info(response.remote);
+    if let Some(pending) = response.mismatch {
+        return Probe::Mismatch {
+            pid,
+            pending: pending.into_info(),
+            remote,
+        };
+    }
     if !response.ok {
         return Probe::NoDevice {
             pid,
@@ -308,6 +434,7 @@ fn parse_probe(line: &str) -> Probe {
             serial: device.serial,
             pid,
             remote,
+            sync_error: response.sync_error,
         }),
         None => Probe::NoDevice {
             pid,
@@ -356,7 +483,41 @@ pub fn switch(model: &str, serial: Option<&str>) -> Result<Running, String> {
         serial: device.serial,
         pid: response.pid.unwrap_or(0),
         remote: remote_info(response.remote),
+        sync_error: response.sync_error,
     })
+}
+
+/// Answer the pending startup question.  The daemon applies the choice in
+/// the blocked open transition; this call returns once the choice is
+/// accepted.
+pub fn answer(choice: &str) -> Result<(), String> {
+    let path = socket_path().ok_or_else(|| "no runtime directory".to_string())?;
+    let mut stream = UnixStream::connect(path)
+        .map_err(|_| "TotalDaemon is not running".to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| error.to_string())?;
+    let line = serde_json::json!({
+        "op": "mismatch",
+        "choice": choice,
+    })
+    .to_string();
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|_| stream.write_all(b"\n"))
+        .map_err(|error| error.to_string())?;
+    let mut response = String::new();
+    BufReader::new(&stream)
+        .read_line(&mut response)
+        .map_err(|error| error.to_string())?;
+    let response: Response =
+        serde_json::from_str(&response).map_err(|error| error.to_string())?;
+    if !response.ok {
+        return Err(response
+            .error
+            .unwrap_or_else(|| "the daemon refused the answer".into()));
+    }
+    Ok(())
 }
 
 /// The daemon binary: this build directory first, then `PATH`.
@@ -522,6 +683,9 @@ pub fn start(unit: &Unit) -> Result<Running, String> {
                 }
                 last_error = Some(error);
             }
+            // The unit is held for the startup question.  Keep waiting; the
+            // answer is sent through the popup and the daemon then serves.
+            Probe::Mismatch { .. } => {}
             Probe::Stopped => {}
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -550,7 +714,7 @@ pub fn switch_to(model: &str, serial: &str) -> Result<Running, String> {
         {
             Ok(running)
         }
-        Probe::Running(_) | Probe::NoDevice { .. } => {
+        Probe::Running(_) | Probe::NoDevice { .. } | Probe::Mismatch { .. } => {
             let switched = switch(model_arg(unit.model), Some(&unit.serial))?;
             let same_serial = unit.serial.is_empty()
                 || switched.serial.as_deref() == Some(unit.serial.as_str());
@@ -702,6 +866,35 @@ mod tests {
         assert_eq!(state.title(), "Disconnected");
         assert_eq!(state.detail(), "No Fireface connected");
         assert_eq!(state.remote().endpoint, "127.0.0.2:7010");
+    }
+
+    #[test]
+    fn a_pending_mismatch_is_a_running_daemon_with_a_question() {
+        let probe = parse_probe(
+            r#"{"ok":false,"pid":7,"error":"a startup mismatch is pending","mismatch":{"model":"Fireface UCX","serial":"x","unit":"key","groups":[{"id":"channel_fx","label":"Channel and FX settings","items":["AN3 Level"]}],"applying":false},"remote":{"endpoint":"127.0.0.2:7010","clients":[]}}"#,
+        );
+        let Probe::Mismatch {
+            pid,
+            pending,
+            remote,
+        } = probe
+        else {
+            panic!("a pending mismatch is a question");
+        };
+        assert_eq!(pid, 7);
+        assert_eq!(pending.model, "Fireface UCX");
+        assert_eq!(pending.items(), vec!["AN3 Level"]);
+        assert!(!pending.applying);
+        assert_eq!(remote.endpoint, "127.0.0.2:7010");
+        let state = RunState::from_probe(Probe::Mismatch {
+            pid,
+            pending,
+            remote,
+        });
+        assert!(!state.busy());
+        assert_eq!(state.title(), "Startup mismatch");
+        assert!(state.served().is_none());
+        assert!(state.mismatch().is_some());
     }
 
     #[test]

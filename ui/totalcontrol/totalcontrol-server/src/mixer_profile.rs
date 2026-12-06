@@ -15,8 +15,8 @@ use totalcontrol_core::profile::{
 };
 
 use crate::mixer_model::{
-    ChannelId, ChannelKind, Destination, DigitalTransport, Family, MatrixTopology, MonitorPath,
-    PathId,
+    ChannelId, ChannelKind, Destination, DigitalTransport, Family, FieldId, MatrixTopology,
+    MonitorPath, PathId,
 };
 
 /// One channel in a device profile.
@@ -33,6 +33,174 @@ pub struct ChannelSpec {
 pub struct MonitorPathSpec {
     pub id: PathId,
     pub name: &'static str,
+}
+
+/// Whether the host can read the current value from the unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readable {
+    No,
+    /// Read with a request, dump or direct register read.
+    Request,
+    /// Reported only as a live event, not as a current snapshot.
+    Live,
+}
+
+/// Whether the unit retains the value across power-off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    No,
+    Yes,
+    Unknown,
+}
+
+/// The read surface that reports the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadPath {
+    None,
+    /// The requested UCX state dump.
+    Dump,
+    /// An EP0 vendor request.
+    Vendor(u8),
+    /// A live `0x8d`/`0x8b` event.
+    Live,
+}
+
+/// The state facts of one field in one device profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateFacts {
+    pub writable: bool,
+    pub readable: Readable,
+    pub stored: Stored,
+    pub read_path: ReadPath,
+}
+
+impl StateFacts {
+    /// A host setting that is not read from the unit.
+    pub const fn host() -> Self {
+        Self {
+            writable: true,
+            readable: Readable::No,
+            stored: Stored::No,
+            read_path: ReadPath::None,
+        }
+    }
+
+    pub const fn dump() -> Self {
+        Self {
+            writable: true,
+            readable: Readable::Request,
+            stored: Stored::Yes,
+            read_path: ReadPath::Dump,
+        }
+    }
+
+    pub const fn vendor(request: u8) -> Self {
+        Self {
+            writable: true,
+            readable: Readable::Request,
+            stored: Stored::Yes,
+            read_path: ReadPath::Vendor(request),
+        }
+    }
+
+    pub const fn live() -> Self {
+        Self {
+            writable: true,
+            readable: Readable::Live,
+            stored: Stored::Unknown,
+            read_path: ReadPath::Live,
+        }
+    }
+
+    /// A device-written value with no host readback.
+    pub const fn hidden() -> Self {
+        Self {
+            writable: true,
+            readable: Readable::No,
+            stored: Stored::Unknown,
+            read_path: ReadPath::None,
+        }
+    }
+
+    /// A field the model does not expose on this device.
+    pub const fn absent() -> Self {
+        Self {
+            writable: false,
+            readable: Readable::No,
+            stored: Stored::No,
+            read_path: ReadPath::None,
+        }
+    }
+
+    /// Whether the profile offers an on-request value for a startup compare.
+    ///
+    /// A live-only field is readable for reconciliation, but it has no
+    /// current value at connect and is not a startup mismatch candidate.
+    pub const fn comparable(&self) -> bool {
+        matches!(self.readable, Readable::Request)
+    }
+}
+
+/// One field row in a device profile's state table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateSpec {
+    pub field: FieldId,
+    /// `None` applies to every family; `Some` narrows one family.
+    pub family: Option<Family>,
+    pub facts: StateFacts,
+}
+
+const fn dump(field: FieldId, family: Option<Family>) -> StateSpec {
+    StateSpec {
+        field,
+        family,
+        facts: StateFacts::dump(),
+    }
+}
+
+const fn vendor(field: FieldId, family: Option<Family>, request: u8) -> StateSpec {
+    StateSpec {
+        field,
+        family,
+        facts: StateFacts::vendor(request),
+    }
+}
+
+const fn live(field: FieldId, family: Option<Family>) -> StateSpec {
+    StateSpec {
+        field,
+        family,
+        facts: StateFacts::live(),
+    }
+}
+
+const fn hidden(field: FieldId, family: Option<Family>) -> StateSpec {
+    StateSpec {
+        field,
+        family,
+        facts: StateFacts::hidden(),
+    }
+}
+
+const fn absent(field: FieldId, family: Option<Family>) -> StateSpec {
+    StateSpec {
+        field,
+        family,
+        facts: StateFacts::absent(),
+    }
+}
+
+const fn write_only(field: FieldId, family: Option<Family>) -> StateSpec {
+    StateSpec {
+        field,
+        family,
+        facts: StateFacts {
+            writable: true,
+            readable: Readable::No,
+            stored: Stored::No,
+            read_path: ReadPath::None,
+        },
+    }
 }
 
 /// The model-specific data behind the mixer state.
@@ -60,6 +228,8 @@ pub struct DeviceProfile {
     pub phase_without_eq: bool,
     pub channel_width: bool,
     pub dsp: bool,
+    /// Per-field readable, stored and writable facts.
+    pub state: &'static [StateSpec],
 }
 
 /// The channels present at one sample rate.
@@ -89,6 +259,24 @@ pub fn present_channels(profile: &DeviceProfile, sample_rate: u32) -> Vec<Channe
 }
 
 impl DeviceProfile {
+    /// The readable, stored and writable facts for one field.
+    ///
+    /// A family-specific row wins over an all-family row. A field with no
+    /// row is host state: writable, not readable and not device-stored.
+    pub fn state(&self, field: FieldId, family: Family) -> StateFacts {
+        self.state
+            .iter()
+            .find(|spec| {
+                spec.field == field
+                    && match spec.family {
+                        Some(row_family) => row_family == family,
+                        None => true,
+                    }
+            })
+            .map(|spec| spec.facts)
+            .unwrap_or_else(StateFacts::host)
+    }
+
     /// Derive the backend-facing capability view from the profile data.
     /// This mirrors the core profile derivation so the two stay comparable.
     pub fn capabilities(&self) -> DeviceCapabilities {
@@ -577,6 +765,147 @@ static UCX_OUTPUT_ROW: &[ChannelId] = &[
     ChannelId::new(Family::Output, OPTICAL, 7),
 ];
 
+static UCX_STATE: &[StateSpec] = &[
+    // Input channel and preamp, all reported by the requested dump.
+    dump(FieldId::Mute, Some(Family::Input)),
+    dump(FieldId::Link, Some(Family::Input)),
+    dump(FieldId::PreampGain, Some(Family::Input)),
+    dump(FieldId::Phantom, Some(Family::Input)),
+    dump(FieldId::Instrument, Some(Family::Input)),
+    dump(FieldId::Pad, Some(Family::Input)),
+    dump(FieldId::AutoSet, Some(Family::Input)),
+    dump(FieldId::ReferenceLevel, Some(Family::Input)),
+    dump(FieldId::Phase, Some(Family::Input)),
+    dump(FieldId::MsCoding, Some(Family::Input)),
+    dump(FieldId::FxSend, Some(Family::Input)),
+    dump(FieldId::EqEnabled, Some(Family::Input)),
+    dump(FieldId::LowCutEnabled, Some(Family::Input)),
+    dump(FieldId::LowCutSlope, Some(Family::Input)),
+    dump(FieldId::LowCutFreq, Some(Family::Input)),
+    dump(FieldId::EqBand1Freq, Some(Family::Input)),
+    dump(FieldId::EqBand1Q, Some(Family::Input)),
+    dump(FieldId::EqBand1Gain, Some(Family::Input)),
+    dump(FieldId::EqBand2Freq, Some(Family::Input)),
+    dump(FieldId::EqBand2Q, Some(Family::Input)),
+    dump(FieldId::EqBand2Gain, Some(Family::Input)),
+    dump(FieldId::EqBand3Freq, Some(Family::Input)),
+    dump(FieldId::EqBand3Q, Some(Family::Input)),
+    dump(FieldId::EqBand3Gain, Some(Family::Input)),
+    dump(FieldId::EqBand1Type, Some(Family::Input)),
+    dump(FieldId::EqBand3Type, Some(Family::Input)),
+    dump(FieldId::DynamicsEnabled, Some(Family::Input)),
+    dump(FieldId::AutoLevelEnabled, Some(Family::Input)),
+    dump(FieldId::AutoMaxGain, Some(Family::Input)),
+    dump(FieldId::AutoHeadroom, Some(Family::Input)),
+    dump(FieldId::AutoRise, Some(Family::Input)),
+    dump(FieldId::CompGain, Some(Family::Input)),
+    dump(FieldId::CompAttack, Some(Family::Input)),
+    dump(FieldId::CompRelease, Some(Family::Input)),
+    dump(FieldId::CompThreshold, Some(Family::Input)),
+    dump(FieldId::CompRatio, Some(Family::Input)),
+    dump(FieldId::ExpThreshold, Some(Family::Input)),
+    dump(FieldId::ExpRatio, Some(Family::Input)),
+    absent(FieldId::Record, Some(Family::Input)),
+    // Output channel and DSP, all reported by the requested dump.
+    dump(FieldId::Mute, Some(Family::Output)),
+    dump(FieldId::Link, Some(Family::Output)),
+    dump(FieldId::Phase, Some(Family::Output)),
+    dump(FieldId::FxReturn, Some(Family::Output)),
+    dump(FieldId::ReferenceLevel, Some(Family::Output)),
+    dump(FieldId::OutputFaderLevel, Some(Family::Output)),
+    dump(FieldId::OutputFaderBalance, Some(Family::Output)),
+    dump(FieldId::EqEnabled, Some(Family::Output)),
+    dump(FieldId::LowCutEnabled, Some(Family::Output)),
+    dump(FieldId::LowCutSlope, Some(Family::Output)),
+    dump(FieldId::LowCutFreq, Some(Family::Output)),
+    dump(FieldId::EqBand1Freq, Some(Family::Output)),
+    dump(FieldId::EqBand1Q, Some(Family::Output)),
+    dump(FieldId::EqBand1Gain, Some(Family::Output)),
+    dump(FieldId::EqBand2Freq, Some(Family::Output)),
+    dump(FieldId::EqBand2Q, Some(Family::Output)),
+    dump(FieldId::EqBand2Gain, Some(Family::Output)),
+    dump(FieldId::EqBand3Freq, Some(Family::Output)),
+    dump(FieldId::EqBand3Q, Some(Family::Output)),
+    dump(FieldId::EqBand3Gain, Some(Family::Output)),
+    dump(FieldId::EqBand1Type, Some(Family::Output)),
+    dump(FieldId::EqBand3Type, Some(Family::Output)),
+    dump(FieldId::DynamicsEnabled, Some(Family::Output)),
+    dump(FieldId::AutoLevelEnabled, Some(Family::Output)),
+    dump(FieldId::AutoMaxGain, Some(Family::Output)),
+    dump(FieldId::AutoHeadroom, Some(Family::Output)),
+    dump(FieldId::AutoRise, Some(Family::Output)),
+    dump(FieldId::CompGain, Some(Family::Output)),
+    dump(FieldId::CompAttack, Some(Family::Output)),
+    dump(FieldId::CompRelease, Some(Family::Output)),
+    dump(FieldId::CompThreshold, Some(Family::Output)),
+    dump(FieldId::CompRatio, Some(Family::Output)),
+    dump(FieldId::ExpThreshold, Some(Family::Output)),
+    dump(FieldId::ExpRatio, Some(Family::Output)),
+    hidden(FieldId::Loopback, Some(Family::Output)),
+    absent(FieldId::Record, Some(Family::Output)),
+    // Playback sends and cells are host state; the dump does not carry them.
+    hidden(FieldId::Mute, Some(Family::Playback)),
+    hidden(FieldId::Link, Some(Family::Playback)),
+    hidden(FieldId::Phase, Some(Family::Playback)),
+    hidden(FieldId::FxSend, Some(Family::Playback)),
+    absent(FieldId::Record, Some(Family::Playback)),
+    dump(FieldId::CellLevel, Some(Family::Input)),
+    dump(FieldId::CellPan, Some(Family::Input)),
+    hidden(FieldId::CellLevel, None),
+    hidden(FieldId::CellPan, None),
+    hidden(FieldId::CellFlags, None),
+    // Device-wide readable state.
+    dump(FieldId::DimEnabled, None),
+    dump(FieldId::DimLevel, None),
+    dump(FieldId::RecallLevel, None),
+    dump(FieldId::SpeakerB, None),
+    live(FieldId::Mono, None),
+    vendor(FieldId::ClockSource, None, 0x10),
+    vendor(FieldId::SampleRate, None, 0x11),
+    write_only(FieldId::Pitch, None),
+];
+
+static UC_STATE: &[StateSpec] = &[
+    // The UC reads the switch/reference register and the options word.
+    vendor(FieldId::Phantom, Some(Family::Input), 0x17),
+    vendor(FieldId::Pad, Some(Family::Input), 0x17),
+    vendor(FieldId::Instrument, Some(Family::Input), 0x17),
+    vendor(FieldId::ReferenceLevel, Some(Family::Input), 0x17),
+    live(FieldId::PreampGain, Some(Family::Input)),
+    hidden(FieldId::Mute, Some(Family::Input)),
+    hidden(FieldId::Link, Some(Family::Input)),
+    hidden(FieldId::Phase, Some(Family::Input)),
+    absent(FieldId::AutoSet, Some(Family::Input)),
+    absent(FieldId::FxSend, Some(Family::Input)),
+    absent(FieldId::EqEnabled, Some(Family::Input)),
+    absent(FieldId::LowCutEnabled, Some(Family::Input)),
+    absent(FieldId::DynamicsEnabled, Some(Family::Input)),
+    absent(FieldId::Record, Some(Family::Input)),
+    // Output faders are front-panel events; the mixer has no readback.
+    live(FieldId::OutputFaderLevel, Some(Family::Output)),
+    hidden(FieldId::OutputFaderBalance, Some(Family::Output)),
+    hidden(FieldId::Mute, Some(Family::Output)),
+    hidden(FieldId::Link, Some(Family::Output)),
+    hidden(FieldId::Phase, Some(Family::Output)),
+    hidden(FieldId::Loopback, Some(Family::Output)),
+    vendor(FieldId::ReferenceLevel, Some(Family::Output), 0x17),
+    absent(FieldId::FxReturn, Some(Family::Output)),
+    absent(FieldId::EqEnabled, Some(Family::Output)),
+    absent(FieldId::DynamicsEnabled, Some(Family::Output)),
+    absent(FieldId::Record, Some(Family::Output)),
+    hidden(FieldId::Mute, Some(Family::Playback)),
+    hidden(FieldId::Link, Some(Family::Playback)),
+    hidden(FieldId::Phase, Some(Family::Playback)),
+    absent(FieldId::FxSend, Some(Family::Playback)),
+    absent(FieldId::Record, Some(Family::Playback)),
+    hidden(FieldId::CellLevel, None),
+    hidden(FieldId::CellPan, None),
+    hidden(FieldId::CellFlags, None),
+    vendor(FieldId::ClockSource, None, 0x10),
+    vendor(FieldId::SampleRate, None, 0x11),
+    write_only(FieldId::Pitch, None),
+];
+
 /// The Fireface UCX as a device profile.
 pub static UCX: DeviceProfile = DeviceProfile {
     model: "Fireface UCX",
@@ -605,6 +934,7 @@ pub static UCX: DeviceProfile = DeviceProfile {
     phase_without_eq: false,
     channel_width: true,
     dsp: true,
+    state: UCX_STATE,
 };
 
 /// The profile of an open device.
@@ -649,12 +979,86 @@ pub static UC: DeviceProfile = DeviceProfile {
     phase_without_eq: true,
     channel_width: true,
     dsp: false,
+    state: UC_STATE,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn the_ucx_state_table_marks_the_dump_fields() {
+        let mute = UCX.state(FieldId::Mute, Family::Input);
+        assert_eq!(mute.readable, Readable::Request);
+        assert_eq!(mute.stored, Stored::Yes);
+        assert_eq!(mute.read_path, ReadPath::Dump);
+        assert!(mute.comparable());
+
+        let gain = UCX.state(FieldId::PreampGain, Family::Input);
+        assert_eq!(gain.read_path, ReadPath::Dump);
+        assert!(gain.stored == Stored::Yes);
+
+        let loopback = UCX.state(FieldId::Loopback, Family::Output);
+        assert_eq!(loopback.readable, Readable::No);
+        assert_eq!(loopback.stored, Stored::Unknown);
+        assert!(!loopback.comparable());
+
+        let playback = UCX.state(FieldId::Mute, Family::Playback);
+        assert_eq!(playback.readable, Readable::No);
+
+        let record = UCX.state(FieldId::Record, Family::Input);
+        assert!(!record.writable);
+        assert!(!record.comparable());
+
+        let mono = UCX.state(FieldId::Mono, Family::Input);
+        assert_eq!(mono.readable, Readable::Live);
+        assert!(!mono.comparable());
+
+        let pitch = UCX.state(FieldId::Pitch, Family::Input);
+        assert_eq!(pitch.readable, Readable::No);
+        assert_eq!(pitch.stored, Stored::No);
+        assert!(!pitch.comparable());
+
+        let input_cell = UCX.state(FieldId::CellLevel, Family::Input);
+        assert_eq!(input_cell.readable, Readable::Request);
+        assert_eq!(input_cell.read_path, ReadPath::Dump);
+        assert!(input_cell.comparable());
+
+        let playback_cell = UCX.state(FieldId::CellLevel, Family::Playback);
+        assert_eq!(playback_cell.readable, Readable::No);
+        assert!(!playback_cell.comparable());
+    }
+
+    #[test]
+    fn the_uc_state_table_marks_the_switch_and_options_reads() {
+        let phantom = UC.state(FieldId::Phantom, Family::Input);
+        assert_eq!(phantom.read_path, ReadPath::Vendor(0x17));
+        assert!(phantom.stored == Stored::Yes);
+        assert!(phantom.comparable());
+
+        let gain = UC.state(FieldId::PreampGain, Family::Input);
+        assert_eq!(gain.readable, Readable::Live);
+        assert!(!gain.comparable());
+
+        let mute = UC.state(FieldId::Mute, Family::Input);
+        assert_eq!(mute.readable, Readable::No);
+        assert_eq!(mute.stored, Stored::Unknown);
+
+        let clock = UC.state(FieldId::ClockSource, Family::Input);
+        assert_eq!(clock.read_path, ReadPath::Vendor(0x10));
+
+        let rate = UC.state(FieldId::SampleRate, Family::Input);
+        assert_eq!(rate.read_path, ReadPath::Vendor(0x11));
+
+        let pitch = UC.state(FieldId::Pitch, Family::Input);
+        assert_eq!(pitch.stored, Stored::No);
+        assert!(!pitch.comparable());
+
+        let eq = UC.state(FieldId::EqEnabled, Family::Input);
+        assert!(!eq.writable);
+        assert!(!eq.comparable());
+    }
 
     #[test]
     fn the_ucx_has_eighteen_channels_per_family() {

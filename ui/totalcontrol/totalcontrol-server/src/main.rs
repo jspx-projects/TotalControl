@@ -23,9 +23,14 @@ use totalcontrol_server::backend::{Backend, BlobBackend};
 use totalcontrol_server::core_backend::Device as CoreDevice;
 use totalcontrol_server::http::{self, Device};
 use totalcontrol_server::live_state;
+use totalcontrol_server::mismatch::{
+    Answer, Group as MismatchGroup, Item as MismatchItem, Pending as PendingMismatch,
+    Slot as MismatchSlot, UcxComparison,
+};
 use totalcontrol_server::record::{parse_key, Key};
 use totalcontrol_server::remote_client::{Client, ProbeStep};
 use totalcontrol_server::remote_session::{self, RemoteSessions};
+use totalcontrol_server::tcs_settings::{Settings as TcsSettings, StartupSync};
 use totalcontrol_server::udp;
 
 const USAGE: &str = "\
@@ -403,6 +408,9 @@ struct Opened {
     served_name: String,
     state_path: Option<PathBuf>,
     presence: Option<UnitPresence>,
+    /// A post-write difference the unit still reports.  TCS serves the unit
+    /// and shows this warning instead of claiming a silent sync.
+    sync_error: Option<String>,
 }
 
 /// The ground-truth identity of one held unit.
@@ -465,6 +473,149 @@ fn is_config_error(error: &str) -> bool {
 
 /// Open a core unit and load its state.  The same path serves startup and a
 /// switch, so both reach the same verified state.
+/// Build the default TCS-state for a model without touching a unit.
+fn default_state_blob(
+    model: totalcontrol_core::fireface::device::Model,
+) -> Result<Vec<u8>, String> {
+    let mock = match model {
+        totalcontrol_core::fireface::device::Model::Ucx => {
+            totalcontrol_core::mock::MockDevice::open_ucx()
+        }
+        totalcontrol_core::fireface::device::Model::Uc => {
+            totalcontrol_core::mock::MockDevice::open_uc()
+        }
+    }
+    .map_err(|error| error.to_string())?;
+    let mut backend = totalcontrol_server::core_backend::CoreBackend::new(mock);
+    apply_default_state(&mut backend);
+    Ok(backend.persist_live_state())
+}
+
+/// Offer the two UCX comparison groups and apply the answers.
+///
+/// The channel group comes first because it settles the input link state,
+/// which decides how the device stores each mixer send.  A stored policy
+/// answers the group without publishing a question.
+#[allow(clippy::too_many_arguments)]
+fn apply_ucx_choice(
+    comparison: &mut UcxComparison,
+    mismatch: &MismatchSlot,
+    presence: Option<&UnitPresence>,
+    policy: StartupSync,
+    unit_key: &str,
+    model_name: &str,
+    serial: &str,
+    settings: &Arc<Mutex<TcsSettings>>,
+) -> Result<bool, String> {
+    let mut adopted = false;
+    // The channel/FX group is the decoded group the typed store can keep.
+    // The hardware-input mixer-send group is decoded by the core dump but its
+    // typed cell mapping is still open (TODO E12/H17), so the server does not
+    // offer a choice that would not round-trip.
+    for group in [MismatchGroup::ChannelFx] {
+        let items = match group {
+            MismatchGroup::ChannelFx => comparison.channel_differences(),
+            MismatchGroup::Mixer => comparison.mixer_differences(),
+        };
+        if items.is_empty() {
+            continue;
+        }
+        match policy {
+            StartupSync::Device => {
+                match group {
+                    MismatchGroup::ChannelFx => comparison.apply_channel_device(),
+                    MismatchGroup::Mixer => comparison.apply_mixer_device(),
+                }
+                adopted = true;
+                info!(
+                    "startup mismatch: {} {} difference(s); adopting the unit",
+                    items.len(),
+                    group.id()
+                );
+                continue;
+            }
+            StartupSync::TotalControl => {
+                info!(
+                    "startup mismatch: {} {} difference(s); writing TCS-state",
+                    items.len(),
+                    group.id()
+                );
+                continue;
+            }
+            StartupSync::Ask => {}
+        }
+        let count = items.len();
+        let pending = PendingMismatch::new(
+            model_name.to_string(),
+            serial.to_string(),
+            unit_key.to_string(),
+            items
+                .into_iter()
+                .map(|text| MismatchItem { group, text })
+                .collect(),
+        );
+        mismatch.publish(pending);
+        info!("startup mismatch: {} {} difference(s)", count, group.id());
+        let mut misses = 0u8;
+        let answer = loop {
+            if let Some(answer) = mismatch.wait_answer(Duration::from_millis(250)) {
+                break answer;
+            }
+            if let Some(presence) = presence {
+                if unit_present(presence) {
+                    misses = 0;
+                } else {
+                    misses = misses.saturating_add(1);
+                    if misses >= 2 {
+                        mismatch.clear();
+                        return Err(
+                            "the unit disappeared while the startup mismatch was pending"
+                                .into(),
+                        );
+                    }
+                }
+            }
+        };
+        match answer {
+            Answer::Device => {
+                match group {
+                    MismatchGroup::ChannelFx => comparison.apply_channel_device(),
+                    MismatchGroup::Mixer => comparison.apply_mixer_device(),
+                }
+                adopted = true;
+            }
+            Answer::AlwaysTotalControl => {
+                if let Ok(mut settings) = settings.lock() {
+                    settings.set_policy(unit_key, StartupSync::TotalControl);
+                    if let Err(error) = settings.save() {
+                        log::warn!("tcs settings write failed: {error}");
+                    }
+                }
+            }
+            Answer::TotalControl => {}
+        }
+    }
+    Ok(adopted)
+}
+
+/// The differences a fresh dump still reports after a chosen state was
+/// written.  A `None` means the unit has no fresh dump to compare.
+fn ucx_remaining(
+    backend: &mut dyn Backend,
+    model: totalcontrol_core::fireface::device::Model,
+) -> Option<Vec<String>> {
+    let fresh = backend.capture_pre_connect().ok().flatten()?;
+    let document = backend.persist_live_state();
+    let mut comparison = UcxComparison::new(model, &document).ok()?.with_dump(fresh);
+    let items = comparison.remaining();
+    if items.is_empty() {
+        None
+    } else {
+        Some(items)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn open_core_unit(
     kind: &str,
     model: Option<&str>,
@@ -472,13 +623,19 @@ fn open_core_unit(
     device_override: Option<&str>,
     extra_path: Option<&Path>,
     seed: Option<&Path>,
+    mismatch: &MismatchSlot,
+    settings: &Arc<Mutex<TcsSettings>>,
 ) -> Result<Opened, String> {
-    let device = CoreDevice::open_identity(kind, model, serial)
+    let mut device = CoreDevice::open_identity(kind, model, serial)
         .map_err(|error| format!("cannot open {kind}: {error}"))?;
     info!("device: {kind}");
     let opened_name = device.default_name();
     let unit_key = device.unit_key();
+    let unit_model = device.model();
     let state_path = totalcontrol_core::workspace::state_path(&unit_key);
+    // The pre-connect capture is the first thing after the open and before
+    // any state write.  The UCX is asked for its stored state here.
+    let pre_connect = device.capture_pre_connect()?;
     let extra = extra_path
         .and_then(|path| std::fs::read(path).ok())
         .map(|blob| {
@@ -518,7 +675,7 @@ fn open_core_unit(
         legacy_state_path(&opened_name),
         legacy_state_path(&unit_key),
     ];
-    let (blob, source) = if let Some(seed) = seed {
+    let (mut blob, mut source) = if let Some(seed) = seed {
         let blob = std::fs::read(seed).map_err(|error| {
             format!(
                 "cannot read state {}: {error}\nPass --state <blob> to seed the daemon state.",
@@ -537,7 +694,7 @@ fn open_core_unit(
                 "state: {} is not a TCS-state document; using the default TCS-state",
                 state_path.display()
             );
-            (Vec::new(), StateSource::Default)
+            (default_state_blob(unit_model)?, StateSource::Default)
         }
     } else if let Some(path) = legacy_paths
         .iter()
@@ -548,11 +705,74 @@ fn open_core_unit(
             .map_err(|error| format!("cannot read state {}: {error}", path.display()))?;
         (blob, StateSource::Legacy(path))
     } else {
-        (Vec::new(), StateSource::Default)
+        (default_state_blob(unit_model)?, StateSource::Default)
     };
     let mut backend = device.backend_with(extra.clone());
     let mut recovered = false;
-    let changed = if matches!(&source, StateSource::Default) {
+    let mut adopted = false;
+    let mut sync_error = None;
+    let changed = if unit_model == totalcontrol_core::fireface::device::Model::Ucx {
+        loop {
+            let comparison = UcxComparison::new(unit_model, &blob);
+            match comparison {
+                Ok(mut comparison) => {
+                    if let Some(words) = pre_connect.clone() {
+                        let policy = settings
+                            .lock()
+                            .ok()
+                            .map(|settings| settings.policy(&unit_key))
+                            .unwrap_or_default();
+                        comparison = comparison.with_dump(words);
+                        let serial_text = presence
+                            .as_ref()
+                            .map(|presence| presence.identity.serial.clone())
+                            .unwrap_or_default();
+                        adopted = apply_ucx_choice(
+                            &mut comparison,
+                            mismatch,
+                            presence.as_ref(),
+                            policy,
+                            &unit_key,
+                            &opened_name,
+                            &serial_text,
+                            settings,
+                        )?;
+                        let document = comparison.document()?;
+                        break backend.load_live_state(&document)?;
+                    }
+                    // No dump: the unit has no readable state.  Write the
+                    // loaded TCS-state, as the UC path does.
+                    break backend.load_live_state(&blob)?;
+                }
+                Err(error) if seed.is_none() && !recovered => {
+                    log::warn!(
+                        "state: {} could not be loaded: {error}; using the default TCS-state",
+                        source.label()
+                    );
+                    blob = default_state_blob(unit_model)?;
+                    source = StateSource::Default;
+                    recovered = true;
+                }
+                Err(error) if seed.is_some() => {
+                    return Err(format!(
+                        "cannot load state {}: {error}",
+                        seed.expect("seed is present").display()
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "cannot load the default TCS-state for {opened_name}: {error}"
+                    ));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "cannot load state {}: {error}",
+                        seed.expect("seed is present").display()
+                    ));
+                }
+            }
+        }
+    } else if matches!(&source, StateSource::Default) {
         apply_default_state(&mut *backend);
         Vec::new()
     } else {
@@ -581,7 +801,17 @@ fn open_core_unit(
         source.label()
     );
     backend.write_full_mixer();
-    if source.needs_write() || recovered {
+    if unit_model == totalcontrol_core::fireface::device::Model::Ucx {
+        if let Some(remaining) = ucx_remaining(&mut *backend, unit_model) {
+            let text = format!(
+                "the unit still differs from TCS-state after the chosen write: {}",
+                remaining.join("; ")
+            );
+            log::warn!("{text}");
+            sync_error = Some(text);
+        }
+    }
+    if source.needs_write() || recovered || adopted {
         match write_state_atomic(&state_path, &backend.persist_live_state()) {
             Ok(()) => info!("state: wrote {}", state_path.display()),
             Err(error) => log::warn!("state write failed: {error}"),
@@ -592,6 +822,7 @@ fn open_core_unit(
         served_name,
         state_path: Some(state_path),
         presence,
+        sync_error,
     })
 }
 
@@ -632,6 +863,9 @@ fn switch_unit(
     presence: &Arc<Mutex<Option<UnitPresence>>>,
     present: &Arc<AtomicBool>,
     switching: &Arc<AtomicBool>,
+    mismatch: &MismatchSlot,
+    settings: &Arc<Mutex<TcsSettings>>,
+    sync_error: &Arc<Mutex<Option<String>>>,
     kind: &str,
     extra: Option<&Path>,
     model: &str,
@@ -641,13 +875,20 @@ fn switch_unit(
 
     // An ownership transition never advertises the old unit.  The client
     // sees the transition as a close and reconnects to the new identity.
+    let was_held = presence
+        .lock()
+        .ok()
+        .and_then(|presence| presence.clone())
+        .is_some();
     let was_present = {
         let _device = served
             .write()
             .map_err(|_| "the device lock is poisoned".to_string())?;
         let was_present = present.swap(false, Ordering::SeqCst);
-        if was_present {
-            // Save the outgoing unit to its own file before its device is released.
+        if was_held {
+            // Save the outgoing unit before its device is released, even
+            // when it was held for a pending comparison and never
+            // advertised.
             let outgoing = state_path
                 .lock()
                 .map_err(|_| "the state path lock is poisoned".to_string())?
@@ -663,6 +904,7 @@ fn switch_unit(
         }
         was_present
     };
+    mismatch.clear();
     // Close every session before the identity changes.  The UDP loop sees the
     // new epoch, sends `0x11` and drops the datagram that raced the switch.
     let epoch = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
@@ -674,7 +916,16 @@ fn switch_unit(
     }
     // The open takes seconds; keep the backend lock free so the listener
     // keeps answering with "no device" while the unit is prepared.
-    let opened = match open_core_unit(kind, Some(model), serial, None, extra, None) {
+    let opened = match open_core_unit(
+        kind,
+        Some(model),
+        serial,
+        None,
+        extra,
+        None,
+        mismatch,
+        settings,
+    ) {
         Ok(opened) => opened,
         Err(error) => {
             // A failed switch keeps the old unit when it is still present.
@@ -687,6 +938,7 @@ fn switch_unit(
             if old_present {
                 present.store(true, Ordering::SeqCst);
             }
+            mismatch.clear();
             return Err(error);
         }
     };
@@ -707,6 +959,7 @@ fn switch_unit(
         if old_present {
             present.store(true, Ordering::SeqCst);
         }
+        mismatch.clear();
         return Err("the selected unit disappeared before it was ready".into());
     }
     // The served name, the backend and the state file swap together so a
@@ -730,7 +983,11 @@ fn switch_unit(
         device.id = new_device_id();
         info!("switched to {} as id {}", device.name, device.id);
     }
+    if let Ok(mut slot) = sync_error.lock() {
+        *slot = opened.sync_error;
+    }
     present.store(true, Ordering::SeqCst);
+    mismatch.clear();
     Ok(())
 }
 
@@ -747,6 +1004,9 @@ fn switch_callback(
     presence: Arc<Mutex<Option<UnitPresence>>>,
     present: Arc<AtomicBool>,
     switching: Arc<AtomicBool>,
+    mismatch: Arc<MismatchSlot>,
+    settings: Arc<Mutex<TcsSettings>>,
+    sync_error: Arc<Mutex<Option<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
 ) -> totalcontrol_server::settings::SwitchFn {
     Arc::new(move |model: &str, serial: Option<&str>| {
@@ -763,6 +1023,9 @@ fn switch_callback(
             &presence,
             &present,
             &switching,
+            &mismatch,
+            &settings,
+            &sync_error,
             kind,
             extra.as_deref(),
             model,
@@ -1059,6 +1322,7 @@ fn spawn_supervisor(
     presence: Arc<Mutex<Option<UnitPresence>>>,
     present: Arc<AtomicBool>,
     switching: Arc<AtomicBool>,
+    sync_error: Arc<Mutex<Option<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
     requested: Option<totalcontrol_core::fireface::device::DeviceIdentity>,
     switch: totalcontrol_server::settings::SwitchFn,
@@ -1115,6 +1379,9 @@ fn spawn_supervisor(
                 );
                 if let Ok(mut error) = last_error.lock() {
                     *error = released.err();
+                }
+                if let Ok(mut slot) = sync_error.lock() {
+                    *slot = None;
                 }
                 misses = 0;
                 retry_at = Instant::now();
@@ -1175,8 +1442,22 @@ fn main() {
 
     let is_fireface = config.core.as_deref() == Some("fireface");
     let requested = requested_identity(&config);
-    let mut initial_error: Option<String> = None;
-    let opened = if let Some(kind) = &config.core {
+    let mismatch = Arc::new(MismatchSlot::new());
+    let tcs_settings = Arc::new(Mutex::new(TcsSettings::load()));
+    let sync_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let initial_error: Option<String> = None;
+    let opened = if is_fireface {
+        // The supervisor opens the first candidate after the settings and
+        // HTTP/UDP listeners are running, so the pre-connect capture and a
+        // pending question never leave the settings socket unanswered.
+        Opened {
+            backend: Box::new(BlobBackend::empty()),
+            served_name: String::new(),
+            state_path: None,
+            presence: None,
+            sync_error: None,
+        }
+    } else if let Some(kind) = &config.core {
         match open_core_unit(
             kind,
             config.model.as_deref(),
@@ -1184,20 +1465,10 @@ fn main() {
             config.device.as_deref(),
             config.extra.as_deref(),
             config.state.as_deref(),
+            &mismatch,
+            &tcs_settings,
         ) {
             Ok(opened) => opened,
-            Err(error) if is_fireface && !is_config_error(&error) => {
-                // A missing or unusable unit never terminates TD.  The
-                // supervisor waits for a supported unit and adopts it.
-                log::warn!("{error}; waiting for a supported unit");
-                initial_error = Some(error);
-                Opened {
-                    backend: Box::new(BlobBackend::empty()),
-                    served_name: String::new(),
-                    state_path: None,
-                    presence: None,
-                }
-            }
             Err(error) => {
                 eprintln!("{error}");
                 std::process::exit(1);
@@ -1216,6 +1487,7 @@ fn main() {
                             .unwrap_or_else(|| "Fireface".into()),
                         state_path: Some(path.clone()),
                         presence: None,
+                        sync_error: None,
                     }
                 }
                 Err(error) => {
@@ -1230,6 +1502,7 @@ fn main() {
                     served_name: config.device.clone().unwrap_or_else(|| "Fireface".into()),
                     state_path: None,
                     presence: None,
+                    sync_error: None,
                 }
             }
         }
@@ -1258,6 +1531,9 @@ fn main() {
     ));
     let switching = Arc::new(AtomicBool::new(false));
     let last_error = Arc::new(Mutex::new(initial_error));
+    if let Ok(mut slot) = sync_error.lock() {
+        *slot = opened.sync_error;
+    }
     let _session_ticker = remote_session::spawn_ticker(
         Arc::clone(&remote),
         Arc::new(AtomicBool::new(false)),
@@ -1281,45 +1557,9 @@ fn main() {
             Arc::clone(&switching),
         );
     }
-    let switch = switch_callback(
-        config.core.clone(),
-        config.extra.clone(),
-        Arc::clone(&backend),
-        Arc::clone(&served),
-        Arc::clone(&state_path),
-        Arc::clone(&session_epoch),
-        Arc::clone(&remote),
-        Arc::clone(&control),
-        Arc::clone(&presence),
-        Arc::clone(&present),
-        Arc::clone(&switching),
-        Arc::clone(&last_error),
-    );
-    if is_fireface {
-        spawn_supervisor(
-            Arc::clone(&backend),
-            Arc::clone(&served),
-            Arc::clone(&state_path),
-            Arc::clone(&session_epoch),
-            Arc::clone(&remote),
-            Arc::clone(&control),
-            Arc::clone(&presence),
-            Arc::clone(&present),
-            Arc::clone(&switching),
-            Arc::clone(&last_error),
-            requested.clone(),
-            Arc::clone(&switch),
-        );
-    }
-    totalcontrol_server::settings::serve(
-        Arc::clone(&backend),
-        config.http.clone(),
-        Arc::clone(&remote),
-        switch,
-        Arc::clone(&present),
-        Arc::clone(&last_error),
-    );
-
+    // Bind every listener before the first candidate is opened.  The
+    // settings socket is claimed first so a pending question can be
+    // answered while the open transition is blocked on it.
     let listener = match TcpListener::bind(&config.http) {
         Ok(listener) => listener,
         Err(error) => {
@@ -1334,6 +1574,51 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let switch = switch_callback(
+        config.core.clone(),
+        config.extra.clone(),
+        Arc::clone(&backend),
+        Arc::clone(&served),
+        Arc::clone(&state_path),
+        Arc::clone(&session_epoch),
+        Arc::clone(&remote),
+        Arc::clone(&control),
+        Arc::clone(&presence),
+        Arc::clone(&present),
+        Arc::clone(&switching),
+        Arc::clone(&mismatch),
+        Arc::clone(&tcs_settings),
+        Arc::clone(&sync_error),
+        Arc::clone(&last_error),
+    );
+    totalcontrol_server::settings::serve(
+        Arc::clone(&backend),
+        config.http.clone(),
+        Arc::clone(&remote),
+        switch.clone(),
+        Arc::clone(&present),
+        Arc::clone(&last_error),
+        Arc::clone(&mismatch),
+        Arc::clone(&tcs_settings),
+        Arc::clone(&sync_error),
+    );
+    if is_fireface {
+        spawn_supervisor(
+            Arc::clone(&backend),
+            Arc::clone(&served),
+            Arc::clone(&state_path),
+            Arc::clone(&session_epoch),
+            Arc::clone(&remote),
+            Arc::clone(&control),
+            Arc::clone(&presence),
+            Arc::clone(&present),
+            Arc::clone(&switching),
+            Arc::clone(&sync_error),
+            Arc::clone(&last_error),
+            requested.clone(),
+            Arc::clone(&switch),
+        );
+    }
 
     if let Ok(device) = served.read() {
         info!(
@@ -1400,8 +1685,9 @@ fn main() {
 #[cfg(test)]
 mod presence_tests {
     use super::{
-        apply_default_state, begin_transition, identity_matches, is_config_error,
-        legacy_state_path, open_core_unit, release_unit, Device, UnitPresence,
+        apply_default_state, apply_ucx_choice, begin_transition, identity_matches,
+        is_config_error, legacy_state_path, open_core_unit, release_unit, Answer, Device,
+        MismatchSlot, StartupSync, TcsSettings, UcxComparison, UnitPresence,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -1414,6 +1700,7 @@ mod presence_tests {
     use totalcontrol_server::core_backend::CoreBackend;
     use totalcontrol_server::remote_session::RemoteSessions;
     use totalcontrol_core::mock::MockDevice;
+    use totalcontrol_core::RmeDevice;
 
     /// `XDG_DATA_HOME` is process-global, so the state tests run one at a time.
     static STATE_ENV: Mutex<()> = Mutex::new(());
@@ -1457,6 +1744,15 @@ mod presence_tests {
         }
     }
 
+    fn open_mock(
+        kind: &str,
+        model: Option<&str>,
+    ) -> Result<super::Opened, String> {
+        let mismatch = MismatchSlot::new();
+        let settings = Arc::new(Mutex::new(TcsSettings::default()));
+        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings)
+    }
+
     #[test]
     fn the_legacy_state_path_keeps_the_old_file_name() {
         assert_eq!(
@@ -1470,7 +1766,7 @@ mod presence_tests {
     #[test]
     fn a_missing_state_builds_the_default_and_writes_the_unit_file() {
         let _temp = TempData::new("first-run");
-        let opened = open_core_unit("mock", Some("ucx"), None, None, None, None)
+        let opened = open_mock("mock", Some("ucx"))
             .expect("first run opens");
         let key = totalcontrol_core::workspace::unit_key("Fireface UCX (mock)", None);
         let expected = totalcontrol_core::workspace::state_path(&key);
@@ -1490,7 +1786,7 @@ mod presence_tests {
         apply_default_state(&mut source);
         std::fs::write(&legacy, source.persist_live_state()).unwrap();
 
-        let opened = open_core_unit("mock", Some("ucx"), None, None, None, None)
+        let opened = open_mock("mock", Some("ucx"))
             .expect("legacy state migrates");
         let key = totalcontrol_core::workspace::unit_key("Fireface UCX (mock)", None);
         let expected = totalcontrol_core::workspace::state_path(&key);
@@ -1507,12 +1803,51 @@ mod presence_tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"not a TCS-state").unwrap();
 
-        let opened = open_core_unit("mock", Some("ucx"), None, None, None, None)
+        let opened = open_mock("mock", Some("ucx"))
             .expect("invalid state recovers");
         assert_eq!(opened.state_path.as_deref(), Some(path.as_path()));
         let bytes = std::fs::read(&path).expect("read recovered state");
         assert!(bytes.starts_with(b"{"), "the invalid file was not replaced");
         assert_ne!(bytes, b"not a TCS-state");
+    }
+
+    #[test]
+    fn the_startup_answer_adopts_the_device_gain() {
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        source.device_mut().set_gain(0, 12).expect("set gain");
+        let state = source.persist_live_state();
+        let mut words = std::collections::HashMap::new();
+        words.insert(0x0007, 0);
+        let mut comparison = UcxComparison::new(Model::Ucx, &state)
+            .expect("comparison")
+            .with_dump(words);
+        let slot = MismatchSlot::new();
+        let settings = Arc::new(Mutex::new(TcsSettings::default()));
+        let waiting = Arc::new(slot);
+        let answers = Arc::clone(&waiting);
+        let answer = std::thread::spawn(move || loop {
+            if answers.current().is_some() {
+                answers.answer(Answer::Device).expect("answer");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+        apply_ucx_choice(
+            &mut comparison,
+            &waiting,
+            None,
+            StartupSync::Ask,
+            "key",
+            "Fireface UCX",
+            "unit",
+            &settings,
+        )
+        .expect("choice");
+        answer.join().expect("answer thread");
+        let document = comparison.document().expect("document");
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        assert_eq!(restored.device().inputs()[0].gain, Some(0));
     }
 
     #[test]

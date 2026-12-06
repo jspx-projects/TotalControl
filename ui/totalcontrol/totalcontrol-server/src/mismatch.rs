@@ -1,0 +1,494 @@
+//! Startup mismatch: the pre-connect comparison and the pending question.
+//!
+//! TCS compares the unit's captured pre-connect state with the TCS-state it
+//! loaded.  A difference publishes a pending question.  The tray presents it;
+//! the answer returns through the settings socket and the open transition
+//! applies it before the unit is advertised.
+//!
+//! The comparison itself is owned here so every start and switch path uses
+//! the same decoded view.  The UCX comparison is decoded from the binary
+//! dump by `totalcontrol_core::fireface::UcxDump`; the host keeps no second
+//! copy of the device values.
+
+use std::collections::HashMap;
+use std::sync::{Condvar, Mutex};
+
+use serde_json::json;
+
+use totalcontrol_core::fireface::device::Model;
+use totalcontrol_core::fireface::UcxDump;
+use totalcontrol_core::{MockDevice, RmeDevice, Scene};
+
+use crate::backend::Backend;
+use crate::core_backend::CoreBackend;
+
+/// The two comparison groups, in the order TotalMix FX offers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// Channel and FX settings (first dialog).
+    ChannelFx,
+    /// Hardware-input mixer sends (second dialog).
+    Mixer,
+}
+
+impl Group {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ChannelFx => "channel_fx",
+            Self::Mixer => "mixer",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ChannelFx => "Channel and FX settings",
+            Self::Mixer => "Mixer state",
+        }
+    }
+}
+
+/// One decoded difference.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub group: Group,
+    pub text: String,
+}
+
+/// One pending startup question.
+#[derive(Clone, Debug)]
+pub struct Pending {
+    pub model: String,
+    pub serial: String,
+    pub unit_key: String,
+    pub items: Vec<Item>,
+    /// A post-write difference or a failed answer, shown with the question.
+    pub error: Option<String>,
+    /// The chosen answer is being applied; the buttons are disabled.
+    pub applying: bool,
+    answer: Option<Answer>,
+}
+
+impl Pending {
+    pub fn new(
+        model: String,
+        serial: String,
+        unit_key: String,
+        items: Vec<Item>,
+    ) -> Self {
+        Self {
+            model,
+            serial,
+            unit_key,
+            items,
+            error: None,
+            applying: false,
+            answer: None,
+        }
+    }
+
+    /// The settings-socket shape.  `answer` is internal and never sent.
+    pub fn to_json(&self) -> serde_json::Value {
+        let groups: Vec<serde_json::Value> = [Group::ChannelFx, Group::Mixer]
+            .into_iter()
+            .filter_map(|group| {
+                let items: Vec<&str> = self
+                    .items
+                    .iter()
+                    .filter(|item| item.group == group)
+                    .map(|item| item.text.as_str())
+                    .collect();
+                if items.is_empty() {
+                    None
+                } else {
+                    Some(json!({
+                        "id": group.id(),
+                        "label": group.label(),
+                        "items": items,
+                    }))
+                }
+            })
+            .collect();
+        json!({
+            "model": self.model,
+            "serial": self.serial,
+            "unit": self.unit_key,
+            "groups": groups,
+            "error": self.error,
+            "applying": self.applying,
+        })
+    }
+}
+
+/// The answer to a pending question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Write TCS-state to the unit.
+    TotalControl,
+    /// Adopt the unit's decoded values into TCS-state.
+    Device,
+    /// Write TCS-state and store the per-unit policy.
+    AlwaysTotalControl,
+}
+
+impl Answer {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "totalcontrol" => Some(Self::TotalControl),
+            "device" => Some(Self::Device),
+            "always" | "always_totalcontrol" => Some(Self::AlwaysTotalControl),
+            _ => None,
+        }
+    }
+}
+
+/// The published pending question, shared by the open transition and the
+/// settings socket.
+pub struct Slot {
+    inner: Mutex<Option<Pending>>,
+    wake: Condvar,
+}
+
+impl Slot {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(None),
+            wake: Condvar::new(),
+        }
+    }
+
+    /// Publish a new question.  Any previous answer is discarded.
+    pub fn publish(&self, mut pending: Pending) {
+        pending.answer = None;
+        pending.applying = false;
+        if let Ok(mut slot) = self.inner.lock() {
+            *slot = Some(pending);
+            self.wake.notify_all();
+        }
+    }
+
+    /// The current question, for the settings answer.
+    pub fn current(&self) -> Option<Pending> {
+        self.inner.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Record the chosen answer.  The open transition wakes and applies it.
+    pub fn answer(&self, answer: Answer) -> Result<(), String> {
+        let mut slot = self
+            .inner
+            .lock()
+            .map_err(|_| "the mismatch lock is poisoned".to_string())?;
+        let Some(pending) = slot.as_mut() else {
+            return Err("no startup mismatch is pending".into());
+        };
+        if pending.applying {
+            return Err("the chosen state is being applied".into());
+        }
+        pending.answer = Some(answer);
+        pending.applying = true;
+        self.wake.notify_all();
+        Ok(())
+    }
+
+    /// Wait for an answer, or return `None` when the question is cleared.
+    pub fn wait_answer(&self, timeout: std::time::Duration) -> Option<Answer> {
+        let mut slot = self.inner.lock().ok()?;
+        loop {
+            let pending = slot.as_ref()?;
+            if let Some(answer) = pending.answer {
+                let answer = answer;
+                if let Some(pending) = slot.as_mut() {
+                    pending.answer = None;
+                }
+                return Some(answer);
+            }
+            let (next, waited) = self.wake.wait_timeout(slot, timeout).ok()?;
+            slot = next;
+            if waited.timed_out() {
+                return None;
+            }
+        }
+    }
+
+    /// Attach an error to the pending question and keep it open.
+    pub fn fail(&self, error: String) {
+        if let Ok(mut slot) = self.inner.lock() {
+            if let Some(pending) = slot.as_mut() {
+                pending.error = Some(error);
+            }
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut slot) = self.inner.lock() {
+            *slot = None;
+            self.wake.notify_all();
+        }
+    }
+}
+
+impl Default for Slot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The decoded UCX comparison over one pre-connect dump.
+///
+/// The saved TCS-state is loaded into an offline mock of the same model, so
+/// the comparison reads the saved values without touching the real unit.
+pub struct UcxComparison {
+    dump: UcxDump,
+    base: Scene,
+    backend: CoreBackend<MockDevice>,
+    channel_device: Option<Scene>,
+    mix_device: Option<Scene>,
+}
+
+impl UcxComparison {
+    /// Build the comparison from a saved TCS-state document.
+    ///
+    /// `state` may be a typed document or a legacy record blob.  An empty
+    /// state starts from the factory model of the same unit.
+    pub fn new(model: Model, state: &[u8]) -> Result<Self, String> {
+        let mock = match model {
+            Model::Ucx => MockDevice::open_ucx(),
+            Model::Uc => MockDevice::open_uc(),
+        }
+        .map_err(|error| error.to_string())?;
+        let mut backend = CoreBackend::new(mock);
+        if !state.is_empty() {
+            backend.load_live_state(state)?;
+        }
+        let base = backend.device().capture_scene();
+        Ok(Self {
+            dump: UcxDump::default(),
+            base,
+            backend,
+            channel_device: None,
+            mix_device: None,
+        })
+    }
+
+    /// Use a captured pre-connect dump.
+    pub fn with_dump(mut self, words: HashMap<u16, u16>) -> Self {
+        self.dump = UcxDump::new(words);
+        self
+    }
+
+    /// Whether a dump is available.
+    pub fn has_dump(&self) -> bool {
+        !self.dump.words.is_empty()
+    }
+
+    /// The channel and FX differences, and the device scene they produce.
+    pub fn channel_differences(&mut self) -> Vec<String> {
+        let mut scene = self.base.clone();
+        let items = self.dump.startup_differences_into(&mut scene);
+        self.channel_device = Some(scene);
+        items
+    }
+
+    /// Merge the channel/FX device values when the user chose the device.
+    pub fn apply_channel_device(&mut self) {
+        let Some(device) = self.channel_device.as_ref() else {
+            return;
+        };
+        merge_channel_group(&mut self.base, device);
+    }
+
+    /// The hardware-input mixer differences, and the device scene they
+    /// produce.  Run after the channel group is settled: the input link
+    /// state decides how the device stores each send.
+    pub fn mixer_differences(&mut self) -> Vec<String> {
+        let mut scene = self.base.clone();
+        let items = self.dump.mix_differences_into(&mut scene);
+        self.mix_device = Some(scene);
+        items
+    }
+
+    /// Merge the mixer device values when the user chose the device.
+    pub fn apply_mixer_device(&mut self) {
+        let Some(device) = self.mix_device.as_ref() else {
+            return;
+        };
+        merge_mixer_group(&mut self.base, device);
+    }
+
+    /// The final TCS-state document for the chosen values.
+    ///
+    /// The offline model already carries the saved host stores (cells,
+    /// groups, layouts, labels and opaque records).  Only the mixer scene is
+    /// replaced; the document is then applied through the normal typed load.
+    pub fn document(&mut self) -> Result<Vec<u8>, String> {
+        let scene = self.base.clone();
+        self.backend
+            .device_mut()
+            .apply_scene(&scene)
+            .map_err(|error| error.to_string())?;
+        // The offline backend still holds the saved cell leaves and link
+        // leaves.  Rebuild the model, the cell store and the link leaves from
+        // the applied scene so the chosen values win in the document.
+        self.backend.refresh_state();
+        self.backend.refresh_cells_from_device();
+        self.backend.refresh_link_leaves();
+        Ok(self.backend.persist_live_state())
+    }
+
+    /// The differences left after a chosen state was written.
+    ///
+    /// Only the channel/FX group is compared in the startup flow.  The
+    /// hardware-input mixer group needs a direct typed-cell comparison before
+    /// it can be offered; its decoder is kept for that work.
+    pub fn remaining(&mut self) -> Vec<String> {
+        self.channel_differences()
+    }
+}
+
+/// Merge the channel/FX group.  The input sends belong to the mixer group
+/// and keep the value the channel dialog started with.
+fn merge_channel_group(base: &mut Scene, device: &Scene) {
+    for (target, source) in base.inputs.iter_mut().zip(device.inputs.iter()) {
+        let volumes = target.volumes.clone();
+        let pans = target.pans.clone();
+        let balance = target.balance.clone();
+        *target = source.clone();
+        target.volumes = volumes;
+        target.pans = pans;
+        target.balance = balance;
+    }
+    base.playbacks = device.playbacks.clone();
+    base.outputs = device.outputs.clone();
+    base.settings = device.settings.clone();
+    base.matrix_overrides = device.matrix_overrides.clone();
+}
+
+/// Merge the mixer group: the hardware-input sends only.
+fn merge_mixer_group(base: &mut Scene, device: &Scene) {
+    for (target, source) in base.inputs.iter_mut().zip(device.inputs.iter()) {
+        target.volumes = source.volumes.clone();
+        target.pans = source.pans.clone();
+        target.balance = source.balance.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_parses_and_rejects_an_unknown_choice() {
+        assert_eq!(Answer::parse("totalcontrol"), Some(Answer::TotalControl));
+        assert_eq!(Answer::parse("device"), Some(Answer::Device));
+        assert_eq!(Answer::parse("always"), Some(Answer::AlwaysTotalControl));
+        assert_eq!(Answer::parse("other"), None);
+    }
+
+    #[test]
+    fn a_pending_question_groups_the_items_in_order() {
+        let pending = Pending::new(
+            "Fireface UCX".into(),
+            "unit".into(),
+            "Fireface-UCX-unit".into(),
+            vec![
+                Item {
+                    group: Group::Mixer,
+                    text: "send".into(),
+                },
+                Item {
+                    group: Group::ChannelFx,
+                    text: "gain".into(),
+                },
+            ],
+        );
+        let json = pending.to_json();
+        assert_eq!(json["groups"][0]["id"], "channel_fx");
+        assert_eq!(json["groups"][0]["items"][0], "gain");
+        assert_eq!(json["groups"][1]["id"], "mixer");
+        assert_eq!(json["groups"][1]["items"][0], "send");
+        assert!(json.get("answer").is_none());
+    }
+
+    #[test]
+    fn an_answer_wakes_the_waiting_transition() {
+        let slot = Slot::new();
+        assert!(slot.answer(Answer::Device).is_err());
+        slot.publish(Pending::new(
+            "Fireface UCX".into(),
+            "unit".into(),
+            "key".into(),
+            Vec::new(),
+        ));
+        slot.answer(Answer::Device).expect("answer");
+        assert_eq!(
+            slot.wait_answer(std::time::Duration::from_millis(1)),
+            Some(Answer::Device)
+        );
+        // The answer is consumed once.
+        assert_eq!(
+            slot.wait_answer(std::time::Duration::from_millis(1)),
+            None
+        );
+        slot.clear();
+        assert!(!slot.is_pending());
+    }
+
+    #[test]
+    #[ignore = "needs a local TCS-state file in TOTALCONTROL_STATE_FILE"]
+    fn a_local_state_loads_into_the_offline_model() {
+        let path = std::env::var("TOTALCONTROL_STATE_FILE").expect("state file");
+        let state = std::fs::read(path).expect("read state");
+        let mut comparison =
+            UcxComparison::new(Model::Ucx, &state).expect("comparison");
+        let document = comparison.document().expect("document");
+        assert!(document.starts_with(b"{"));
+    }
+
+    #[test]
+    fn a_saved_gain_is_compared_with_the_decoded_dump() {
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        source.device_mut().set_gain(0, 12).expect("set gain");
+        let state = source.persist_live_state();
+        let mut words = HashMap::new();
+        // Device AN1 gain reads 0 dB; the saved state has 12 dB.
+        words.insert(0x0007, 0);
+        let mut comparison = UcxComparison::new(Model::Ucx, &state)
+            .expect("comparison")
+            .with_dump(words);
+        let items = comparison.channel_differences();
+        assert!(
+            items.iter().any(|item| item.contains("AN1 gain")),
+            "{items:?}"
+        );
+        comparison.apply_channel_device();
+        let document = comparison.document().expect("document");
+        let mut restored =
+            CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        assert_eq!(restored.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn the_offline_model_starts_from_the_saved_state() {
+        let mock = MockDevice::open_ucx().expect("mock");
+        let mut source = CoreBackend::new(mock);
+        source
+            .device_mut()
+            .set_gain(0, 12)
+            .expect("set gain");
+        let state = source.persist_live_state();
+        let mut comparison =
+            UcxComparison::new(Model::Ucx, &state).expect("comparison");
+        // With no dump, both groups agree with the saved state.
+        assert!(comparison.channel_differences().is_empty());
+        assert!(comparison.mixer_differences().is_empty());
+        let document = comparison.document().expect("document");
+        assert!(document.starts_with(b"{"));
+    }
+}

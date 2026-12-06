@@ -179,6 +179,13 @@ pub trait Backend: Send {
         Vec::new()
     }
 
+    /// Request and collect the unit's pre-connect state, before any write.
+    ///
+    /// A backend without a requested state readback returns `None`.
+    fn capture_pre_connect(&mut self) -> Result<Option<std::collections::HashMap<u16, u16>>, String> {
+        Ok(None)
+    }
+
     /// The device facts and audio settings the daemon's settings dialogs
     /// show.  `None` when the backend has no device behind it.
     fn audio_snapshot(&self) -> Option<serde_json::Value> {

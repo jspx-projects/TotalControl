@@ -8664,6 +8664,22 @@ impl RmeDevice for Fireface {
         result
     }
 
+    fn begin_connect_capture(&mut self) -> Result<bool, Error> {
+        if self.model != Model::Ucx {
+            return Ok(false);
+        }
+        self.begin_startup_state_dump(Duration::from_millis(2500))?;
+        Ok(true)
+    }
+
+    fn connect_capture_pending(&self) -> bool {
+        self.startup_dump_pending()
+    }
+
+    fn connect_capture_words(&self) -> std::collections::HashMap<u16, u16> {
+        self.pre_connect_words().clone()
+    }
+
     fn poll_events(&mut self) -> Result<(), Error> {
         if self.startup_dump_pending
             && self.startup_dump_started.elapsed() > self.startup_dump_timeout
