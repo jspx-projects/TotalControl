@@ -8,6 +8,9 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice, TalkbackConfig};
+use totalcontrol_mixer::laws::{
+    compile_row, resolve, Direction, LawContext, LawId, TransitionKind,
+};
 
 use crate::backend::Backend;
 use crate::mixer_model::{
@@ -8030,34 +8033,78 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if self.loading {
             return;
         }
-        // Only the even member rebuilds the cells; the odd member stores its
-        // link leaf and nothing else (verified at 0x14002088c and 0x14001ff16).
-        if source % 2 == 0 {
-            if block == serialize::BLOCK_SOURCE_OUTPUT {
-                self.normalise_output_pair(source, joined);
-            } else {
-                self.normalise_source_pair(block, source, joined);
-            }
-        }
-        self.mirror_linked_source_cells();
-        if block == serialize::BLOCK_SOURCE_OUTPUT {
-            // The group-2 join branch (new value > 0.5) runs cell_helper_a
-            // for every source after it folds the two destination rows.
-            // The split branch writes the two mono cells and the strip
-            // offset and does not recompute the Main display
-            // (model_setter 0x140020405, join tail 0x140020cc5).  A split of
-            // the reference display pair is the exception: it re-derives the
-            // source-fader row (measured against the oracle on the UCX).
-            let reference = internal_to_display(&self.device.output_display_order(), source / 2) == 0;
-            if joined || reference {
-                self.recompute_main_display();
-            }
+        self.run_link_laws(block, source, joined);
+    }
+
+    /// Run the link row through the compiled law application point.
+    ///
+    /// Only the even member rebuilds the cells; the odd member stores its
+    /// link leaf and nothing else (verified at 0x14002088c and 0x14001ff16).
+    fn run_link_laws(&mut self, block: u8, source: usize, joined: bool) {
+        let kind = if block == serialize::BLOCK_SOURCE_OUTPUT {
+            TransitionKind::OutputLink
         } else {
-            // An input or playback link transition recomputes the written
-            // pair only.
-            self.recompute_main_pair(block, source & !1);
+            TransitionKind::SourceLink
+        };
+        let row = match resolve(kind, Direction::Any, LawContext::ANY) {
+            Ok(row) => row,
+            Err(error) => {
+                log::warn!("link law row is missing: {error:?}");
+                return;
+            }
+        };
+        let order = match compile_row(row) {
+            Ok(order) => order,
+            Err(error) => {
+                log::warn!("link law row does not compile: {error:?}");
+                return;
+            }
+        };
+        for law in order {
+            self.apply_link_law(law, block, source, joined);
         }
-        self.reconcile_cells();
+    }
+
+    /// Apply one link law from the compiled row.
+    fn apply_link_law(&mut self, law: LawId, block: u8, source: usize, joined: bool) {
+        match law {
+            LawId::SourceLinkNormalise => {
+                if source % 2 == 0 {
+                    self.normalise_source_pair(block, source, joined);
+                }
+            }
+            LawId::OutputLinkNormalise => {
+                if source % 2 == 0 {
+                    self.normalise_output_pair(source, joined);
+                }
+            }
+            LawId::MirrorLinkedSource => self.mirror_linked_source_cells(),
+            LawId::MainScan => {
+                if block == serialize::BLOCK_SOURCE_OUTPUT {
+                    // The group-2 join branch (new value > 0.5) runs
+                    // cell_helper_a for every source after it folds the two
+                    // destination rows.  The split branch writes the two mono
+                    // cells and the strip offset and does not recompute the
+                    // Main display (model_setter 0x140020405, join tail
+                    // 0x140020cc5).  A split of the reference display pair is
+                    // the exception: it re-derives the source-fader row
+                    // (measured against the oracle on the UCX).
+                    let reference =
+                        internal_to_display(&self.device.output_display_order(), source / 2) == 0;
+                    if joined || reference {
+                        self.recompute_main_display();
+                    }
+                } else {
+                    // An input or playback link transition recomputes the
+                    // written pair only.
+                    self.recompute_main_pair(block, source & !1);
+                }
+            }
+            LawId::CellReconcile => self.reconcile_cells(),
+            other => {
+                log::warn!("link row contains an unsupported law: {other:?}");
+            }
+        }
     }
 
 
