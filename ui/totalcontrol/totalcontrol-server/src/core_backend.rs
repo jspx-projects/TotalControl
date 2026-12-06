@@ -2160,28 +2160,39 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         on: bool,
     ) -> WriteOutcome {
-        let before = self.state.clone();
-        let outcome = self.set_output_bool_inner(index, field_id, on);
-        self.finish_law_transition(TransitionKind::Output, &before);
-        outcome
-    }
-
-    /// Set one model-owned output boolean through the state and a write plan.
-    fn set_output_bool_inner(
-        &mut self,
-        index: usize,
-        field_id: FieldId,
-        on: bool,
-    ) -> WriteOutcome {
         let Some(order) =
             compiled_law_order(TransitionKind::Output, Direction::Any, LawContext::ANY)
         else {
             return WriteOutcome::Rejected;
         };
-        if !order.contains(&LawId::OutputStripLeaf) {
-            log::warn!("Output row has no OutputStripLeaf law for {field_id:?}");
-            return WriteOutcome::Rejected;
+        let before = self.state.clone();
+        let mut outcome = None;
+        for law in order {
+            if law == LawId::OutputStripLeaf {
+                outcome = Some(self.output_strip_leaf_bool_law(index, field_id, on));
+            }
         }
+        let outcome = outcome.unwrap_or(WriteOutcome::Rejected);
+        self.finish_law_transition(TransitionKind::Output, &before);
+        outcome
+    }
+
+    fn output_strip_leaf_bool_law(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        on: bool,
+    ) -> WriteOutcome {
+        self.apply_output_bool(index, field_id, on)
+    }
+
+    /// Set one model-owned output boolean through the state and a write plan.
+    fn apply_output_bool(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        on: bool,
+    ) -> WriteOutcome {
         let profile = mixer_profile::for_device(&self.device);
         let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
             return WriteOutcome::Rejected;
@@ -2414,36 +2425,74 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
-        let before = self.state.clone();
-        let outcome = self.set_output_number_inner(index, field_id, requested);
-        self.finish_law_transition(TransitionKind::Output, &before);
-        outcome
-    }
-
-    /// Set one model-owned output numeric field through the state and a write
-    /// plan.
-    fn set_output_number_inner(
-        &mut self,
-        index: usize,
-        field_id: FieldId,
-        requested: f32,
-    ) -> WriteOutcome {
         let Some(order) =
             compiled_law_order(TransitionKind::Output, Direction::Any, LawContext::ANY)
         else {
             return WriteOutcome::Rejected;
         };
-        let law = match field_id {
-            FieldId::OutputFaderLevel | FieldId::OutputFaderBalance => {
+        let before = self.state.clone();
+        let mut outcome = None;
+        for law in order {
+            outcome = match law {
                 LawId::OutputFaderColumn
-            }
-            FieldId::ReferenceLevel => LawId::OutputReference,
-            _ => LawId::OutputStripLeaf,
-        };
-        if !order.contains(&law) {
-            log::warn!("Output row has no {law:?} law for {field_id:?}");
-            return WriteOutcome::Rejected;
+                    if matches!(
+                        field_id,
+                        FieldId::OutputFaderLevel | FieldId::OutputFaderBalance
+                    ) =>
+                {
+                    Some(self.output_fader_column_law(index, field_id, requested))
+                }
+                LawId::OutputStripLeaf
+                    if matches!(field_id, FieldId::FxReturn | FieldId::TalkbackSelect) =>
+                {
+                    Some(self.output_strip_leaf_law(index, field_id, requested))
+                }
+                LawId::OutputReference if field_id == FieldId::ReferenceLevel => {
+                    Some(self.output_reference_law(index, field_id, requested))
+                }
+                _ => continue,
+            };
         }
+        let outcome = outcome.unwrap_or(WriteOutcome::Rejected);
+        self.finish_law_transition(TransitionKind::Output, &before);
+        outcome
+    }
+
+    fn output_fader_column_law(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
+        self.apply_output_number(index, field_id, requested)
+    }
+
+    fn output_strip_leaf_law(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
+        self.apply_output_number(index, field_id, requested)
+    }
+
+    fn output_reference_law(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
+        self.apply_output_number(index, field_id, requested)
+    }
+
+    /// The shared output numeric body. Each Output law selects the field it
+    /// owns before this runs.
+    fn apply_output_number(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
         let profile = mixer_profile::for_device(&self.device);
         let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
             return WriteOutcome::Rejected;
@@ -8863,17 +8912,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return WriteOutcome::Rejected;
         };
-        if !order.contains(&LawId::OutputStripLeaf) {
-            return WriteOutcome::Rejected;
-        }
         let before = self.state.clone();
-        let outcome = self.set_output_dsp_inner(index, property, field_id, value);
+        let mut outcome = None;
+        for law in order {
+            if law == LawId::OutputStripLeaf {
+                outcome = Some(self.output_strip_leaf_dsp_law(index, property, field_id, value));
+            }
+        }
+        let outcome = outcome.unwrap_or(WriteOutcome::Rejected);
         self.finish_law_transition(TransitionKind::Output, &before);
         outcome
     }
 
-    /// Set one output DSP field through the state and the device model.
-    fn set_output_dsp_inner(
+    fn output_strip_leaf_dsp_law(
+        &mut self,
+        index: usize,
+        property: u16,
+        field_id: FieldId,
+        value: f32,
+    ) -> WriteOutcome {
+        self.apply_output_dsp(index, property, field_id, value)
+    }
+
+    /// The output DSP body. The OutputStripLeaf law selects it.
+    fn apply_output_dsp(
         &mut self,
         index: usize,
         property: u16,
@@ -9603,12 +9665,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if current == joined {
             return;
         }
-        let family = match block {
-            serialize::BLOCK_SOURCE_INPUT => Family::Input,
-            serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
-            serialize::BLOCK_SOURCE_OUTPUT => Family::Output,
-            _ => return,
-        };
         let pair = source / 2;
         // The monitor output pair is the one row TMFX keeps linked: a split
         // write is acknowledged and the served link stays at 1.  A saved
@@ -9634,18 +9690,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             return;
         }
-        let outcome = WritePlan::from_ops(vec![WriteOp::Link {
-            family,
-            pair,
-            linked: joined,
-        }])
-        .execute(&mut self.device);
         let before = self.state.clone();
         let kind = if block == serialize::BLOCK_SOURCE_OUTPUT {
             TransitionKind::OutputLink
         } else {
             TransitionKind::SourceLink
         };
+        self.run_link_laws(block, source, joined);
+        self.finish_law_transition(kind, &before);
+    }
+
+    /// Store one pair link and reconcile the model leaf from the device.
+    /// The normalise law calls this before it rebuilds the cells.
+    fn link_store_law(&mut self, block: u8, source: usize, joined: bool) {
+        let family = match block {
+            serialize::BLOCK_SOURCE_INPUT => Family::Input,
+            serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
+            serialize::BLOCK_SOURCE_OUTPUT => Family::Output,
+            _ => return,
+        };
+        let pair = source / 2;
+        let outcome = WritePlan::from_ops(vec![WriteOp::Link {
+            family,
+            pair,
+            linked: joined,
+        }])
+        .execute(&mut self.device);
         self.link_leaves.insert((block, source as u8), joined);
         if joined {
             // `FUN_140009d10` copies the even member's fields to the odd
@@ -9666,12 +9736,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             Sync::Divergent
         };
         self.sync_link_with(family, source, actual, sync);
-        if self.loading {
-            self.finish_law_transition(kind, &before);
-            return;
-        }
-        self.run_link_laws(block, source, joined);
-        self.finish_law_transition(kind, &before);
     }
 
     /// Run the link row through the compiled law application point.
@@ -9698,17 +9762,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn apply_link_law(&mut self, law: LawId, block: u8, source: usize, joined: bool) {
         match law {
             LawId::SourceLinkNormalise => {
-                if source % 2 == 0 {
+                self.link_store_law(block, source, joined);
+                if source % 2 == 0 && !self.loading {
                     self.normalise_source_pair(block, source, joined);
                 }
             }
             LawId::OutputLinkNormalise => {
-                if source % 2 == 0 {
+                self.link_store_law(block, source, joined);
+                if source % 2 == 0 && !self.loading {
                     self.normalise_output_pair(source, joined);
                 }
             }
-            LawId::MirrorLinkedSource => self.mirror_linked_source_cells(),
+            LawId::MirrorLinkedSource => {
+                if !self.loading {
+                    self.mirror_linked_source_cells();
+                }
+            }
             LawId::MainScan => {
+                if self.loading {
+                    return;
+                }
                 if block == serialize::BLOCK_SOURCE_OUTPUT {
                     // The group-2 join branch (new value > 0.5) runs
                     // cell_helper_a for every source after it folds the two
@@ -9729,7 +9802,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     self.recompute_main_pair(block, source & !1);
                 }
             }
-            LawId::CellReconcile => self.reconcile_cells(),
+            LawId::CellReconcile => {
+                if !self.loading {
+                    self.reconcile_cells();
+                }
+            }
             other => {
                 log::warn!("link row contains an unsupported law: {other:?}");
             }
@@ -10525,7 +10602,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             log::warn!("Group row has no GroupGlobal law");
             return false;
         }
-        self.groups.toggle_global_member(channel)
+        let before = self.state.clone();
+        let result = self.groups.toggle_global_member(channel);
+        self.finish_law_transition(TransitionKind::Group, &before);
+        result
     }
 
     /// Turn the global fader master on or off.  An empty group stays off.
@@ -10539,8 +10619,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             log::warn!("Group row has no GroupGlobal law");
             return false;
         }
+        let before = self.state.clone();
         self.groups.set_global_enabled(on);
-        self.groups.global_enabled()
+        let result = self.groups.global_enabled();
+        self.finish_law_transition(TransitionKind::Group, &before);
+        result
     }
 
     /// The model channel identity for one device channel.

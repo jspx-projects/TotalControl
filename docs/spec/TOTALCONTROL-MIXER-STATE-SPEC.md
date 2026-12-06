@@ -1387,6 +1387,12 @@ helpers. Device writes remain in those action bodies until the per-family
 differential gate passes. A changed address outside the row's declared writes
 is a defect and is counted as a law violation.
 
+The link device write and its leaf reconciliation run inside
+`SourceLinkNormalise` and `OutputLinkNormalise`. The Main row runs `MainScan`,
+`MainMirror` and `MainSend`. Each output field dispatches to
+`OutputFaderColumn`, `OutputStripLeaf` or `OutputReference`. `GroupMute`
+applies the mute-group override after the flag or membership law.
+
 The matrix is a total function from one transition to one ordered derivation.
 It is not a rewrite relation. A change set is output, never a new transition.
 
