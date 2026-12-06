@@ -34,8 +34,8 @@ totalcontrol-server — serve one device model to TotalMix Remote
     --core <device>   serve a totalcontrol-core device (mock, fireface)
     --model <name>    Fireface model for --core fireface: ucx, uc, auto
     --serial <id>     select one physical unit by serial with --model
-    --state <path>    seed the live state from a captured blob; with --core,
-                      the live state is saved per unit under <data>/remote
+    --state <path>    seed TCS-state from a captured blob; with --core,
+                      TCS-state is saved per unit under <data>/state
     --device <name>   device name in the list (default: the opened unit)
     --id <number>     device id; change it to make a client reload (default: 1)
     --http <addr>     HTTP address (default: 0.0.0.0:7009)
@@ -284,8 +284,11 @@ fn bind_udp_reuse(address: &str) -> std::io::Result<UdpSocket> {
     Ok(socket.into())
 }
 
-/// The live state file for one served device.
-fn default_state_path(device_name: &str) -> PathBuf {
+/// The legacy live-state file for one served device.
+///
+/// This is a migration input.  New state is stored per unit by
+/// [`totalcontrol_core::workspace::state_path`].
+fn legacy_state_path(device_name: &str) -> PathBuf {
     let mut safe = String::new();
     for c in device_name.chars() {
         let ch = if c.is_ascii_alphanumeric() || c == '_' {
@@ -305,7 +308,52 @@ fn default_state_path(device_name: &str) -> PathBuf {
         .join(format!("{name}.bin"))
 }
 
-/// Write the live state through a sibling temporary and a rename.
+/// Whether a file starts like a JSON TCS-state document.
+fn looks_like_state_document(data: &[u8]) -> bool {
+    data.iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        == Some(b'{')
+}
+
+/// Reset the open unit to the default mixer.
+///
+/// The first-run and invalid-state paths use the same Total Reset transition
+/// as a captured default scene.
+fn apply_default_state(backend: &mut dyn Backend) {
+    let reset = [0x05, 0x00, 0x00, 0xd0];
+    let _ = backend.apply(&[(reset, totalcontrol_server::record::f32_value(5002.0))]);
+}
+
+/// Where an opened unit's state document came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum StateSource {
+    /// The explicit `--state` seed.
+    Seed(PathBuf),
+    /// The per-unit TCS-state file.
+    Current,
+    /// A legacy `remote/<name>.bin` file.
+    Legacy(PathBuf),
+    /// The default TCS-state, built with the Total Reset transition.
+    Default,
+}
+
+impl StateSource {
+    fn needs_write(&self) -> bool {
+        !matches!(self, Self::Current)
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Seed(path) => format!("seed {}", path.display()),
+            Self::Current => "the current TCS-state".to_string(),
+            Self::Legacy(path) => format!("legacy state {}", path.display()),
+            Self::Default => "the default TCS-state".to_string(),
+        }
+    }
+}
+
+/// Write TCS-state through a sibling temporary and a rename.
 fn write_state_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -329,7 +377,7 @@ fn install_signal_handlers() {
     }
 }
 
-/// Save the live state at most once a minute, immediately on a client
+/// Save TCS-state at most once a minute, immediately on a client
 /// disconnect, and one last time on shutdown.
 /// One open unit: its backend, the name the Remote client sees, and the
 /// state file it is persisted to.
@@ -412,6 +460,8 @@ fn open_core_unit(
         .map_err(|error| format!("cannot open {kind}: {error}"))?;
     info!("device: {kind}");
     let opened_name = device.default_name();
+    let unit_key = device.unit_key();
+    let state_path = totalcontrol_core::workspace::state_path(&unit_key);
     let extra = extra_path
         .and_then(|path| std::fs::read(path).ok())
         .map(|blob| {
@@ -437,7 +487,6 @@ fn open_core_unit(
             identity: device.identity(),
         }),
     };
-    let mut backend = device.backend_with(extra);
     let served_name = match (device_override, presence.is_some()) {
         (Some(name), true) if name != opened_name => {
             return Err(format!(
@@ -445,35 +494,86 @@ fn open_core_unit(
             ));
         }
         (Some(name), _) => name.to_string(),
-        (None, _) => opened_name,
+        (None, _) => opened_name.clone(),
     };
-    let default_path = default_state_path(&served_name);
-    let load_path = seed.map(Path::to_path_buf).unwrap_or_else(|| default_path.clone());
-    let blob = std::fs::read(&load_path).map_err(|error| {
-        format!(
-            "cannot read state {}: {error}\nPass --state <blob> to seed the daemon state.",
-            load_path.display()
-        )
-    })?;
-    let changed = backend
-        .load_live_state(&blob)
-        .map_err(|error| format!("cannot load state {}: {error}", load_path.display()))?;
+    let legacy_paths = [
+        legacy_state_path(&served_name),
+        legacy_state_path(&opened_name),
+        legacy_state_path(&unit_key),
+    ];
+    let (blob, source) = if let Some(seed) = seed {
+        let blob = std::fs::read(seed).map_err(|error| {
+            format!(
+                "cannot read state {}: {error}\nPass --state <blob> to seed the daemon state.",
+                seed.display()
+            )
+        })?;
+        (blob, StateSource::Seed(seed.to_path_buf()))
+    } else if state_path.is_file() {
+        let blob = std::fs::read(&state_path).map_err(|error| {
+            format!("cannot read state {}: {error}", state_path.display())
+        })?;
+        if looks_like_state_document(&blob) {
+            (blob, StateSource::Current)
+        } else {
+            log::warn!(
+                "state: {} is not a TCS-state document; using the default TCS-state",
+                state_path.display()
+            );
+            (Vec::new(), StateSource::Default)
+        }
+    } else if let Some(path) = legacy_paths
+        .iter()
+        .find(|path| **path != state_path && path.is_file())
+        .cloned()
+    {
+        let blob = std::fs::read(&path)
+            .map_err(|error| format!("cannot read state {}: {error}", path.display()))?;
+        (blob, StateSource::Legacy(path))
+    } else {
+        (Vec::new(), StateSource::Default)
+    };
+    let mut backend = device.backend_with(extra.clone());
+    let mut recovered = false;
+    let changed = if matches!(&source, StateSource::Default) {
+        apply_default_state(&mut *backend);
+        Vec::new()
+    } else {
+        match backend.load_live_state(&blob) {
+            Ok(changed) => changed,
+            Err(error) if seed.is_none() => {
+                log::warn!(
+                    "state: {} could not be loaded: {error}; using the default TCS-state",
+                    source.label()
+                );
+                apply_default_state(&mut *backend);
+                recovered = true;
+                Vec::new()
+            }
+            Err(error) => {
+                return Err(format!(
+                    "cannot load state {}: {error}",
+                    seed.expect("seed is present").display()
+                ));
+            }
+        }
+    };
     info!(
         "state: {} changed record(s) from {}",
         changed.len(),
-        load_path.display()
+        source.label()
     );
     backend.write_full_mixer();
-    if load_path != default_path {
-        match write_state_atomic(&default_path, &backend.persist_live_state()) {
-            Ok(()) => info!("state: seeded {}", default_path.display()),
-            Err(error) => log::warn!("state seed failed: {error}"),
+    if source.needs_write() || recovered {
+        match write_state_atomic(&state_path, &backend.persist_live_state()) {
+            Ok(()) => info!("state: wrote {}", state_path.display()),
+            Err(error) => log::warn!("state write failed: {error}"),
         }
     }
     Ok(Opened {
         backend,
         served_name,
-        state_path: Some(default_path),
+        state_path: Some(state_path),
         presence,
     })
 }
@@ -725,7 +825,7 @@ fn spawn_state_saver(
             };
             if !present.load(Ordering::SeqCst) {
                 // A waiting TD has no held unit.  It never writes a
-                // placeholder document over a unit's live state.
+                // placeholder document over a unit's TCS-state.
                 save_now.store(false, Ordering::Relaxed);
                 thread::sleep(Duration::from_millis(500));
                 continue;
@@ -884,8 +984,8 @@ fn choose_candidate(
 
 /// Run the release transition for the held unit.
 ///
-/// TD stops advertising, closes the sessions, saves the unit's live state,
-/// drops the device handle and enters `Waiting`.  The process stays alive.
+/// TCS stops advertising, closes the sessions, saves the unit's TCS-state,
+/// drops the device handle and enters `Waiting`. The process stays alive.
 #[allow(clippy::too_many_arguments)]
 fn release_unit(
     backend: &Arc<Mutex<Box<dyn Backend>>>,
@@ -1283,15 +1383,120 @@ fn main() {
 #[cfg(test)]
 mod presence_tests {
     use super::{
-        begin_transition, identity_matches, is_config_error, release_unit, Device, UnitPresence,
+        apply_default_state, begin_transition, identity_matches, is_config_error,
+        legacy_state_path, open_core_unit, release_unit, Device, UnitPresence,
     };
+    use std::ffi::OsString;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64};
-    use std::sync::{Arc, Mutex, RwLock};
+    use std::sync::{Arc, Mutex, MutexGuard, RwLock};
     use totalcontrol_core::fireface::abi::{PRODUCT_UCX, PRODUCT_UC_PC};
     use totalcontrol_core::fireface::device::{DeviceIdentity, Model};
     use totalcontrol_server::backend::{Backend, BlobBackend};
     use totalcontrol_server::http::ControlRegistry;
+    use totalcontrol_server::core_backend::CoreBackend;
     use totalcontrol_server::remote_session::RemoteSessions;
+    use totalcontrol_core::mock::MockDevice;
+
+    /// `XDG_DATA_HOME` is process-global, so the state tests run one at a time.
+    static STATE_ENV: Mutex<()> = Mutex::new(());
+
+    struct TempData {
+        _guard: MutexGuard<'static, ()>,
+        old: Option<OsString>,
+        pub dir: PathBuf,
+    }
+
+    impl TempData {
+        fn new(name: &str) -> Self {
+            let guard = STATE_ENV.lock().unwrap_or_else(|error| error.into_inner());
+            let old = std::env::var_os("XDG_DATA_HOME");
+            let dir = std::env::temp_dir().join(format!(
+                "totalcontrol-state-{}-{name}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("state test directory");
+            std::env::set_var("XDG_DATA_HOME", &dir);
+            Self {
+                _guard: guard,
+                old,
+                dir,
+            }
+        }
+
+        fn data(&self) -> PathBuf {
+            self.dir.join("totalcontrol")
+        }
+    }
+
+    impl Drop for TempData {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(value) => std::env::set_var("XDG_DATA_HOME", value),
+                None => std::env::remove_var("XDG_DATA_HOME"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn the_legacy_state_path_keeps_the_old_file_name() {
+        assert_eq!(
+            legacy_state_path("Fireface UCX (1)"),
+            totalcontrol_core::workspace::data_dir()
+                .join("remote")
+                .join("Fireface-UCX-1.bin")
+        );
+    }
+
+    #[test]
+    fn a_missing_state_builds_the_default_and_writes_the_unit_file() {
+        let _temp = TempData::new("first-run");
+        let opened = open_core_unit("mock", Some("ucx"), None, None, None, None)
+            .expect("first run opens");
+        let key = totalcontrol_core::workspace::unit_key("Fireface UCX (mock)", None);
+        let expected = totalcontrol_core::workspace::state_path(&key);
+        assert_eq!(opened.state_path.as_deref(), Some(expected.as_path()));
+        assert!(expected.is_file(), "default TCS-state was not written");
+        let bytes = std::fs::read(&expected).expect("read TCS-state");
+        assert!(bytes.starts_with(b"{"), "the TCS-state is not JSON");
+    }
+
+    #[test]
+    fn a_legacy_state_is_migrated_to_the_unit_file() {
+        let temp = TempData::new("legacy");
+        let data = temp.data();
+        let legacy = data.join("remote").join("Fireface-UCX-1.bin");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        apply_default_state(&mut source);
+        std::fs::write(&legacy, source.persist_live_state()).unwrap();
+
+        let opened = open_core_unit("mock", Some("ucx"), None, None, None, None)
+            .expect("legacy state migrates");
+        let key = totalcontrol_core::workspace::unit_key("Fireface UCX (mock)", None);
+        let expected = totalcontrol_core::workspace::state_path(&key);
+        assert_eq!(opened.state_path.as_deref(), Some(expected.as_path()));
+        assert!(expected.is_file(), "migrated TCS-state was not written");
+        assert!(legacy.is_file(), "the legacy file must be kept");
+    }
+
+    #[test]
+    fn an_invalid_state_is_replaced_by_the_default() {
+        let _temp = TempData::new("invalid");
+        let key = totalcontrol_core::workspace::unit_key("Fireface UCX (mock)", None);
+        let path = totalcontrol_core::workspace::state_path(&key);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not a TCS-state").unwrap();
+
+        let opened = open_core_unit("mock", Some("ucx"), None, None, None, None)
+            .expect("invalid state recovers");
+        assert_eq!(opened.state_path.as_deref(), Some(path.as_path()));
+        let bytes = std::fs::read(&path).expect("read recovered state");
+        assert!(bytes.starts_with(b"{"), "the invalid file was not replaced");
+        assert_ne!(bytes, b"not a TCS-state");
+    }
 
     #[test]
     fn a_unit_is_matched_by_its_serial() {

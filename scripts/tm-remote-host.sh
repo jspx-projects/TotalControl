@@ -7,10 +7,10 @@ set -euo pipefail
 # daemon therefore binds 127.0.0.2, not the wildcard address.  Set
 # TOTALMIX_HOST_IP to serve a different address to another machine.
 #
-# The daemon keeps its live state per unit under
-# <data>/remote/<device>.bin and saves it every minute, on client
-# disconnect and on SIGTERM/SIGINT.  TOTALMIX_STATE seeds that file once;
-# later starts need no seed.  TOTALMIX_EXTRA adds the static block 5
+# TCS keeps TCS-state per unit under <data>/state/state-<unit-key>.tcstate
+# and saves it every minute, on client disconnect, on USB removal, on a
+# unit switch and on SIGTERM/SIGINT. TOTALMIX_STATE seeds that file once;
+# later starts need no seed. TOTALMIX_EXTRA adds the static block 5
 # records (labels and layout).
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

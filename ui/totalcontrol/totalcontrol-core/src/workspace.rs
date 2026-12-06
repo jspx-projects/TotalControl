@@ -30,6 +30,16 @@ pub fn workspaces_dir() -> PathBuf {
     data_dir().join("workspaces")
 }
 
+/// The directory holding TCS-state files.
+pub fn states_dir() -> PathBuf {
+    data_dir().join("state")
+}
+
+/// TCS-state for one unit.
+pub fn state_path(unit_key: &str) -> PathBuf {
+    states_dir().join(format!("state-{unit_key}.tcstate"))
+}
+
 /// Make a model/serial pair safe for a file name.
 pub fn unit_key(model: &str, serial: Option<&str>) -> String {
     let safe = |text: &str| -> String {
@@ -132,6 +142,18 @@ mod tests {
             unit_key("Fireface UCX", Some("2"))
         );
         assert!(!unit_key("Fireface UCX", Some("A/B")).contains('/'));
+    }
+
+    #[test]
+    fn tcs_state_paths_are_per_unit_files() {
+        assert_eq!(
+            state_path("Fireface-UCX-1234"),
+            states_dir().join("state-Fireface-UCX-1234.tcstate")
+        );
+        assert_ne!(
+            state_path("Fireface-UCX-1"),
+            state_path("Fireface-UCX-2")
+        );
     }
 
     #[test]

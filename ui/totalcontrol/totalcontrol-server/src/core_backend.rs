@@ -449,7 +449,34 @@ impl Device {
             Device::Fireface(device) => Box::new(CoreBackend::new(device).with_extra(extra)),
         }
     }
+
+    /// The model this open device belongs to.
+    pub fn model(&self) -> totalcontrol_core::fireface::device::Model {
+        match self {
+            Device::Mock(device) => {
+                if device.is_ucx() {
+                    totalcontrol_core::fireface::device::Model::Ucx
+                } else {
+                    totalcontrol_core::fireface::device::Model::Uc
+                }
+            }
+            #[cfg(feature = "alsa")]
+            Device::Fireface(device) => device.info().model,
+        }
+    }
+
+    /// The file-safe identity of this unit, made from canonical model and
+    /// serial.  The serial is omitted when the transport reports none.
+    pub fn unit_key(&self) -> String {
+        let (model, serial) = match self {
+            Device::Mock(device) => (device.canonical_model(), device.serial_number()),
+            #[cfg(feature = "alsa")]
+            Device::Fireface(device) => (device.canonical_model(), device.serial_number()),
+        };
+        totalcontrol_core::workspace::unit_key(model, serial)
+    }
 }
+
 
 /// The zero-based slot of a layout store value (`1..6`).
 fn store_layout_slot(value: f32) -> Option<usize> {

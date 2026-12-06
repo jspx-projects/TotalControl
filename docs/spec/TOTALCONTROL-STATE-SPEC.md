@@ -445,8 +445,8 @@ pitch are not scene state.
 | Item | Status |
 |---|---|
 | TODO: rename the product vocabulary and code comments from TD/TotalDaemon to TCS | not implemented |
-| TODO: move TCS-state to `state/state-<unit-key>.tcstate` and migrate `remote/<name>.bin` | not implemented |
-| TODO: build the default TCS-state when the file is missing or invalid | not implemented |
+| TCS-state uses `state/state-<unit-key>.tcstate`; the legacy `remote/<name>.bin` file is a migration input | implemented |
+| Default TCS-state on first run and invalid-state recovery | implemented |
 | TODO: split `host-settings.json` into TCS settings, tray config and GUI config | not implemented |
 | TODO: confirm the proposed store names and UI labels (`tcs-settings.json`, `tray.json`, `gui/`, `SCENE` menu, `Startup` tab) during code migration | not implemented |
 | TODO: move OVR full-scale samples from the GUI preference to TCS settings | not implemented |
