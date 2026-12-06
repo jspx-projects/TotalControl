@@ -229,7 +229,7 @@ belongs to an older epoch.
 | TODO: start the settings listener before the first open | not implemented |
 | TODO: add the `Mismatch` state and pending-dialog transport | not implemented |
 | TODO: capture the pre-connect read-back before any write | not implemented |
-| TODO: build the default TCS-state when the file is missing or invalid | not implemented |
-| TODO: move TCS-state to the per-unit key and migrate `remote/<name>.bin` | not implemented |
+| Default TCS-state on first run and invalid-state recovery | implemented |
+| Per-unit TCS-state path and legacy migration | implemented |
 | TODO: split `host-settings.json` into TCS settings, tray config and GUI config | not implemented |
-| TODO: save TCS-state on the 60-second interval, release, switch and clean shutdown | implemented for the legacy state path; per-unit path open |
+| Save TCS-state on the 60-second interval, release, switch and clean shutdown | implemented |

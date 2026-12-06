@@ -1407,6 +1407,10 @@ impl Fireface {
         let mut outputs = profile.build_outputs();
 
         for (i, input) in inputs.iter_mut().enumerate() {
+            // The UC/UCX instrument inputs have a gain preamp and the
+            // model-specific pad/level switches.  They have no separate
+            // sensitivity switch; that control belongs to another backend.
+            input.sensitivity = None;
             match model {
                 Model::Uc => {
                     if i < 4 {
@@ -5478,6 +5482,10 @@ impl RmeDevice for Fireface {
         Fireface::set_line_in_ref(self, code)
     }
 
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        Fireface::set_line_in_ref_58(self, code)
+    }
+
     fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
         Fireface::set_line_out_ref(self, code)
     }
@@ -6047,10 +6055,14 @@ impl RmeDevice for Fireface {
                     self.uc_write_output_master_banks(right, gr)?;
                 } else {
                     // UCX: balance is its own register, independent of the
-                    // two output volumes (measured `0xNN01`).
-                    self.outputs[left].balance = pan;
-                    self.outputs[right].balance = pan;
-                    for ch in [left, right] {
+                    // two output volumes (measured `0xNN01`).  A linked pair
+                    // writes both members; a split pair writes only the
+                    // addressed mono channel, so each side keeps its own
+                    // balance leaf.
+                    let linked = self.output_linked(pair);
+                    let targets: &[usize] = if linked { &[left, right] } else { &[idx] };
+                    for &ch in targets {
+                        self.outputs[ch].balance = pan;
                         let dsp = ucx::output_pair_dsp(ch / 2)
                             .ok_or_else(|| Error::InvalidChannel(format!("output {ch}")))?;
                         let channel = ucx::output_channel(dsp + ch % 2);
@@ -6171,13 +6183,23 @@ impl RmeDevice for Fireface {
         let (left, right) = (pair * 2, pair * 2 + 1);
         let left_volume = self.outputs[left].volume;
         let right_volume = self.outputs[right].volume;
-        let pair_volume = left_volume.max(right_volume);
-        let balance = if was_linked && !self.is_uc() {
-            // A linked UCX pair keeps its balance in the register; its two
-            // volumes are already flattened to the pair level.
-            self.outputs[left].balance
+        // TotalMix keeps the even member of a split pair authoritative.  A
+        // join makes the linked pair the even fader volume and balance; a
+        // split reveals those same two values on both mono members.
+        // Balance is its own leaf: it is neither derived from the two
+        // volumes nor flattened into them.
+        let pair_volume = if self.is_uc() {
+            // The UC has no balance register; its balance is the difference
+            // between the two volumes, so the louder side is the pair level.
+            left_volume.max(right_volume)
         } else {
+            left_volume
+        };
+        let balance = if self.is_uc() {
+            // The UC fader balance is the volume ratio.
             output_balance_from_volumes(left_volume, right_volume)
+        } else {
+            self.outputs[left].balance
         };
         if !self.is_uc() {
             self.ucx_write_output_stereo(left, linked)?;
@@ -6228,25 +6250,26 @@ impl RmeDevice for Fireface {
                 self.speaker_b_coupling_suppressed = false;
             }
             if self.is_uc() {
-                // No balance register: splitting comes back from the two
-                // volumes; rewriting the balance here restores L/R.
+                // No balance register: the derived balance rebuilds both
+                // volumes from the pair level.
                 self.set_pan(ChannelId::Output(left), 0, balance)?;
             } else {
-                // UCX: the linked fader is the pair level and the balance
-                // is its own register. Flatten the volumes, then write the
-                // balance derived from the split channels.
+                // UCX: both members carry the even fader volume and the
+                // even balance.  The odd member's split values are discarded.
                 self.set_volume(ChannelId::Output(left), 0, pair_volume)?;
                 self.set_volume(ChannelId::Output(right), 0, pair_volume)?;
                 self.set_pan(ChannelId::Output(left), 0, balance)?;
+                self.set_pan(ChannelId::Output(right), 0, balance)?;
             }
         } else if !self.is_uc() {
             self.reset_pair_block_balances(pair);
-            // UCX split: turn the linked level/balance into the two channel
-            // volumes, then clear the now-unused balance register.
-            let (l, r) = output_balance_to_volumes(pair_volume, balance);
-            self.set_volume(ChannelId::Output(left), 0, l)?;
-            self.set_volume(ChannelId::Output(right), 0, r)?;
-            self.set_pan(ChannelId::Output(left), 0, 0)?;
+            // UCX split: both mono members keep the linked volume and
+            // balance.  The even member is authoritative; the join already
+            // discarded the odd member's earlier split values.
+            self.set_volume(ChannelId::Output(left), 0, pair_volume)?;
+            self.set_volume(ChannelId::Output(right), 0, pair_volume)?;
+            self.set_pan(ChannelId::Output(left), 0, balance)?;
+            self.set_pan(ChannelId::Output(right), 0, balance)?;
         }
         Ok(())
     }
@@ -11190,29 +11213,58 @@ mod tests {
     }
 
     #[test]
-    fn ucx_output_link_round_trip_preserves_balance_and_split_volumes() {
+    fn ucx_output_link_keeps_the_even_fader_and_balance() {
         let (mut dev, _writes) = open(Model::Ucx);
         let left = ChannelId::Output(2);
         let right = ChannelId::Output(3);
 
+        // A linked pair at 0.8 and balance -40.
         dev.set_output_volume(1, 0, 0.8).unwrap();
         dev.set_pan(left, 0, -40).unwrap();
+
+        // Splitting keeps the linked volume on both mono members and keeps
+        // the balance as its own leaf on both.  The balance is not flattened
+        // into unequal channel volumes.
         dev.set_output_linked(1, false).unwrap();
         assert!((dev.volume(left, 0).unwrap() - 0.8).abs() < 1e-6);
-        assert!((dev.volume(right, 0).unwrap() - 0.48).abs() < 1e-6);
-        assert_eq!(dev.outputs()[2].balance, 0);
+        assert!((dev.volume(right, 0).unwrap() - 0.8).abs() < 1e-6);
+        assert_eq!(dev.outputs()[2].balance, -40);
+        assert_eq!(dev.outputs()[3].balance, -40);
 
+        // The even mono member is authoritative.  The odd is louder and
+        // points the other way; the join must keep the even values.
         dev.set_output_volume(1, 0, 0.3).unwrap();
         dev.set_output_volume(1, 1, 0.6).unwrap();
+        dev.set_pan(left, 0, 50).unwrap();
+        dev.set_pan(right, 0, -50).unwrap();
         dev.set_output_linked(1, true).unwrap();
-        assert!((dev.volume(left, 0).unwrap() - 0.6).abs() < 1e-6);
-        assert!((dev.volume(right, 0).unwrap() - 0.6).abs() < 1e-6);
+        assert!((dev.volume(left, 0).unwrap() - 0.3).abs() < 1e-6);
+        assert!((dev.volume(right, 0).unwrap() - 0.3).abs() < 1e-6);
         assert_eq!(dev.pan(left, 0).unwrap(), 50);
+        assert_eq!(dev.outputs()[2].balance, 50);
+        assert_eq!(dev.outputs()[3].balance, 50);
 
+        // The next split reveals the joined values on both members.
         dev.set_output_linked(1, false).unwrap();
         assert!((dev.volume(left, 0).unwrap() - 0.3).abs() < 1e-6);
-        assert!((dev.volume(right, 0).unwrap() - 0.6).abs() < 1e-6);
-        assert_eq!(dev.outputs()[2].balance, 0);
+        assert!((dev.volume(right, 0).unwrap() - 0.3).abs() < 1e-6);
+        assert_eq!(dev.outputs()[2].balance, 50);
+        assert_eq!(dev.outputs()[3].balance, 50);
+    }
+
+    #[test]
+    fn ucx_split_balance_write_keeps_the_other_mono_channel() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        let left = ChannelId::Output(0);
+        let right = ChannelId::Output(1);
+
+        dev.set_output_linked(0, false).unwrap();
+        dev.set_pan(left, 0, 25).unwrap();
+        assert_eq!(dev.outputs()[0].balance, 25);
+        assert_eq!(dev.outputs()[1].balance, 0);
+        dev.set_pan(right, 0, -25).unwrap();
+        assert_eq!(dev.outputs()[0].balance, 25);
+        assert_eq!(dev.outputs()[1].balance, -25);
     }
 
     #[test]

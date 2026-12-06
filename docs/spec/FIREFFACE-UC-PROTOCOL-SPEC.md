@@ -395,8 +395,8 @@ not control it.  It has no separate frame or code.  A later value change
 reports the applied value and the link state in byte 2 bit 7.
 
 The front panel exposes four mono input channels.  `i1` and `i2` are the
-microphone inputs 1 and 2.  `i3` and `i4` are the instrument/line inputs 3 and
-4.  Each input has its own gain and its own display entry.  They are four
+microphone inputs 1 and 2.  `i3` and `i4` are the instrument inputs 3 and
+4, with their own gain preamp and PAD/INST switches.  Each input has its own gain and its own display entry.  They are four
 distinct mono inputs, not a stereo pair, so the front panel has one entry per
 input and no left/right pair entry.  A long press on them has no effect.  A
 linked input pair in the mixer is host state; it does not change the unit's

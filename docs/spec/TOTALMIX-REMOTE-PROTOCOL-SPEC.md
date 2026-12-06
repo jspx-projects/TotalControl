@@ -49,6 +49,11 @@ addresses. The server binds `127.0.0.2:<port>`, the client binds
 `127.0.0.1:<port>`, and the client sends to `127.0.0.2`. The server's reply
 to the port reaches the socket the client reads.
 
+The client's HTTP state fetch and UDP frames originate from the same local
+IPv4 address. The state fetch allocates the UDP entry for that address, and
+a frame is accepted only when its IPv4 address matches it. A client that
+binds a distinct loopback address binds it for both channels.
+
 The server creates one connected UDP socket per client session, connected to
 `<client address>:<server port>`. Every ack, meter, delta and `0x11` close
 leaves on that socket. The source address is the server's own address and the

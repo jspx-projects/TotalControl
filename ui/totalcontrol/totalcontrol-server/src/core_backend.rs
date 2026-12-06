@@ -449,7 +449,34 @@ impl Device {
             Device::Fireface(device) => Box::new(CoreBackend::new(device).with_extra(extra)),
         }
     }
+
+    /// The model this open device belongs to.
+    pub fn model(&self) -> totalcontrol_core::fireface::device::Model {
+        match self {
+            Device::Mock(device) => {
+                if device.is_ucx() {
+                    totalcontrol_core::fireface::device::Model::Ucx
+                } else {
+                    totalcontrol_core::fireface::device::Model::Uc
+                }
+            }
+            #[cfg(feature = "alsa")]
+            Device::Fireface(device) => device.info().model,
+        }
+    }
+
+    /// The file-safe identity of this unit, made from canonical model and
+    /// serial.  The serial is omitted when the transport reports none.
+    pub fn unit_key(&self) -> String {
+        let (model, serial) = match self {
+            Device::Mock(device) => (device.canonical_model(), device.serial_number()),
+            #[cfg(feature = "alsa")]
+            Device::Fireface(device) => (device.canonical_model(), device.serial_number()),
+        };
+        totalcontrol_core::workspace::unit_key(model, serial)
+    }
 }
+
 
 /// The zero-based slot of a layout store value (`1..6`).
 fn store_layout_slot(value: f32) -> Option<usize> {
@@ -1738,6 +1765,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::Acked,
                 Some(requested),
             );
+            if field_id == FieldId::Width {
+                self.reconcile_width_partner(
+                    Family::Playback,
+                    index,
+                    requested,
+                    WriteOutcome::Acked,
+                    Some(requested),
+                );
+            }
             return WriteOutcome::Acked;
         }
         self.state
@@ -1767,6 +1803,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let outcome = plan.execute(&mut self.device);
         let actual = self.playback_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
+        if field_id == FieldId::Width {
+            self.reconcile_width_partner(
+                Family::Playback,
+                index,
+                requested,
+                outcome,
+                actual,
+            );
+        }
         if outcome == WriteOutcome::Acked {
             self.refresh_cells_from_device();
         }
@@ -2562,6 +2607,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::Acked,
                 Some(requested),
             );
+            if field_id == FieldId::Width {
+                self.reconcile_width_partner(
+                    Family::Input,
+                    index,
+                    requested,
+                    WriteOutcome::Acked,
+                    Some(requested),
+                );
+            }
             return WriteOutcome::Acked;
         }
         self.state
@@ -2591,6 +2645,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let outcome = plan.execute(&mut self.device);
         let actual = self.input_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
+        if field_id == FieldId::Width {
+            self.reconcile_width_partner(
+                Family::Input,
+                index,
+                requested,
+                outcome,
+                actual,
+            );
+        }
         outcome
     }
 
@@ -2629,6 +2692,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
+    }
+
+    /// Mirror a confirmed pair-width value to the other model channel.
+    ///
+    /// Width is a stereo-pair control.  The device applies one value to both
+    /// sides of a linked pair, so the model must carry the same value on both
+    /// channels even though only one side is displayed.
+    fn reconcile_width_partner(
+        &mut self,
+        family: Family,
+        index: usize,
+        requested: f32,
+        outcome: WriteOutcome,
+        actual: Option<f32>,
+    ) {
+        let profile = mixer_profile::for_device(&self.device);
+        let Some(partner) =
+            mixer_projection::family_id(profile, family, index ^ 1)
+        else {
+            return;
+        };
+        self.reconcile_channel_number(
+            partner,
+            FieldId::Width,
+            requested,
+            outcome,
+            actual,
+        );
     }
 
     /// Confirm the model's input numeric fields from the device read-back.
@@ -4679,6 +4770,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.device
                 .set_line_in_ref(value as u16)
                 .map_err(|error| error.to_string())?;
+        }
+        if let Some(value) = change.get("line_in_ref_58").and_then(|v| v.as_u64()) {
+            if mixer_profile::for_device(&self.device).model == "Fireface UC" {
+                self.device
+                    .set_line_in_ref(value as u16)
+                    .map_err(|error| error.to_string())?;
+            } else {
+                self.device
+                    .set_line_in_ref_58(value as u16)
+                    .map_err(|error| error.to_string())?;
+            }
         }
         if let Some(value) = change.get("line_out_ref").and_then(|v| v.as_u64()) {
             self.device
@@ -8833,6 +8935,12 @@ fn input_sync_json<D: RmeDevice>(device: &D) -> serde_json::Value {
 fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
     let settings = device.settings();
     let caps = device.capabilities();
+    let profile = mixer_profile::for_device(device);
+    let line_in_ref_58 = if profile.model == "Fireface UC" {
+        settings.line_in_ref
+    } else {
+        settings.line_in_ref_58
+    };
     serde_json::json!({
         "model": device.model_name(),
         "serial": device.serial_number(),
@@ -8849,6 +8957,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
         "input_sync": input_sync_json(device),
         "pitch_percent": settings.pitch_percent,
         "line_in_ref": settings.line_in_ref,
+        "line_in_ref_58": line_in_ref_58,
         "line_out_ref": settings.line_out_ref,
         "phones_ref": settings.phones_ref,
         "diagnostics": device
@@ -9804,6 +9913,131 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_output_balance_write_reaches_both_members() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = 1;
+        let _ = backend.device_mut().set_output_linked(pair, true);
+        let wire = display_channel(backend.device(), pair);
+        backend.apply(&[(fader_key(wire as u8, 1), f32_value(0.35))]);
+        let left = display_to_internal(backend.device(), wire);
+        let right = display_to_internal(backend.device(), wire + 1);
+        for channel in [left, right] {
+            let balance = backend
+                .output_number(channel, FieldId::OutputFaderBalance)
+                .expect("balance");
+            assert!(
+                (balance - 0.35).abs() < 0.02,
+                "channel {channel} balance {balance}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_split_output_balance_write_leaves_the_other_mono_channel() {
+        use crate::record::f32_value;
+        use crate::state_map::fader_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = 1;
+        let _ = backend.device_mut().set_output_linked(pair, false);
+        let wire_left = display_channel(backend.device(), pair);
+        let wire_right = wire_left + 1;
+        let left = display_to_internal(backend.device(), wire_left);
+        let right = display_to_internal(backend.device(), wire_right);
+
+        backend.apply(&[(fader_key(wire_left as u8, 1), f32_value(0.4))]);
+        assert!(
+            (backend
+                .output_number(left, FieldId::OutputFaderBalance)
+                .expect("left balance")
+                - 0.4)
+                .abs()
+                < 0.02
+        );
+        assert!(
+            backend
+                .output_number(right, FieldId::OutputFaderBalance)
+                .expect("right balance")
+                .abs()
+                < 0.02
+        );
+
+        backend.apply(&[(fader_key(wire_right as u8, 1), f32_value(-0.4))]);
+        assert!(
+            (backend
+                .output_number(left, FieldId::OutputFaderBalance)
+                .expect("left balance")
+                - 0.4)
+                .abs()
+                < 0.02
+        );
+        assert!(
+            (backend
+                .output_number(right, FieldId::OutputFaderBalance)
+                .expect("right balance")
+                + 0.4)
+                .abs()
+                < 0.02
+        );
+    }
+
+    #[test]
+    fn an_output_relink_keeps_the_even_fader_and_balance() {
+        use crate::record::f32_value;
+        use crate::state_map::{channel_key, fader_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = 1;
+        let _ = backend.device_mut().set_output_linked(pair, false);
+        let wire_left = display_channel(backend.device(), pair);
+        let wire_right = wire_left + 1;
+        let left = display_to_internal(backend.device(), wire_left);
+        let right = display_to_internal(backend.device(), wire_right);
+
+        // The even member is quieter and its balance points the other way.
+        backend.apply(&[(fader_key(wire_left as u8, 0), f32_value(-20.0))]);
+        backend.apply(&[(fader_key(wire_right as u8, 0), f32_value(-10.0))]);
+        backend.apply(&[(fader_key(wire_left as u8, 1), f32_value(0.5))]);
+        backend.apply(&[(fader_key(wire_right as u8, 1), f32_value(-0.5))]);
+
+        let link = channel_key(2, wire_left as u8, 0x0000, 0);
+        backend.apply(&[(link, f32_value(1.0))]);
+        assert!(backend.device().output_linked(pair));
+        let level = backend
+            .output_number(left, FieldId::OutputFaderLevel)
+            .expect("linked level");
+        assert!((level + 20.0).abs() < 0.05, "linked level {level}");
+        for channel in [left, right] {
+            let balance = backend
+                .output_number(channel, FieldId::OutputFaderBalance)
+                .expect("linked balance");
+            assert!(
+                (balance - 0.5).abs() < 0.02,
+                "linked channel {channel} balance {balance}"
+            );
+        }
+
+        // The next split reveals the same values on both members.
+        backend.apply(&[(link, f32_value(0.0))]);
+        for channel in [left, right] {
+            let level = backend
+                .output_number(channel, FieldId::OutputFaderLevel)
+                .expect("split level");
+            assert!(
+                (level + 20.0).abs() < 0.05,
+                "split channel {channel} level {level}"
+            );
+            let balance = backend
+                .output_number(channel, FieldId::OutputFaderBalance)
+                .expect("split balance");
+            assert!(
+                (balance - 0.5).abs() < 0.02,
+                "split channel {channel} balance {balance}"
+            );
+        }
+    }
+
+    #[test]
     fn a_linked_source_cell_writes_both_channels() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -10285,6 +10519,31 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&cell_key(0, 2, 1, 0)], f32_value(0.0));
         assert_eq!(blob[&cell_key(0, 4, 1, 0)], f32_value(0.0));
+    }
+
+    #[test]
+    fn a_state_load_keeps_both_split_output_fader_balances() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::{channel_key, fader_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The fader records come first; the split record follows.  A split
+        // transition must not overwrite the saved odd fader with the even
+        // value.
+        let records = vec![
+            (fader_key(2, 1), f32_value(0.5)),
+            (fader_key(3, 1), f32_value(-0.5)),
+            (fader_key(2, 0), f32_value(-20.0)),
+            (fader_key(3, 0), f32_value(-10.0)),
+            (channel_key(2, 2, 0x0000, 0), f32_value(0.0)),
+        ];
+        backend.load_state(&records);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!((value_f32(&blob[&fader_key(2, 1)]) - 0.5).abs() < 0.02);
+        assert!((value_f32(&blob[&fader_key(3, 1)]) + 0.5).abs() < 0.02);
+        assert!((value_f32(&blob[&fader_key(2, 0)]) + 20.0).abs() < 0.05);
+        assert!((value_f32(&blob[&fader_key(3, 0)]) + 10.0).abs() < 0.05);
+        assert_eq!(value_f32(&blob[&channel_key(2, 2, 0x0000, 0)]), 0.0);
     }
 
     #[test]
@@ -13614,6 +13873,51 @@ mod tests {
     }
 
     #[test]
+    fn a_width_on_a_linked_input_pair_updates_both_model_channels() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert!(backend.device().input_pair_linked(1));
+        let key = channel_key(0, 2, 0x0009, 0);
+        let changed = backend.apply(&[(key, f32_value(0.5))]);
+        assert_eq!(changed, vec![(key, f32_value(0.5))]);
+        assert_eq!(backend.device().inputs()[2].width, 0.5);
+        assert_eq!(backend.device().inputs()[3].width, 0.5);
+        let profile = mixer_profile::for_device(backend.device());
+        for index in [2, 3] {
+            let id = mixer_projection::family_id(profile, Family::Input, index)
+                .expect("input");
+            let width = backend
+                .state
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&FieldId::Width))
+                .expect("model width");
+            assert_eq!(width.value, Value::Number(0.5), "input {index}");
+            assert_eq!(width.meta.sync, Sync::InSync, "input {index}");
+        }
+    }
+
+    #[test]
+    fn width_is_rejected_on_each_unlinked_input_pair() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in 0..9 {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split pair");
+            backend.refresh_state();
+            let before = backend.device().inputs()[pair * 2].width;
+            let key = channel_key(0, (pair * 2) as u8, 0x0009, 0);
+            let changed = backend.apply(&[(key, f32_value(0.5))]);
+            assert!(changed.is_empty(), "pair {pair}");
+            assert_eq!(backend.device().inputs()[pair * 2].width, before);
+        }
+    }
+
+    #[test]
     fn a_width_record_on_a_split_pair_is_rejected() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -15920,6 +16224,28 @@ mod tests {
         assert_eq!(after["line_in_ref"], serde_json::json!(3));
         assert_eq!(after["line_out_ref"], serde_json::json!(1));
         assert_eq!(after["phones_ref"], serde_json::json!(2));
+    }
+
+    #[test]
+    fn the_ucx_line_in_reference_58_is_one_shared_group() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let before = backend.audio_snapshot().expect("device");
+        assert_eq!(before["line_in_ref_58"], serde_json::json!(0));
+        let after = backend
+            .apply_audio(&serde_json::json!({"line_in_ref_58": 2}))
+            .expect("line in 5-8 reference write");
+        assert_eq!(after["line_in_ref_58"], serde_json::json!(2));
+        assert_eq!(backend.device().settings().line_in_ref_58, 2);
+
+        // On the UC the same shared group is the UC `line_in_ref` word.
+        let mut uc = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let before = uc.audio_snapshot().expect("device");
+        assert_eq!(before["line_in_ref_58"], serde_json::json!(0));
+        let after = uc
+            .apply_audio(&serde_json::json!({"line_in_ref_58": 3}))
+            .expect("UC line in 5-8 reference write");
+        assert_eq!(after["line_in_ref_58"], serde_json::json!(3));
+        assert_eq!(uc.device().settings().line_in_ref, 3);
     }
 
     #[test]

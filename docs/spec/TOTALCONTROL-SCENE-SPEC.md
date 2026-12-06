@@ -173,7 +173,7 @@ TCS does not advertise the unit until the chosen state is confirmed.
 
 | Item | Condition | Missing |
 |---|---|---|
-| TCS-state file and API | TCS | The file, the `get_state`/`apply_scene` interface and the autosave are implemented in the TCS work. TODO. |
+| TCS-state file and API | TCS | Implemented for the per-unit file, autosave and `apply_scene`. |
 | Default Control Room values | Model | The exact default assignments for each model are taken from its factory state |
 | Snapshot, layout and group libraries | TCS-state | The typed host store does not yet carry the snapshot library. TODO. |
 | Startup mismatch dialogs | TCS | The comparison, pending-dialog state and per-unit policy are not implemented. TODO. |

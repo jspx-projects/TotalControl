@@ -468,11 +468,14 @@ impl DriverRow {
                 let ChannelId::Output(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                let Some(output) = device.outputs_mut().get_mut(index) else {
-                    return WriteOutcome::Rejected;
-                };
-                output.balance = (balance * 100.0).clamp(-100.0, 100.0) as i8;
-                WriteOutcome::Acked
+                let balance = (balance * 100.0).clamp(-100.0, 100.0) as i8;
+                match device.set_pan(ChannelId::Output(index), 0, balance) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("output {index} balance write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
             }
             (Family::Output, FieldId::FxReturn) => {
                 let Value::Number(db) = value else {

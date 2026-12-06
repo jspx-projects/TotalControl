@@ -324,9 +324,11 @@ and a Close action. The page body does not repeat the name.
 
 - **Audio Config** has two columns. The left column holds **DEVICE SETTINGS**
   and the live **AUDIO ENGINE** group: clock source, sample rate, current rate,
-  optical and S/PDIF format, word clock, pitch, the Line In, Line Out and Phones
-  reference levels, and the engine in use with its graph rate, quantum, latency,
-  card stream and owner. The right column starts with **DEVICE INFO** (model,
+  optical and S/PDIF format, word clock, pitch, and the engine in use with its
+  graph rate, quantum, latency, card stream and owner. The UC adds the Line In,
+  Line Out and Phones reference pickers. The UCX exposes those references on
+  its channel panels instead: inputs 3/4 individually, inputs 5-8 as one
+  shared group, outputs 1-6 as one shared group and Phones separately. The right column starts with **DEVICE INFO** (model,
   serial, firmware and digital-input lock) and continues with **DIAGNOSTICS**
   (card state, format, channels, delay and ring fill, plus the driver transport
   counters: underrun/overrun, max stall, USB, bad packets, feedback, recoveries,
@@ -1078,11 +1080,16 @@ same place, so the strip layout does not move. A mono input into a stereo
 submix keeps a pan knob, and a linked stereo pair into a mono submix keeps a
 balance knob.
 
-Output pairs behave the same way: the balance knob exists only while
-linked, and splitting converts the pair level and balance into two
-independent channel volumes. A split output's own strip shows `MONO` instead
-of the balance knob, whatever the input and playback link states are. A pair
-assigned to the Control Room is always stereo and never splits.
+Output pairs carry a balance knob that exists only while linked. On the
+UCX, splitting keeps both mono faders at the linked level and copies the
+linked balance to both mono channels; the balance is not converted into
+unequal channel levels. On the UC, the balance is the difference between the
+two channel levels, so the split reveals the two levels that carry it.
+Linking the pair again takes the left mono channel's volume and balance as
+the pair values and discards the right channel's split values. A split
+output's own strip shows `MONO` instead of the balance knob, whatever the
+input and playback link states are. A pair assigned to the Control Room is
+always stereo and never splits.
 
 An unlinked input fader is mono and writes only that input's channel. A
 linked input pair is stereo and its fader writes both channels. The UC's
@@ -1162,8 +1169,9 @@ every channel of one type shows the same panel shape:
 
 - Inputs 1/2: `stereo`, `48V`, `autoset`, `gain`, `width`, `send FX`,
   monitor processing (`MS proc`) and phase.
-- Inputs 3/4: like above, with `inst` and the gain in the instrument/line
-  range on the UCX, plus the level reference dropdown for these inputs.
+- Inputs 3/4: the front instrument inputs. They have their own gain preamp
+  and the `inst` switch. The UC adds PAD; the UCX adds the three-level
+  reference. They are not the line inputs 5–8.
 - Inputs 5–8: `stereo`, the reference dropdown, `width`, `send FX`,
   `MS proc` and phase.
 - Inputs from channel 9 on: `stereo`, `width`, `send FX`, `MS proc` and
@@ -2247,11 +2255,12 @@ that value.
 ### Input gain and reference
 
 Inputs 1/2 use the microphone range: 0 dB, then +10 to +65 dB in 1 dB
-steps, with 48 V. Inputs 3/4 use the instrument/line range, 0 to +18 dB
-in 0.5 dB steps, with PAD and INST. Inputs 5–8 have no variable gain;
-their reference is −10 dBV, +4 dBu or Lo Gain, which places 0 dBFS at
-+2 dBV, +13 dBu or +19 dBu. The line and phones outputs use −10 dBV,
-+4 dBu or Hi Gain.
+steps, with 48 V. Inputs 3/4 are the front instrument inputs with their own
+preamp: 0–12 dB in 0.5 dB steps and the Level switch on the UCX; 0–18 dB in
+0.5 dB steps with PAD and INST on the UC. They are not line inputs. Inputs
+5–8 are the line inputs and have no variable gain; their reference is
+−10 dBV, +4 dBu or Lo Gain, which places 0 dBFS at +2 dBV, +13 dBu or
++19 dBu. The line and phones outputs use −10 dBV, +4 dBu or Hi Gain.
 
 The input meter is post-gain. The device's SIG LED is −65 dBFS and the
 CLIP LED is −2 dBFS; both follow the same post-gain signal as the meter.
