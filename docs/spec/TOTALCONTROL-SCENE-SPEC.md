@@ -159,7 +159,7 @@ TCS compares TCS-state with the unit where the unit can report state.
 | UCX | Compare the decoded pre-connect dump subset with TCS-state. | Show the mismatch dialog when the subset differs. |
 
 If TCS-state is missing or invalid, TCS builds the default TCS-state before
-the comparison.
+the comparison. It does not write that default before a choice is received.
 
 The dialog offers the TotalControl settings (default), the device state, or
 always the TotalControl settings. The choice is stored per unit in TCS
@@ -167,7 +167,13 @@ settings and is used when no UI is attached. “Use device state” replaces the
 device-owned groups in TCS-state and saves it. “Use TotalControl settings”
 writes TCS-state to the unit.
 
-TCS does not advertise the unit until the chosen state is confirmed.
+The channel and FX group is implemented. The hardware-input mixer-send group
+is decoded from the same dump; its typed cell comparison is open, so the
+server does not offer it yet.
+
+TCS does not advertise the unit until the chosen state is confirmed. A
+remaining decoded difference is reported as a synchronization warning while
+TCS serves the unit.
 
 ## 7. Open items
 

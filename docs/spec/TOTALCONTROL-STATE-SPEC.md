@@ -346,7 +346,7 @@ for a separate USB card. The controller model is in
 
 | Setting | Contents |
 |---|---|
-| Startup sync | Sync direction and “Always use TotalControl settings” |
+| `startup_sync` | `ask` (compare and present the question), `device` (adopt the unit without asking) or `totalcontrol` (write TCS-state without asking) |
 | State key | The unit key that names the TCS-state file |
 
 TCS settings may carry other unit-specific operational values. They must not
@@ -451,4 +451,6 @@ pitch are not scene state.
 | TODO: confirm the proposed store names and UI labels (`tcs-settings.json`, `tray.json`, `gui/`, `SCENE` menu, `Startup` tab) during code migration | not implemented |
 | TODO: move OVR full-scale samples from the GUI preference to TCS settings | not implemented |
 | TODO: store snapshots, layouts and groups in TCS-state | in progress |
-| TODO: implement the startup mismatch dialogs and per-unit policy | not implemented |
+| Per-unit startup policy in TCS settings | implemented |
+| Startup mismatch: channel/FX group and pending tray question | implemented |
+| Startup mismatch: hardware-input mixer-send group | open |

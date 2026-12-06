@@ -10,7 +10,12 @@
 //! {"op":"get"}                      -> {"ok":true,"device":{...}}
 //! {"op":"set","change":{...}}       -> {"ok":true,"device":{...}}
 //! {"op":"switch","model":"uc"}      -> {"ok":true,"device":{...}}
+//! {"op":"mismatch","choice":"..."}  -> {"ok":true}
 //! ```
+//!
+//! While a startup mismatch is pending, `get` returns `ok:false` with a
+//! `mismatch` object and no device.  The answer op is accepted while the open
+//! transition is blocked waiting for it.
 //!
 //! A switch replaces the device under the live HTTP and UDP listeners, so
 //! the Remote client keeps its session and ports.  The daemon process does
@@ -30,7 +35,9 @@ use log::{info, warn};
 use serde_json::{json, Value};
 
 use crate::backend::Backend;
+use crate::mismatch::{Answer, Slot as MismatchSlot};
 use crate::remote_session::RemoteSessions;
+use crate::tcs_settings::{Settings as TcsSettings, StartupSync};
 
 /// `$XDG_RUNTIME_DIR/totalcontrol/settings.sock`, next to the other
 /// per-session TotalControl files.
@@ -70,6 +77,7 @@ fn claim_socket(path: &Path) -> std::io::Result<UnixListener> {
 }
 
 /// Answer settings requests for the whole server run.
+#[allow(clippy::too_many_arguments)]
 pub fn serve(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     endpoint: String,
@@ -77,6 +85,9 @@ pub fn serve(
     on_switch: SwitchFn,
     present: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
+    mismatch: Arc<MismatchSlot>,
+    settings: Arc<Mutex<TcsSettings>>,
+    sync_error: Arc<Mutex<Option<String>>>,
 ) {
     let Some(path) = socket_path() else {
         warn!("settings: no XDG_RUNTIME_DIR, settings dialogs cannot connect");
@@ -103,21 +114,42 @@ pub fn serve(
         .name("totaldaemon-settings".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                answer(
-                    stream,
-                    &backend,
-                    &endpoint,
-                    &remote,
-                    &on_switch,
-                    &present,
-                    &last_error,
-                );
+                // A switch or a pending-mismatch answer blocks its own
+                // connection.  Every request gets its own thread so `get`
+                // and the answer stay reachable while an open is waiting.
+                let backend = Arc::clone(&backend);
+                let endpoint = endpoint.clone();
+                let remote = Arc::clone(&remote);
+                let on_switch = Arc::clone(&on_switch);
+                let present = Arc::clone(&present);
+                let last_error = Arc::clone(&last_error);
+                let mismatch = Arc::clone(&mismatch);
+                let settings = Arc::clone(&settings);
+                let sync_error = Arc::clone(&sync_error);
+                std::thread::Builder::new()
+                    .name("totaldaemon-settings-request".into())
+                    .spawn(move || {
+                        answer(
+                            stream,
+                            &backend,
+                            &endpoint,
+                            &remote,
+                            &on_switch,
+                            &present,
+                            &last_error,
+                            &mismatch,
+                            &settings,
+                            &sync_error,
+                        );
+                    })
+                    .ok();
             }
         })
         .ok();
 }
 
 /// One request line, one response line.
+#[allow(clippy::too_many_arguments)]
 fn answer(
     stream: UnixStream,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
@@ -126,6 +158,9 @@ fn answer(
     on_switch: &SwitchFn,
     present: &Arc<AtomicBool>,
     last_error: &Arc<Mutex<Option<String>>>,
+    mismatch: &Arc<MismatchSlot>,
+    settings: &Arc<Mutex<TcsSettings>>,
+    sync_error: &Arc<Mutex<Option<String>>>,
 ) {
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
@@ -140,6 +175,9 @@ fn answer(
         on_switch,
         present,
         last_error,
+        mismatch,
+        settings,
+        sync_error,
     );
     let mut stream = stream;
     let _ = stream.write_all(response.to_string().as_bytes());
@@ -173,6 +211,7 @@ fn device_answer(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn respond(
     line: &str,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
@@ -181,15 +220,75 @@ fn respond(
     on_switch: &SwitchFn,
     present: &AtomicBool,
     last_error: &Arc<Mutex<Option<String>>>,
+    mismatch: &Arc<MismatchSlot>,
+    settings: &Arc<Mutex<TcsSettings>>,
+    sync_error: &Arc<Mutex<Option<String>>>,
 ) -> Value {
     let request: Value = match serde_json::from_str(line) {
         Ok(request) => request,
         Err(error) => return json!({"ok": false, "error": format!("bad request: {error}")}),
     };
     let op = request.get("op").and_then(Value::as_str);
+    let pending = mismatch.current();
     // A switch opens a device and takes seconds; it must not run while the
     // backend lock is held, or the listener's requests would stall.
-    let mut answer = if op == Some("switch") {
+    let mut answer = if op == Some("mismatch") {
+        let choice = request
+            .get("choice")
+            .or_else(|| request.get("answer"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match Answer::parse(choice) {
+            Some(answer) => {
+                if answer == Answer::AlwaysTotalControl {
+                    if let Some(pending) = &pending {
+                        if let Ok(mut settings) = settings.lock() {
+                            settings.set_policy(
+                                &pending.unit_key,
+                                StartupSync::TotalControl,
+                            );
+                            if let Err(error) = settings.save() {
+                                log::warn!("tcs settings write failed: {error}");
+                            }
+                        }
+                    }
+                }
+                match mismatch.answer(answer) {
+                    Ok(()) => json!({"ok": true}),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
+            }
+            None => json!({
+                "ok": false,
+                "error": "choice must be totalcontrol, device or always",
+            }),
+        }
+    } else if let Some(pending) = &pending {
+        // The unit is held for comparison and is not advertised.  `get` must
+        // still answer with the question; a write is refused until the
+        // choice is applied.
+        match op {
+            Some("get") => json!({
+                "ok": false,
+                "error": "a startup mismatch is pending",
+                "mismatch": pending.to_json(),
+            }),
+            Some("set") => json!({
+                "ok": false,
+                "error": "a startup mismatch is pending",
+                "mismatch": pending.to_json(),
+            }),
+            Some("switch") => {
+                let model = request.get("model").and_then(Value::as_str).unwrap_or("");
+                let serial = request.get("serial").and_then(Value::as_str);
+                match on_switch(model, serial) {
+                    Ok(()) => device_answer(backend, present, last_error),
+                    Err(error) => json!({"ok": false, "error": error}),
+                }
+            }
+            _ => json!({"ok": false, "error": "unknown operation"}),
+        }
+    } else if op == Some("switch") {
         let model = request.get("model").and_then(Value::as_str).unwrap_or("");
         let serial = request.get("serial").and_then(Value::as_str);
         match on_switch(model, serial) {
@@ -222,6 +321,9 @@ fn respond(
     if let Value::Object(map) = &mut answer {
         map.insert("pid".into(), json!(std::process::id()));
         map.insert("remote".into(), remote_answer(endpoint, remote));
+        if let Some(error) = sync_error.lock().ok().and_then(|error| error.clone()) {
+            map.insert("sync_error".into(), json!(error));
+        }
     }
     answer
 }
@@ -245,7 +347,9 @@ fn remote_answer(endpoint: &str, remote: &Arc<Mutex<RemoteSessions>>) -> Value {
 mod tests {
     use super::{claim_socket, respond, SwitchFn};
     use crate::backend::{Backend, BlobBackend};
+    use crate::mismatch::{Answer, Slot as MismatchSlot};
     use crate::remote_session::{ClientKey, RemoteSessions};
+    use crate::tcs_settings::{Settings as TcsSettings, StartupSync};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::sync::atomic::AtomicBool;
@@ -305,6 +409,18 @@ mod tests {
         Arc::new(Mutex::new(None))
     }
 
+    fn mismatch() -> Arc<MismatchSlot> {
+        Arc::new(MismatchSlot::new())
+    }
+
+    fn tcs_settings() -> Arc<Mutex<TcsSettings>> {
+        Arc::new(Mutex::new(TcsSettings::default()))
+    }
+
+    fn sync_error() -> Arc<Mutex<Option<String>>> {
+        Arc::new(Mutex::new(None))
+    }
+
     fn recorder() -> (SwitchFn, Arc<Mutex<Vec<String>>>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&calls);
@@ -328,6 +444,9 @@ mod tests {
             &switch,
             &present(),
             &last_error(),
+            &mismatch(),
+            &tcs_settings(),
+            &sync_error(),
         );
         assert_eq!(*calls.lock().unwrap(), vec!["uc".to_string()]);
         assert_eq!(answer["pid"], serde_json::json!(std::process::id()));
@@ -349,6 +468,9 @@ mod tests {
             &switch,
             &present(),
             &last_error(),
+            &mismatch(),
+            &tcs_settings(),
+            &sync_error(),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
         assert_eq!(
@@ -369,6 +491,9 @@ mod tests {
             &switch,
             &Arc::new(AtomicBool::new(false)),
             &last_error(),
+            &mismatch(),
+            &tcs_settings(),
+            &sync_error(),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
         assert_eq!(
@@ -394,11 +519,136 @@ mod tests {
             &switch,
             &present(),
             &last_error(),
+            &mismatch(),
+            &tcs_settings(),
+            &sync_error(),
         );
         assert_eq!(answer["remote"]["endpoint"], serde_json::json!(ENDPOINT));
         assert_eq!(
             answer["remote"]["clients"],
             serde_json::json!(["127.0.0.1"])
+        );
+    }
+
+    #[test]
+    fn a_pending_mismatch_is_readable_and_answerable_while_the_open_waits() {
+        use crate::mismatch::{Group, Item, Pending};
+        let slot = mismatch();
+        slot.publish(Pending::new(
+            "Fireface UCX".into(),
+            "unit".into(),
+            "key".into(),
+            vec![Item {
+                group: Group::ChannelFx,
+                text: "AN1 gain: device 0, TotalControl 12".into(),
+            }],
+        ));
+        let (switch, _) = recorder();
+        let answer = respond(
+            r#"{"op":"get"}"#,
+            &backend(),
+            ENDPOINT,
+            &remote(),
+            &switch,
+            &Arc::new(AtomicBool::new(false)),
+            &last_error(),
+            &slot,
+            &tcs_settings(),
+            &sync_error(),
+        );
+        assert_eq!(answer["ok"], serde_json::json!(false));
+        assert_eq!(answer["mismatch"]["model"], "Fireface UCX");
+        assert_eq!(
+            answer["mismatch"]["groups"][0]["items"][0],
+            "AN1 gain: device 0, TotalControl 12"
+        );
+
+        let answer = respond(
+            r#"{"op":"mismatch","choice":"device"}"#,
+            &backend(),
+            ENDPOINT,
+            &remote(),
+            &switch,
+            &Arc::new(AtomicBool::new(false)),
+            &last_error(),
+            &slot,
+            &tcs_settings(),
+            &sync_error(),
+        );
+        assert_eq!(answer["ok"], serde_json::json!(true));
+        assert_eq!(
+            slot.wait_answer(std::time::Duration::from_millis(1)),
+            Some(Answer::Device)
+        );
+    }
+
+    /// The answer path saves TCS settings.  Point `XDG_CONFIG_HOME` at a
+    /// temporary directory so the test never touches a user's file.
+    struct TempConfig {
+        _guard: std::sync::MutexGuard<'static, ()>,
+        old: Option<std::ffi::OsString>,
+        dir: PathBuf,
+    }
+
+    impl TempConfig {
+        fn new(name: &str) -> Self {
+            static ENV: Mutex<()> = Mutex::new(());
+            let guard = ENV.lock().unwrap_or_else(|error| error.into_inner());
+            let old = std::env::var_os("XDG_CONFIG_HOME");
+            let dir = std::env::temp_dir().join(format!(
+                "totalcontrol-settings-config-{}-{name}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::env::set_var("XDG_CONFIG_HOME", &dir);
+            Self {
+                _guard: guard,
+                old,
+                dir,
+            }
+        }
+    }
+
+    impl Drop for TempConfig {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(value) => std::env::set_var("XDG_CONFIG_HOME", value),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn an_always_answer_stores_the_per_unit_policy() {
+        let _config = TempConfig::new("always");
+        use crate::mismatch::{Pending};
+        let slot = mismatch();
+        slot.publish(Pending::new(
+            "Fireface UCX".into(),
+            "unit".into(),
+            "Fireface-UCX-unit".into(),
+            Vec::new(),
+        ));
+        let settings = tcs_settings();
+        let (switch, _) = recorder();
+        let answer = respond(
+            r#"{"op":"mismatch","choice":"always"}"#,
+            &backend(),
+            ENDPOINT,
+            &remote(),
+            &switch,
+            &Arc::new(AtomicBool::new(false)),
+            &last_error(),
+            &slot,
+            &settings,
+            &sync_error(),
+        );
+        assert_eq!(answer["ok"], serde_json::json!(true));
+        assert_eq!(
+            settings.lock().unwrap().policy("Fireface-UCX-unit"),
+            StartupSync::TotalControl
         );
     }
 
@@ -413,6 +663,9 @@ mod tests {
             &switch,
             &present(),
             &last_error(),
+            &mismatch(),
+            &tcs_settings(),
+            &sync_error(),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
     }

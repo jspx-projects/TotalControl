@@ -196,11 +196,48 @@ socket before it opens the first candidate. It opens a candidate when one is
 selected. A bind failure is fatal. A missing unit is not fatal: TCS enters
 `Waiting` and applies the candidate policy. An invalid command line is fatal.
 
-The startup comparison captures the unit's pre-connect state before any write.
-It compares that state with TCS-state. On a difference it publishes the
-pending mismatch and does not advertise the unit. The tray presents the
-dialog. The two groups are offered in order: channel and FX settings, then
-mixer state. The choice is stored per unit in TCS settings.
+The settings listener is claimed before the first candidate is opened. Every
+settings request runs on its own thread, so the pending question stays
+answerable while the open transition is blocked on it.
+
+The startup comparison captures the unit's pre-connect state before any
+device write. It compares that state with TCS-state. On a difference it
+publishes the pending mismatch and does not advertise the unit. A first run
+or an invalid TCS-state builds the default TCS-state and runs the same
+comparison; TCS does not write the default before a choice is received.
+
+The comparison is decoded from the unit's requested state dump. The channel
+and FX group is offered first. The hardware-input mixer-send group is decoded
+from the same dump, but its typed cell comparison is still open; TCS does not
+offer a choice it cannot persist. The choice is stored per unit in TCS
+settings.
+
+After the chosen state is applied, TCS requests a fresh dump and compares it
+again. A remaining difference is reported as `sync_error` in the settings
+answer and by the tray. TCS serves the unit and keeps the difference visible
+rather than claiming a silent sync.
+
+### 10.1 Pending-question transport
+
+The settings socket carries the question on `get` and accepts the answer:
+
+```text
+{"op":"get"}                       -> {"ok":false,"mismatch":{...}}
+{"op":"mismatch","choice":"..."}   -> {"ok":true}
+```
+
+`choice` is `totalcontrol`, `device` or `always`. The pending object names the
+unit and lists the decoded differences in groups:
+
+```json
+{"model":"Fireface UCX","serial":"...","unit":"...",
+ "groups":[{"id":"channel_fx","label":"Channel and FX settings","items":["..."]}],
+ "error":null,"applying":false}
+```
+
+`applying` is true after an answer is accepted and before the chosen state is
+served; the tray disables the choices while it is set. An answer is refused
+when no question is pending or while `applying` is true.
 
 A stop request enters `Stopping`. TCS stops accepting new requests, runs the
 release transition for a held unit, closes the listeners and exits.
@@ -226,10 +263,13 @@ belongs to an older epoch.
 | Item | Status |
 |---|---|
 | TODO: rename TD/TotalDaemon to TCS in code, comments and service names | not implemented |
-| TODO: start the settings listener before the first open | not implemented |
-| TODO: add the `Mismatch` state and pending-dialog transport | not implemented |
-| TODO: capture the pre-connect read-back before any write | not implemented |
+| Settings listener before the first open; one thread per request | implemented |
+| `Mismatch` state and pending-question transport | implemented |
+| Pre-connect capture before any write | implemented |
 | Default TCS-state on first run and invalid-state recovery | implemented |
 | Per-unit TCS-state path and legacy migration | implemented |
+| Per-unit startup policy in TCS settings | implemented |
+| Channel and FX startup group | implemented |
+| Hardware-input mixer-send startup group | open: decoded, typed cell comparison pending |
 | TODO: split `host-settings.json` into TCS settings, tray config and GUI config | not implemented |
 | Save TCS-state on the 60-second interval, release, switch and clean shutdown | implemented |

@@ -2157,6 +2157,28 @@ pub trait RmeDevice {
     /// Should be called periodically from the UI event loop.
     fn poll_events(&mut self) -> Result<(), Error>;
 
+    // ── Startup state capture ───────────────────────────────────
+
+    /// Begin a pre-connect state capture.
+    ///
+    /// A device that can report its stored state returns `true`; the caller
+    /// polls [`Self::poll_events`] until [`Self::connect_capture_pending`] is
+    /// false, then reads [`Self::connect_capture_words`].  The capture is
+    /// requested before any scene write.
+    fn begin_connect_capture(&mut self) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    /// Whether the pre-connect capture still needs event polling.
+    fn connect_capture_pending(&self) -> bool {
+        false
+    }
+
+    /// The captured pre-connect words, empty when the device has no capture.
+    fn connect_capture_words(&self) -> std::collections::HashMap<u16, u16> {
+        std::collections::HashMap::new()
+    }
+
     // ── Meters ───────────────────────────────────────────────────
 
     /// Current input meter levels (0.0-1.0 of full scale, one entry per
