@@ -537,9 +537,35 @@ impl UcxDump {
     }
 
     /// The stored input-mix record for one hardware input into one output
-    /// pair.  The dump carries one block per output pair; the record is the
-    /// two words `level, pan` at the addresses listed in the UCX protocol
+    /// pair.  `pair` is the internal output pair (0 = Phones, 1 = AN 1/2).
+    /// The dump carries one block per output pair; the record is the two
+    /// words `level, pan` at the addresses listed in the UCX protocol
     /// specification, appendix A.
+    pub fn input_mix_record(&self, pair: usize, input: usize) -> Option<(u16, u16)> {
+        let block = *OUTPUT_BLOCKS.get(pair)?;
+        self.mix_record(block, input)
+    }
+
+    /// Every stored input-mix record as `(input, pair, level_tenths, pan)`.
+    ///
+    /// `pair` is the internal output pair.  A missing record is omitted.
+    pub fn stored_input_mix(&self) -> Vec<(usize, usize, i16, i8)> {
+        let mut out = Vec::new();
+        for pair in 0..9 {
+            for input in 0..18 {
+                if let Some((level, pan)) = self.input_mix_record(pair, input) {
+                    out.push((
+                        input,
+                        pair,
+                        (level as i16) >> 4,
+                        (pan as i16).clamp(-100, 100) as i8,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     fn mix_record(&self, block: u16, input: usize) -> Option<(u16, u16)> {
         let offset = match input {
             0..=7 => 0xa0 + (input as u16) * 2,
@@ -552,198 +578,13 @@ impl UcxDump {
         Some((*level, *pan))
     }
 
-    /// Compare the stored input-mix records with the scene's input sends.
-    ///
-    /// This is the source of the second startup dialog.  The expected words
-    /// mirror `Fireface::ucx_write_input`: a linked pair carries the balance
-    /// in the pair's effective levels and writes zero pan; an unlinked input
-    /// carries its own level and pan.  The record has one block per output
-    /// pair, so the side is not part of the comparison.
-    ///
-    /// The decoded device values are applied to `scene` so that "Use device"
-    /// can build the mixer-state choice.
-    pub fn mix_differences_into(&self, scene: &mut Scene) -> Vec<String> {
-        let mut out = Vec::new();
-        if self.words.is_empty() {
-            return out;
-        }
-        scene.normalize_ucx_pairs();
-        let links: Vec<bool> = (0..9)
-            .map(|pair| {
-                scene
-                    .settings
-                    .input_pair_link
-                    .get(pair)
-                    .copied()
-                    .unwrap_or(true)
-            })
-            .collect();
-        let trims: Vec<f32> = (0..scene.inputs.len())
-            .map(|input| trim_gain(scene, input))
-            .collect();
-        let no_trim: Vec<bool> = (0..18)
-            .map(|output| scene.outputs.get(output).is_some_and(|o| o.no_trim))
-            .collect();
-
-        let mut changes = Vec::new();
-        for pair in 0..9 {
-            let block = OUTPUT_BLOCKS[pair];
-            for input in 0..18.min(scene.inputs.len()) {
-                let Some((level_word, pan_word)) = self.mix_record(block, input) else {
-                    continue;
-                };
-                let device_tenths = (level_word as i16) >> 4;
-                let device_pan = (pan_word as i16).clamp(-100, 100) as i8;
-                let (expected_tenths, expected_pan, compare_pan) =
-                    expected_input_fader(scene, &links, &trims, &no_trim, input, pair);
-                let level_differs =
-                    (device_tenths as i32 - expected_tenths as i32).abs() > 1;
-                let pan_differs = compare_pan && device_pan != expected_pan;
-                if !level_differs && !pan_differs {
-                    continue;
-                }
-                out.push(format!(
-                    "AN{} -> {} send: device {:.1} dB / pan {}, TotalControl {:.1} dB / pan {}",
-                    input + 1,
-                    output_pair_label(pair),
-                    device_tenths as f32 / 10.0,
-                    device_pan,
-                    expected_tenths as f32 / 10.0,
-                    expected_pan
-                ));
-                changes.push((input, pair, device_tenths, device_pan));
-            }
-        }
-        for (input, pair, tenths, pan) in changes {
-            apply_input_mix(scene, &links, input, pair, tenths, pan);
-        }
-        out
-    }
-
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         self.differences_into(scene)
     }
 }
 
-/// The trim factor of one input channel, matching the device write path.
-fn trim_gain(scene: &Scene, input: usize) -> f32 {
-    let db = scene.inputs.get(input).map(|c| c.trim).unwrap_or(0.0);
-    10f32.powf(db.clamp(-65.0, 0.0) / 20.0)
-}
-
-/// The trim factor for one send into `channel`, excluding a No-Trim
-/// destination.
-fn dest_trim(trims: &[f32], no_trim: &[bool], input: usize, channel: usize) -> f32 {
-    if no_trim.get(channel).copied().unwrap_or(false) {
-        1.0
-    } else {
-        trims.get(input).copied().unwrap_or(1.0)
-    }
-}
-
-/// The fader-table words `Fireface::ucx_write_input` writes for one input
-/// into one output pair.  Returns `(level tenths, pan, compare pan)`.
-///
-/// A linked pair stores the balance in the effective levels and writes a
-/// zero pan, so the record pan is not compared for it.  An unlinked input
-/// stores its own pan.
-fn expected_input_fader(
-    scene: &Scene,
-    links: &[bool],
-    trims: &[f32],
-    no_trim: &[bool],
-    input: usize,
-    pair: usize,
-) -> (i16, i8, bool) {
-    let linked = links.get(input / 2).copied().unwrap_or(true);
-    if linked {
-        let base = input & !1;
-        let other = base ^ 1;
-        let pan = scene
-            .inputs
-            .get(base)
-            .and_then(|c| c.pans.get(pair))
-            .copied()
-            .unwrap_or(0) as f32
-            / 100.0;
-        let left = scene
-            .inputs
-            .get(base)
-            .and_then(|c| c.volumes.get(pair))
-            .copied()
-            .unwrap_or(0.0)
-            * dest_trim(trims, no_trim, base, pair * 2);
-        let right = scene
-            .inputs
-            .get(other)
-            .and_then(|c| c.volumes.get(pair))
-            .copied()
-            .unwrap_or(0.0)
-            * dest_trim(trims, no_trim, other, pair * 2 + 1);
-        let gain = if input == base {
-            left * (1.0 - pan.max(0.0))
-        } else {
-            right * (1.0 + pan.min(0.0))
-        };
-        (ucx::linear_to_tenths(gain) as i16, 0, false)
-    } else {
-        let volume = scene
-            .inputs
-            .get(input)
-            .and_then(|c| c.volumes.get(pair))
-            .copied()
-            .unwrap_or(0.0);
-        let level = ucx::linear_to_tenths(volume * dest_trim(trims, no_trim, input, pair * 2));
-        let pan = scene
-            .inputs
-            .get(input)
-            .and_then(|c| c.pans.get(pair))
-            .copied()
-            .unwrap_or(0);
-        (level as i16, pan, true)
-    }
-}
-
-/// Apply one decoded input-mix record to the scene.
-fn apply_input_mix(
-    scene: &mut Scene,
-    links: &[bool],
-    input: usize,
-    pair: usize,
-    tenths: i16,
-    pan: i8,
-) {
-    let linear = if tenths <= ucx::MINUS_INF_TENTHS {
-        0.0
-    } else {
-        10f32.powf(tenths as f32 / 200.0)
-    };
-    let linked = links.get(input / 2).copied().unwrap_or(true);
-    if let Some(channel) = scene.inputs.get_mut(input) {
-        if let Some(volume) = channel.volumes.get_mut(pair) {
-            *volume = linear;
-        }
-        if !linked {
-            if let Some(slot) = channel.pans.get_mut(pair) {
-                *slot = pan;
-            }
-        }
-    }
-    if linked {
-        // The linked write keeps the balance in the base channel's pan and
-        // folds it into the effective levels.  Adopting the record's levels
-        // clears the balance.
-        let base = input & !1;
-        if let Some(channel) = scene.inputs.get_mut(base) {
-            if let Some(slot) = channel.pans.get_mut(pair) {
-                *slot = 0;
-            }
-        }
-    }
-}
-
 /// The GUI's output-pair label, in TotalControl's Phones-first pair order.
-fn output_pair_label(pair: usize) -> &'static str {
+pub fn output_pair_label(pair: usize) -> &'static str {
     match pair {
         0 => "Phones 7/8",
         1 => "AN 1/2",
@@ -1383,118 +1224,25 @@ mod tests {
     }
 
     #[test]
-    fn input_mix_record_is_compared_and_applied() {
-        let mut scene = scene();
-        scene.settings.input_pair_link = vec![false; 9];
-        scene.inputs[0].volumes[0] = 1.0;
-        scene.inputs[0].pans[0] = 0;
+    fn the_input_mix_record_maps_the_internal_pair_indices() {
         let mut words = HashMap::new();
-        // Phones pair, input 0: -6.0 dB, centre.
+        // Phones is internal pair 0; AN 1/2 is internal pair 1.
         words.insert(0x18a0, ucx::fader_level(-60));
-        words.insert(0x18a1, 0);
-        let diff = UcxDump::new(words).mix_differences_into(&mut scene);
-        assert!(
-            diff.iter().any(|s| s.contains("AN1 -> Phones 7/8 send")),
-            "{diff:?}"
-        );
-        let expected = 10f32.powf(-6.0 / 20.0);
-        assert!(
-            (scene.inputs[0].volumes[0] - expected).abs() < 0.01,
-            "{}",
-            scene.inputs[0].volumes[0]
-        );
-    }
-
-    #[test]
-    fn input_mix_matches_without_differences() {
-        let mut scene = scene();
-        scene.settings.input_pair_link = vec![false; 9];
-        scene.inputs[0].volumes[0] = 10f32.powf(-6.0 / 20.0);
-        scene.inputs[0].pans[0] = -20;
-        let mut words = HashMap::new();
-        words.insert(0x18a0, ucx::fader_level(-60));
-        words.insert(0x18a1, (-20i16) as u16);
-        let diff = UcxDump::new(words).mix_differences_into(&mut scene);
-        assert!(diff.is_empty(), "{diff:?}");
-    }
-
-    #[test]
-    fn input_link_is_compared_and_applied() {
-        let mut scene = scene();
-        scene.settings.input_pair_link = vec![true; 9];
-        let mut words = HashMap::new();
-        words.insert(0x0002, 0);
-        words.insert(0x0102, 0);
-        let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(
-            diff.iter().any(|s| s.contains("AN1/2 link: device false")),
-            "{diff:?}"
-        );
-        assert!(!scene.settings.input_pair_link[0]);
-    }
-
-    #[test]
-    fn output_link_is_compared_and_applied() {
-        let mut scene = scene();
-        scene.settings.output_link = vec![true; 9];
-        let mut words = HashMap::new();
-        words.insert(0x1204, 0);
-        words.insert(0x1304, 0);
-        let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(
-            diff.iter().any(|s| s.contains("AN 1/2 link: device false")),
-            "{diff:?}"
-        );
-        assert!(!scene.settings.output_link[1]);
-    }
-
-    #[test]
-    fn output_reference_group_is_one_item() {
-        let mut scene = scene();
-        scene.settings.line_out_ref = 2;
-        scene.settings.phones_ref = 1;
-        let mut words = HashMap::new();
-        for block in [0x12, 0x14, 0x16] {
-            words.insert((block << 8) | 0x08, 1);
-        }
-        words.insert(0x1808, 0);
-        let diff = UcxDump::new(words).differences_into(&mut scene);
+        words.insert(0x18a1, 50);
+        words.insert(0x12a0, ucx::fader_level(-120));
+        words.insert(0x12a1, (-20i16) as u16);
+        let dump = UcxDump::new(words);
         assert_eq!(
-            diff.iter()
-                .filter(|s| s.contains("Line outputs reference"))
-                .count(),
-            1,
-            "{diff:?}"
+            dump.input_mix_record(0, 0),
+            Some((ucx::fader_level(-60), 50))
         );
-        assert!(
-            diff.iter().any(|s| s.contains("Phones reference: device 0")),
-            "{diff:?}"
+        assert_eq!(
+            dump.input_mix_record(1, 0),
+            Some((ucx::fader_level(-120), (-20i16) as u16))
         );
-        assert_eq!(scene.settings.line_out_ref, 1);
-        assert_eq!(scene.settings.phones_ref, 0);
-        for idx in 0..2 {
-            assert_eq!(scene.outputs[idx].ref_level, 0, "phones output {idx}");
-        }
-        for idx in 2..8 {
-            assert_eq!(scene.outputs[idx].ref_level, 1, "line output {idx}");
-        }
-    }
-
-    #[test]
-    fn linked_pair_mix_ignores_the_stored_pan() {
-        let mut scene = scene();
-        scene.settings.input_pair_link = vec![true; 9];
-        scene.inputs[0].volumes[0] = 1.0;
-        scene.inputs[1].volumes[0] = 1.0;
-        scene.inputs[0].pans[0] = 0;
-        let mut words = HashMap::new();
-        // The device stores hard L/R pans on a linked pair; the linked write
-        // folds the balance into the levels and stores zero pan.
-        words.insert(0x18a0, ucx::fader_level(0));
-        words.insert(0x18a1, (-100i16) as u16);
-        words.insert(0x18a2, ucx::fader_level(0));
-        words.insert(0x18a3, 100);
-        let diff = UcxDump::new(words).mix_differences_into(&mut scene);
-        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(dump.input_mix_record(2, 0), None);
+        let records = dump.stored_input_mix();
+        assert!(records.contains(&(0, 0, -60, 50)));
+        assert!(records.contains(&(0, 1, -120, -20)));
     }
 }

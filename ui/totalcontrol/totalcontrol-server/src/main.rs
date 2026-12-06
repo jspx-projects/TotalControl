@@ -518,11 +518,11 @@ fn apply_ucx_choice(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> Result<bool, String> {
     let mut adopted = false;
-    // The channel/FX group is the decoded group the typed store can keep.
-    // The hardware-input mixer-send group is decoded by the core dump but its
-    // typed cell mapping is still open (TODO E12/H17), so the server does not
-    // offer a choice that would not round-trip.
-    for group in [MismatchGroup::ChannelFx] {
+    let mut policy = policy;
+    // The channel/FX group settles the input link state, which decides how
+    // the device stores each mixer send.  The mixer group then compares the
+    // stored input records with the typed cell store.
+    for group in [MismatchGroup::ChannelFx, MismatchGroup::Mixer] {
         let items = match group {
             MismatchGroup::ChannelFx => comparison.channel_differences(),
             MismatchGroup::Mixer => comparison.mixer_differences(),
@@ -595,6 +595,7 @@ fn apply_ucx_choice(
                 adopted = true;
             }
             Answer::AlwaysTotalControl => {
+                policy = StartupSync::TotalControl;
                 if let Ok(mut settings) = settings.lock() {
                     settings.set_policy(unit_key, StartupSync::TotalControl);
                     if let Err(error) = settings.save() {

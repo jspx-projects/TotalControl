@@ -1359,8 +1359,11 @@ crosses it.
 
 The per-action law path in §7 is implemented. The law matrix in this section is
 the application point for every transition. The pure `totalcontrol-mixer`
-crate and the declarative matrix skeleton are the first slice; execution is not
-wired. The rows marked open in §14 are not yet implemented.
+crate owns the row table, the resolver and the compiled law order. Link and
+cell transitions resolve their row, compile its order and run the laws through
+one bridge. The other transition kinds still use the per-action path; their
+rows are declared and are wired in later slices. The rows with open items in
+§14 are not yet authoritative.
 
 The matrix is a total function from one transition to one ordered derivation.
 It is not a rewrite relation. A change set is output, never a new transition.
@@ -1613,6 +1616,26 @@ It compares signed tenths and pan with the binary tolerances. `InputMixInverse`
 is the same law read backwards: recover the source fader and balance from the
 records, then rebuild the cells through the cell law.
 
+The comparator and the inverse run in `CoreBackend` over the authoritative
+cell store. The startup flow offers the Mixer group after the Channel/FX
+group; the channel choice establishes the links, trims and No-Trim predicates
+the cell law uses. An absent record is off. A muted source keeps its stored
+send and is not compared.
+
+Adoption stores the display value the served cell carries:
+
+| Source | Destination | Adopted cell |
+|---|---|---|
+| split | linked | level is the record level divided by the destination trim; pan is the record pan |
+| linked | linked | one source level `V = max(a, b)` and one balance `P` solved from both records; both source cells take `V` and `P` |
+| linked | split | level is the even-side record plus the `+6.02 dB` display offset; no trim and no pan record |
+| split | split | level is the even-side record; the pan is stored and not compared |
+| any, missing record | any | off: `-300 dB`, or `-293.98 dB` for a split-destination linked source |
+
+The split-destination even side is the compared side. Its odd side remains in
+the stored cell and is not compared or adopted until a capture moves one side
+and dumps the record.
+
 Equivalence with the binary comparison is a differential-test claim, not a
 design assumption. Every source/destination/link/trim/mute class needs a
 captured or generated device response. A class without that evidence is blocked
@@ -1630,16 +1653,17 @@ the binary. A class that is not proven stays non-authoritative.
 | Source | Destination | Law |
 |---|---|---|
 | split | linked | record level is post-trim volume; pan is the source pan; invert to one cell |
-| split | split | record level and pan map to the two side cells through the equal-power law; compare both sides; adopt both only when neither side matches |
+| split | split | the even-side record maps to the even side cell; the odd side stays stored and is not compared |
 | linked | linked | two records are the effective left/right; solve `(V,P)`; write both source cells |
 | linked | split | two records are the effective left/right; solve `(V,P)`; write the two displayed side cells |
 | any | any, muted | skip comparison and adoption; retain the stored send |
 | any | any, No-Trim | use the destination side's trim predicate |
 | any | any, missing record | absent is off, not 0 dB |
 
-The split destination with a split source remains open: one record carries one
-level and one pan, but the two side cells can differ. The comparator compares
-both parsed sides; adoption is allowed only when neither side matches.
+The split destination with a split source remains open. The dump carries the
+even-side record; the odd side has no read source in this slice. The comparator
+and adoption use the even side. The odd side stays in the stored cell until a
+capture moves one side and dumps the record.
 
 The group compares the hardware-input sends only. It does not compare playback
 sends, the output fader, the output strip leaves or the Main row.
@@ -1798,10 +1822,10 @@ These items need evidence. None changes the model shape.
 |---|---|---|
 | Read-back versus authority axes | Device-backed field | `ObservedMixer` and the per-field `Authority`/`Sync` axes both describe the device relationship. The first slice keeps both. Decide later whether device-backed fields drop the duplicate authority. |
 | Split-flag record branch | UCX input-mix record | The branch at `0x100075e74` is decoded structurally. Its producer and wire meaning are open. |
-| Adoption branch closed form | UCX input-mix record | The parse is decoded. The exact adoption reduction for linked and split sources is a hypothesis. |
+| Adoption branch closed form | UCX input-mix record | The reduction is implemented for the compared even side. The split-destination odd side and any branch the capture does not exercise remain open. |
 | Pre-trim or post-trim host matrix | UCX input-mix record | The record is post-trim. Whether the host matrix stores pre-trim or post-trim values is not captured. |
 | Mute and solo interaction | Input-mix record | Whether a muted source's record is off or retains the send is open. The first slice skips a muted source. |
-| Comparator equivalence | Input-mix record | Word round-trip is the law. Equivalence with the binary comparison is proven per source/destination/link/trim/mute class by differential tests. Unproven classes are not authoritative. |
+| Comparator equivalence | Input-mix record | Word round-trip is implemented and is the law. Equivalence with the binary comparison is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 

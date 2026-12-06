@@ -248,7 +248,6 @@ pub struct UcxComparison {
     base: Scene,
     backend: CoreBackend<MockDevice>,
     channel_device: Option<Scene>,
-    mix_device: Option<Scene>,
 }
 
 impl UcxComparison {
@@ -272,7 +271,6 @@ impl UcxComparison {
             base,
             backend,
             channel_device: None,
-            mix_device: None,
         })
     }
 
@@ -303,22 +301,33 @@ impl UcxComparison {
         merge_channel_group(&mut self.base, device);
     }
 
-    /// The hardware-input mixer differences, and the device scene they
-    /// produce.  Run after the channel group is settled: the input link
-    /// state decides how the device stores each send.
+    /// The hardware-input mixer differences.  Run after the channel group is
+    /// settled: the input link state decides how the device stores each send.
+    ///
+    /// The comparison runs over the typed cell store, not a scene round trip.
+    /// The chosen channel values are first applied to the offline model so
+    /// the link, trim and No-Trim predicates match the values the write path
+    /// will use.
     pub fn mixer_differences(&mut self) -> Vec<String> {
-        let mut scene = self.base.clone();
-        let items = self.dump.mix_differences_into(&mut scene);
-        self.mix_device = Some(scene);
-        items
+        self.apply_base_to_backend();
+        self.backend.input_mix_differences(&self.dump)
     }
 
-    /// Merge the mixer device values when the user chose the device.
+    /// Adopt the unit's hardware-input records when the user chose the device.
     pub fn apply_mixer_device(&mut self) {
-        let Some(device) = self.mix_device.as_ref() else {
-            return;
-        };
-        merge_mixer_group(&mut self.base, device);
+        self.apply_base_to_backend();
+        self.backend.adopt_input_mix(&self.dump);
+    }
+
+    /// Apply the chosen channel scene to the offline model without touching
+    /// the saved cell store.  The comparator reads link, trim and No-Trim
+    /// predicates from the device model.
+    fn apply_base_to_backend(&mut self) {
+        let scene = self.base.clone();
+        if self.backend.device_mut().apply_scene(&scene).is_ok() {
+            self.backend.refresh_state();
+            self.backend.refresh_link_leaves();
+        }
     }
 
     /// The final TCS-state document for the chosen values.
@@ -344,11 +353,12 @@ impl UcxComparison {
 
     /// The differences left after a chosen state was written.
     ///
-    /// Only the channel/FX group is compared in the startup flow.  The
-    /// hardware-input mixer group needs a direct typed-cell comparison before
-    /// it can be offered; its decoder is kept for that work.
+    /// Both startup groups are checked, so a failed mixer adoption is never
+    /// reported as a clean sync.
     pub fn remaining(&mut self) -> Vec<String> {
-        self.channel_differences()
+        let mut items = self.channel_differences();
+        items.extend(self.mixer_differences());
+        items
     }
 }
 
@@ -368,15 +378,6 @@ fn merge_channel_group(base: &mut Scene, device: &Scene) {
     base.outputs = device.outputs.clone();
     base.settings = device.settings.clone();
     base.matrix_overrides = device.matrix_overrides.clone();
-}
-
-/// Merge the mixer group: the hardware-input sends only.
-fn merge_mixer_group(base: &mut Scene, device: &Scene) {
-    for (target, source) in base.inputs.iter_mut().zip(device.inputs.iter()) {
-        target.volumes = source.volumes.clone();
-        target.pans = source.pans.clone();
-        target.balance = source.balance.clone();
-    }
 }
 
 #[cfg(test)]
@@ -507,6 +508,49 @@ mod tests {
             cell,
             Some(-12.0),
             "the channel choice must not clear the saved sends"
+        );
+    }
+
+    #[test]
+    fn a_mixer_device_choice_adopts_the_unit_sends() {
+        use crate::record::{decode_records, f32_value, value_f32};
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::protocol::ucx;
+
+        let mut saved = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        saved
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split the input pair");
+        saved.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-6.0)),
+            (cell_key(0, 2, 1, 0), f32_value(0.0)),
+        ]);
+        let saved = saved.persist_live_state();
+
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-180));
+        words.insert(0x12a1, 0);
+        let mut comparison = UcxComparison::new(Model::Ucx, &saved)
+            .expect("comparison")
+            .with_dump(words);
+        let items = comparison.mixer_differences();
+        assert!(
+            items.iter().any(|item| item.contains("AN1 -> AN 1/2 send")),
+            "{items:?}"
+        );
+        comparison.apply_mixer_device();
+        let document = comparison.document().expect("document");
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        let cell = decode_records(&restored.blob())
+            .into_iter()
+            .find(|(key, _)| *key == cell_key(0, 2, 0, 0))
+            .map(|(_, value)| value_f32(&value));
+        assert_eq!(
+            cell,
+            Some(-18.0),
+            "the mixer choice must write the unit's send"
         );
     }
 

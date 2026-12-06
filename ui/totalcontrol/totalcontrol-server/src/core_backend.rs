@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
 
+use totalcontrol_core::fireface::{dump::output_pair_label, protocol::ucx, UcxDump};
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice, TalkbackConfig};
 use totalcontrol_mixer::laws::{
     compile_row, resolve, Direction, LawContext, LawId, TransitionKind,
@@ -54,6 +55,38 @@ impl Default for CellValue {
             materialised: false,
         }
     }
+}
+
+/// One hardware-input send whose unit record the startup comparison checks.
+///
+/// The unit stores one record for each hardware input into each output pair.
+/// A linked source pair is one target with two records; a split source is one
+/// target per channel.
+#[derive(Clone, Copy, Debug)]
+enum InputMixTarget {
+    /// One record for one hardware input.
+    Mono {
+        input: usize,
+        /// Internal output pair (0 = Phones, 1 = AN 1/2).
+        pair: usize,
+        /// Server cell destination.
+        dest: usize,
+        /// Output channel whose trim applies; `None` leaves the gain untrimmed.
+        trim_output: Option<usize>,
+        /// The cell carries the split-destination `+6.02 dB` display offset.
+        split_offset: bool,
+        /// Whether the record carries a comparable pan word.
+        compare_pan: bool,
+    },
+    /// Two records for one linked hardware-input pair.
+    Pair {
+        even: usize,
+        odd: usize,
+        pair: usize,
+        dest: usize,
+        trim_even: usize,
+        trim_odd: usize,
+    },
 }
 
 /// One written cell whose leaf the action confirms from the device.
@@ -3751,6 +3784,431 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         );
     }
 
+    /// The trim factor of one hardware input into one output channel.
+    ///
+    /// A No-Trim destination is excluded.  The factor matches the device's
+    /// send writer, so the comparator and the writer share one law.
+    fn input_trim_factor(&self, input: usize, output: usize) -> f32 {
+        if self
+            .device
+            .outputs()
+            .get(output)
+            .is_some_and(|channel| channel.no_trim)
+        {
+            return 1.0;
+        }
+        let db = self
+            .device
+            .inputs()
+            .get(input)
+            .map(|channel| channel.trim)
+            .unwrap_or(0.0);
+        10f32.powf(db.clamp(-65.0, 0.0) / 20.0)
+    }
+
+    /// Whether a hardware input is muted.  A muted source keeps its stored
+    /// send and is not compared or adopted.
+    fn input_mix_source_muted(&self, input: usize) -> bool {
+        self.device
+            .inputs()
+            .get(input)
+            .map(|channel| channel.mute)
+            .unwrap_or(false)
+    }
+
+    /// The hardware-input sends the unit record describes, in the same
+    /// source/destination classes the server writes.
+    fn input_mix_targets(&self) -> Vec<InputMixTarget> {
+        let mut targets = Vec::new();
+        let inputs = self.device.inputs().len().min(18);
+        let order = self.device.output_display_order();
+        for pair in 0..self.device.output_pair_count().min(9) {
+            let display = order.iter().position(|candidate| *candidate == pair).unwrap_or(pair);
+            let dest = HARDWARE_DESTINATION_BASE + display * 2;
+            let linked_destination = self.device.output_linked(pair);
+            for input in 0..inputs {
+                let linked_source = self.device.input_pair_linked(input / 2);
+                if linked_source && input % 2 == 1 {
+                    continue;
+                }
+                if linked_destination {
+                    if linked_source {
+                        let even = input & !1;
+                        let odd = even + 1;
+                        if odd >= inputs {
+                            continue;
+                        }
+                        targets.push(InputMixTarget::Pair {
+                            even,
+                            odd,
+                            pair,
+                            dest,
+                            trim_even: pair * 2,
+                            trim_odd: pair * 2 + 1,
+                        });
+                    } else {
+                        targets.push(InputMixTarget::Mono {
+                            input,
+                            pair,
+                            dest,
+                            trim_output: Some(pair * 2),
+                            split_offset: false,
+                            compare_pan: true,
+                        });
+                    }
+                } else {
+                    targets.push(InputMixTarget::Mono {
+                        input,
+                        pair,
+                        dest,
+                        trim_output: None,
+                        split_offset: linked_source,
+                        compare_pan: false,
+                    });
+                }
+            }
+        }
+        targets
+    }
+
+    /// The level and pan words the server's input writer would produce for
+    /// one mono hardware-input send.
+    fn input_mix_mono_expected(
+        &self,
+        input: usize,
+        dest: usize,
+        trim_output: Option<usize>,
+        split_offset: bool,
+        compare_pan: bool,
+    ) -> (i16, i8) {
+        let cell = self.cell(serialize::BLOCK_SOURCE_INPUT, input, dest);
+        let level = if cell.level <= -65.0 {
+            ucx::MINUS_INF_TENTHS
+        } else {
+            let display = if split_offset {
+                cell.level - 6.02
+            } else {
+                cell.level
+            };
+            let linear = 10f32.powf(display / 20.0);
+            let linear = match trim_output {
+                Some(output) => linear * self.input_trim_factor(input, output),
+                None => linear,
+            };
+            if linear <= 0.0 {
+                ucx::MINUS_INF_TENTHS
+            } else {
+                ucx::linear_to_tenths(linear) as i16
+            }
+        };
+        let pan = if compare_pan {
+            (cell.pan * 100.0).round().clamp(-100.0, 100.0) as i8
+        } else {
+            0
+        };
+        (level, pan)
+    }
+
+    /// The level and pan words for one linked hardware-input pair.
+    fn input_mix_pair_expected(
+        &self,
+        even: usize,
+        odd: usize,
+        dest: usize,
+        trim_even: usize,
+        trim_odd: usize,
+    ) -> ((i16, i8), (i16, i8)) {
+        let even_cell = self.cell(serialize::BLOCK_SOURCE_INPUT, even, dest);
+        let odd_cell = self.cell(serialize::BLOCK_SOURCE_INPUT, odd, dest);
+        let balance = even_cell.pan.clamp(-1.0, 1.0);
+        let left = if even_cell.level <= -65.0 {
+            0.0
+        } else {
+            10f32.powf(even_cell.level / 20.0)
+        } * self.input_trim_factor(even, trim_even)
+            * (1.0 - balance.max(0.0));
+        let right = if odd_cell.level <= -65.0 {
+            0.0
+        } else {
+            10f32.powf(odd_cell.level / 20.0)
+        } * self.input_trim_factor(odd, trim_odd)
+            * (1.0 + balance.min(0.0));
+        let word = |linear: f32| {
+            if linear <= 0.0 {
+                ucx::MINUS_INF_TENTHS
+            } else {
+                ucx::linear_to_tenths(linear) as i16
+            }
+        };
+        ((word(left), 0), (word(right), 0))
+    }
+
+    /// Decode one record's level tenths and pan.  An absent record is off.
+    fn input_mix_record_words(record: Option<(u16, u16)>) -> (i16, i8) {
+        match record {
+            Some((level, pan)) => (
+                (level as i16) >> 4,
+                (pan as i16).clamp(-100, 100) as i8,
+            ),
+            None => (ucx::MINUS_INF_TENTHS, 0),
+        }
+    }
+
+    fn input_mix_message(
+        input: usize,
+        pair: usize,
+        device: (i16, i8),
+        expected: (i16, i8),
+        compare_pan: bool,
+    ) -> String {
+        if compare_pan {
+            format!(
+                "AN{} -> {} send: device {:.1} dB / pan {}, TotalControl {:.1} dB / pan {}",
+                input + 1,
+                output_pair_label(pair),
+                device.0 as f32 / 10.0,
+                device.1,
+                expected.0 as f32 / 10.0,
+                expected.1
+            )
+        } else {
+            format!(
+                "AN{} -> {} send: device {:.1} dB, TotalControl {:.1} dB",
+                input + 1,
+                output_pair_label(pair),
+                device.0 as f32 / 10.0,
+                expected.0 as f32 / 10.0
+            )
+        }
+    }
+
+    /// Compare the unit's stored hardware-input records with the server cells.
+    ///
+    /// The comparison is a word round-trip: it builds the record words the
+    /// server's input writer would produce for the stored cells and compares
+    /// them with the dump.  The tolerance is `0.07 dB` for level and `0.007`
+    /// for pan, which on the integer words is an exact match.
+    pub(crate) fn input_mix_differences(&self, dump: &UcxDump) -> Vec<String> {
+        let mut out = Vec::new();
+        if dump.words.is_empty() {
+            return out;
+        }
+        for target in self.input_mix_targets() {
+            match target {
+                InputMixTarget::Mono {
+                    input,
+                    pair,
+                    dest,
+                    trim_output,
+                    split_offset,
+                    compare_pan,
+                } => {
+                    if self.input_mix_source_muted(input) {
+                        continue;
+                    }
+                    let expected = self.input_mix_mono_expected(
+                        input,
+                        dest,
+                        trim_output,
+                        split_offset,
+                        compare_pan,
+                    );
+                    let device = Self::input_mix_record_words(
+                        dump.input_mix_record(pair, input),
+                    );
+                    // An off send has no meaningful pan word.  Compare the
+                    // pan only when both sides carry a level.
+                    let compare_pan = compare_pan
+                        && expected.0 > ucx::MINUS_INF_TENTHS
+                        && device.0 > ucx::MINUS_INF_TENTHS;
+                    let differs = device.0 != expected.0
+                        || (compare_pan && device.1 != expected.1);
+                    if differs {
+                        out.push(Self::input_mix_message(
+                            input,
+                            pair,
+                            device,
+                            expected,
+                            compare_pan,
+                        ));
+                    }
+                }
+                InputMixTarget::Pair {
+                    even,
+                    odd,
+                    pair,
+                    dest,
+                    trim_even,
+                    trim_odd,
+                } => {
+                    if self.input_mix_source_muted(even) {
+                        continue;
+                    }
+                    let (expected_even, expected_odd) = self.input_mix_pair_expected(
+                        even, odd, dest, trim_even, trim_odd,
+                    );
+                    let device_even = Self::input_mix_record_words(
+                        dump.input_mix_record(pair, even),
+                    );
+                    let device_odd = Self::input_mix_record_words(
+                        dump.input_mix_record(pair, odd),
+                    );
+                    if device_even.0 != expected_even.0 {
+                        out.push(Self::input_mix_message(
+                            even,
+                            pair,
+                            device_even,
+                            expected_even,
+                            false,
+                        ));
+                    }
+                    if device_odd.0 != expected_odd.0 {
+                        out.push(Self::input_mix_message(
+                            odd,
+                            pair,
+                            device_odd,
+                            expected_odd,
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// One record's host gain before trim.  A missing or off record is zero.
+    fn input_mix_record_gain(
+        &self,
+        record: Option<(u16, u16)>,
+        input: usize,
+        output: usize,
+    ) -> f32 {
+        let (level, _) = Self::input_mix_record_words(record);
+        if level <= ucx::MINUS_INF_TENTHS {
+            return 0.0;
+        }
+        let linear = 10f32.powf(level as f32 / 200.0);
+        linear / self.input_trim_factor(input, output)
+    }
+
+    /// Store one adopted hardware-input cell and return whether it changed.
+    fn set_input_mix_cell(
+        &mut self,
+        input: usize,
+        dest: usize,
+        level: f32,
+        pan: Option<f32>,
+    ) -> bool {
+        let before = self.cell(serialize::BLOCK_SOURCE_INPUT, input, dest);
+        let next = CellValue {
+            level,
+            pan: pan.unwrap_or(before.pan),
+            flags: before.flags,
+            materialised: self.cell_displayed(serialize::BLOCK_SOURCE_INPUT, input, dest),
+        };
+        if (before.level - next.level).abs() < 0.0001
+            && (before.pan - next.pan).abs() < 0.0001
+        {
+            return false;
+        }
+        self.cells
+            .insert((serialize::BLOCK_SOURCE_INPUT, input as u8, dest as u8), next);
+        self.sync_cell(Family::Input, input, dest);
+        true
+    }
+
+    /// Adopt the unit's stored hardware-input records into the server cells.
+    ///
+    /// This is the inverse law for the classes the comparator checks.  It
+    /// returns the number of changed cells and rebuilds the derived Main row.
+    pub(crate) fn adopt_input_mix(&mut self, dump: &UcxDump) -> usize {
+        let mut changed = 0;
+        for target in self.input_mix_targets() {
+            match target {
+                InputMixTarget::Mono {
+                    input,
+                    pair,
+                    dest,
+                    trim_output,
+                    split_offset,
+                    compare_pan,
+                } => {
+                    if self.input_mix_source_muted(input) {
+                        continue;
+                    }
+                    let record = dump.input_mix_record(pair, input);
+                    let (tenths, pan) = Self::input_mix_record_words(record);
+                    let gain = if tenths <= ucx::MINUS_INF_TENTHS {
+                        0.0
+                    } else {
+                        10f32.powf(tenths as f32 / 200.0)
+                    };
+                    let gain = match trim_output {
+                        Some(output) => gain / self.input_trim_factor(input, output),
+                        None => gain,
+                    };
+                    let level = if gain <= 0.0 {
+                        if split_offset {
+                            serialize::SPLIT_OFF_DB
+                        } else {
+                            serialize::CELL_OFF_DB
+                        }
+                    } else {
+                        serialize::linear_to_db(gain)
+                            + if split_offset { 6.02 } else { 0.0 }
+                    };
+                    let pan = compare_pan.then_some(pan as f32 / 100.0);
+                    if self.set_input_mix_cell(input, dest, level, pan) {
+                        changed += 1;
+                    }
+                }
+                InputMixTarget::Pair {
+                    even,
+                    odd,
+                    pair,
+                    dest,
+                    trim_even,
+                    trim_odd,
+                } => {
+                    if self.input_mix_source_muted(even) {
+                        continue;
+                    }
+                    let a = self.input_mix_record_gain(
+                        dump.input_mix_record(pair, even),
+                        even,
+                        trim_even,
+                    );
+                    let b = self.input_mix_record_gain(
+                        dump.input_mix_record(pair, odd),
+                        odd,
+                        trim_odd,
+                    );
+                    let level = a.max(b);
+                    let balance = if a > b {
+                        b / a - 1.0
+                    } else if b > a {
+                        1.0 - a / b
+                    } else {
+                        0.0
+                    }
+                    .clamp(-1.0, 1.0);
+                    let level = serialize::linear_to_db(level);
+                    for source in [even, odd] {
+                        if self.set_input_mix_cell(source, dest, level, Some(balance)) {
+                            changed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if changed > 0 {
+            self.recompute_main_display();
+            self.sync_main_cells();
+        }
+        changed
+    }
+
     /// Queue one device operation, or run it at once outside an action.
     fn emit(&mut self, op: WriteOp) -> WriteOutcome {
         if let Some(action) = self.action.as_mut() {
@@ -6668,6 +7126,397 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.solo_group_fanout = false;
     }
 
+    /// Apply one mixer-cell record through the compiled Cell row.
+    fn run_cell_laws(
+        &mut self,
+        source_block: u8,
+        source: usize,
+        dest: usize,
+        field: u16,
+        number: f32,
+    ) -> bool {
+        let row = match resolve(TransitionKind::Cell, Direction::Any, LawContext::ANY) {
+            Ok(row) => row,
+            Err(error) => {
+                log::warn!("cell law row is missing: {error:?}");
+                return false;
+            }
+        };
+        let order = match compile_row(row) {
+            Ok(order) => order,
+            Err(error) => {
+                log::warn!("cell law row does not compile: {error:?}");
+                return false;
+            }
+        };
+        let mut handled = false;
+        for law in order {
+            match law {
+                LawId::CellLevelStore if field == 0 => {
+                    handled = self.write_cell_record(source_block, source, dest, field, number);
+                }
+                LawId::CellPanStore if field == 1 => {
+                    handled = self.write_cell_record(source_block, source, dest, field, number);
+                }
+                LawId::CellFlagsStore if field == 2 => {
+                    handled = self.write_cell_record(source_block, source, dest, field, number);
+                }
+                LawId::CellLevelStore
+                | LawId::CellPanStore
+                | LawId::CellFlagsStore
+                | LawId::MirrorLinkedSource
+                | LawId::MainScan
+                | LawId::MainMirror
+                | LawId::MainSend
+                | LawId::CellReconcile => {}
+                other => {
+                    log::warn!("cell row contains an unsupported law: {other:?}");
+                }
+            }
+        }
+        handled
+    }
+
+    /// Apply one mixer-cell field to the store and derive its Main row.
+    fn write_cell_record(
+        &mut self,
+        source_block: u8,
+        source: usize,
+        dest: usize,
+        field: u16,
+        number: f32,
+    ) -> bool {
+        // A mixer cell addresses one mono source and one mono output
+        // channel.  The source block in the kind byte selects hardware
+        // input or software playback; a linked pair is addressed by its
+        // even base channel and stands for both channels.
+        let Some(channel) = self.source(source_block, source) else {
+            return false;
+        };
+        let linked = match channel {
+            ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
+            ChannelId::Playback(i) => self.device.playback_linked(i / 2),
+            ChannelId::Output(_) => false,
+        };
+        let muted = self.source_muted(channel);
+        // A linked pair is addressed by its even base channel.  An odd
+        // key is not an address the host applies.
+        if linked && source % 2 == 1 {
+            return true;
+        }
+        // Destination 0 is the Main bus; it is a separate destination and
+        // does not change the assigned pair's own cells.
+        if dest < HARDWARE_DESTINATION_BASE {
+            if field > 2 {
+                return false;
+            }
+            if field == 0 {
+                // The Main cell is the display of the source fader.  A
+                // Main write to an unrouted source returns the cell to
+                // the block default; a routed source shifts every routed
+                // destination by the same dB delta.
+                if !self.source_is_routed(source_block, source) {
+                    let main_source = if linked { source & !1 } else { source };
+                    self.set_main_cell(
+                        source_block,
+                        main_source as u8,
+                        0,
+                        Self::main_default(source_block, 0),
+                    );
+                    self.confirm_derived();
+                    return true;
+                }
+                let old = self.main_cell(source_block, source as u8, 0);
+                self.apply_main_delta(channel, number - old);
+            }
+            if field == 1 {
+                if !self.source_is_routed(source_block, source) {
+                    // The Main pan of an unrouted source has no cell to
+                    // shift.  `cell_helper_a` would leave row 0 at the
+                    // default, which the reset path already holds.
+                    return true;
+                }
+                let old = self.main_cell(source_block, source as u8, 1);
+                self.apply_main_pan(channel, number - old);
+                // `cell_helper_a` recomputes row 0 after the fan-out.
+                if linked {
+                    self.recompute_main_pair(source_block, source & !1);
+                } else {
+                    self.recompute_main_source(source_block, source);
+                }
+                self.confirm_derived();
+                return true;
+            }
+            // Level and flags are stored on the Main row.  A flags write
+            // (solo) is not a pan master write.
+            self.set_main_cell(source_block, source as u8, field as u8, number);
+            if field == 0 {
+                self.apply_main_source(source_block, source);
+            }
+            self.confirm_derived();
+            return true;
+        }
+        // The hardware output pairs start at destination 2, so pair `p`
+        // channel `s` is `2 + 2p + s`.
+        let output = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+        let pair = output / 2;
+        let side = output % 2;
+        let block = self.device.matrix_blocks_for_pair(pair)[side];
+        let split = !self.device.output_linked(pair);
+        // A linked source pair writes both of its channels; an unlinked
+        // source writes the addressed channel only.
+        let mut sources = vec![channel];
+        if linked {
+            sources = match channel {
+                ChannelId::Input(i) => {
+                    vec![ChannelId::Input(i & !1), ChannelId::Input(i | 1)]
+                }
+                ChannelId::Playback(i) => {
+                    vec![ChannelId::Playback(i & !1), ChannelId::Playback(i | 1)]
+                }
+                ChannelId::Output(_) => sources,
+            };
+        }
+        // A live cell write replaces the stored leaf for the addressed
+        // source channel.  On a split destination the side selects the
+        // source, so only that side's source leaf changes.
+        let store_sources: Vec<ChannelId> = if split {
+            vec![if linked {
+                Self::source_for_destination_side(channel, side)
+            } else {
+                channel
+            }]
+        } else {
+            sources.clone()
+        };
+        let source_indexes: Vec<usize> = store_sources
+            .iter()
+            .filter_map(|target| match target {
+                ChannelId::Input(index) | ChannelId::Playback(index) => Some(*index),
+                ChannelId::Output(_) => None,
+            })
+            .collect();
+        // A hardware send writes only its own cell.  The Main display
+        // moves only on a Main cell write or on a reset.
+        let fader_old = if field == 0 {
+            Some(self.cell(source_block, source, dest).level)
+        } else {
+            None
+        };
+        let handled = match field {
+            0 => {
+                // A split destination shows a linked source pair with
+                // the +6.02 dB display offset; the device gain is the
+                // value without it.  A mono source shows the actual
+                // per-block matrix level.
+                // The fader minimum is -64.9 dB. A write at -65 dB or
+                // below removes the routing; the off record is -300.
+                // The device clamps a fader at 2.0 (+6.02 dB), so the
+                // displayed leaf is clamped with the gain; a saved level
+                // above the range otherwise fails the plan read-back.
+                let (gain, level) = if number <= -65.0 {
+                    (0.0, number)
+                } else {
+                    let gain_db = if split && linked {
+                        number - 6.02
+                    } else {
+                        number
+                    };
+                    let gain = db_to_linear(gain_db).clamp(0.0, 2.0);
+                    let level = if gain_db > 6.0206 {
+                        if split && linked {
+                            linear_to_db(gain) + 6.02
+                        } else {
+                            linear_to_db(gain)
+                        }
+                    } else {
+                        number
+                    };
+                    (gain, level)
+                };
+                let was_unrouted = self.device.routed_pairs_for(channel).is_empty();
+                let reference = dest - HARDWARE_DESTINATION_BASE < 2;
+                if !muted {
+                    if !split {
+                        // A linked output pair has one pair-level send.
+                        for target in &sources {
+                            self.emit(WriteOp::PairVolume {
+                                channel: *target,
+                                pair,
+                                gain,
+                            });
+                        }
+                    } else {
+                        // A split output pair has one cell per side.  A
+                        // linked source pair puts the even source on the
+                        // left side and the odd source on the right side;
+                        // the addressed cell writes only its own side.
+                        let target = if linked {
+                            Self::source_for_destination_side(channel, side)
+                        } else {
+                            channel
+                        };
+                        self.emit(WriteOp::MatrixCell {
+                            channel: target,
+                            block,
+                            gain,
+                        });
+                        self.emit(WriteOp::SplitSourceFader {
+                            channel: target,
+                            block,
+                            gain,
+                        });
+                    }
+                }
+                for &index in &source_indexes {
+                    let materialised = self.cell_displayed(source_block, index, dest);
+                    let cell = self.cell_mut(source_block, index, dest);
+                    cell.level = level;
+                    cell.materialised = materialised;
+                }
+                // A level write to any cell other than the Main display
+                // rebuilds the Main row through cell_helper_a.  A load
+                // suppresses the derivation and runs one display pass
+                // after the primary writes.
+                if !self.loading {
+                    let main_source = if linked { source & !1 } else { source };
+                    self.recompute_main_source(source_block, main_source);
+                    if gain > 0.0 && (was_unrouted || reference) {
+                        self.set_main_cell_silent(
+                            source_block,
+                            main_source as u8,
+                            0,
+                            level,
+                        );
+                        if split && linked {
+                            let pan = self
+                                .device
+                                .pair_block_balance(channel, block)
+                                .unwrap_or(if side == 0 { -100 } else { 100 });
+                            self.set_main_cell_silent(
+                                source_block,
+                                main_source as u8,
+                                1,
+                                pan as f32 / 100.0,
+                            );
+                        }
+                    }
+                    if linked {
+                        let level = self.main_cell(source_block, main_source as u8, 0);
+                        let pan = self.main_cell(source_block, main_source as u8, 1);
+                        self.set_main_cell_silent(
+                            source_block,
+                            (main_source + 1) as u8,
+                            0,
+                            level,
+                        );
+                        self.set_main_cell_silent(
+                            source_block,
+                            (main_source + 1) as u8,
+                            1,
+                            pan,
+                        );
+                    }
+                    self.apply_main_source(source_block, main_source);
+                }
+                true
+            }
+            1 => {
+                let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
+                if !muted && self.device.output_linked(pair) {
+                    for target in &sources {
+                        self.emit(WriteOp::PairPan {
+                            channel: *target,
+                            pair,
+                            pan: balance,
+                        });
+                    }
+                }
+                // A split destination's cell pan is a stored value only.
+                // The side is the pan; TMFX writes no device cell for it.
+                for &index in &source_indexes {
+                    let materialised = self.cell_displayed(source_block, index, dest);
+                    let cell = self.cell_mut(source_block, index, dest);
+                    cell.pan = number;
+                    cell.materialised = materialised;
+                }
+                // A pan write also feeds cell_helper_a: the Main pan is
+                // the mean of the contributing destination pans.  A load
+                // suppresses the derivation.
+                if !self.loading {
+                    let main_source = if linked { source & !1 } else { source };
+                    self.recompute_main_source(source_block, main_source);
+                    if linked {
+                        let level = self.main_cell(source_block, main_source as u8, 0);
+                        let pan = self.main_cell(source_block, main_source as u8, 1);
+                        self.set_main_cell_silent(
+                            source_block,
+                            (main_source + 1) as u8,
+                            0,
+                            level,
+                        );
+                        self.set_main_cell_silent(
+                            source_block,
+                            (main_source + 1) as u8,
+                            1,
+                            pan,
+                        );
+                    }
+                }
+                true
+            }
+            2 => {
+                // Cell property 2 is a bitmask; bit 6 is Solo.  Solo is
+                // scoped to the destination pair (submix).  Bits 12..15
+                // are the stored fader groups and bit 16 is the free
+                // group.  The key's high property byte is the selected
+                // submix, carried on every fader click.
+                let bits = number.round() as i64 as u32;
+                let on = (bits & 0x40) != 0;
+                self.emit(WriteOp::Solo {
+                    channel,
+                    pair,
+                    on,
+                });
+                for &index in &source_indexes {
+                    let materialised = self.cell_displayed(source_block, index, dest);
+                    let cell = self.cell_mut(source_block, index, dest);
+                    cell.flags = number;
+                    cell.materialised = materialised;
+                }
+                // The cell carries the mask per source and destination.
+                // A plain click leaves it unchanged; a Groups card edit
+                // writes the new mask here.  A cell click does not select
+                // a submix; only an output fader does.
+                self.fan_out_solo_group(source_block, source, dest, number);
+                true
+            }
+            _ => false,
+        };
+        let family = if source_block == serialize::BLOCK_SOURCE_INPUT {
+            Family::Input
+        } else {
+            Family::Playback
+        };
+        if handled {
+            for &index in &source_indexes {
+                self.confirm_cell(family, index, dest, field as u8, number);
+            }
+        }
+        if let Some(old) = fader_old {
+            if handled {
+                self.fan_out_fader_delta(
+                    family,
+                    source_block,
+                    source,
+                    dest,
+                    number - old,
+                );
+            }
+        }
+        handled
+    }
+
     /// The body of [`Self::write`], without the linked-pair mirror.
     fn write_record(&mut self, key: crate::record::Key, value: crate::record::Value) -> bool {
         use crate::record::value_f32;
@@ -6735,339 +7584,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 _ => false,
             }
         } else if let Some(source_block) = crate::state_map::cell_source_block(&key) {
-            // A mixer cell addresses one mono source and one mono output
-            // channel.  The source block in the kind byte selects hardware
-            // input or software playback; a linked pair is addressed by its
-            // even base channel and stands for both channels.
             let source = (element & 0xff) as usize;
             let dest = (property >> 8) as usize;
             let field = property & 0xff;
-            let Some(channel) = self.source(source_block, source) else {
-                return false;
-            };
-            let linked = match channel {
-                ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
-                ChannelId::Playback(i) => self.device.playback_linked(i / 2),
-                ChannelId::Output(_) => false,
-            };
-            let muted = self.source_muted(channel);
-            // A linked pair is addressed by its even base channel.  An odd
-            // key is not an address the host applies.
-            if linked && source % 2 == 1 {
-                return true;
-            }
-            // Destination 0 is the Main bus; it is a separate destination and
-            // does not change the assigned pair's own cells.
-            if dest < HARDWARE_DESTINATION_BASE {
-                let field = property & 0xff;
-                if field > 2 {
-                    return false;
-                }
-                if field == 0 {
-                    // The Main cell is the display of the source fader.  A
-                    // Main write to an unrouted source returns the cell to
-                    // the block default; a routed source shifts every routed
-                    // destination by the same dB delta.
-                    if !self.source_is_routed(source_block, source) {
-                        let main_source = if linked { source & !1 } else { source };
-                        self.set_main_cell(
-                            source_block,
-                            main_source as u8,
-                            0,
-                            Self::main_default(source_block, 0),
-                        );
-                        self.confirm_derived();
-                        return true;
-                    }
-                    let old = self.main_cell(source_block, source as u8, 0);
-                    self.apply_main_delta(channel, number - old);
-                }
-                if field == 1 {
-                    if !self.source_is_routed(source_block, source) {
-                        // The Main pan of an unrouted source has no cell to
-                        // shift.  `cell_helper_a` would leave row 0 at the
-                        // default, which the reset path already holds.
-                        return true;
-                    }
-                    let old = self.main_cell(source_block, source as u8, 1);
-                    self.apply_main_pan(channel, number - old);
-                    // `cell_helper_a` recomputes row 0 after the fan-out.
-                    if linked {
-                        self.recompute_main_pair(source_block, source & !1);
-                    } else {
-                        self.recompute_main_source(source_block, source);
-                    }
-                    self.confirm_derived();
-                    return true;
-                }
-                // Level and flags are stored on the Main row.  A flags write
-                // (solo) is not a pan master write.
-                self.set_main_cell(source_block, source as u8, field as u8, number);
-                if field == 0 {
-                    self.apply_main_source(source_block, source);
-                }
-                self.confirm_derived();
-                return true;
-            }
-            // The hardware output pairs start at destination 2, so pair `p`
-            // channel `s` is `2 + 2p + s`.
-            let output = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
-            let pair = output / 2;
-            let side = output % 2;
-            let block = self.device.matrix_blocks_for_pair(pair)[side];
-            let split = !self.device.output_linked(pair);
-            // A linked source pair writes both of its channels; an unlinked
-            // source writes the addressed channel only.
-            let mut sources = vec![channel];
-            if linked {
-                sources = match channel {
-                    ChannelId::Input(i) => {
-                        vec![ChannelId::Input(i & !1), ChannelId::Input(i | 1)]
-                    }
-                    ChannelId::Playback(i) => {
-                        vec![ChannelId::Playback(i & !1), ChannelId::Playback(i | 1)]
-                    }
-                    ChannelId::Output(_) => sources,
-                };
-            }
-            // A live cell write replaces the stored leaf for the addressed
-            // source channel.  On a split destination the side selects the
-            // source, so only that side's source leaf changes.
-            let store_sources: Vec<ChannelId> = if split {
-                vec![if linked {
-                    Self::source_for_destination_side(channel, side)
-                } else {
-                    channel
-                }]
-            } else {
-                sources.clone()
-            };
-            let source_indexes: Vec<usize> = store_sources
-                .iter()
-                .filter_map(|target| match target {
-                    ChannelId::Input(index) | ChannelId::Playback(index) => Some(*index),
-                    ChannelId::Output(_) => None,
-                })
-                .collect();
-            // A hardware send writes only its own cell.  The Main display
-            // moves only on a Main cell write or on a reset.
-            let fader_old = if field == 0 {
-                Some(self.cell(source_block, source, dest).level)
-            } else {
-                None
-            };
-            let handled = match field {
-                0 => {
-                    // A split destination shows a linked source pair with
-                    // the +6.02 dB display offset; the device gain is the
-                    // value without it.  A mono source shows the actual
-                    // per-block matrix level.
-                    // The fader minimum is -64.9 dB. A write at -65 dB or
-                    // below removes the routing; the off record is -300.
-                    // The device clamps a fader at 2.0 (+6.02 dB), so the
-                    // displayed leaf is clamped with the gain; a saved level
-                    // above the range otherwise fails the plan read-back.
-                    let (gain, level) = if number <= -65.0 {
-                        (0.0, number)
-                    } else {
-                        let gain_db = if split && linked {
-                            number - 6.02
-                        } else {
-                            number
-                        };
-                        let gain = db_to_linear(gain_db).clamp(0.0, 2.0);
-                        let level = if gain_db > 6.0206 {
-                            if split && linked {
-                                linear_to_db(gain) + 6.02
-                            } else {
-                                linear_to_db(gain)
-                            }
-                        } else {
-                            number
-                        };
-                        (gain, level)
-                    };
-                    let was_unrouted = self.device.routed_pairs_for(channel).is_empty();
-                    let reference = dest - HARDWARE_DESTINATION_BASE < 2;
-                    if !muted {
-                        if !split {
-                            // A linked output pair has one pair-level send.
-                            for target in &sources {
-                                self.emit(WriteOp::PairVolume {
-                                    channel: *target,
-                                    pair,
-                                    gain,
-                                });
-                            }
-                        } else {
-                            // A split output pair has one cell per side.  A
-                            // linked source pair puts the even source on the
-                            // left side and the odd source on the right side;
-                            // the addressed cell writes only its own side.
-                            let target = if linked {
-                                Self::source_for_destination_side(channel, side)
-                            } else {
-                                channel
-                            };
-                            self.emit(WriteOp::MatrixCell {
-                                channel: target,
-                                block,
-                                gain,
-                            });
-                            self.emit(WriteOp::SplitSourceFader {
-                                channel: target,
-                                block,
-                                gain,
-                            });
-                        }
-                    }
-                    for &index in &source_indexes {
-                        let materialised = self.cell_displayed(source_block, index, dest);
-                        let cell = self.cell_mut(source_block, index, dest);
-                        cell.level = level;
-                        cell.materialised = materialised;
-                    }
-                    // A level write to any cell other than the Main display
-                    // rebuilds the Main row through cell_helper_a.  A load
-                    // suppresses the derivation and runs one display pass
-                    // after the primary writes.
-                    if !self.loading {
-                        let main_source = if linked { source & !1 } else { source };
-                        self.recompute_main_source(source_block, main_source);
-                        if gain > 0.0 && (was_unrouted || reference) {
-                            self.set_main_cell_silent(
-                                source_block,
-                                main_source as u8,
-                                0,
-                                level,
-                            );
-                            if split && linked {
-                                let pan = self
-                                    .device
-                                    .pair_block_balance(channel, block)
-                                    .unwrap_or(if side == 0 { -100 } else { 100 });
-                                self.set_main_cell_silent(
-                                    source_block,
-                                    main_source as u8,
-                                    1,
-                                    pan as f32 / 100.0,
-                                );
-                            }
-                        }
-                        if linked {
-                            let level = self.main_cell(source_block, main_source as u8, 0);
-                            let pan = self.main_cell(source_block, main_source as u8, 1);
-                            self.set_main_cell_silent(
-                                source_block,
-                                (main_source + 1) as u8,
-                                0,
-                                level,
-                            );
-                            self.set_main_cell_silent(
-                                source_block,
-                                (main_source + 1) as u8,
-                                1,
-                                pan,
-                            );
-                        }
-                        self.apply_main_source(source_block, main_source);
-                    }
-                    true
-                }
-                1 => {
-                    let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
-                    if !muted && self.device.output_linked(pair) {
-                        for target in &sources {
-                            self.emit(WriteOp::PairPan {
-                                channel: *target,
-                                pair,
-                                pan: balance,
-                            });
-                        }
-                    }
-                    // A split destination's cell pan is a stored value only.
-                    // The side is the pan; TMFX writes no device cell for it.
-                    for &index in &source_indexes {
-                        let materialised = self.cell_displayed(source_block, index, dest);
-                        let cell = self.cell_mut(source_block, index, dest);
-                        cell.pan = number;
-                        cell.materialised = materialised;
-                    }
-                    // A pan write also feeds cell_helper_a: the Main pan is
-                    // the mean of the contributing destination pans.  A load
-                    // suppresses the derivation.
-                    if !self.loading {
-                        let main_source = if linked { source & !1 } else { source };
-                        self.recompute_main_source(source_block, main_source);
-                        if linked {
-                            let level = self.main_cell(source_block, main_source as u8, 0);
-                            let pan = self.main_cell(source_block, main_source as u8, 1);
-                            self.set_main_cell_silent(
-                                source_block,
-                                (main_source + 1) as u8,
-                                0,
-                                level,
-                            );
-                            self.set_main_cell_silent(
-                                source_block,
-                                (main_source + 1) as u8,
-                                1,
-                                pan,
-                            );
-                        }
-                    }
-                    true
-                }
-                2 => {
-                    // Cell property 2 is a bitmask; bit 6 is Solo.  Solo is
-                    // scoped to the destination pair (submix).  Bits 12..15
-                    // are the stored fader groups and bit 16 is the free
-                    // group.  The key's high property byte is the selected
-                    // submix, carried on every fader click.
-                    let bits = number.round() as i64 as u32;
-                    let on = (bits & 0x40) != 0;
-                    self.emit(WriteOp::Solo {
-                        channel,
-                        pair,
-                        on,
-                    });
-                    for &index in &source_indexes {
-                        let materialised = self.cell_displayed(source_block, index, dest);
-                        let cell = self.cell_mut(source_block, index, dest);
-                        cell.flags = number;
-                        cell.materialised = materialised;
-                    }
-                    // The cell carries the mask per source and destination.
-                    // A plain click leaves it unchanged; a Groups card edit
-                    // writes the new mask here.  A cell click does not select
-                    // a submix; only an output fader does.
-                    self.fan_out_solo_group(source_block, source, dest, number);
-                    true
-                }
-                _ => false,
-            };
-            let family = if source_block == serialize::BLOCK_SOURCE_INPUT {
-                Family::Input
-            } else {
-                Family::Playback
-            };
-            if handled {
-                for &index in &source_indexes {
-                    self.confirm_cell(family, index, dest, field as u8, number);
-                }
-            }
-            if let Some(old) = fader_old {
-                if handled {
-                    self.fan_out_fader_delta(
-                        family,
-                        source_block,
-                        source,
-                        dest,
-                        number - old,
-                    );
-                }
-            }
-            handled
+            self.run_cell_laws(source_block, source, dest, field, number)
         } else {
             let block = ((element >> 12) & 0x7) as u8;
             if block == 3 {
@@ -10484,6 +11004,164 @@ mod tests {
             .device()
             .matrix_cell(ChannelId::Input(0), block + 1)
             .is_none());
+    }
+
+    #[test]
+    fn the_input_mix_comparator_round_trips_a_split_source_through_trim() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split the input pair");
+        device.inputs_mut()[0].trim = -6.0;
+        let mut backend = CoreBackend::new(device);
+        // Internal pair 1 is AN 1/2; display position 0 is wire destination 2.
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-6.0)),
+            (cell_key(0, 2, 1, 0), f32_value(0.5)),
+        ]);
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-120));
+        words.insert(0x12a1, 50);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "{items:?}");
+
+        // No-Trim keeps the untrimmed send level.
+        backend
+            .device_mut()
+            .set_no_trim(2, true)
+            .expect("exclude the destination from trim");
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-60));
+        words.insert(0x12a1, 50);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "{items:?}");
+    }
+
+    #[test]
+    fn the_input_mix_comparator_solves_a_linked_pair_balance() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // AN 1/2 is a linked source and a linked destination.
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-6.0)),
+            (cell_key(1, 2, 0, 0), f32_value(-6.0)),
+            (cell_key(0, 2, 1, 0), f32_value(-0.5)),
+        ]);
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-60));
+        words.insert(0x12a1, 0);
+        words.insert(0x12a2, ucx::fader_level(-120));
+        words.insert(0x12a3, 0);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "{items:?}");
+
+        // The unit's two records put the balance on the other side.
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-120));
+        words.insert(0x12a1, 0);
+        words.insert(0x12a2, ucx::fader_level(-60));
+        words.insert(0x12a3, 0);
+        let dump = UcxDump::new(words);
+        assert!(backend.adopt_input_mix(&dump) > 0);
+        for source in [0, 1] {
+            let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, source, 2);
+            assert!(
+                (cell.level - -6.0).abs() < 0.01,
+                "source {source} level {}",
+                cell.level
+            );
+            assert!(
+                (cell.pan - 0.5).abs() < 0.007,
+                "source {source} pan {}",
+                cell.pan
+            );
+        }
+    }
+
+    #[test]
+    fn the_input_mix_comparator_reads_the_split_destination_offset() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_output_linked(1, false)
+            .expect("split the destination pair");
+        let mut backend = CoreBackend::new(device);
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        let mut words = HashMap::new();
+        // The record is the mono gain: the cell display level minus 6.02 dB.
+        words.insert(0x12a0, ucx::fader_level(-120));
+        words.insert(0x12a1, 0);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "{items:?}");
+    }
+
+    #[test]
+    fn a_missing_input_mix_record_is_off_not_zero_db() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(0.0))]);
+        let mut words = HashMap::new();
+        // A dump without the send record still compares; absent is off.
+        words.insert(0x3d00, 0);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.iter().any(|item| item.contains("AN1 -> AN 1/2 send")),
+            "{items:?}"
+        );
+        backend.adopt_input_mix(&dump);
+        assert!(
+            backend
+                .cell(serialize::BLOCK_SOURCE_INPUT, 0, 2)
+                .level
+                <= -65.0
+        );
+    }
+
+    #[test]
+    fn a_muted_input_is_not_compared_or_adopted() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        backend
+            .device_mut()
+            .set_mute(ChannelId::Input(0), true)
+            .expect("mute the input");
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-650));
+        words.insert(0x12a1, 0);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "{items:?}");
+        backend.adopt_input_mix(&dump);
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level,
+            -6.0,
+            "the stored send is retained while the source is muted"
+        );
     }
 
     #[test]

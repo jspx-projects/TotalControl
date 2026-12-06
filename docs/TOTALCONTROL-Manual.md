@@ -2206,8 +2206,9 @@ gain, 48 V, Level, Inst, AutoSet, input mute, FX send, phase, M/S and input
 link; input EQ/low cut and dynamics; output volume, balance, mute, FX return,
 phase, EQ and dynamics; output link; and the device-backed Control Room
 effects (Speaker B, the monitor mutes, Mono and Dim). The stored input-mix
-sends are decoded from the same dump, but their typed comparison is still
-being completed, so TCS does not offer that group yet.
+sends are compared from the same dump as a second group of mixer differences.
+The comparison covers the hardware-input sends; software-playback sends and
+the output fader are not part of it.
 
 The dump does not include the options word (clock source, optical format,
 SPDIF professional, word-clock rate and termination, EQ + D for record),
