@@ -910,15 +910,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             })
             .collect();
-        let link_leaves = self
-            .link_leaves
-            .iter()
-            .map(|(&(block, channel), &joined)| LinkLeafDocument {
-                block,
-                channel,
-                joined,
-            })
-            .collect();
+        // The link leaves are saved from the device, not the cache.  A link
+        // changed in TotalMix must be in the next TCS-state even if the
+        // server model has not polled it yet; otherwise the next restore
+        // applies a stale split/join and can leave one side silent.
+        let mut link_leaves = Vec::new();
+        let families = [
+            (0u8, self.device.inputs().len()),
+            (1, self.device.playbacks().len()),
+            (2, self.device.outputs().len()),
+        ];
+        for (block, count) in families {
+            for channel in 0..count {
+                let joined = match block {
+                    0 => self.device.input_pair_linked(channel / 2),
+                    1 => self.device.playback_linked(channel / 2),
+                    2 => self.device.output_linked(channel / 2),
+                    _ => false,
+                };
+                link_leaves.push(LinkLeafDocument {
+                    block,
+                    channel: channel as u8,
+                    joined,
+                });
+            }
+        }
         let block5 = self
             .block5
             .iter()
@@ -2371,7 +2387,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// A setter that rewrites sends (width, M/S, FX send) changes cells the
     /// action did not address.  The projection is the device ground truth;
     /// replacing the working leaves keeps the served matrix honest.
-    pub(crate) fn refresh_cells_from_device(&mut self) {
+    fn refresh_cells_from_device(&mut self) {
         let profile = mixer_profile::for_device(&self.device);
         let projected = mixer_projection::project(&self.device, profile);
         let mut cells = std::collections::BTreeMap::new();
@@ -5130,19 +5146,46 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     .insert((*source, *destination), cell.clone());
             }
         }
-        for (id, channel) in &self.state.channels {
-            if id.family != Family::Input {
-                continue;
-            }
-            if let Some(link) = channel.fields.get(&FieldId::Link) {
-                if link.meta.sync == Sync::InSync {
-                    mixer
-                        .channels
-                        .entry(*id)
-                        .or_default()
-                        .fields
-                        .insert(FieldId::Link, link.clone());
-                }
+        // Save the link state from the device.  A link changed in the unit
+        // must reach the next restore even when the model has not polled it.
+        let link_meta = ValueMeta::new(
+            Authority::Device,
+            Sync::InSync,
+            Storage::Primary,
+            Persistence::Snapshot,
+        );
+        for (family, count) in [
+            (Family::Input, self.device.inputs().len()),
+            (Family::Playback, self.device.playbacks().len()),
+            (Family::Output, self.device.outputs().len()),
+        ] {
+            for index in 0..count {
+                let id = match family {
+                    Family::Output => {
+                        mixer_projection::output_id(&self.device, profile, index)
+                    }
+                    _ => mixer_projection::family_id(profile, family, index),
+                };
+                let Some(id) = id else {
+                    continue;
+                };
+                let joined = match family {
+                    Family::Input => self.device.input_pair_linked(index / 2),
+                    Family::Playback => self.device.playback_linked(index / 2),
+                    Family::Output => self.device.output_linked(index / 2),
+                };
+                mixer
+                    .channels
+                    .entry(id)
+                    .or_default()
+                    .fields
+                    .insert(
+                        FieldId::Link,
+                        FieldValue {
+                            value: Value::Bool(joined),
+                            meta: link_meta,
+                        },
+                    );
             }
         }
         let order: Vec<Key> = if self.seed_order.is_empty() {
@@ -5279,8 +5322,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .collect();
         self.block5_pending.clear();
 
-        // Apply the saved link state first.  The serializer below reads the
-        // device link state to decide which channels are displayed.
+        // Apply the saved link state first.  The link law's precondition is
+        // the device's current link, which the model cache may not hold after
+        // a reconnect or a configuration change.  Rebuild the cache from the
+        // device before the transition; a stale cache would skip a real join
+        // and leave the pair split.
+        self.refresh_link_leaves();
         let link_records = self.mixer_link_records(&mixer, profile);
         if !link_records.is_empty() {
             let _ = self.load_state(&link_records);
@@ -14117,6 +14164,29 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_cell_load_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = cell_key(0, 2, 0, 0);
+        backend.apply(&[(key, f32_value(-12.0))]);
+        let typed = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        let outputs = restored.device().output_display_order();
+        let pair = outputs[0];
+        let volume = restored
+            .device()
+            .volume(ChannelId::Input(0), pair)
+            .expect("device volume");
+        assert!(
+            (volume - db_to_linear(-12.0)).abs() < 0.01,
+            "device input 0 pair {pair} volume {volume}"
+        );
+    }
+
+    #[test]
     fn a_typed_live_state_round_trips_an_input_cell() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -14426,6 +14496,101 @@ mod tests {
         assert_eq!(
             served_records(&restored.blob()).get(&key),
             Some(&f32_value(-12.0))
+        );
+    }
+
+    #[test]
+    fn a_typed_link_load_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(2, false)
+            .expect("split");
+        backend.apply(&[(channel_key(0, 4, 0x0000, 0), f32_value(1.0))]);
+        let typed = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored
+            .device_mut()
+            .set_input_pair_linked(2, false)
+            .expect("split");
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(
+            restored.device().input_pair_linked(2),
+            "the saved input link did not reach the device"
+        );
+    }
+
+    #[test]
+    fn an_output_link_record_reaches_the_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split phones");
+        let key = channel_key(2, 6, 0x0000, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+        assert!(
+            backend.device().output_linked(0),
+            "the output link record did not reach the device"
+        );
+    }
+
+    #[test]
+    fn a_saved_link_follows_a_device_change() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split phones");
+        let typed = backend.persist_live_state();
+        let parsed = crate::live_state::parse(&typed).expect("parse");
+        let host = parsed.host.expect("host");
+        let leaf = host
+            .link_leaves
+            .iter()
+            .find(|leaf| leaf.block == 2 && leaf.channel == 0)
+            .expect("output leaf");
+        assert!(!leaf.joined, "the saved leaf kept the stale join");
+
+        let profile = mixer_profile::for_device(backend.device());
+        let id = mixer_projection::output_id(backend.device(), profile, 0)
+            .expect("phones id");
+        let mixer = parsed.mixer.expect("mixer");
+        let link = mixer
+            .channels
+            .get(&id)
+            .and_then(|channel| channel.fields.get(&FieldId::Link))
+            .expect("model link");
+        assert_eq!(link.value, Value::Bool(false));
+    }
+
+    #[test]
+    fn a_saved_phones_link_restores_the_unit_to_stereo() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let order = backend.device().output_display_order();
+        // Internal pair 0 is the phones pair; its display position is 3.
+        let display = internal_to_display(&order, 0);
+        assert_eq!(display, 3);
+        let key = channel_key(2, (display * 2) as u8, 0x0000, 0);
+        backend.apply(&[(key, f32_value(1.0))]);
+        let typed = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split phones");
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(
+            restored.device().output_linked(0),
+            "the saved phones link did not restore the pair to stereo"
         );
     }
 

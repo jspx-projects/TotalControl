@@ -332,11 +332,12 @@ impl UcxComparison {
             .device_mut()
             .apply_scene(&scene)
             .map_err(|error| error.to_string())?;
-        // The offline backend still holds the saved cell leaves and link
-        // leaves.  Rebuild the model, the cell store and the link leaves from
-        // the applied scene so the chosen values win in the document.
+        // The offline backend still holds the saved cell leaves.  Rebuild the
+        // model and the link leaves from the applied scene so the chosen
+        // channel values win, but keep the saved cell store: the mixer-send
+        // group is not offered yet, and the temporary mock has no device
+        // cells to rebuild from.
         self.backend.refresh_state();
-        self.backend.refresh_cells_from_device();
         self.backend.refresh_link_leaves();
         Ok(self.backend.persist_live_state())
     }
@@ -446,6 +447,11 @@ mod tests {
         let state = std::fs::read(path).expect("read state");
         let mut comparison =
             UcxComparison::new(Model::Ucx, &state).expect("comparison");
+        eprintln!(
+            "input0 volumes {:?} pans {:?}",
+            &comparison.base.inputs[0].volumes,
+            &comparison.base.inputs[0].pans
+        );
         let document = comparison.document().expect("document");
         assert!(document.starts_with(b"{"));
     }
@@ -472,6 +478,36 @@ mod tests {
             CoreBackend::new(MockDevice::open_ucx().expect("mock"));
         restored.load_live_state(&document).expect("load");
         assert_eq!(restored.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn a_channel_choice_keeps_the_saved_mixer_cells() {
+        use crate::record::{decode_records, f32_value, value_f32};
+        use crate::state_map::cell_key;
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        // A saved send and a preamp gain that the dump will contradict.
+        source.apply(&[(cell_key(0, 2, 0, 0), f32_value(-12.0))]);
+        source.device_mut().set_gain(0, 12).expect("set gain");
+        let state = source.persist_live_state();
+        let mut words = HashMap::new();
+        words.insert(0x0007, 0);
+        let mut comparison = UcxComparison::new(Model::Ucx, &state)
+            .expect("comparison")
+            .with_dump(words);
+        assert!(!comparison.channel_differences().is_empty());
+        comparison.apply_channel_device();
+        let document = comparison.document().expect("document");
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        let cell = decode_records(&restored.blob())
+            .into_iter()
+            .find(|(key, _)| *key == cell_key(0, 2, 0, 0))
+            .map(|(_, value)| value_f32(&value));
+        assert_eq!(
+            cell,
+            Some(-12.0),
+            "the channel choice must not clear the saved sends"
+        );
     }
 
     #[test]
