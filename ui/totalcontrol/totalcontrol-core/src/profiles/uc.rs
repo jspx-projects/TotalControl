@@ -195,6 +195,16 @@ pub const AP: DeviceProfile = DeviceProfile {
 #[cfg(test)]
 mod tests {
     use super::CHANNELS;
+    use crate::channel::ChannelType;
+
+    #[test]
+    fn inputs_3_and_4_are_instrument_inputs_not_line_inputs() {
+        assert_eq!(CHANNELS.inputs[2].channel_type, ChannelType::Instrument);
+        assert_eq!(CHANNELS.inputs[3].channel_type, ChannelType::Instrument);
+        for input in &CHANNELS.inputs[4..8] {
+            assert_eq!(input.channel_type, ChannelType::Line);
+        }
+    }
 
     #[test]
     fn uc_capabilities_match_the_implemented_channel_controls() {

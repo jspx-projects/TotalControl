@@ -26,8 +26,8 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
         ("Mic 1", Mic),
         ("Mic 2", Mic),
-        ("AN 3", Line),
-        ("AN 4", Line),
+        ("AN 3", Instrument),
+        ("AN 4", Instrument),
         ("AN 5", Line),
         ("AN 6", Line),
         ("AN 7", Line),
@@ -243,6 +243,18 @@ pub const IF5: DeviceProfile = DeviceProfile {
 #[cfg(test)]
 mod tests {
     use super::CHANNELS;
+    use crate::channel::ChannelType;
+
+    #[test]
+    fn inputs_3_and_4_are_instrument_inputs_not_line_inputs() {
+        assert_eq!(CHANNELS.inputs[0].channel_type, ChannelType::Mic);
+        assert_eq!(CHANNELS.inputs[1].channel_type, ChannelType::Mic);
+        assert_eq!(CHANNELS.inputs[2].channel_type, ChannelType::Instrument);
+        assert_eq!(CHANNELS.inputs[3].channel_type, ChannelType::Instrument);
+        for input in &CHANNELS.inputs[4..8] {
+            assert_eq!(input.channel_type, ChannelType::Line);
+        }
+    }
 
     #[test]
     fn totalmix_software_playback_row() {

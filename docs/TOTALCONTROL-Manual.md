@@ -1162,8 +1162,9 @@ every channel of one type shows the same panel shape:
 
 - Inputs 1/2: `stereo`, `48V`, `autoset`, `gain`, `width`, `send FX`,
   monitor processing (`MS proc`) and phase.
-- Inputs 3/4: like above, with `inst` and the gain in the instrument/line
-  range on the UCX, plus the level reference dropdown for these inputs.
+- Inputs 3/4: the front instrument inputs. They have their own gain preamp,
+  the `inst` switch and the model's level reference control. They are not the
+  line inputs 5–8.
 - Inputs 5–8: `stereo`, the reference dropdown, `width`, `send FX`,
   `MS proc` and phase.
 - Inputs from channel 9 on: `stereo`, `width`, `send FX`, `MS proc` and
@@ -2247,11 +2248,12 @@ that value.
 ### Input gain and reference
 
 Inputs 1/2 use the microphone range: 0 dB, then +10 to +65 dB in 1 dB
-steps, with 48 V. Inputs 3/4 use the instrument/line range, 0 to +18 dB
-in 0.5 dB steps, with PAD and INST. Inputs 5–8 have no variable gain;
-their reference is −10 dBV, +4 dBu or Lo Gain, which places 0 dBFS at
-+2 dBV, +13 dBu or +19 dBu. The line and phones outputs use −10 dBV,
-+4 dBu or Hi Gain.
+steps, with 48 V. Inputs 3/4 are the front instrument inputs with their own
+preamp: 0–12 dB in 0.5 dB steps and the Level switch on the UCX; 0–18 dB in
+0.5 dB steps with PAD and INST on the UC. They are not line inputs. Inputs
+5–8 are the line inputs and have no variable gain; their reference is
+−10 dBV, +4 dBu or Lo Gain, which places 0 dBFS at +2 dBV, +13 dBu or
++19 dBu. The line and phones outputs use −10 dBV, +4 dBu or Hi Gain.
 
 The input meter is post-gain. The device's SIG LED is −65 dBFS and the
 CLIP LED is −2 dBFS; both follow the same post-gain signal as the meter.

@@ -1407,6 +1407,10 @@ impl Fireface {
         let mut outputs = profile.build_outputs();
 
         for (i, input) in inputs.iter_mut().enumerate() {
+            // The UC/UCX instrument inputs have a gain preamp and the
+            // model-specific pad/level switches.  They have no separate
+            // sensitivity switch; that control belongs to another backend.
+            input.sensitivity = None;
             match model {
                 Model::Uc => {
                     if i < 4 {

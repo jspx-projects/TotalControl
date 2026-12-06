@@ -176,8 +176,8 @@ pub static UCX_CHANNELS: &[ChannelSpec] = &[
     // Inputs.
     input(ANALOG_1_2, 0, ChannelKind::MicPreamp, "Mic 1"),
     input(ANALOG_1_2, 1, ChannelKind::MicPreamp, "Mic 2"),
-    input(ANALOG_3_4, 0, ChannelKind::Line, "AN 3"),
-    input(ANALOG_3_4, 1, ChannelKind::Line, "AN 4"),
+    input(ANALOG_3_4, 0, ChannelKind::Instrument, "AN 3"),
+    input(ANALOG_3_4, 1, ChannelKind::Instrument, "AN 4"),
     input(ANALOG_5_6, 0, ChannelKind::Line, "AN 5"),
     input(ANALOG_5_6, 1, ChannelKind::Line, "AN 6"),
     input(ANALOG_7_8, 0, ChannelKind::Line, "AN 7"),
@@ -664,6 +664,15 @@ mod tests {
                 18,
                 "{family:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_front_inputs_are_instrument_and_the_line_inputs_stay_line() {
+        assert_eq!(UCX_CHANNELS[2].kind, ChannelKind::Instrument);
+        assert_eq!(UCX_CHANNELS[3].kind, ChannelKind::Instrument);
+        for input in &UCX_CHANNELS[4..8] {
+            assert_eq!(input.kind, ChannelKind::Line);
         }
     }
 

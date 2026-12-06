@@ -131,6 +131,13 @@ impl MockDevice {
         // default: the first two (Mic) inputs start with phantom power
         // on, so the UI has something interesting to show immediately.
         let mut inputs = profile.build_inputs();
+        if profile.model_name.starts_with("Fireface") {
+            // The UC/UCX instrument inputs use the model's pad/level
+            // switches and gain preamp, not the generic sensitivity switch.
+            for input in inputs.iter_mut() {
+                input.sensitivity = None;
+            }
+        }
         for preamp in profile.preamps {
             let Some(ch) = inputs.get_mut(preamp.input) else {
                 continue;
@@ -1541,6 +1548,19 @@ mod tests {
         let dev = MockDevice::open_ucx().unwrap();
         assert_eq!(dev.inputs().len(), 18);
         assert_eq!(dev.playbacks().len(), 18);
+    }
+
+    #[test]
+    fn the_fireface_instrument_inputs_use_the_pad_or_level_switch() {
+        for dev in [MockDevice::open_ucx().unwrap(), MockDevice::open_uc().unwrap()] {
+            assert_eq!(dev.inputs()[2].channel_type, ChannelType::Instrument);
+            assert_eq!(dev.inputs()[3].channel_type, ChannelType::Instrument);
+            assert!(dev.inputs()[2].sensitivity.is_none());
+            assert!(dev.inputs()[3].sensitivity.is_none());
+            for input in &dev.inputs()[4..8] {
+                assert_eq!(input.channel_type, ChannelType::Line);
+            }
+        }
     }
 
     #[test]
