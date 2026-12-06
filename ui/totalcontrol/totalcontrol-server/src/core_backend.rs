@@ -13429,9 +13429,28 @@ mod tests {
         backend.set_output_bool(0, FieldId::Mute, true);
         backend.set_output_cue(0, true);
         backend.set_group_flag(crate::groups::GroupKind::Mute, 0, true);
+        backend.set_group_members(
+            crate::groups::GroupKind::Mute,
+            0,
+            [crate::mixer_model::ChannelId::new(
+                crate::mixer_model::Family::Input,
+                1,
+                0,
+            )]
+            .into_iter()
+            .collect(),
+        );
         backend.apply(&[(
             serialize::block3_key(0x001a),
             crate::record::f32_value(1.0),
+        )]);
+        backend.apply(&[(
+            serialize::block3_key(0x0011),
+            crate::record::f32_value(0.0),
+        )]);
+        backend.apply(&[(
+            serialize::block3_key(0x0019),
+            crate::record::f32_value(0.0),
         )]);
         let words = std::collections::HashMap::new();
         backend.adopt_input_mix(&UcxDump::new(words));
