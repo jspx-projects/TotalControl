@@ -16,9 +16,13 @@ The field registry data, the UCX and UC profiles, the protocol maps, the read
 projection and the typed TCS-state document are implemented. The
 authoritative model owns the input mute and input phase fields end to end:
 model transition, write plan, device write, read-back reconciliation, served
-state and typed persistence. The law application model is §12. The
-per-action law path is implemented. The matrix rows that remain are named in
-§14.
+state and typed persistence. The law application model is §12. Every
+transition kind resolves its row, compiles the declared law order and
+validates a typed change set against the row's write patterns. The Cell row is
+split into its store, mirror, Main and reconcile laws. The other rows delegate
+their law bodies to the existing semantic helpers; their device plans remain
+per action until the differential gate passes. The matrix rows that remain
+open for evidence are named in §14.
 
 ## 1. Terms
 
@@ -43,6 +47,7 @@ per-action law path is implemented. The matrix rows that remain are named in
 | Preset pool | Saved effect parameter values in the library or device store. |
 | Scope | An address-space kind: channel, cell, monitor or setting. |
 | Address | A scope instance plus a field identifier. |
+| Address pattern | An exact address or a declared scope: every cell, the Main row, a channel field in one or every family, a monitor field or a setting. |
 | Field registry | The global semantic field definitions. |
 | Device profile | Model-specific topology, ranges, defaults, names, capabilities and semantic annotations. The profile table and selection are defined in the device-profile specification. |
 | Device instance | One physical unit: profile, serial, firmware, configuration and sync state. |
@@ -1368,12 +1373,19 @@ A state transition runs its compiled laws in order. A scripted transition
 (typed load, scene, reset) executes the declared action script and the compiled
 row supplies its laws and postcondition.
 
-The Cell row carries real write and read patterns and compiles its store,
-mirror and Main order. The server Cell transition records the previous value of
-every touched cell, builds the typed change set, validates it against the row's
-declared writes and plans the resulting write intents. The other rows still
-dispatch their existing action bodies and declare no read or write patterns.
-The rows with open items in §14 are not yet authoritative.
+The Cell row carries separate store, mirror, Main-scan, Main-mirror, Main-send
+and reconcile laws. The server Cell transition records the previous value of
+every touched cell, builds the typed change set, validates it against the
+row's declared writes and plans the resulting write intents.
+
+The Link, Set, Main, Output, Monitor, Group, InputMix, Reset, Scene, TypedLoad
+and Reconfigure rows declare their law reads and writes and compile a
+deterministic order. Each transition builds a typed change set from the
+committed view before and after its traversal, validates it against the row
+and plans the write intents. Their law bodies call the existing semantic
+helpers. Device writes remain in those action bodies until the per-family
+differential gate passes. A changed address outside the row's declared writes
+is a defect and is counted as a law violation.
 
 The matrix is a total function from one transition to one ordered derivation.
 It is not a rewrite relation. A change set is output, never a new transition.
@@ -1549,15 +1561,15 @@ is not a reason to start another pass.
 
 | Group | Law ids | Evidence |
 |---|---|---|
-| Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | TotalMix FX 2.1 binary decode; link rebuild and Monitor assignment |
-| Cell | CellLevelStore, CellPanStore, CellFlagsStore, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; cell and Main-display law |
+| Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | TotalMix FX 2.1 binary decode; link rebuild; typed change-set validation |
+| Cell | CellLevelStore, CellPanStore, CellFlagsStore, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; separate store, mirror, Main and reconcile laws; typed change-set validation |
 | Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | TotalMix FX 2.1 binary decode; factory Main Out fallback |
 | Group | GroupFlag, GroupMute, GroupMembership, GroupSolo, GroupFader, GroupGlobal | §7.5 and the group decode |
 | Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 and the reset decode |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
 | Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the leaf coupling is open |
-| Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition | §7.1; the channel-scalar conversion is the next slice |
+| Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition | §7.1; every input and playback scalar set resolves and validates the Set row |
 
 A law id without a row is a design error. A row whose write set is unknown is
 not a row.
@@ -1712,6 +1724,12 @@ The matrix is accepted only when these gates pass:
 14. A device retry re-runs the plan once with a declared bound.
 15. Every implemented action emits only intents in the closed set of §11.
 16. The existing suite is the behaviour gate.
+
+The server counts a law violation when a transition changes an address outside
+its row's declared write patterns. A server test drives the Cell, Set, Link,
+Output, Monitor, Group, InputMix, Reset, Scene, TypedLoad and Reconfigure
+transitions and asserts that the count stays zero. The Cell transaction also
+rolls back its cell store when its change set escapes the row.
 
 Input-mix cases: destination mapping; linked destination and split source with
 trim and No-Trim; linked source and linked destination in both balance
@@ -1906,6 +1924,7 @@ These items need evidence. None changes the model shape.
 | Comparator equivalence | Input-mix record | Shape round-trip is implemented and is the law. Equivalence with the binary comparison is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
+| Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
 
 ### 14.2 Review questions
 

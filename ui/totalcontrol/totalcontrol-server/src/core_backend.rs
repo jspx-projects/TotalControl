@@ -16,7 +16,7 @@ use totalcontrol_mixer::laws::{
 use crate::backend::Backend;
 use crate::mixer_model::{
     Address, Authority, CellFlags, CellState, Destination, Family, FieldId, FieldValue, Hazard,
-    MixerState, Persistence, Source, Storage, Sync, Value, ValueMeta, WriteOutcome,
+    MixerState, PathId, Persistence, Source, Storage, Sync, Value, ValueMeta, WriteOutcome,
 };
 use crate::live_state::{
     Block5Document, CellStoreDocument, HostDocument, HostFieldDocument, LinkLeafDocument,
@@ -143,6 +143,34 @@ struct CellConfirm {
     family: Family,
     index: usize,
     dest: usize,
+}
+
+/// The values one Cell transaction carries from its store law into the
+/// mirror, Main and reconcile laws.
+#[derive(Clone, Debug)]
+struct CellLawContext {
+    source_block: u8,
+    source: usize,
+    dest: usize,
+    field: u16,
+    number: f32,
+    channel: ChannelId,
+    linked: bool,
+    split: bool,
+    side: usize,
+    matrix_block: usize,
+    gain: f32,
+    level: f32,
+    was_unrouted: bool,
+    reference: bool,
+    fader_old: Option<f32>,
+    source_indexes: Vec<usize>,
+}
+
+/// The outcome of the Cell store law before the derived laws run.
+struct CellStoreOutcome {
+    handled: bool,
+    continuation: Option<CellLawContext>,
 }
 
 /// The device writes and read-back confirmations of one semantic write.
@@ -390,6 +418,11 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     last_action_outcome: WriteOutcome,
     /// The first record a load could not apply, if any.
     last_load_failure: Option<Key>,
+    /// The number of transitions whose typed change set escaped its row.
+    /// This is a diagnostics counter; a non-zero value is a defect.
+    law_violations: u64,
+    /// The addresses or rows of the last escaped change sets.
+    law_violation_details: Vec<String>,
     /// Live channel records a typed load still applied through the legacy
     /// record path.  A gate test requires this to stay empty.
     typed_fallback_keys: Vec<Key>,
@@ -764,6 +797,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             current_key: None,
             last_action_outcome: WriteOutcome::Acked,
             last_load_failure: None,
+            law_violations: 0,
+            law_violation_details: Vec::new(),
             typed_fallback_keys: Vec::new(),
             scene_apply: false,
             group_fanout: false,
@@ -951,6 +986,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return;
         };
+        let before = self.state.clone();
         let present: std::collections::BTreeSet<_> = present.iter().copied().collect();
         self.retain_absent(&present);
         self.restore_retained(&present);
@@ -967,6 +1003,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
+        self.finish_law_transition(TransitionKind::Reconfigure, &before);
     }
 
     /// Reconfigure when the configuration source reports a different present
@@ -1221,12 +1258,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Set one model-owned input boolean through the Set row.
+    fn set_input_bool(&mut self, index: usize, field_id: FieldId, on: bool) -> WriteOutcome {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Set, Direction::Any, LawContext::ANY)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if !order.contains(&LawId::SetFieldStore) {
+            return WriteOutcome::Rejected;
+        }
+        let before = self.state.clone();
+        let outcome = self.set_input_bool_inner(index, field_id, on);
+        self.finish_law_transition(TransitionKind::Set, &before);
+        outcome
+    }
+
     /// Set one model-owned input boolean through the state and a write plan.
     ///
     /// The state moves to `Pending` before the device write.  A successful
     /// write and a matching read-back confirm it; any other outcome leaves the
     /// field `Divergent`, with the device value when one is readable.
-    fn set_input_bool(&mut self, index: usize, field_id: FieldId, on: bool) -> WriteOutcome {
+    fn set_input_bool_inner(&mut self, index: usize, field_id: FieldId, on: bool) -> WriteOutcome {
         if field_id == FieldId::Pfl {
             return self.set_input_pfl(index, on);
         }
@@ -1749,12 +1802,33 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Set one playback boolean through the Set row.
+    fn set_playback_bool(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        on: bool,
+    ) -> WriteOutcome {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Set, Direction::Any, LawContext::ANY)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if !order.contains(&LawId::SetFieldStore) {
+            return WriteOutcome::Rejected;
+        }
+        let before = self.state.clone();
+        let outcome = self.set_playback_bool_inner(index, field_id, on);
+        self.finish_law_transition(TransitionKind::Set, &before);
+        outcome
+    }
+
     /// Set one playback boolean from the typed action.
     ///
     /// Playback phase has no device register: the value lives in the device
     /// model that the projection reads.  M/S is a send-matrix rewrite on a
     /// linked pair.
-    fn set_playback_bool(
+    fn set_playback_bool_inner(
         &mut self,
         index: usize,
         field_id: FieldId,
@@ -1889,8 +1963,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Set one playback numeric field through the state and a write plan.
+    /// Set one playback numeric field through the Set row.
     fn set_playback_number(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Set, Direction::Any, LawContext::ANY)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if !order.contains(&LawId::SetFieldStore) {
+            return WriteOutcome::Rejected;
+        }
+        let before = self.state.clone();
+        let outcome = self.set_playback_number_inner(index, field_id, requested);
+        self.finish_law_transition(TransitionKind::Set, &before);
+        outcome
+    }
+
+    /// Set one playback numeric field through the state and a write plan.
+    fn set_playback_number_inner(
         &mut self,
         index: usize,
         field_id: FieldId,
@@ -2058,13 +2153,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Set one model-owned output boolean through the state and a write plan.
+    /// Set one model-owned output boolean through the Output row.
     fn set_output_bool(
         &mut self,
         index: usize,
         field_id: FieldId,
         on: bool,
     ) -> WriteOutcome {
+        let before = self.state.clone();
+        let outcome = self.set_output_bool_inner(index, field_id, on);
+        self.finish_law_transition(TransitionKind::Output, &before);
+        outcome
+    }
+
+    /// Set one model-owned output boolean through the state and a write plan.
+    fn set_output_bool_inner(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        on: bool,
+    ) -> WriteOutcome {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Output, Direction::Any, LawContext::ANY)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if !order.contains(&LawId::OutputStripLeaf) {
+            log::warn!("Output row has no OutputStripLeaf law for {field_id:?}");
+            return WriteOutcome::Rejected;
+        }
         let profile = mixer_profile::for_device(&self.device);
         let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
             return WriteOutcome::Rejected;
@@ -2200,13 +2317,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Set one output cue through the Monitor row.
+    fn set_output_cue(&mut self, index: usize, on: bool) -> WriteOutcome {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Monitor, Direction::Any, LawContext::ANY)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if !order.contains(&LawId::MonitorCueTarget) {
+            return WriteOutcome::Rejected;
+        }
+        let before = self.state.clone();
+        let outcome = self.set_output_cue_inner(index, on);
+        self.finish_law_transition(TransitionKind::Monitor, &before);
+        outcome
+    }
+
     /// Run the shared Cue action for one output channel.
     ///
     /// Cue copies the output's submix into the Cue/PFL target and restores it
     /// on release.  The device owns the matrix transition; the served cue flag
     /// and the block-3 cue channel are host state.  A linked pair carries one
     /// cue on both sides; a split pair carries it on the selected side.
-    fn set_output_cue(&mut self, index: usize, on: bool) -> WriteOutcome {
+    fn set_output_cue_inner(&mut self, index: usize, on: bool) -> WriteOutcome {
         let pair = index / 2;
         if self.device.set_cue(index, on).is_err() {
             return WriteOutcome::TimedOut;
@@ -2274,9 +2407,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Set one model-owned output numeric field through the Output row.
+    fn set_output_number(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
+        let before = self.state.clone();
+        let outcome = self.set_output_number_inner(index, field_id, requested);
+        self.finish_law_transition(TransitionKind::Output, &before);
+        outcome
+    }
+
     /// Set one model-owned output numeric field through the state and a write
     /// plan.
-    fn set_output_number(
+    fn set_output_number_inner(
         &mut self,
         index: usize,
         field_id: FieldId,
@@ -2713,9 +2859,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         })
     }
 
+    /// Set one model-owned input numeric field through the Set row.
+    fn set_input_number(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+    ) -> WriteOutcome {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Set, Direction::Any, LawContext::ANY)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if !order.contains(&LawId::SetFieldStore) {
+            return WriteOutcome::Rejected;
+        }
+        let before = self.state.clone();
+        let outcome = self.set_input_number_inner(index, field_id, requested);
+        self.finish_law_transition(TransitionKind::Set, &before);
+        outcome
+    }
+
     /// Set one model-owned input numeric field through the state and a write
     /// plan.
-    fn set_input_number(
+    fn set_input_number_inner(
         &mut self,
         index: usize,
         field_id: FieldId,
@@ -4394,6 +4561,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return 0;
         };
+        let before = self.state.clone();
         let mut changed = 0;
         let mut adopted = false;
         for law in order {
@@ -4412,6 +4580,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
+        self.finish_law_transition(TransitionKind::InputMix, &before);
         changed
     }
 
@@ -4653,6 +4822,240 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         changes
+    }
+
+    /// The typed change set between two committed mixer views.
+    ///
+    /// This is the transaction log for rows that still call their action
+    /// body.  The Cell row keeps its narrower undo log; every other row
+    /// validates the addresses it changed against the row's declarations.
+    fn state_change_set(before: &MixerState, after: &MixerState) -> ChangeSet {
+        let mut changes = ChangeSet::default();
+        for (channel, state) in &after.channels {
+            let previous = before.channels.get(channel);
+            for (field, value) in &state.fields {
+                let old = previous.and_then(|state| state.fields.get(field));
+                if old != Some(value) {
+                    changes.insert(
+                        Address::Channel {
+                            channel: *channel,
+                            field: *field,
+                        },
+                        Change {
+                            before: old.cloned(),
+                            after: Some(value.clone()),
+                        },
+                    );
+                }
+            }
+            if let Some(previous) = previous {
+                for (field, value) in &previous.fields {
+                    if !state.fields.contains_key(field) {
+                        changes.insert(
+                            Address::Channel {
+                                channel: *channel,
+                                field: *field,
+                            },
+                            Change {
+                                before: Some(value.clone()),
+                                after: None,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        for channel in before.channels.keys() {
+            if after.channels.contains_key(channel) {
+                continue;
+            }
+            for (field, value) in &before.channels[channel].fields {
+                changes.insert(
+                    Address::Channel {
+                        channel: *channel,
+                        field: *field,
+                    },
+                    Change {
+                        before: Some(value.clone()),
+                        after: None,
+                    },
+                );
+            }
+        }
+        for (key, cell) in &after.cells {
+            let previous = before.cells.get(key);
+            for (field, value) in [
+                (FieldId::CellLevel, &cell.level),
+                (FieldId::CellPan, &cell.pan),
+                (FieldId::CellFlags, &cell.flags),
+            ] {
+                let old = previous.map(|cell| match field {
+                    FieldId::CellLevel => &cell.level,
+                    FieldId::CellPan => &cell.pan,
+                    _ => &cell.flags,
+                });
+                if old != Some(value) {
+                    changes.insert(
+                        Address::Cell {
+                            source: key.0,
+                            destination: key.1,
+                            field,
+                        },
+                        Change {
+                            before: old.cloned(),
+                            after: Some(value.clone()),
+                        },
+                    );
+                }
+            }
+        }
+        for key in before.cells.keys() {
+            if after.cells.contains_key(key) {
+                continue;
+            }
+            let cell = &before.cells[key];
+            for (field, value) in [
+                (FieldId::CellLevel, &cell.level),
+                (FieldId::CellPan, &cell.pan),
+                (FieldId::CellFlags, &cell.flags),
+            ] {
+                changes.insert(
+                    Address::Cell {
+                        source: key.0,
+                        destination: key.1,
+                        field,
+                    },
+                    Change {
+                        before: Some(value.clone()),
+                        after: None,
+                    },
+                );
+            }
+        }
+        for (path, state) in &after.monitor.paths {
+            let previous = before.monitor.paths.get(path);
+            for (field, value) in &state.fields {
+                let old = previous.and_then(|state| state.fields.get(field));
+                if old != Some(value) {
+                    changes.insert(
+                        Address::Monitor { path: *path, field: *field },
+                        Change {
+                            before: old.cloned(),
+                            after: Some(value.clone()),
+                        },
+                    );
+                }
+            }
+        }
+        let global_path = PathId {
+            kind: crate::mixer_model::MonitorPath::Other,
+            index: u16::MAX,
+        };
+        for path in before.monitor.paths.keys() {
+            if after.monitor.paths.contains_key(path) {
+                continue;
+            }
+            for (field, value) in &before.monitor.paths[path].fields {
+                changes.insert(
+                    Address::Monitor { path: *path, field: *field },
+                    Change {
+                        before: Some(value.clone()),
+                        after: None,
+                    },
+                );
+            }
+        }
+        for (field, value) in &after.monitor.global.fields {
+            let old = before.monitor.global.fields.get(field);
+            if old != Some(value) {
+                changes.insert(
+                    Address::Monitor {
+                        path: global_path,
+                        field: *field,
+                    },
+                    Change {
+                        before: old.cloned(),
+                        after: Some(value.clone()),
+                    },
+                );
+            }
+        }
+        for (field, value) in &before.monitor.global.fields {
+            if after.monitor.global.fields.contains_key(field) {
+                continue;
+            }
+            changes.insert(
+                Address::Monitor {
+                    path: global_path,
+                    field: *field,
+                },
+                Change {
+                    before: Some(value.clone()),
+                    after: None,
+                },
+            );
+        }
+        for (field, value) in &after.settings.fields {
+            let old = before.settings.fields.get(field);
+            if old != Some(value) {
+                changes.insert(
+                    Address::Setting { field: *field },
+                    Change {
+                        before: old.cloned(),
+                        after: Some(value.clone()),
+                    },
+                );
+            }
+        }
+        for (field, value) in &before.settings.fields {
+            if after.settings.fields.contains_key(field) {
+                continue;
+            }
+            changes.insert(
+                Address::Setting { field: *field },
+                Change {
+                    before: Some(value.clone()),
+                    after: None,
+                },
+            );
+        }
+        changes
+    }
+
+    /// Validate one transition's typed change set against its row and plan
+    /// the semantic intents.
+    fn finish_law_transition(&mut self, kind: TransitionKind, before: &MixerState) {
+        let Ok(row) = resolve(kind, Direction::Any, LawContext::ANY) else {
+            self.law_violations += 1;
+            log::warn!("{kind:?} law row is missing");
+            return;
+        };
+        let changes = Self::state_change_set(before, &self.state);
+        if let Err(error) = changes.validate(row) {
+            let undeclared: Vec<_> = changes
+                .addresses()
+                .filter(|address| {
+                    !row.write_set.iter().any(|item| item == *address)
+                        && !row
+                            .laws
+                            .iter()
+                            .flat_map(|law| law.write_patterns)
+                            .any(|pattern| pattern.contains(**address))
+                })
+                .copied()
+                .collect();
+            self.law_violations += 1;
+            self.law_violation_details
+                .push(format!("{kind:?}: {error:?} at {undeclared:?}"));
+            log::warn!("{kind:?} transition wrote outside its row: {error:?}");
+            return;
+        }
+        let intents = plan(&changes);
+        log::trace!(
+            "{kind:?} transition: {} changed address(es), {} intent(s)",
+            changes.len(),
+            intents.len()
+        );
     }
 
     /// The wire destination of one model destination.
@@ -5509,6 +5912,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return;
         };
+        let before = self.state.clone();
         for law in order {
             match law {
                 // The display row is already current when the send runs; the
@@ -5518,6 +5922,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 other => log::warn!("Main row contains an unsupported law: {other:?}"),
             }
         }
+        self.finish_law_transition(TransitionKind::Main, &before);
     }
 
     /// Send every Main bus level to the output pair assigned as Main Out.
@@ -6985,6 +7390,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         } else {
             TransitionKind::TypedLoad
         };
+        let before = self.state.clone();
         let Some(order) = compiled_law_order(kind, Direction::Any, LawContext::ANY) else {
             self.last_load_failure = Some([0x00; 4]);
             return Vec::new();
@@ -7007,6 +7413,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 other => log::warn!("{kind:?} row contains an unsupported law: {other:?}"),
             }
         }
+        self.finish_law_transition(kind, &before);
         changed
     }
 
@@ -7642,25 +8049,53 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let previous_undo = self.cell_undo.take();
         self.cell_undo = Some(std::collections::BTreeMap::new());
         let mut handled = false;
+        let mut continuation: Option<CellLawContext> = None;
         for law in order {
             match law {
                 LawId::CellLevelStore if field == 0 => {
-                    handled = self.cell_store_law(source_block, source, dest, field, number);
+                    let outcome =
+                        self.cell_store_law(source_block, source, dest, field, number);
+                    handled = outcome.handled;
+                    continuation = outcome.continuation;
                 }
                 LawId::CellPanStore if field == 1 => {
-                    handled = self.cell_store_law(source_block, source, dest, field, number);
+                    let outcome =
+                        self.cell_store_law(source_block, source, dest, field, number);
+                    handled = outcome.handled;
+                    continuation = outcome.continuation;
                 }
                 LawId::CellFlagsStore if field == 2 => {
-                    handled = self.cell_store_law(source_block, source, dest, field, number);
+                    let outcome =
+                        self.cell_store_law(source_block, source, dest, field, number);
+                    handled = outcome.handled;
+                    continuation = outcome.continuation;
+                }
+                LawId::MirrorLinkedSource => {
+                    if let Some(context) = &continuation {
+                        self.cell_mirror_linked_source_law(context);
+                    }
+                }
+                LawId::MainScan => {
+                    if let Some(context) = &continuation {
+                        self.cell_main_scan_law(context);
+                    }
+                }
+                LawId::MainMirror => {
+                    if let Some(context) = &continuation {
+                        self.cell_main_mirror_law(context);
+                    }
+                }
+                LawId::MainSend => {
+                    if let Some(context) = &continuation {
+                        self.cell_main_send_law(context);
+                    }
+                }
+                LawId::CellReconcile => {
+                    self.cell_reconcile_law(continuation.as_ref());
                 }
                 LawId::CellLevelStore
                 | LawId::CellPanStore
-                | LawId::CellFlagsStore
-                | LawId::MirrorLinkedSource
-                | LawId::MainScan
-                | LawId::MainMirror
-                | LawId::MainSend
-                | LawId::CellReconcile => {}
+                | LawId::CellFlagsStore => {}
                 other => {
                     log::warn!("cell row contains an unsupported law: {other:?}");
                 }
@@ -7688,6 +8123,127 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         handled
     }
 
+    /// The `MirrorLinkedSource` law.  A linked source pair keeps the hidden
+    /// odd cell equal to the addressed even cell at a linked destination.
+    fn cell_mirror_linked_source_law(&mut self, context: &CellLawContext) {
+        if context.field > 1 || context.split || !context.linked {
+            return;
+        }
+        let even = self.cell(
+            context.source_block,
+            context.source & !1,
+            context.dest,
+        );
+        self.set_cell(
+            context.source_block,
+            context.source | 1,
+            context.dest,
+            even.level,
+            even.pan,
+            even.flags,
+        );
+    }
+
+    /// The `MainScan` law.  A hardware level or pan write rebuilds the
+    /// derived Main display through the shared `cell_helper_a` projection.
+    fn cell_main_scan_law(&mut self, context: &CellLawContext) {
+        if context.field > 1 || context.dest < HARDWARE_DESTINATION_BASE || self.loading {
+            return;
+        }
+        let main_source = if context.linked {
+            context.source & !1
+        } else {
+            context.source
+        };
+        self.recompute_main_source(context.source_block, main_source);
+        if context.field == 0 && context.gain > 0.0 && (context.was_unrouted || context.reference) {
+            self.set_main_cell_silent(
+                context.source_block,
+                main_source as u8,
+                0,
+                context.level,
+            );
+            if context.split && context.linked {
+                let pan = self
+                    .device
+                    .pair_block_balance(context.channel, context.matrix_block)
+                    .unwrap_or(if context.side == 0 { -100 } else { 100 });
+                self.set_main_cell_silent(
+                    context.source_block,
+                    main_source as u8,
+                    1,
+                    pan as f32 / 100.0,
+                );
+            }
+        }
+    }
+
+    /// The `MainMirror` law.  The hidden odd Main row follows the even row of
+    /// a linked source pair.
+    fn cell_main_mirror_law(&mut self, context: &CellLawContext) {
+        if context.field > 1 || context.dest < HARDWARE_DESTINATION_BASE || self.loading {
+            return;
+        }
+        if !context.linked {
+            return;
+        }
+        let main_source = context.source & !1;
+        let level = self.main_cell(context.source_block, main_source as u8, 0);
+        let pan = self.main_cell(context.source_block, main_source as u8, 1);
+        self.set_main_cell_silent(
+            context.source_block,
+            (main_source + 1) as u8,
+            0,
+            level,
+        );
+        self.set_main_cell_silent(
+            context.source_block,
+            (main_source + 1) as u8,
+            1,
+            pan,
+        );
+    }
+
+    /// The `MainSend` law.  The Main bus of the written source is sent to the
+    /// assigned Main Out pair.
+    fn cell_main_send_law(&mut self, context: &CellLawContext) {
+        if context.field > 1 || context.dest < HARDWARE_DESTINATION_BASE || self.loading {
+            return;
+        }
+        let main_source = if context.linked {
+            context.source & !1
+        } else {
+            context.source
+        };
+        self.apply_main_source(context.source_block, main_source);
+    }
+
+    /// The `CellReconcile` law.  Confirm the written leaves and fan out a
+    /// level delta to an enabled fader group after the Main laws have run.
+    fn cell_reconcile_law(&mut self, context: Option<&CellLawContext>) {
+        let Some(context) = context else {
+            return;
+        };
+        let family = if context.source_block == serialize::BLOCK_SOURCE_INPUT {
+            Family::Input
+        } else {
+            Family::Playback
+        };
+        for &index in &context.source_indexes {
+            self.confirm_cell(family, index, context.dest, context.field as u8, context.number);
+            self.sync_cell(family, index, context.dest);
+        }
+        if let Some(old) = context.fader_old {
+            self.fan_out_fader_delta(
+                family,
+                context.source_block,
+                context.source,
+                context.dest,
+                context.number - old,
+            );
+        }
+    }
+
     /// The Cell row's level/pan/flags body.
     ///
     /// Only `run_cell_laws` calls this.  A direct action never reaches the
@@ -7699,13 +8255,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         dest: usize,
         field: u16,
         number: f32,
-    ) -> bool {
+    ) -> CellStoreOutcome {
         // A mixer cell addresses one mono source and one mono output
         // channel.  The source block in the kind byte selects hardware
         // input or software playback; a linked pair is addressed by its
         // even base channel and stands for both channels.
         let Some(channel) = self.source(source_block, source) else {
-            return false;
+            return CellStoreOutcome {
+                handled: false,
+                continuation: None,
+            };
         };
         let linked = match channel {
             ChannelId::Input(i) => self.device.input_pair_linked(i / 2),
@@ -7721,13 +8280,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             !self.device.output_linked(output / 2)
         };
         if linked && source % 2 == 1 && !split_destination {
-            return true;
+            return CellStoreOutcome {
+                handled: true,
+                continuation: None,
+            };
         }
         // Destination 0 is the Main bus; it is a separate destination and
         // does not change the assigned pair's own cells.
         if dest < HARDWARE_DESTINATION_BASE {
             if field > 2 {
-                return false;
+                return CellStoreOutcome {
+                    handled: false,
+                    continuation: None,
+                };
             }
             if field == 0 {
                 // The Main cell is the display of the source fader.  A
@@ -7743,7 +8308,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         Self::main_default(source_block, 0),
                     );
                     self.confirm_derived();
-                    return true;
+                    return CellStoreOutcome {
+                        handled: true,
+                        continuation: None,
+                    };
                 }
                 let old = self.main_cell(source_block, source as u8, 0);
                 self.apply_main_delta(channel, number - old);
@@ -7753,7 +8321,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // The Main pan of an unrouted source has no cell to
                     // shift.  `cell_helper_a` would leave row 0 at the
                     // default, which the reset path already holds.
-                    return true;
+                    return CellStoreOutcome {
+                        handled: true,
+                        continuation: None,
+                    };
                 }
                 let old = self.main_cell(source_block, source as u8, 1);
                 self.apply_main_pan(channel, number - old);
@@ -7764,7 +8335,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     self.recompute_main_source(source_block, source);
                 }
                 self.confirm_derived();
-                return true;
+                return CellStoreOutcome {
+                    handled: true,
+                    continuation: None,
+                };
             }
             // Level and flags are stored on the Main row.  A flags write
             // (solo) is not a pan master write.
@@ -7773,7 +8347,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.apply_main_source(source_block, source);
             }
             self.confirm_derived();
-            return true;
+            return CellStoreOutcome {
+                handled: true,
+                continuation: None,
+            };
         }
         // The hardware output pairs start at destination 2, so pair `p`
         // channel `s` is `2 + 2p + s`.
@@ -7822,6 +8399,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         } else {
             None
         };
+        let mut gain = 0.0f32;
+        let mut level = number;
+        let mut was_unrouted = false;
+        let mut reference = false;
         let handled = match field {
             0 => {
                 // A split destination shows a linked source pair with
@@ -7833,7 +8414,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // The device clamps a fader at 2.0 (+6.02 dB), so the
                 // displayed leaf is clamped with the gain; a saved level
                 // above the range otherwise fails the plan read-back.
-                let (gain, level) = if number <= -65.0 {
+                let (computed_gain, computed_level) = if number <= -65.0 {
                     (0.0, number)
                 } else {
                     let gain_db = if split && linked {
@@ -7853,8 +8434,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     };
                     (gain, level)
                 };
-                let was_unrouted = self.device.routed_pairs_for(channel).is_empty();
-                let reference = dest - HARDWARE_DESTINATION_BASE < 2;
+                gain = computed_gain;
+                level = computed_level;
+                was_unrouted = self.device.routed_pairs_for(channel).is_empty();
+                reference = dest - HARDWARE_DESTINATION_BASE < 2;
                 if !muted {
                     if !split {
                         // A linked output pair has one pair-level send.
@@ -7893,51 +8476,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     cell.level = level;
                     cell.materialised = materialised;
                 }
-                // A level write to any cell other than the Main display
-                // rebuilds the Main row through cell_helper_a.  A load
-                // suppresses the derivation and runs one display pass
-                // after the primary writes.
-                if !self.loading {
-                    let main_source = if linked { source & !1 } else { source };
-                    self.recompute_main_source(source_block, main_source);
-                    if gain > 0.0 && (was_unrouted || reference) {
-                        self.set_main_cell_silent(
-                            source_block,
-                            main_source as u8,
-                            0,
-                            level,
-                        );
-                        if split && linked {
-                            let pan = self
-                                .device
-                                .pair_block_balance(channel, block)
-                                .unwrap_or(if side == 0 { -100 } else { 100 });
-                            self.set_main_cell_silent(
-                                source_block,
-                                main_source as u8,
-                                1,
-                                pan as f32 / 100.0,
-                            );
-                        }
-                    }
-                    if linked {
-                        let level = self.main_cell(source_block, main_source as u8, 0);
-                        let pan = self.main_cell(source_block, main_source as u8, 1);
-                        self.set_main_cell_silent(
-                            source_block,
-                            (main_source + 1) as u8,
-                            0,
-                            level,
-                        );
-                        self.set_main_cell_silent(
-                            source_block,
-                            (main_source + 1) as u8,
-                            1,
-                            pan,
-                        );
-                    }
-                    self.apply_main_source(source_block, main_source);
-                }
                 true
             }
             1 => {
@@ -7958,29 +8496,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     let cell = self.cell_mut(source_block, index, dest);
                     cell.pan = number;
                     cell.materialised = materialised;
-                }
-                // A pan write also feeds cell_helper_a: the Main pan is
-                // the mean of the contributing destination pans.  A load
-                // suppresses the derivation.
-                if !self.loading {
-                    let main_source = if linked { source & !1 } else { source };
-                    self.recompute_main_source(source_block, main_source);
-                    if linked {
-                        let level = self.main_cell(source_block, main_source as u8, 0);
-                        let pan = self.main_cell(source_block, main_source as u8, 1);
-                        self.set_main_cell_silent(
-                            source_block,
-                            (main_source + 1) as u8,
-                            0,
-                            level,
-                        );
-                        self.set_main_cell_silent(
-                            source_block,
-                            (main_source + 1) as u8,
-                            1,
-                            pan,
-                        );
-                    }
                 }
                 true
             }
@@ -8012,28 +8527,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             _ => false,
         };
-        let family = if source_block == serialize::BLOCK_SOURCE_INPUT {
-            Family::Input
+        let continuation = if handled {
+            Some(CellLawContext {
+                source_block,
+                source,
+                dest,
+                field,
+                number,
+                channel,
+                linked,
+                split,
+                side,
+                matrix_block: block,
+                gain,
+                level,
+                was_unrouted,
+                reference,
+                fader_old,
+                source_indexes,
+            })
         } else {
-            Family::Playback
+            None
         };
-        if handled {
-            for &index in &source_indexes {
-                self.confirm_cell(family, index, dest, field as u8, number);
-            }
+        CellStoreOutcome {
+            handled,
+            continuation,
         }
-        if let Some(old) = fader_old {
-            if handled {
-                self.fan_out_fader_delta(
-                    family,
-                    source_block,
-                    source,
-                    dest,
-                    number - old,
-                );
-            }
-        }
-        handled
     }
 
     /// The body of [`Self::write`], without the linked-pair mirror.
@@ -8332,7 +8851,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// Set one output EQ or dynamics field through the semantic action.
+    /// Set one output DSP field through the Output row.
     fn set_output_dsp(
+        &mut self,
+        index: usize,
+        property: u16,
+        field_id: FieldId,
+        value: f32,
+    ) -> WriteOutcome {
+        let Some(order) =
+            compiled_law_order(TransitionKind::Output, Direction::Any, LawContext::ANY)
+        else {
+            return WriteOutcome::Rejected;
+        };
+        if !order.contains(&LawId::OutputStripLeaf) {
+            return WriteOutcome::Rejected;
+        }
+        let before = self.state.clone();
+        let outcome = self.set_output_dsp_inner(index, property, field_id, value);
+        self.finish_law_transition(TransitionKind::Output, &before);
+        outcome
+    }
+
+    /// Set one output DSP field through the state and the device model.
+    fn set_output_dsp_inner(
         &mut self,
         index: usize,
         property: u16,
@@ -9099,6 +9641,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             linked: joined,
         }])
         .execute(&mut self.device);
+        let before = self.state.clone();
+        let kind = if block == serialize::BLOCK_SOURCE_OUTPUT {
+            TransitionKind::OutputLink
+        } else {
+            TransitionKind::SourceLink
+        };
         self.link_leaves.insert((block, source as u8), joined);
         if joined {
             // `FUN_140009d10` copies the even member's fields to the odd
@@ -9120,9 +9668,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         self.sync_link_with(family, source, actual, sync);
         if self.loading {
+            self.finish_law_transition(kind, &before);
             return;
         }
         self.run_link_laws(block, source, joined);
+        self.finish_law_transition(kind, &before);
     }
 
     /// Run the link row through the compiled law application point.
@@ -9257,6 +9807,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             log::warn!("Reset row has no ResetPostcondition law");
             return false;
         }
+        let before = self.state.clone();
         let mut outcome = WriteOutcome::Rejected;
         for attempt in 0..2 {
             for step in action.steps {
@@ -9285,6 +9836,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.reset_fader_masks();
         }
         let _ = outcome;
+        self.finish_law_transition(TransitionKind::Reset, &before);
         true
     }
 
@@ -9678,6 +10230,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return false;
         };
+        let before = self.state.clone();
         let mut handled = false;
         for law in order {
             match law {
@@ -9697,6 +10250,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if handled {
             self.sync_monitor_state();
         }
+        self.finish_law_transition(TransitionKind::Monitor, &before);
         handled
     }
 
@@ -9876,6 +10430,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return false;
         };
+        let before = self.state.clone();
         let mut handled = false;
         for law in order {
             match law {
@@ -9891,6 +10446,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 other => log::warn!("Group row contains an unsupported law: {other:?}"),
             }
         }
+        self.finish_law_transition(TransitionKind::Group, &before);
         handled
     }
 
@@ -9923,6 +10479,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return false;
         };
+        let before = self.state.clone();
         let mut handled = false;
         for law in order {
             match law {
@@ -9935,6 +10492,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 other => log::warn!("Group row contains an unsupported law: {other:?}"),
             }
         }
+        self.finish_law_transition(TransitionKind::Group, &before);
         handled
     }
 
@@ -12837,6 +13395,59 @@ mod tests {
         assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).pan, -1.0);
         assert_eq!(backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 2).pan, 1.0);
     }
+
+    #[test]
+    fn the_cell_row_splits_store_mirror_main_and_reconcile() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("join input pair 0");
+        backend.law_violations = 0;
+        assert!(backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0, -12.0));
+        assert_eq!(backend.law_violations, 0, "cell change set stays in the row");
+        let even = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let odd = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 2);
+        assert_eq!(even.level, -12.0);
+        assert_eq!(odd.level, -12.0, "the mirror law copies the odd cell");
+        assert!(backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0) > -300.0);
+    }
+
+    #[test]
+    fn every_migrated_family_validates_its_change_set() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.law_violations = 0;
+
+        let linked = backend.device().input_pair_linked(0);
+        backend.write_link(serialize::BLOCK_SOURCE_INPUT, 0, !linked);
+        backend.set_input_bool(0, FieldId::Mute, true);
+        backend.set_input_number(0, FieldId::FxSend, -6.0);
+        backend.set_playback_bool(0, FieldId::Mute, true);
+        backend.set_playback_number(0, FieldId::FxSend, -6.0);
+        backend.set_output_number(0, FieldId::OutputFaderLevel, -10.0);
+        backend.set_output_bool(0, FieldId::Mute, true);
+        backend.set_output_cue(0, true);
+        backend.set_group_flag(crate::groups::GroupKind::Mute, 0, true);
+        backend.apply(&[(
+            serialize::block3_key(0x001a),
+            crate::record::f32_value(1.0),
+        )]);
+        let words = std::collections::HashMap::new();
+        backend.adopt_input_mix(&UcxDump::new(words));
+        backend.load_state_with(&[], false);
+        backend.reconfigure(&[]);
+        backend.run_reset(5002.0);
+
+        assert_eq!(
+            backend.law_violations, 0,
+            "a migrated transition changed an address outside its row: {:?}",
+            backend.law_violation_details
+        );
+    }
+
 
     #[test]
     fn the_pair_mirror_copies_linked_source_cells_to_the_odd_member() {

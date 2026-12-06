@@ -230,33 +230,103 @@ pub enum AddressPattern {
     Cell(FieldId),
     Main(FieldId),
     Channel(Family, FieldId),
+    /// Any family's channel field.
+    AnyChannel(FieldId),
+    /// Every cell field on every source and destination.
+    AllCells,
+    /// Every field of the Main display row.
+    AllMain,
+    /// Every channel field of every family.
+    AllChannels,
+    /// Every monitor path and global field.
+    AllMonitors,
+    /// Every setting field.
+    AllSettings,
+    /// Every address.
+    Everything,
     Monitor(FieldId),
     Setting(FieldId),
 }
 
 impl AddressPattern {
     /// Whether two patterns can name the same value.
-    pub fn overlaps(self, other: Self) -> bool {
-        match (self, other) {
-            (Self::Exact(a), Self::Exact(b)) => a == b,
-            (Self::Exact(address), pattern) | (pattern, Self::Exact(address)) => {
-                pattern.contains(address)
-            }
-            (Self::Cell(a), Self::Cell(b)) => a == b,
-            (Self::Cell(a), Self::Main(b)) | (Self::Main(a), Self::Cell(b)) => a == b,
-            (Self::Main(a), Self::Main(b)) => a == b,
-            (Self::Channel(family, a), Self::Channel(other, b)) => {
+    pub fn overlaps(self, object: Self) -> bool {
+        use AddressPattern as P;
+        match (self, object) {
+            (P::Everything, _) | (_, P::Everything) => true,
+            (P::Exact(a), other) | (other, P::Exact(a)) => other.contains(a),
+            (P::AllCells, other) | (other, P::AllCells) => other.matches_cell(),
+            (P::AllMain, other) | (other, P::AllMain) => other.matches_main(),
+            (P::AllChannels, other) | (other, P::AllChannels) => other.matches_channel(),
+            (P::AllMonitors, other) | (other, P::AllMonitors) => other.matches_monitor(),
+            (P::AllSettings, other) | (other, P::AllSettings) => other.matches_setting(),
+            (P::Cell(a), P::Cell(b)) => a == b,
+            (P::Cell(a), P::Main(b)) | (P::Main(a), P::Cell(b)) => a == b,
+            (P::Main(a), P::Main(b)) => a == b,
+            (P::Channel(family, a), P::Channel(other, b)) => {
                 a == b && family == other
             }
-            (Self::Monitor(a), Self::Monitor(b)) => a == b,
-            (Self::Setting(a), Self::Setting(b)) => a == b,
+            (P::AnyChannel(a), P::AnyChannel(b)) => a == b,
+            (P::AnyChannel(a), P::Channel(_, b)) | (P::Channel(_, b), P::AnyChannel(a)) => {
+                a == b
+            }
+            (P::Monitor(a), P::Monitor(b)) => a == b,
+            (P::Setting(a), P::Setting(b)) => a == b,
             _ => false,
         }
     }
 
+    fn matches_cell(self) -> bool {
+        matches!(
+            self,
+            Self::Cell(_)
+                | Self::Main(_)
+                | Self::AllCells
+                | Self::AllMain
+                | Self::Everything
+        ) || matches!(self, Self::Exact(Address::Cell { .. }))
+    }
+
+    fn matches_main(self) -> bool {
+        matches!(self, Self::Main(_) | Self::AllMain | Self::AllCells | Self::Everything)
+            || matches!(
+                self,
+                Self::Exact(Address::Cell {
+                    destination: Destination::Main,
+                    ..
+                })
+            )
+    }
+
+    fn matches_channel(self) -> bool {
+        matches!(
+            self,
+            Self::Channel(_, _)
+                | Self::AnyChannel(_)
+                | Self::AllChannels
+                | Self::Everything
+        ) || matches!(self, Self::Exact(Address::Channel { .. }))
+    }
+
+    fn matches_monitor(self) -> bool {
+        matches!(self, Self::Monitor(_) | Self::AllMonitors | Self::Everything)
+            || matches!(self, Self::Exact(Address::Monitor { .. }))
+    }
+
+    fn matches_setting(self) -> bool {
+        matches!(self, Self::Setting(_) | Self::AllSettings | Self::Everything)
+            || matches!(self, Self::Exact(Address::Setting { .. }))
+    }
+
     pub fn contains(self, address: Address) -> bool {
         match (self, address) {
+            (Self::Everything, _) => true,
             (Self::Exact(a), b) => a == b,
+            (Self::AllCells, Address::Cell { .. }) => true,
+            (Self::AllMain, Address::Cell { destination: Destination::Main, .. }) => true,
+            (Self::AllChannels, Address::Channel { .. }) => true,
+            (Self::AllMonitors, Address::Monitor { .. }) => true,
+            (Self::AllSettings, Address::Setting { .. }) => true,
             (Self::Cell(field), Address::Cell { field: f, .. }) => field == f,
             (Self::Main(field), Address::Cell { destination: Destination::Main, field: f, .. }) => {
                 field == f
@@ -264,6 +334,7 @@ impl AddressPattern {
             (Self::Channel(family, field), Address::Channel { channel, field: f }) => {
                 field == f && family == channel.family
             }
+            (Self::AnyChannel(field), Address::Channel { field: f, .. }) => field == f,
             (Self::Monitor(field), Address::Monitor { field: f, .. }) => field == f,
             (Self::Setting(field), Address::Setting { field: f }) => field == f,
             _ => false,
@@ -818,15 +889,46 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 LawKind::Event,
                 &[],
                 &[],
+            )
+            .with_patterns(
+                &[AddressPattern::AllCells],
+                &[
+                    AddressPattern::AllCells,
+                    AddressPattern::AnyChannel(FieldId::Link),
+                ],
+                &[
+                    LawId::MirrorLinkedSource,
+                    LawId::MainScan,
+                    LawId::CellReconcile,
+                ],
+                "the source pair leaves are normalised",
             ),
             LawDescriptor::new(
                 LawId::MirrorLinkedSource,
                 LawKind::Derivation,
                 &[],
                 &[],
+            )
+            .with_patterns(
+                &[AddressPattern::AllCells],
+                &[AddressPattern::AllCells],
+                &[LawId::MainScan, LawId::CellReconcile],
+                "the linked source mirror agrees",
             ),
-            LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::CellReconcile, LawKind::Derivation, &[], &[]),
+            LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells],
+                    &[AddressPattern::AllMain],
+                    &[LawId::CellReconcile],
+                    "the Main display is rebuilt",
+                ),
+            LawDescriptor::new(LawId::CellReconcile, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells],
+                    &[AddressPattern::AllCells],
+                    &[],
+                    "the served cell leaves agree with the device",
+                ),
         ],
         write_set: &[],
         postcondition: "link leaves, cells, mirror and Main display agree",
@@ -842,15 +944,46 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 LawKind::Event,
                 &[],
                 &[],
+            )
+            .with_patterns(
+                &[AddressPattern::AllCells],
+                &[
+                    AddressPattern::AllCells,
+                    AddressPattern::AnyChannel(FieldId::Link),
+                ],
+                &[
+                    LawId::MirrorLinkedSource,
+                    LawId::MainScan,
+                    LawId::CellReconcile,
+                ],
+                "the output pair leaves are normalised",
             ),
             LawDescriptor::new(
                 LawId::MirrorLinkedSource,
                 LawKind::Derivation,
                 &[],
                 &[],
+            )
+            .with_patterns(
+                &[AddressPattern::AllCells],
+                &[AddressPattern::AllCells],
+                &[LawId::MainScan, LawId::CellReconcile],
+                "the linked source mirror agrees",
             ),
-            LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::CellReconcile, LawKind::Derivation, &[], &[]),
+            LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells],
+                    &[AddressPattern::AllMain],
+                    &[LawId::CellReconcile],
+                    "the Main display is rebuilt",
+                ),
+            LawDescriptor::new(LawId::CellReconcile, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells],
+                    &[AddressPattern::AllCells],
+                    &[],
+                    "the served cell leaves agree with the device",
+                ),
         ],
         write_set: &[],
         postcondition: "output link, cells, mirror and Main display agree",
@@ -974,9 +1107,27 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::MainMirror, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::MainSend, LawKind::Event, &[], &[]),
+            LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells],
+                    &[AddressPattern::AllMain],
+                    &[LawId::MainMirror, LawId::MainSend],
+                    "the Main display is rebuilt",
+                ),
+            LawDescriptor::new(LawId::MainMirror, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllMain],
+                    &[AddressPattern::AllMain],
+                    &[LawId::MainSend],
+                    "the linked Main row is mirrored",
+                ),
+            LawDescriptor::new(LawId::MainSend, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllMain],
+                    &[],
+                    &[],
+                    "the Main bus is sent",
+                ),
         ],
         write_set: &[],
         postcondition: "Main display and assigned Main send agree",
@@ -987,11 +1138,50 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::MonitorAssignment, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::MonitorLink, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::MonitorCueTarget, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::MonitorProtection, LawKind::Validation, &[], &[]),
-            LawDescriptor::new(LawId::MonitorLinkRefusal, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::MonitorAssignment, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllMonitors, AddressPattern::AllChannels],
+                    &[AddressPattern::AllMonitors, AddressPattern::AllChannels],
+                    &[
+                        LawId::MonitorLink,
+                        LawId::MonitorCueTarget,
+                        LawId::MonitorProtection,
+                        LawId::MonitorLinkRefusal,
+                    ],
+                    "the assignment, pair link and cue target agree",
+                ),
+            LawDescriptor::new(LawId::MonitorLink, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels],
+                    &[
+                        LawId::MonitorCueTarget,
+                        LawId::MonitorProtection,
+                        LawId::MonitorLinkRefusal,
+                    ],
+                    "a Monitor output pair is linked",
+                ),
+            LawDescriptor::new(LawId::MonitorCueTarget, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllMonitors],
+                    &[AddressPattern::AllMonitors],
+                    &[LawId::MonitorProtection, LawId::MonitorLinkRefusal],
+                    "the cue target follows the assignment code",
+                ),
+            LawDescriptor::new(LawId::MonitorProtection, LawKind::Validation, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[LawId::MonitorLinkRefusal],
+                    "a Monitor pair is not split",
+                ),
+            LawDescriptor::new(LawId::MonitorLinkRefusal, LawKind::Validation, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[],
+                    "a Monitor pair split and a Talk/Listen join are refused",
+                ),
         ],
         write_set: &[],
         postcondition: "assignment, pair link, cue target and protection agree",
@@ -1002,12 +1192,59 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::GroupFlag, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::GroupMute, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::GroupMembership, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::GroupSolo, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::GroupFader, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::GroupGlobal, LawKind::Event, &[], &[]),
+            LawDescriptor::new(LawId::GroupFlag, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels],
+                    &[
+                        LawId::GroupMute,
+                        LawId::GroupMembership,
+                        LawId::GroupSolo,
+                        LawId::GroupFader,
+                        LawId::GroupGlobal,
+                    ],
+                    "an enabled mute group re-applies its override",
+                ),
+            LawDescriptor::new(LawId::GroupMute, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels],
+                    &[
+                        LawId::GroupMembership,
+                        LawId::GroupSolo,
+                        LawId::GroupFader,
+                        LawId::GroupGlobal,
+                    ],
+                    "the device holds the OR of the individual mute and the group",
+                ),
+            LawDescriptor::new(LawId::GroupMembership, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels],
+                    &[LawId::GroupSolo, LawId::GroupFader, LawId::GroupGlobal],
+                    "membership changes re-apply the enabled group",
+                ),
+            LawDescriptor::new(LawId::GroupSolo, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells],
+                    &[AddressPattern::AllCells],
+                    &[LawId::GroupFader, LawId::GroupGlobal],
+                    "the solo flag is fanned out at the selected destination",
+                ),
+            LawDescriptor::new(LawId::GroupFader, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells, AddressPattern::AllChannels],
+                    &[AddressPattern::AllCells, AddressPattern::AllChannels],
+                    &[LawId::GroupGlobal],
+                    "every member moves by the same dB delta",
+                ),
+            LawDescriptor::new(LawId::GroupGlobal, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels],
+                    &[],
+                    "the shift-click group survives a stored-group reset",
+                ),
         ],
         write_set: &[],
         postcondition: "group flags and member values agree",
@@ -1018,17 +1255,89 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::ResetLink, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::ResetRouting, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::ResetMonitor, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::ResetField, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::ResetSettings, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::ResetSolo, LawKind::Event, &[], &[]),
+            LawDescriptor::new(LawId::ResetLink, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AnyChannel(FieldId::Link)],
+                    &[AddressPattern::AnyChannel(FieldId::Link)],
+                    &[
+                        LawId::ResetRouting,
+                        LawId::ResetMonitor,
+                        LawId::ResetField,
+                        LawId::ResetSettings,
+                        LawId::ResetSolo,
+                        LawId::ResetPostcondition,
+                    ],
+                    "the reset link mode is reached",
+                ),
+            LawDescriptor::new(LawId::ResetRouting, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells],
+                    &[AddressPattern::AllCells],
+                    &[
+                        LawId::ResetMonitor,
+                        LawId::ResetField,
+                        LawId::ResetSettings,
+                        LawId::ResetSolo,
+                        LawId::ResetPostcondition,
+                    ],
+                    "the reset routing mode is reached",
+                ),
+            LawDescriptor::new(LawId::ResetMonitor, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[
+                        AddressPattern::AllCells,
+                        AddressPattern::AllChannels,
+                        AddressPattern::AllMonitors,
+                    ],
+                    &[
+                        AddressPattern::AllCells,
+                        AddressPattern::AllChannels,
+                        AddressPattern::AllMonitors,
+                    ],
+                    &[
+                        LawId::ResetField,
+                        LawId::ResetSettings,
+                        LawId::ResetSolo,
+                        LawId::ResetPostcondition,
+                    ],
+                    "the reset monitor mode is reached",
+                ),
+            LawDescriptor::new(LawId::ResetField, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels],
+                    &[
+                        LawId::ResetSettings,
+                        LawId::ResetSolo,
+                        LawId::ResetPostcondition,
+                    ],
+                    "the reset field range is at its defaults",
+                ),
+            LawDescriptor::new(LawId::ResetSettings, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllSettings, AddressPattern::AllChannels],
+                    &[AddressPattern::AllSettings, AddressPattern::AllChannels],
+                    &[LawId::ResetSolo, LawId::ResetPostcondition],
+                    "the settings pass is at its defaults",
+                ),
+            LawDescriptor::new(LawId::ResetSolo, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells, AddressPattern::AllChannels],
+                    &[AddressPattern::AllCells, AddressPattern::AllChannels],
+                    &[LawId::ResetPostcondition],
+                    "every solo flag is clear",
+                ),
             LawDescriptor::new(
                 LawId::ResetPostcondition,
                 LawKind::Validation,
                 &[],
                 &[],
+            )
+            .with_patterns(
+                &[],
+                &[],
+                &[],
+                "the reset mode, routing, monitor and solo postconditions hold",
             ),
         ],
         write_set: &[],
@@ -1040,10 +1349,38 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::LoadOrder, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::LoadMuteGate, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::LoadRefusal, LawKind::Validation, &[], &[]),
-            LawDescriptor::new(LawId::LoadPostcondition, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::LoadOrder, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::Everything],
+                    &[AddressPattern::Everything],
+                    &[
+                        LawId::LoadMuteGate,
+                        LawId::LoadRefusal,
+                        LawId::LoadPostcondition,
+                    ],
+                    "the declared load order is applied",
+                ),
+            LawDescriptor::new(LawId::LoadMuteGate, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[LawId::LoadRefusal, LawId::LoadPostcondition],
+                    "a muted source receives no device send",
+                ),
+            LawDescriptor::new(LawId::LoadRefusal, LawKind::Validation, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[LawId::LoadPostcondition],
+                    "a refused link or failed plan stops clean save and serve",
+                ),
+            LawDescriptor::new(LawId::LoadPostcondition, LawKind::Validation, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[],
+                    "the device holds the queued state after the drain",
+                ),
         ],
         write_set: &[],
         postcondition: "scene prefix and postcondition are reported",
@@ -1054,9 +1391,31 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::MainMirror, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::MainSend, LawKind::Event, &[], &[]),
+            LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells, AddressPattern::AllChannels],
+                    &[
+                        AddressPattern::AllCells,
+                        AddressPattern::AllMain,
+                        AddressPattern::AllChannels,
+                    ],
+                    &[LawId::MainMirror, LawId::MainSend],
+                    "the Main display is rebuilt for the present set",
+                ),
+            LawDescriptor::new(LawId::MainMirror, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllMain],
+                    &[AddressPattern::AllMain],
+                    &[LawId::MainSend],
+                    "the linked Main row is mirrored",
+                ),
+            LawDescriptor::new(LawId::MainSend, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllMain],
+                    &[],
+                    &[],
+                    "the Main bus is sent",
+                ),
         ],
         write_set: &[],
         postcondition: "retained and restored state agree with the topology",
@@ -1067,10 +1426,38 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::LoadOrder, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::LoadMuteGate, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::LoadRefusal, LawKind::Validation, &[], &[]),
-            LawDescriptor::new(LawId::LoadPostcondition, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::LoadOrder, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::Everything],
+                    &[AddressPattern::Everything],
+                    &[
+                        LawId::LoadMuteGate,
+                        LawId::LoadRefusal,
+                        LawId::LoadPostcondition,
+                    ],
+                    "the declared load order is applied",
+                ),
+            LawDescriptor::new(LawId::LoadMuteGate, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[LawId::LoadRefusal, LawId::LoadPostcondition],
+                    "a muted source receives no device send",
+                ),
+            LawDescriptor::new(LawId::LoadRefusal, LawKind::Validation, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[LawId::LoadPostcondition],
+                    "a refused link or failed plan stops clean save and serve",
+                ),
+            LawDescriptor::new(LawId::LoadPostcondition, LawKind::Validation, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[],
+                    "the device holds the queued state after the drain",
+                ),
         ],
         write_set: &[],
         postcondition: "typed load prefix and postcondition are reported",
@@ -1081,10 +1468,38 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::InputMixForward, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::InputMixInverse, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::InputMixCompare, LawKind::Validation, &[], &[]),
-            LawDescriptor::new(LawId::InputMixAdopt, LawKind::Event, &[], &[]),
+            LawDescriptor::new(LawId::InputMixForward, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[
+                        LawId::InputMixInverse,
+                        LawId::InputMixCompare,
+                        LawId::InputMixAdopt,
+                    ],
+                    "the input writer produces the stored record shape",
+                ),
+            LawDescriptor::new(LawId::InputMixInverse, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells, AddressPattern::AllMain],
+                    &[AddressPattern::AllCells, AddressPattern::AllMain],
+                    &[LawId::InputMixCompare, LawId::InputMixAdopt],
+                    "the records recover the source level and balance",
+                ),
+            LawDescriptor::new(LawId::InputMixCompare, LawKind::Validation, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[LawId::InputMixAdopt],
+                    "the device record and the stored cell agree",
+                ),
+            LawDescriptor::new(LawId::InputMixAdopt, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells, AddressPattern::AllMain],
+                    &[AddressPattern::AllCells, AddressPattern::AllMain],
+                    &[],
+                    "the chosen record is stored and the Main row is rebuilt",
+                ),
         ],
         write_set: &[],
         postcondition: "device record and stored sends agree within tolerance",
@@ -1095,9 +1510,31 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::OutputFaderColumn, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::OutputStripLeaf, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::OutputReference, LawKind::Event, &[], &[]),
+            LawDescriptor::new(LawId::OutputFaderColumn, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllCells],
+                    &[
+                        AddressPattern::AnyChannel(FieldId::OutputFaderLevel),
+                        AddressPattern::AnyChannel(FieldId::OutputFaderBalance),
+                        AddressPattern::AllCells,
+                    ],
+                    &[LawId::OutputStripLeaf, LawId::OutputReference],
+                    "the served output fader is the matrix fader column",
+                ),
+            LawDescriptor::new(LawId::OutputStripLeaf, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels],
+                    &[LawId::OutputReference],
+                    "the strip leaf follows its own write path",
+                ),
+            LawDescriptor::new(LawId::OutputReference, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AnyChannel(FieldId::ReferenceLevel)],
+                    &[],
+                    "the host reference level is stored and served",
+                ),
         ],
         write_set: &[],
         postcondition: "fader column, strip leaf and reference agree",
@@ -1108,10 +1545,38 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
-            LawDescriptor::new(LawId::SetFieldStore, LawKind::Event, &[], &[]),
-            LawDescriptor::new(LawId::SetLinkedMirror, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::SetDerivedReconcile, LawKind::Derivation, &[], &[]),
-            LawDescriptor::new(LawId::SetPostcondition, LawKind::Validation, &[], &[]),
+            LawDescriptor::new(LawId::SetFieldStore, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels, AddressPattern::AllCells],
+                    &[
+                        LawId::SetLinkedMirror,
+                        LawId::SetDerivedReconcile,
+                        LawId::SetPostcondition,
+                    ],
+                    "the addressed field takes the requested value",
+                ),
+            LawDescriptor::new(LawId::SetLinkedMirror, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels],
+                    &[AddressPattern::AllChannels],
+                    &[LawId::SetDerivedReconcile, LawId::SetPostcondition],
+                    "a linked pair keeps the pair-wide field equal",
+                ),
+            LawDescriptor::new(LawId::SetDerivedReconcile, LawKind::Derivation, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::AllChannels, AddressPattern::AllCells],
+                    &[AddressPattern::AllCells, AddressPattern::AllMain],
+                    &[LawId::SetPostcondition],
+                    "a dependent send or display is refreshed",
+                ),
+            LawDescriptor::new(LawId::SetPostcondition, LawKind::Validation, &[], &[])
+                .with_patterns(
+                    &[],
+                    &[],
+                    &[],
+                    "the stored field and the device read-back agree",
+                ),
         ],
         write_set: &[],
         postcondition: "the channel field, its linked mirror and the derived rows agree",
@@ -1553,6 +2018,31 @@ mod tests {
         let observed = ObservedMixer::from_mixer(9, &mixer);
         assert_eq!(observed.generation, 9);
         assert!(observed.channel(channel, FieldId::Mute).is_some());
+    }
+
+    #[test]
+    fn broad_patterns_cover_exactly_their_scope() {
+        let output = Address::Channel {
+            channel: ChannelId::new(Family::Output, 1, 0),
+            field: FieldId::Mute,
+        };
+        let cell = Address::Cell {
+            source: Source::Channel(ChannelId::new(Family::Input, 1, 0)),
+            destination: Destination::Main,
+            field: FieldId::CellLevel,
+        };
+        assert!(AddressPattern::AnyChannel(FieldId::Mute).contains(output));
+        assert!(AddressPattern::AllChannels.contains(output));
+        assert!(!AddressPattern::AllCells.contains(output));
+        assert!(AddressPattern::AllCells.contains(cell));
+        assert!(AddressPattern::AllMain.contains(cell));
+        assert!(AddressPattern::Everything.contains(cell));
+        assert!(!AddressPattern::AllCells.overlaps(AddressPattern::AnyChannel(
+            FieldId::Mute
+        )));
+        assert!(AddressPattern::AllChannels.overlaps(AddressPattern::AnyChannel(
+            FieldId::Mute
+        )));
     }
 
     #[test]
