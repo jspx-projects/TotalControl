@@ -367,8 +367,20 @@ Reset 6. It matched except for a `-0.0` sign residual.
 
 The `5.52` gap therefore depends on a hidden state that the fresh sequence
 does not carry. The served cells and link records are not enough to
-reproduce it. The next decode requires the hidden Main row leaf at the
-write time, or a full internal-state restore.
+reproduce it.
+
+The level fan-out in `model_setter` (0x14001eec1) reads the old Main row
+level leaf into `xmm11`, subtracts the written value, and applies the shift:
+
+    cell_level = cell_level + written - old_main_level_leaf
+
+That is the level counterpart of the pan fan-out. The served Main display is
+the scan maximum, a separate value from the leaf. The `5.52` gap is the
+difference between the leaf and the served display at the Main level write.
+
+The next decode needs the leaf itself: its write and update law, and its
+value at the write time. The served state does not carry it, so a full
+internal-state restore or a reference-side capture is required.
 
 ## Output pair 8 anomaly
 
