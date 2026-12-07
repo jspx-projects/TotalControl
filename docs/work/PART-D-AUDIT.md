@@ -252,12 +252,14 @@ Selector 4 remains at 17/20. The trace for trial 16 shows the exact path:
 - the reference cell at playback 11 destination 2 becomes `-0.43`;
 - the model cell becomes `-0.93`.
 
-The model applies the full delta `0.07 - 1.0 = -0.93` to the served cell
-pan `0.0`. The reference applies the same delta from a baseline of `0.5`, so
-the cell lands at `-0.43`. The baseline is the next decode target: the
-split-source Main pan fan-out for a source routed into a linked output pair.
-The output balance records are `0.0`, so the baseline comes from the source
-cell path, not the output fader.
+At the start of the trial, playback 10 Main pan is `-1.0`, playback 11 Main
+pan is `+1.0`, and both destination cells have pan `0.0`. The model applies
+the full delta `0.07 - 1.0 = -0.93` to the served cell pan `0.0`. The
+reference applies the same delta from a baseline of `0.5`, so the cell lands
+at `-0.43`. The `0.5` is half the source pair's pan span. The output balance
+records are `0.0`, so the baseline comes from the source cell path, not the
+output fader. The next decode target is the split-source Main pan fan-out for
+a source routed into a linked output pair.
 
 Selector 6 is 14/20; its rows add playback 4 level differences on the same
 link path.
