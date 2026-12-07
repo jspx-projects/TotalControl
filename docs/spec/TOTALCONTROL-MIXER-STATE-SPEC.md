@@ -947,6 +947,13 @@ The action defines the complete postcondition of the affected scope, including
 hidden values and derived state. A default value is one input, not the whole
 reset.
 
+Reset is fixed and preprogrammed. The reference `reset_mix` function dispatches
+on `(family, selector)` and runs a fixed helper order: field pass, settings,
+link transition, routing, matrix clear, width, straight playback, monitor pass,
+linked copy and group rebuild. The action table is the semantic form of that
+dispatch. The Reset row's body is the action script; the `Reset*` laws name its
+phases and postconditions. The script is not decomposed into per-field laws.
+
 Total Reset restores the profile's factory link set before it clears the
 matrix. On the UCX inputs 1/2 and 3/4 are split, the other input pairs are
 linked, and every playback and output pair is linked. A pair that was split
@@ -1623,8 +1630,9 @@ not a row.
 
 The reset action table and the ordered load are the declared scripts for their
 transitions. They run in their measured order. The row supplies the law
-inventory and the postcondition. Recasting every step as a law sub-transition
-is an open item in §14.1.
+inventory and the postcondition. The script is the row body; a per-field law
+decomposition is not required. The reference reset dispatch and the Windows
+set-body wire order are the evidence for the script shape.
 
 The Windows state blob is built as block-5 scalars, input strips, playback
 strips, output strips, matrix cells, block-3 settings and block-5 names. The
@@ -2002,7 +2010,7 @@ These items need evidence. None changes the model shape.
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
-| Reset and load law transform | Reset, Scene, TypedLoad | The measured reset is one ordered phase script. The load applies records in wire order. The Windows sender order is decoded: block-5 scalars, input/playback/output strips, matrix cells, block-3 settings and block-5 names. The measured scripts remain authoritative. Expressing each phase as a law sub-transition, and deciding the Reset row shape, is open. |
+| Reset and load replay evidence | Reset, Scene, TypedLoad | The reset and load scripts are the row bodies. The measured scripts remain authoritative. The `4/5/6` reset replay cannot assert the full served state because the normalisation reads hidden source and destination leaves the state builder does not serve; the cell and link differences are zero. A capture that exposes the hidden leaves decides the full-state assertion. |
 | Playback PFL target | Playback PFL | The input PFL target is captured. The playback target uses the same stereo pair law as the working model: pair base writes the target left, odd writes the target right. A TotalMix FX capture of playback PFL decides the mapping. |
 | Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
 | Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
