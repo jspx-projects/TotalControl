@@ -229,9 +229,9 @@ join-law fixes:
 
 | selector | clean | remaining |
 |---|---|---|
-| 4 | 17/20 | 1-2 pan rows per failing trial |
+| 4 | 16/20 | 1-2 pan rows per failing trial |
 | 5 | 15/20 | 1 pan row per failing trial |
-| 6 | 14/20 | 1-4 level/pan rows per failing trial |
+| 6 | 15/20 | 1 level/pan row per failing trial |
 
 The code-4/5 remainder is a pan value in the group-0/1 split or join
 balance. The code-6 remainder adds a playback level row on the same join.
