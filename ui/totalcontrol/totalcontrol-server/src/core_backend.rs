@@ -8424,6 +8424,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     handled = outcome.handled;
                     continuation = outcome.continuation;
                 }
+                LawId::GroupSolo => {
+                    if field == 2 {
+                        if let Some(context) = &continuation {
+                            self.group_solo_law(
+                                context.source_block,
+                                context.source,
+                                context.dest,
+                                context.number,
+                            );
+                        }
+                    }
+                }
                 LawId::MirrorLinkedSource => {
                     if let Some(context) = &continuation {
                         self.cell_mirror_linked_source_law(context);
@@ -8446,6 +8458,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 LawId::CellReconcile => {
                     self.cell_reconcile_law(continuation.as_ref());
+                }
+                LawId::GroupFader => {
+                    if field == 0 {
+                        if let Some(context) = &continuation {
+                            if let Some(old) = context.fader_old {
+                                let family = if context.source_block
+                                    == serialize::BLOCK_SOURCE_INPUT
+                                {
+                                    Family::Input
+                                } else {
+                                    Family::Playback
+                                };
+                                self.group_fader_law(
+                                    family,
+                                    context.source_block,
+                                    context.source,
+                                    context.dest,
+                                    context.number - old,
+                                );
+                            }
+                        }
+                    }
                 }
                 LawId::CellLevelStore
                 | LawId::CellPanStore
@@ -8586,15 +8620,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for &index in &context.source_indexes {
             self.confirm_cell(family, index, context.dest, context.field as u8, context.number);
             self.sync_cell(family, index, context.dest);
-        }
-        if let Some(old) = context.fader_old {
-            self.group_fader_law(
-                family,
-                context.source_block,
-                context.source,
-                context.dest,
-                context.number - old,
-            );
         }
     }
 
@@ -8875,8 +8900,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // The cell carries the mask per source and destination.
                 // A plain click leaves it unchanged; a Groups card edit
                 // writes the new mask here.  A cell click does not select
-                // a submix; only an output fader does.
-                self.group_solo_law(source_block, source, dest, number);
+                // a submix; only an output fader does.  The GroupSolo law
+                // fans the written bit out after this store.
                 true
             }
             _ => false,
@@ -11146,7 +11171,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 LawId::GroupMute => {
                     if kind == crate::groups::GroupKind::Mute {
-                        self.apply_mute_group_override();
+                        self.group_mute_law();
                     }
                 }
                 LawId::GroupMembership => {}
@@ -11194,11 +11219,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for law in order {
             match law {
                 LawId::GroupMembership => {
-                    handled = self.set_group_members_inner(kind, group, members.clone());
+                    handled = self.group_membership_law(kind, group, members.clone());
                 }
                 LawId::GroupMute => {
                     if kind == crate::groups::GroupKind::Mute && self.groups.flag(kind, group) {
-                        self.apply_mute_group_override();
+                        self.group_mute_law();
                     }
                 }
                 LawId::GroupFlag | LawId::GroupSolo | LawId::GroupFader => {}
@@ -11210,7 +11235,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         handled
     }
 
-    fn set_group_members_inner(
+    /// `GroupMembership`: replace one group's member set.
+    fn group_membership_law(
         &mut self,
         kind: crate::groups::GroupKind,
         group: usize,
@@ -11221,6 +11247,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         self.groups.set_members(kind, group, members);
         true
+    }
+
+    /// `GroupMute`: apply the mute-group override to the device leaves.
+    fn group_mute_law(&mut self) {
+        self.apply_mute_group_override();
     }
 
     /// Add or remove one channel from the shift-click global fader group.
@@ -11239,7 +11270,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return false;
         }
         let before = self.state.clone();
-        let result = self.groups.toggle_global_member(channel);
+        let mut result = false;
+        for law in order {
+            if law == LawId::GroupGlobal {
+                result = self.group_global_toggle_law(channel);
+            }
+        }
         self.finish_law_transition(TransitionKind::Group, &before);
         result
     }
@@ -11256,10 +11292,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return false;
         }
         let before = self.state.clone();
-        self.groups.set_global_enabled(on);
-        let result = self.groups.global_enabled();
+        let mut result = false;
+        for law in order {
+            if law == LawId::GroupGlobal {
+                result = self.group_global_enabled_law(on);
+            }
+        }
         self.finish_law_transition(TransitionKind::Group, &before);
         result
+    }
+
+    /// `GroupGlobal`: add or remove one shift-click member.
+    fn group_global_toggle_law(
+        &mut self,
+        channel: crate::mixer_model::ChannelId,
+    ) -> bool {
+        self.groups.toggle_global_member(channel)
+    }
+
+    /// `GroupGlobal`: turn the shift-click fader master on or off.
+    fn group_global_enabled_law(&mut self, on: bool) -> bool {
+        self.groups.set_global_enabled(on);
+        self.groups.global_enabled()
     }
 
     /// The model channel identity for one device channel.

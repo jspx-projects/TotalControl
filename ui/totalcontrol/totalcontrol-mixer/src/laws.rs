@@ -1006,6 +1006,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                     &[AddressPattern::Cell(FieldId::CellLevel)],
                     &[
                         LawId::MirrorLinkedSource,
+                        LawId::GroupFader,
                         LawId::MainScan,
                         LawId::MainMirror,
                         LawId::CellReconcile,
@@ -1030,6 +1031,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                     &[AddressPattern::Cell(FieldId::CellFlags)],
                     &[
                         LawId::CellFlagsStore,
+                        LawId::GroupSolo,
                         LawId::MirrorLinkedSource,
                         LawId::CellReconcile,
                     ],
@@ -1039,8 +1041,19 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 .with_patterns(
                     &[AddressPattern::Cell(FieldId::CellFlags)],
                     &[AddressPattern::Cell(FieldId::CellFlags)],
-                    &[LawId::MirrorLinkedSource, LawId::CellReconcile],
+                    &[
+                        LawId::GroupSolo,
+                        LawId::MirrorLinkedSource,
+                        LawId::CellReconcile,
+                    ],
                     "the cell flags are stored",
+                ),
+            LawDescriptor::new(LawId::GroupSolo, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::Cell(FieldId::CellFlags)],
+                    &[AddressPattern::Cell(FieldId::CellFlags)],
+                    &[LawId::MirrorLinkedSource, LawId::CellReconcile],
+                    "an enabled solo group receives the written solo bit",
                 ),
             LawDescriptor::new(
                 LawId::MirrorLinkedSource,
@@ -1059,7 +1072,12 @@ pub static LAW_MATRIX: &[LawRow] = &[
                     AddressPattern::Cell(FieldId::CellPan),
                     AddressPattern::Cell(FieldId::CellFlags),
                 ],
-                &[LawId::MainScan, LawId::MainMirror, LawId::CellReconcile],
+                &[
+                    LawId::GroupFader,
+                    LawId::MainScan,
+                    LawId::MainMirror,
+                    LawId::CellReconcile,
+                ],
                 "the linked source mirror agrees",
             ),
             LawDescriptor::new(LawId::MainScan, LawKind::Derivation, &[], &[])
@@ -1076,6 +1094,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                         LawId::MainMirror,
                         LawId::MainSend,
                         LawId::CellReconcile,
+                        LawId::GroupFader,
                     ],
                     "the Main display is rebuilt",
                 ),
@@ -1089,14 +1108,14 @@ pub static LAW_MATRIX: &[LawRow] = &[
                         AddressPattern::Main(FieldId::CellLevel),
                         AddressPattern::Main(FieldId::CellPan),
                     ],
-                    &[LawId::MainSend, LawId::CellReconcile],
+                    &[LawId::MainSend, LawId::CellReconcile, LawId::GroupFader],
                     "the linked Main row is mirrored",
                 ),
             LawDescriptor::new(LawId::MainSend, LawKind::Event, &[], &[])
                 .with_patterns(
                     &[AddressPattern::Main(FieldId::CellLevel)],
                     &[],
-                    &[LawId::CellReconcile],
+                    &[LawId::CellReconcile, LawId::GroupFader],
                     "the Main bus is sent",
                 ),
             LawDescriptor::new(LawId::CellReconcile, LawKind::Derivation, &[], &[])
@@ -1111,12 +1130,19 @@ pub static LAW_MATRIX: &[LawRow] = &[
                         AddressPattern::Cell(FieldId::CellPan),
                         AddressPattern::Cell(FieldId::CellFlags),
                     ],
-                    &[],
+                    &[LawId::GroupFader],
                     "the served cell leaves agree with the device",
+                ),
+            LawDescriptor::new(LawId::GroupFader, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::Cell(FieldId::CellLevel)],
+                    &[AddressPattern::Cell(FieldId::CellLevel)],
+                    &[],
+                    "an enabled fader group moves its members by the written delta",
                 ),
         ],
         write_set: &[],
-        postcondition: "cell, mirror and Main display agree",
+        postcondition: "cell, mirror, Main display and group fan-out agree",
         evidence: Evidence::OPEN,
     },
     LawRow {
