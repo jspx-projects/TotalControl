@@ -10716,13 +10716,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let dest = HARDWARE_DESTINATION_BASE + display_pair * 2;
         let reset_balance_pan = self.device.settings().reset_balance_pan;
         if !joined && !self.loading {
-            // A group-2 split re-derives Main before it rewrites the split
-            // cells.  The new link leaf is already stored, so the scan uses
-            // the split projection over the current leaves.  Verified in
-            // trial 10: the first split left Main at the pre-split maximum
-            // while its own cells rose +6.02; the next split then published
-            // that earlier cell as the new maximum.
-            self.recompute_main_display();
+            // A group-2 split re-derives Main before it rewrites the cells
+            // for a linked source pair.  The new link leaf is already stored,
+            // so the scan uses the split projection over the current leaves.
+            // Verified in trial 10: the first split left Main at the
+            // pre-split maximum while its own cells rose +6.02; the next
+            // split then published that earlier cell.
+            for (block, source) in self.all_sources() {
+                if self.source_linked(block, source) {
+                    self.recompute_main_source(block, source);
+                }
+            }
         }
         if joined && !self.loading {
             // A linked source pair derives Main from the pre-fold even cell,
@@ -10820,17 +10824,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
-        if joined {
-            // A split source pair folds first, then derives Main from the
-            // folded even cell.  Verified: two 0 dB rows with pans 0.4 / 0.6
-            // fold to +3.01 dB and Main becomes +3.01, not the pre-fold max.
-            if !self.loading {
-                for (block, source) in self.all_sources() {
-                    if !self.source_linked(block, source) {
-                        self.recompute_main_source(block, source);
-                    }
+        if !self.loading {
+            // A split source pair publishes Main after the rewrite.  On a
+            // join it folds first, then derives from the folded even cell.
+            // On a split it derives from the newly written split cells.
+            // Verified: two 0 dB rows with pans 0.4 / 0.6 fold to +3.01 dB;
+            // Reset 4 publishes input 15 destination 17 at -7.744 dB.
+            for (block, source) in self.all_sources() {
+                if !self.source_linked(block, source) {
+                    self.recompute_main_source(block, source);
                 }
             }
+        }
+        if joined {
             // A join folds into the even row and leaves the odd row stored.
             // The device keeps the cell array; the protocol hides the odd row
             // while the pair is linked (`cell_displayed`).  The stored value
@@ -15328,11 +15334,59 @@ mod tests {
     }
 
     #[test]
-    fn an_output_split_derives_the_main_before_rewriting_the_cells() {
+    fn an_output_split_of_a_linked_source_derives_the_pre_rewrite_main() {
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         // Display pair 0 is internal pair 1.  Keep it linked for the start
         // state, then split it.
+        backend
+            .device_mut()
+            .set_output_linked(1, true)
+            .expect("link the display pair 0");
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("link input pair 0");
+        let order = backend.device().output_display_order();
+        let linked_pair = order[3];
+        backend
+            .device_mut()
+            .set_output_linked(linked_pair, true)
+            .expect("link the destination-8 pair");
+        let input = serialize::BLOCK_SOURCE_INPUT;
+        backend.set_cell(input, 0, 2, 6.02, 0.0, 0.0);
+        backend.set_cell(input, 0, 8, 0.0, 1.0, 0.0);
+        // A stale Main value that is not the scan of the current cells.
+        backend.set_main_cell(input, 0, 0, 0.5);
+        backend.set_main_cell(input, 0, 1, -0.9);
+
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend.normalise_output_pair(2, false);
+
+        // A linked source pair publishes Main before the rewrite: level 6.02
+        // from the pre-split destination-2 cells, then the split writes
+        // 12.04 into them.  The pan is the mean of destination 2 (0) and the
+        // linked destination-8 pan (1.0).
+        assert!(
+            (backend.main_cell(input, 0, 0) - 6.02).abs() < 0.01,
+            "main level {}",
+            backend.main_cell(input, 0, 0)
+        );
+        assert!(
+            (backend.main_cell(input, 0, 1) - 0.5).abs() < 0.01,
+            "main pan {}",
+            backend.main_cell(input, 0, 1)
+        );
+        assert!((backend.cell(input, 0, 2).level - 12.04).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_output_split_of_a_split_source_derives_the_post_rewrite_main() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend
             .device_mut()
             .set_output_linked(1, true)
@@ -15349,8 +15403,7 @@ mod tests {
             .expect("link the destination-8 pair");
         let input = serialize::BLOCK_SOURCE_INPUT;
         backend.set_cell(input, 0, 2, 0.0, 0.0, 0.0);
-        backend.set_cell(input, 0, 8, 0.0, 1.0, 0.0);
-        // A stale Main value that is not the scan of the current cells.
+        backend.set_cell(input, 0, 8, -20.0, 0.0, 0.0);
         backend.set_main_cell(input, 0, 0, 0.5);
         backend.set_main_cell(input, 0, 1, -0.9);
 
@@ -15360,18 +15413,13 @@ mod tests {
             .expect("split the display pair 0");
         backend.normalise_output_pair(2, false);
 
-        // The scan ran over the pre-split leaves: level max 0.0 and pan 1.0
-        // from the still-linked destination-8 pair.  The split then rewrote
-        // the destination-2 cells to the -3.01 dB sine fan.
+        // A split source pair publishes Main after the rewrite.  The split
+        // writes -3.01 dB into destination 2, which is louder than the
+        // untouched destination-8 send at -20 dB, so Main becomes -3.01.
         assert!(
-            (backend.main_cell(input, 0, 0)).abs() < 0.01,
+            (backend.main_cell(input, 0, 0) + 3.01).abs() < 0.01,
             "main level {}",
             backend.main_cell(input, 0, 0)
-        );
-        assert!(
-            (backend.main_cell(input, 0, 1) - 1.0).abs() < 0.01,
-            "main pan {}",
-            backend.main_cell(input, 0, 1)
         );
         assert!((backend.cell(input, 0, 2).level + 3.01).abs() < 0.01);
     }

@@ -766,11 +766,11 @@ not modelled.
 
 A link normalisation stores the display-only `+6.02 dB` pair-sum offset in a
 linked source's cell leaf at a split destination. The Main display reads the
-cell leaf directly. An output split re-derives the Main row from the current
-leaves with the split projection, then rewrites its own destination cells. The
-split's own cell change is published by a later split or Main pass. An output
-join re-derives the Main row and folds the cells. The join order follows the
-source-pair link state:
+cell leaf directly. An output split re-derives the Main row with the split
+projection. A linked source pair derives before the split rewrites its cells;
+a split source pair rewrites first, then derives. An output join re-derives the
+Main row and folds the cells. The join order follows the source-pair link
+state:
 
 - a linked source pair re-derives Main from the pre-fold even cell, then
   folds;

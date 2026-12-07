@@ -434,7 +434,7 @@ endpoints. It is closed as O11.
 | selector | clean | remaining |
 |---|---|---|
 | 1 | 20/20 | none |
-| 4 | 19/20 | input 15 Main level `0.015 dB` |
+| 4 | 20/20 | none |
 | 5 | 20/20 | none in the clean rerun |
 | 6 | 20/20 | none |
 | 7 | 20/20 | none |
@@ -450,9 +450,13 @@ from the served model set and trial 19 then inherited the gap. A solo rerun
 of selector 5 is 20/20. The matrix is stateful; a lost served set is not a
 law defect without a repeat.
 
-The selector 4 row is input 15 Main level: reference `-7.744`, model
-`-7.729`. The served cells match. It appears only after family 0 drops the
-extra Main pass, so it needs a hidden-leaf trace.
+The selector 4 input 15 row is resolved. Reset 4 splits input pair 14/15
+before the output pass. The output split of display pair 7 writes input 15
+destination 17 at `-7.7443`. Input 15 is a split source pair, so the reference
+derives Main after the rewrite. The model now uses the same order: linked
+source pair before the rewrite, split source pair after it.
+
+The full matrix after this change is 20/20 for every selector in the table.
 
 ## Output pair 8 anomaly
 
