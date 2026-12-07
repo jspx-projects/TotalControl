@@ -243,7 +243,8 @@ difference from the old display pan. The model had a stale display pan, so
 it shifted the send to `0.763` where the reference kept `0.43`. The corrected
 law makes selector 5 20/20 clean.
 
-Selector 4 remains at 17/20. The trace for trial 16 shows the exact path:
+Selector 4 was 17/20 before the join-order fix and is 18/20 after it in the
+reproduced campaign. The trace for trial 16 shows the exact path:
 
 - output pair 0 is linked before the reset, and the source pair 10/11 is
   split;
@@ -258,32 +259,36 @@ the full delta `0.07 - 1.0 = -0.93` to the served cell pan `0.0`. The
 reference applies the same delta from a baseline of `0.5`, so the cell lands
 at `-0.43`. The output balance records are `0.0`.
 
-The fan-out assembly shows the formula directly: it reads the old Main row
-cell pan into `xmm11`, subtracts the written value, and applies
-`cell_pan - (old_main_cell_pan - written)`. The model uses the served Main
-display pan `1.0`. The reference used `0.5`.
+The fan-out assembly shows the formula directly: it reads the old row-0 cell
+pan into `xmm11`, subtracts the written value, and applies
+`cell_pan - (old_row0_pan - written)`. The model used the trial-start served
+pan `1.0`; the reference used `0.5`.
 
-The conclusion is that the Main row has an internal cell pan leaf separate
-from the served Main display pan. The fan-out reads the leaf. The controlled
-action probe matches the reference.
+The `0.5` is not a second store. It is the row-0 pan written by the earlier
+output-pair join in the same trial. `main_fanout_law.c` section 4 records the
+join ordering:
 
-The code-4 trace after the re-derive build shows the deeper case at the
-pre-reset state:
+- a linked source pair derives Main from the pre-fold even cell, then folds;
+- a split source pair folds first, then derives Main from the folded even
+  cell.
 
-- playback 11 Main display pan: reference `0.07`, model `-0.43`;
-- playback 11 destination 2 cell pan: reference `-0.43`, model `-0.93`;
-- the written value is `0.07`;
-- the reference used an old Main leaf of `0.5`;
-- the model used the served Main `1.0`.
+Playback 11 is a split source pair. The join of output pair 0 folded its even
+row to `-65.0` with pan `0.0`; the linked pair at destination 8 kept pan
+`1.0`; the Main scan wrote the mean `0.5`. The next Main pan write used `0.5`.
 
-The reference display stays at the written `0.07`; the model re-derives to
-the cell mean `-0.43` because it counts the `-65.0` destination cell. The
-reference keeps the written display value for this split source with an off
-destination cell.
+After the Main pan write the reference display is the scan mean of the
+shifted cells, `(-0.43 + 0.57) / 2 = 0.07`, so the written `0.07` is also the
+mean. The model display settled at `-0.43` because its baseline was `1.0` and
+its cells landed at `-0.93` and `0.07`.
 
-The next decode target is the scan contribution rule for a split source with
-an off destination cell, and the write law of the internal Main row leaf.
-The reset-4 display then follows from that leaf.
+The fan-out destination loop also skips the hidden odd row of a linked output
+pair (`model_setter` 0x14001ecb5..0x14001ecec). That is the second trial-16
+row: the model shifted the hidden odd destination to `-0.43` and the
+reference left it at `0.0`.
+
+Both laws are now implemented. The reproduced code-4 campaign is 18/20; trial
+16 is clean. The two remaining rows are a playback-6 reset-scan residual, not
+the join baseline.
 
 Selector 6 is 14/20; its rows add playback 4 level differences on the same
 link path.
@@ -374,13 +379,34 @@ level leaf into `xmm11`, subtracts the written value, and applies the shift:
 
     cell_level = cell_level + written - old_main_level_leaf
 
-That is the level counterpart of the pan fan-out. The served Main display is
-the scan maximum, a separate value from the leaf. The `5.52` gap is the
-difference between the leaf and the served display at the Main level write.
+That is the level counterpart of the pan fan-out. The fan-out old value and
+the served destination-0 record are the same storage: the row-0 cell of the
+source. `cell_helper_a` writes the derived level and pan into row 0, and
+`state_delta_builder` serves destination 0 through `get_cell` on row 0.
 
-The next decode needs the leaf itself: its write and update law, and its
-value at the write time. The served state does not carry it, so a full
-internal-state restore or a reference-side capture is required.
+The two-object hypothesis is retracted. There is no separate Main bus send
+cell. O7 and O8 are resolved in `main_fanout_law.c`:
+
+- the fan-out reads the row-0 cell returned by `get_cell(record)`;
+- the served destination-0 record is that same row-0 cell;
+- the output-join transition writes row 0 before a later Main write, so the
+  baseline can differ from a value read earlier in a trial.
+
+The trial-16 `0.5` baseline is the split-source output-join result. Joining
+output pair 0 folded the playback-11 even row to `-65.0` with pan `0.0`; the
+linked pair at destination 8 kept pan `1.0`; the Main scan wrote the mean
+`0.5` to row 0 before the Main pan action. The next Main write then used
+`0.5`, not the trial-start value `1.0`.
+
+The join ordering is decoded in `main_fanout_law.c` section 4: a linked
+source pair derives Main from the pre-fold even cell, then folds; a split
+source pair folds first, then derives Main from the folded even cell. The
+fan-out destination loop also skips the hidden odd row of a linked output
+pair (`model_setter` 0x14001ecb5..0x14001ecec).
+
+The remaining `5.52 dB` playback-4 row is a served-value difference from an
+earlier transition, not a second Main store. It stays open as O9 until that
+transition is decoded from a captured start state.
 
 ## Output pair 8 anomaly
 

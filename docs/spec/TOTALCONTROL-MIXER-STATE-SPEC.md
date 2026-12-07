@@ -39,7 +39,7 @@ open for evidence are named in §14.
 | Destination | A hardware output row or the Main destination. |
 | Main bus | The Main destination row 0. It is a destination, not a source. |
 | Fader column | The per-destination matrix column that stores the served output fader. It is not a source. |
-| Main display | The derived source-fader display value at the Main destination address. It is stored in `main_display`, not in the primary cell matrix. |
+| Main display | The derived source-fader value at the Main destination address. It is the host projection of the device row-0 cell; the device Main fan-out reads that same cell. |
 | Output fader | The served per-output level and balance. |
 | Output strip level | The internal output-strip DSP leaf, separate from the served output fader. |
 | Monitor | The control-room and monitoring paths. |
@@ -767,8 +767,16 @@ not modelled.
 A link normalisation stores the display-only `+6.02 dB` pair-sum offset in a
 linked source's cell leaf at a split destination. The Main display reads the
 cell leaf directly. An output split rewrites its destination cells but does
-not re-derive the Main row. An output join derives the Main row from the
-pre-fold cells, then folds the cells into the pair value.
+not re-derive the Main row. An output join re-derives the Main row and folds
+the cells. The order follows the source-pair link state:
+
+- a linked source pair re-derives Main from the pre-fold even cell, then
+  folds;
+- a split source pair folds first, then re-derives Main from the folded even
+  cell.
+
+The fan-out destination loop skips the hidden odd row of a linked output
+pair. The hidden row keeps its stored level and pan until a later split.
 
 The scan set is the present output pairs at the device sample rate. The UCX
 scans nine pairs at 1x, seven at 2x and six at 4x, so the wire boundary moves
@@ -807,8 +815,10 @@ value silently wins.
 The served Main row is the model's derived Main cell. Every recomputation of
 the display updates that cell; no independent Main value is served.
 
-A Main display write is a protocol operation that redirects to the matrix. It
-is not a write to the cached display field.
+A Main display write is a protocol operation that redirects to the matrix. Its
+old value is the row-0 cell of the source, which is also the served Main
+record. The write shifts the routed sends and then re-derives the row-0 cell;
+there is no independent Main value.
 
 ### 6.6 Output fader and output strip
 

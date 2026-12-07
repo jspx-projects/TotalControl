@@ -4525,6 +4525,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 return false;
             }
         }
+        self.destination_displayed(dest)
+    }
+
+    /// Whether the host serves one destination row.  The odd row of a linked
+    /// output pair is hidden.
+    fn destination_displayed(&self, dest: usize) -> bool {
         if dest < HARDWARE_DESTINATION_BASE {
             return true;
         }
@@ -6384,6 +6390,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             vec![source]
         };
         for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+            // The fan-out loop skips the hidden odd row of a linked output
+            // pair (model_setter 0x14001ecb5..0x14001ecec).
+            if !self.destination_displayed(dest) {
+                continue;
+            }
             for &src in &sources {
                 let cell = self.cell(block, src, dest);
                 if cell.level <= -200.0 {
@@ -6485,6 +6496,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // destination set comes from the cells.
         let destinations = self.routed_destinations(block, source);
         for dest in destinations {
+            // The fan-out loop skips the hidden odd row of a linked output
+            // pair.
+            if !self.destination_displayed(dest) {
+                continue;
+            }
             let internal = display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
             let pair = internal / 2;
             for &src in &sources {
@@ -10714,12 +10730,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let dest = HARDWARE_DESTINATION_BASE + display_pair * 2;
         let reset_balance_pan = self.device.settings().reset_balance_pan;
         if joined && !self.loading {
-            // The join re-derives the Main row from the cells as they stand
-            // before the fold.  The split path does nothing.  Verified
-            // against the reference: after a join the Main level is the
-            // pre-fold pair value (6.02 / -4.48), while the stored cell is
-            // the folded value (0 / -10.5).
-            self.recompute_main_display();
+            // A linked source pair derives Main from the pre-fold even cell,
+            // then folds.  The joined read projection already hides the odd
+            // destination row.  Verified: a linked pair with both rows at
+            // 12.04 dB shows Main 12.04 before the fold, then stores 6.02.
+            for (block, source) in self.all_sources() {
+                if self.source_linked(block, source) {
+                    self.recompute_main_source(block, source);
+                }
+            }
         }
         let sources = self.all_sources();
         for (block, source) in sources {
@@ -10807,6 +10826,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         if joined {
+            // A split source pair folds first, then derives Main from the
+            // folded even cell.  Verified: two 0 dB rows with pans 0.4 / 0.6
+            // fold to +3.01 dB and Main becomes +3.01, not the pre-fold max.
+            if !self.loading {
+                for (block, source) in self.all_sources() {
+                    if !self.source_linked(block, source) {
+                        self.recompute_main_source(block, source);
+                    }
+                }
+            }
             // A join folds into the even row and leaves the odd row stored.
             // The device keeps the cell array; the protocol hides the odd row
             // while the pair is linked (`cell_displayed`).  The stored value
@@ -15166,6 +15195,42 @@ mod tests {
     }
 
     #[test]
+    fn a_main_write_leaves_the_hidden_odd_destination_cell() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        // Display pair 0 is internal pair 1; keep it linked.
+        device
+            .set_output_linked(1, true)
+            .expect("link the display pair 0");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        let mut backend = CoreBackend::new(device);
+        let input = serialize::BLOCK_SOURCE_INPUT;
+        backend.set_cell(input, 0, 2, -12.0, 0.0, 0.0);
+        backend.set_cell(input, 0, 3, -12.0, 0.5, 0.0);
+        backend.recompute_main_source(input, 0);
+        let odd_level = backend.cell(input, 0, 3).level;
+        let odd_pan = backend.cell(input, 0, 3).pan;
+
+        backend.apply(&[(cell_key(0, 0, 1, 0), f32_value(0.4))]);
+
+        assert!((backend.cell(input, 0, 2).pan - 0.4).abs() < 0.01);
+        assert_eq!(
+            backend.cell(input, 0, 3).pan,
+            odd_pan,
+            "the hidden odd destination keeps its pan"
+        );
+        assert_eq!(
+            backend.cell(input, 0, 3).level,
+            odd_level,
+            "the hidden odd destination keeps its level"
+        );
+    }
+
+    #[test]
     fn a_quieter_reference_write_leaves_the_louder_send_on_the_main() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -15216,6 +15281,56 @@ mod tests {
             (backend.main_cell(1, 0, 0) - 6.02).abs() < 0.01,
             "main {}",
             backend.main_cell(1, 0, 0)
+        );
+    }
+
+    #[test]
+    fn an_output_join_of_a_split_source_derives_the_post_fold_main() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Split it, and keep the pair at
+        // destination 8 linked so the Main pan has a second contributor.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        let order = backend.device().output_display_order();
+        let linked_pair = order[3];
+        backend
+            .device_mut()
+            .set_output_linked(linked_pair, true)
+            .expect("link the destination-8 pair");
+        backend
+            .device_mut()
+            .set_playback_linked(0, false)
+            .expect("split playback pair 0");
+        let playback = serialize::BLOCK_SOURCE_PLAYBACK;
+        backend.set_cell(playback, 0, 2, 0.0, 0.4, 0.0);
+        backend.set_cell(playback, 0, 3, 0.0, 0.6, 0.0);
+        backend.set_cell(playback, 0, 8, 0.0, -1.0, 0.0);
+
+        // The link write stores the joined leaf before the normalisation.
+        backend
+            .device_mut()
+            .set_output_linked(1, true)
+            .expect("link the display pair 0");
+        backend.normalise_output_pair(2, true);
+
+        // The split source pair folds first: two 0 dB rows with pans 0.4 and
+        // 0.6 become +3.01 dB at pan 0.  Main is then derived from that
+        // folded cell, so the level is +3.01 and the pan is the mean of 0 and
+        // the linked pair's -1.
+        assert!((backend.cell(1, 0, 2).level - 3.0103).abs() < 0.01);
+        assert!(backend.cell(1, 0, 2).pan.abs() < 0.01);
+        assert!(
+            (backend.main_cell(1, 0, 0) - 3.0103).abs() < 0.01,
+            "main level {}",
+            backend.main_cell(1, 0, 0)
+        );
+        assert!(
+            (backend.main_cell(1, 0, 1) + 0.5).abs() < 0.01,
+            "main pan {}",
+            backend.main_cell(1, 0, 1)
         );
     }
 
