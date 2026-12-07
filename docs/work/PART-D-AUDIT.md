@@ -229,15 +229,14 @@ join-law fixes:
 
 | selector | clean | remaining |
 |---|---|---|
-| 4 | 17/20 | 1 row per failing trial |
-| 5 | 12/20 | 2-10 rows per failing trial |
-| 6 | 13/20 | 4-6 rows per failing trial |
+| 4 | 17/20 | 1-2 pan rows per failing trial |
+| 5 | 13/20 | 1 pan row per failing trial |
+| 6 | 14/20 | 1-4 level/pan rows per failing trial |
 
-The code-4 remainder is a hidden odd-row pan on a split destination. The
-code-5/6 remainder is the Main row after a group-0/1 join: the level and pan
-of playback sources. The group-0/1 join decode needs a second pass; the
-current ratio formula does not explain the pan-derived gains in the
-`model_setter` join branch.
+The code-4/5 remainder is a pan value in the group-0/1 split or join
+balance. The code-6 remainder adds a playback level row on the same join.
+The Main ordering is now decoded and applied; the remaining class is the
+balance arithmetic and the odd-source cell it reads.
 
 The older remaining classes were action-cell/Main residuals. The largest
 were:
@@ -278,6 +277,27 @@ Verified in `link_normalise_law.c` §5, §8b and §11 and implemented in
   become visible again at the next split. Evidence: decompiled join branch,
   pair-mirror served-row test, and the deterministic join/split trial.
 
+## Output-link Main order
+
+Verified in `link_normalise_law.c` §4/§5 and implemented:
+
+- **An output split does not derive the Main row.** The split path jumps
+  from `0x140020400` to the common exit `0x140020cc5`. The split writes the
+  destination cells (with the `+6.02` display offset for a linked source)
+  but leaves the Main level and pan at their previous values. The controlled
+  split showed cells `0 -> 6.02` with Main staying `0`.
+- **An output join derives Main from the pre-fold cells.** The join then
+  folds the cells. The controlled join showed cells `6.02 -> 0` with Main
+  becoming `6.02`; input 12 folded `-4.48 -> -10.5` with Main `-4.48`.
+  Equivalently the joined pair displays the folded gain plus the `+6.02`
+  pair-sum offset.
+- **A reset that splits pairs ends with a Main pass for the split sources.**
+  Selector 4 and the input part of selector 6 run `RecomputeMainSplit` after
+  the link transition. A split pair has no own Main pass, so the reset must
+  publish the final split cells. A joined pair is not recomputed: its join
+  already produced the pre-fold value.
+  Evidence: the deterministic seed-3 reset-4 campaign and the live replay.
+
 ## Decoded link-normalisation law
 
 The full link law is now decoded from the Ghidra decompile of `model_setter`
@@ -285,7 +305,8 @@ and written to `docs/rme/totalmix-fx-2.1/TotalMixFX/decompiled/link_normalise_la
 The companion mapping note is `output_mapping_ucx.c`. Verified points that
 change the model:
 
-- both group-2 split and join end with `cell_helper_a` for every source;
+- the group-2 join ends with `cell_helper_a` for every source; the split
+  jumps to the common exit and has no Main pass;
 - the Main row reads the cell leaf directly, including the `+6.02` link
   offset;
 - a no-change link write returns before any rebuild;

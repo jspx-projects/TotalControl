@@ -766,9 +766,9 @@ not modelled.
 
 A link normalisation stores the display-only `+6.02 dB` pair-sum offset in a
 linked source's cell leaf at a split destination. The Main display reads the
-cell leaf directly. An output split re-derives the Main row only for a source
-whose own pair is split; a linked source pair keeps its Main row. An output
-join re-derives every source and publishes the leaf, including the offset.
+cell leaf directly. An output split rewrites its destination cells but does
+not re-derive the Main row. An output join derives the Main row from the
+pre-fold cells, then folds the cells into the pair value.
 
 The scan set is the present output pairs at the device sample rate. The UCX
 scans nine pairs at 1x, seven at 2x and six at 4x, so the wire boundary moves

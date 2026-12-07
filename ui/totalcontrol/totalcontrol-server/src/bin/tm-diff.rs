@@ -36,7 +36,8 @@ use std::time::Duration;
 use serde_json::{json, Value as Json};
 
 use totalcontrol_server::record::{
-    f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY, SESSION_ID_KEY,
+    encode_records, f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY,
+    SESSION_ID_KEY,
 };
 use totalcontrol_server::reset_ops;
 use totalcontrol_server::remote_client::{value_matches, Client};
@@ -71,7 +72,8 @@ tm-diff — differential between two TotalMix Remote endpoints
     --show <n>             rows per action in the summary (default: 8)
     --settle-quiet-ms <n>  quiet window after a delta (default: 30)
     --settle-absence-ms <n> absence window when no delta arrives (default: 60)
-    --settle-timeout-ms <n> hard settle cap (default: 300)
+    --settle-timeout-ms <n> hard settle cap (default: 100)
+    --dump-failures <dir>  save the pre/post state of each failed trial
 
 The script shape:
 
@@ -130,6 +132,7 @@ struct Config {
     settle_quiet: Duration,
     settle_absence: Duration,
     settle_timeout: Duration,
+    dump_failures: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -202,6 +205,7 @@ impl Config {
             settle_quiet: TRIAL_SETTLE_QUIET,
             settle_absence: TRIAL_SETTLE_ABSENCE,
             settle_timeout: TRIAL_SETTLE_TIMEOUT,
+            dump_failures: None,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -255,6 +259,9 @@ impl Config {
                     config.settle_timeout = Duration::from_millis(
                         value()?.parse().map_err(|_| "bad --settle-timeout-ms")?,
                     )
+                }
+                "--dump-failures" => {
+                    config.dump_failures = Some(PathBuf::from(value()?))
                 }
                 "--help" | "-h" => {
                     print!("{USAGE}");
@@ -1220,11 +1227,27 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
         // completion evidence is the quiesced delta stream.
         let pre_a = fetch(&a, &config.a.label)?;
         let pre_b = fetch(&b, &config.b.label)?;
-        // The reset acknowledgement is the completion of the transition.
-        // The full-state fetch below reads the applied state directly; a
-        // delta-drain wait here would only add a fixed delay per trial.
+        // The `09` acknowledgement completes the primary write.  The
+        // reference then publishes the derived Main and cell records.  A
+        // full-state fetch issued on the acknowledgement alone can catch the
+        // cell fold before the Main recompute; wait for the short delta
+        // quiet window before fetching.
+        let mark_a = a.delta_count();
+        let mark_b = b.delta_count();
         reset_endpoint(&mut a, config.reset_code)?;
         reset_endpoint(&mut b, config.reset_code)?;
+        let _ = a.wait_for_settled_with(
+            mark_a,
+            config.settle_quiet,
+            config.settle_absence,
+            config.settle_timeout,
+        );
+        let _ = b.wait_for_settled_with(
+            mark_b,
+            config.settle_quiet,
+            config.settle_absence,
+            config.settle_timeout,
+        );
         let state_a = fetch(&a, &config.a.label)?;
         let state_b = fetch(&b, &config.b.label)?;
         let Some(op) = reset_ops::get(config.reset_code.round() as i64) else {
@@ -1300,6 +1323,25 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             println!("trial {trial:03} reset {} differences", rows.len());
             print_rows("", &rows, &config);
             count_classes(&mut totals, &rows);
+            if let Some(dir) = &config.dump_failures {
+                fs::create_dir_all(dir)
+                    .map_err(|error| format!("dump dir {}: {error}", dir.display()))?;
+                let prefix = dir.join(format!("trial-{trial:03}"));
+                for (name, state) in [
+                    ("pre-a", &pre_a),
+                    ("pre-b", &pre_b),
+                    ("post-a", &state_a),
+                    ("post-b", &state_b),
+                ] {
+                    let records: Vec<Record> =
+                        state.iter().map(|(key, value)| (*key, *value)).collect();
+                    fs::write(
+                        prefix.with_extension(format!("{name}.state")),
+                        encode_records(&records),
+                    )
+                    .map_err(|error| format!("dump {}: {error}", name))?;
+                }
+            }
             failures.push(json!({
                 "trial": trial,
                 "actions": trial_actions

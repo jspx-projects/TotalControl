@@ -6652,6 +6652,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Rebuild the Main display for every source whose pair is split.
+    ///
+    /// A reset link transition splits pairs; the split path has no Main pass
+    /// of its own.  A join already derived the pre-fold Main value, so the
+    /// reset must not recompute a joined pair.
+    fn recompute_main_split(&mut self) {
+        let sources = self.all_sources();
+        for (source_block, source) in sources {
+            if !self.source_linked(source_block, source) {
+                self.recompute_main_source(source_block, source);
+            }
+        }
+    }
+
     /// The pair mirror `FUN_140009d10(model, 1)`: for every linked source
     /// pair, copy the even source's level, pan and flags cells to the odd
     /// source at every served destination row.  A served row is an even
@@ -10664,6 +10678,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let display_pair = internal_to_display(&order, channel / 2);
         let dest = HARDWARE_DESTINATION_BASE + display_pair * 2;
         let reset_balance_pan = self.device.settings().reset_balance_pan;
+        if joined && !self.loading {
+            // The join re-derives the Main row from the cells as they stand
+            // before the fold.  The split path does nothing.  Verified
+            // against the reference: after a join the Main level is the
+            // pre-fold pair value (6.02 / -4.48), while the stored cell is
+            // the folded value (0 / -10.5).
+            self.recompute_main_display();
+        }
         let sources = self.all_sources();
         for (block, source) in sources {
             let source_linked = self.source_linked(block, source);
@@ -11035,11 +11057,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     return;
                 }
                 if block == serialize::BLOCK_SOURCE_OUTPUT {
-                    // Both group-2 branches rebuild every source's Main row:
-                    // `model_setter` ends both the split and join paths with
-                    // `for (s = 0; s < in + pb; s++) cell_helper_a(model, s,
-                    // 0, -1, 1)`.
-                    self.recompute_main_display();
+                    // `normalise_output_pair` already re-derives the Main
+                    // row for a join, before it folds the cells.  A split
+                    // jumps to the common exit and leaves the Main row
+                    // unchanged.  Do not recompute again here: that would
+                    // use the folded cells and diverge from the reference.
                 } else {
                     // An input or playback link transition recomputes the
                     // written pair only.
@@ -11240,6 +11262,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 crate::reset_ops::MonitorMode::ClearAndZero => self.set_output_volumes(),
             },
             ResetStep::RecomputeMain => self.recompute_main_display(),
+            ResetStep::RecomputeMainSplit => self.recompute_main_split(),
             ResetStep::ClearSolos => self.clear_solos(),
             ResetStep::ApplyMain => self.apply_main_to_device(),
             ResetStep::Reconcile => {
@@ -15096,6 +15119,63 @@ mod tests {
         // A louder reference send does raise it.
         backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
         assert!((backend.main_cell(0, 0, 0) + 6.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_output_join_derives_the_main_from_the_pre_fold_cells() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_playback_linked(0, true)
+            .expect("link playback pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 2, 6.02, -1.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 3, 6.02, 1.0, 0.0);
+        backend.recompute_main_source(serialize::BLOCK_SOURCE_PLAYBACK, 0);
+        assert!((backend.main_cell(1, 0, 0) - 6.02).abs() < 0.01);
+
+        backend.normalise_output_pair(2, true);
+
+        // The fold writes the pair value (0 dB) into the cell, but the Main
+        // level stays the pre-fold value.
+        assert!(backend.cell(1, 0, 2).level.abs() < 0.01);
+        assert!(
+            (backend.main_cell(1, 0, 0) - 6.02).abs() < 0.01,
+            "main {}",
+            backend.main_cell(1, 0, 0)
+        );
+    }
+
+    #[test]
+    fn an_output_split_keeps_the_main_display() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Start linked so the split is a
+        // real transition; the linked source pair gets the +6.02 cell offset.
+        backend
+            .device_mut()
+            .set_output_linked(1, true)
+            .expect("link the display pair 0");
+        backend
+            .device_mut()
+            .set_playback_linked(0, true)
+            .expect("link playback pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 2, 0.0, 0.0, 0.0);
+        backend.recompute_main_source(serialize::BLOCK_SOURCE_PLAYBACK, 0);
+        assert!(backend.main_cell(1, 0, 0).abs() < 0.01);
+
+        backend.normalise_output_pair(2, false);
+
+        // The cells split (level + 6.02, hard pans), but the split path jumps
+        // to the common exit without the `cell_helper_a` loop, so the Main
+        // row keeps its previous value.
+        assert!((backend.cell(1, 0, 2).level - 6.02).abs() < 0.01);
+        assert!(backend.main_cell(1, 0, 0).abs() < 0.01);
+        assert!(backend.main_cell(1, 0, 1).abs() < 0.01);
     }
 
     #[test]

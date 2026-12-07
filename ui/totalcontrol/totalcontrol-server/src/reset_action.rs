@@ -43,6 +43,10 @@ pub enum ResetStep {
     Monitor(MonitorMode),
     /// Rebuild the derived Main display from the new routing.
     RecomputeMain,
+    /// Rebuild the Main display for every source whose pair is split after
+    /// a link transition.  A split has no Main pass of its own; a join has
+    /// already derived the pre-fold value.
+    RecomputeMainSplit,
     /// Clear the solo flag on every matrix cell and its solo scope.
     ClearSolos,
     /// Send the Main display to the Main Out pair.
@@ -152,8 +156,10 @@ pub static ACTIONS: &[ResetAction] = &[
         false,
     ),
     // Family 0 selectors (1, 4, 5, 6, 7) go straight to FINISH in
-    // reset_mix: no routing pass and no Main pass.  The link transition
-    // recomputes only the written pair through cell_helper_a.
+    // reset_mix: no routing pass and no routing Main pass.  A split link
+    // transition has no Main pass of its own, so selectors 4 and 6 add a
+    // final pass over the sources left split.  A join already derives the
+    // pre-fold Main value; it is not recomputed.
     // 1: clear channel effects, including the Room EQ class pass.
     action(
         1,
@@ -192,6 +198,7 @@ pub static ACTIONS: &[ResetAction] = &[
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Mono),
+            ResetStep::RecomputeMainSplit,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Mono),
@@ -218,6 +225,7 @@ pub static ACTIONS: &[ResetAction] = &[
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Admon),
+            ResetStep::RecomputeMainSplit,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Admon),
