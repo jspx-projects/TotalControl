@@ -235,8 +235,14 @@ join-law fixes:
 
 The code-4/5 remainder is a pan value in the group-0/1 split or join
 balance. The code-6 remainder adds a playback level row on the same join.
-The Main ordering is now decoded and applied; the remaining class is the
-balance arithmetic and the odd-source cell it reads.
+The Main ordering is now decoded and applied.
+
+A failed-trial dump locates the code-5 source. Before the reset, playback 4
+at destination 8 was -40.18 dB on the reference and -47.82 dB on the model.
+The reset joins the pair and both end at -35.3 dB, but the join balance
+inherits the input level difference: pan 0.430 against 0.763. The reset
+join law is not the cause; the standing action level is. The next decode
+target is the action that writes that source level.
 
 The older remaining classes were action-cell/Main residuals. The largest
 were:
