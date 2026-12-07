@@ -74,6 +74,7 @@ tm-diff — differential between two TotalMix Remote endpoints
     --settle-absence-ms <n> absence window when no delta arrives (default: 60)
     --settle-timeout-ms <n> hard settle cap (default: 100)
     --dump-failures <dir>  save the pre/post state of each failed trial
+    --dump-all-trials      with --dump-failures, save every trial start/pre state
 
 The script shape:
 
@@ -133,6 +134,7 @@ struct Config {
     settle_absence: Duration,
     settle_timeout: Duration,
     dump_failures: Option<PathBuf>,
+    dump_all_trials: bool,
 }
 
 #[derive(Clone)]
@@ -154,6 +156,19 @@ struct DiffRow {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Write one served state as the raw record stream used by the state load.
+fn dump_state(
+    dir: &std::path::Path,
+    name: &str,
+    state: &State,
+) -> Result<(), String> {
+    fs::create_dir_all(dir)
+        .map_err(|error| format!("dump dir {}: {error}", dir.display()))?;
+    let records: Vec<Record> = state.iter().map(|(key, value)| (*key, *value)).collect();
+    fs::write(dir.join(name), encode_records(&records))
+        .map_err(|error| format!("dump {name}: {error}"))
 }
 
 fn endpoint(flag: &str, text: &str, label: &str) -> Result<Endpoint, String> {
@@ -206,6 +221,7 @@ impl Config {
             settle_absence: TRIAL_SETTLE_ABSENCE,
             settle_timeout: TRIAL_SETTLE_TIMEOUT,
             dump_failures: None,
+            dump_all_trials: false,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -263,6 +279,7 @@ impl Config {
                 "--dump-failures" => {
                     config.dump_failures = Some(PathBuf::from(value()?))
                 }
+                "--dump-all-trials" => config.dump_all_trials = true,
                 "--help" | "-h" => {
                     print!("{USAGE}");
                     std::process::exit(0);
@@ -1195,9 +1212,16 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
     let mut clean = 0usize;
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures = Vec::new();
+    let mut all_actions = Vec::new();
     for trial in 1..=trials {
         let mut shadow_a = snapshot(&a, &config.a.label)?;
         let mut shadow_b = snapshot(&b, &config.b.label)?;
+        if config.dump_all_trials {
+            if let Some(dir) = &config.dump_failures {
+                dump_state(dir, &format!("trial-{trial:03}.start-a.state"), &shadow_a)?;
+                dump_state(dir, &format!("trial-{trial:03}.start-b.state"), &shadow_b)?;
+            }
+        }
         let mut trial_actions = Vec::new();
         let mut rng = Rng::new(config.seed.wrapping_add(trial as u64));
         for _ in 0..per_trial {
@@ -1222,11 +1246,24 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
                 trial_actions.push((*key, value_f32(value)));
             }
         }
+        all_actions.push(json!({
+            "trial": trial,
+            "actions": trial_actions
+                .iter()
+                .map(|(key, value)| json!({"key": hex(key), "value": value}))
+                .collect::<Vec<_>>(),
+        }));
         // The reset is applied once.  The pre-reset state separates a
         // standing campaign gap from a reset failure.  The protocol's own
         // completion evidence is the quiesced delta stream.
         let pre_a = fetch(&a, &config.a.label)?;
         let pre_b = fetch(&b, &config.b.label)?;
+        if config.dump_all_trials {
+            if let Some(dir) = &config.dump_failures {
+                dump_state(dir, &format!("trial-{trial:03}.pre-a.state"), &pre_a)?;
+                dump_state(dir, &format!("trial-{trial:03}.pre-b.state"), &pre_b)?;
+            }
+        }
         // The `09` acknowledgement completes the primary write.  The
         // reference then publishes the derived Main and cell records.  A
         // full-state fetch issued on the acknowledgement alone can catch the
@@ -1324,22 +1361,13 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             print_rows("", &rows, &config);
             count_classes(&mut totals, &rows);
             if let Some(dir) = &config.dump_failures {
-                fs::create_dir_all(dir)
-                    .map_err(|error| format!("dump dir {}: {error}", dir.display()))?;
-                let prefix = dir.join(format!("trial-{trial:03}"));
                 for (name, state) in [
                     ("pre-a", &pre_a),
                     ("pre-b", &pre_b),
                     ("post-a", &state_a),
                     ("post-b", &state_b),
                 ] {
-                    let records: Vec<Record> =
-                        state.iter().map(|(key, value)| (*key, *value)).collect();
-                    fs::write(
-                        prefix.with_extension(format!("{name}.state")),
-                        encode_records(&records),
-                    )
-                    .map_err(|error| format!("dump {}: {error}", name))?;
+                    dump_state(dir, &format!("trial-{trial:03}.{name}.state"), state)?;
                 }
             }
             failures.push(json!({
@@ -1363,6 +1391,7 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             "clean": clean,
             "by_class": totals,
             "failures": failures,
+            "all_actions": all_actions,
         });
         fs::write(
             path,

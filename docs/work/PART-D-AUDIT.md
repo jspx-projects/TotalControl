@@ -230,19 +230,21 @@ join-law fixes:
 | selector | clean | remaining |
 |---|---|---|
 | 4 | 17/20 | 1-2 pan rows per failing trial |
-| 5 | 13/20 | 1 pan row per failing trial |
+| 5 | 15/20 | 1 pan row per failing trial |
 | 6 | 14/20 | 1-4 level/pan rows per failing trial |
 
 The code-4/5 remainder is a pan value in the group-0/1 split or join
 balance. The code-6 remainder adds a playback level row on the same join.
-The Main ordering is now decoded and applied.
+The Main ordering and the Main pan assignment are decoded and applied.
 
-A failed-trial dump locates the code-5 source. Before the reset, playback 4
-at destination 8 was -40.18 dB on the reference and -47.82 dB on the model.
-The reset joins the pair and both end at -35.3 dB, but the join balance
-inherits the input level difference: pan 0.430 against 0.763. The reset
-join law is not the cause; the standing action level is. The next decode
-target is the action that writes that source level.
+A per-trial dump locates the first code-5 divergence in trial 9. A Main pan
+write of `0.43` on playback 4 left the send at `0.43` on the reference. The
+model treated it as a delta over the old display pan and produced `0.763`.
+The Main pan assignment fix removes that class. A later trial adds a separate
+standing level gap: playback 4 at destination 8 was -40.18 dB on the
+reference and -47.82 dB on the model before a reset. The reset joins the pair
+and both end at -35.3 dB. The join balance inherits the level difference, so
+the pan still differs. The next decode target is that source-level action.
 
 The older remaining classes were action-cell/Main residuals. The largest
 were:
@@ -303,6 +305,11 @@ Verified in `link_normalise_law.c` §4/§5 and implemented:
   publish the final split cells. A joined pair is not recomputed: its join
   already produced the pre-fold value.
   Evidence: the deterministic seed-3 reset-4 campaign and the live replay.
+- **A Main pan write assigns the routed sends.** The earlier delta shift
+  produced `0.763` where the reference kept `0.43`: Main pan `-0.333`, a send
+  at `0.0`, then a write of `0.43`. The assignment law sets the send to
+  `0.43`. A Main level write remains a dB shift. Test
+  `a_main_pan_write_assigns_the_routed_sends`.
 
 ## Decoded link-normalisation law
 

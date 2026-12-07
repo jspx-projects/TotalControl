@@ -784,12 +784,13 @@ place. A first routing moves the source's other sends through the separate
 `cell_followup` law. The display change is silent in the action delta: the
 served state changes and the delta does not carry the Main record.
 
-A level or pan write to the Main display is a master shift over the routed
-sends, not an assignment. The host adds the difference between the written
-value and the old display value to every routed cell field, clamped to the
-field range, then rebuilds the display. The served display level is the scan
-maximum and the served display pan is the scan mean. A source with no routed
-send has no cell to shift and keeps the default display.
+A level write to the Main display is a master shift over the routed sends.
+The host adds the difference between the written value and the old display
+level to every routed cell level, clamped to the field range, then rebuilds
+the display. A pan write is an assignment: every routed send takes the
+written pan, clamped to the field range. The served display level is the
+scan maximum and the served display pan is the scan mean. A source with no
+routed send has no cell to change and keeps the default display.
 
 A strip field on a linked pair is pair-wide. A write to either member writes
 the same value to the partner, for every strip field below `0x36` except link

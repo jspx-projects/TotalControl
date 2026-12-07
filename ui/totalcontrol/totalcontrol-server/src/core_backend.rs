@@ -6461,13 +6461,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Apply a Main pan write as a delta shift over the routed sends.
+    /// Apply a Main pan write as an assignment over the routed sends.
     ///
-    /// `model_setter` (`0x14001ef6d`) subtracts the Main pan delta from every
-    /// routed cell pan, clamped to [-1, +1], and then recomputes row 0 with
-    /// `cell_helper_a`.  The written value is therefore a master **shift**, not
-    /// an assignment, and the served Main pan is the mean over the scan set.
-    fn apply_main_pan(&mut self, channel: ChannelId, delta: f32) {
+    /// A Main level write is a master shift.  A Main pan write is not: it
+    /// sets the pan of every routed send to the written value, clamped to
+    /// [-1, +1], and then recomputes row 0.  Verified against the reference:
+    /// with the Main pan at -0.333 and a send at 0.0, writing 0.43 leaves
+    /// the send at 0.43, not at 0.763.  A delta shift is a level operation,
+    /// not a pan operation.
+    fn apply_main_pan(&mut self, channel: ChannelId, pan: f32) {
         let (block, source) = match channel {
             ChannelId::Input(index) => (serialize::BLOCK_SOURCE_INPUT, index),
             ChannelId::Playback(index) => (serialize::BLOCK_SOURCE_PLAYBACK, index),
@@ -6489,12 +6491,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             for &src in &sources {
                 let materialised = self.cell_displayed(block, src, dest);
                 let cell = self.cell_mut(block, src, dest);
-                cell.pan = (cell.pan + delta).clamp(-1.0, 1.0);
+                cell.pan = pan.clamp(-1.0, 1.0);
                 cell.materialised = materialised;
             }
             if self.device.output_linked(pair) {
-                let pan = self.cell(block, source, dest).pan;
-                let balance = (pan * 100.0).round().clamp(-100.0, 100.0) as i8;
+                let balance = (pan.clamp(-1.0, 1.0) * 100.0).round() as i8;
                 for &src in &sources {
                     let target = if block == serialize::BLOCK_SOURCE_INPUT {
                         ChannelId::Input(src)
@@ -9433,8 +9434,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         continuation: None,
                     };
                 }
-                let old = self.main_cell(source_block, source as u8, 1);
-                self.apply_main_pan(channel, number - old);
+                self.apply_main_pan(channel, number);
                 // `cell_helper_a` recomputes row 0 after the fan-out.
                 if linked {
                     self.recompute_main_pair(source_block, source & !1);
@@ -15094,6 +15094,32 @@ mod tests {
         assert!((main(&backend) + 10.0).abs() < 0.01);
         assert!((level(&backend, 2) + 10.0).abs() < 0.01);
         assert!((level(&backend, 4) + 24.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_main_pan_write_assigns_the_routed_sends() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_uc().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("unlink input pair 0");
+        device.set_pan(ChannelId::Input(0), 0, 0).expect("centre");
+        device.settings_mut().main_out = Some(0);
+        let mut backend = CoreBackend::new(device);
+
+        // One routed send with pan 0.  The Main pan starts at 0.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -12.0, 0.0, 0.0);
+        backend.recompute_main_source(serialize::BLOCK_SOURCE_INPUT, 0);
+        assert!(backend.cell(0, 0, 4).pan.abs() < 0.01);
+        assert!(backend.main_cell(0, 0, 1).abs() < 0.01);
+
+        // A Main pan write assigns 0.43 to the send.  It is not a delta
+        // shift; the send does not become 0.43 + the old Main pan.
+        backend.apply(&[(cell_key(0, 0, 1, 0), f32_value(0.43))]);
+        assert!((backend.cell(0, 0, 4).pan - 0.43).abs() < 0.01);
+        assert!((backend.main_cell(0, 0, 1) - 0.43).abs() < 0.01);
     }
 
     #[test]
