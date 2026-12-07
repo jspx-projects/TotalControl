@@ -1285,73 +1285,95 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             config.settle_absence,
             config.settle_timeout,
         );
-        let state_a = fetch(&a, &config.a.label)?;
-        let state_b = fetch(&b, &config.b.label)?;
+        let mut state_a = fetch(&a, &config.a.label)?;
+        let mut state_b = fetch(&b, &config.b.label)?;
         let Some(op) = reset_ops::get(config.reset_code.round() as i64) else {
             return Err(format!("unknown reset selector {}", config.reset_code));
         };
-        let keys: BTreeSet<Key> = pre_a
-            .keys()
-            .chain(pre_b.keys())
-            .chain(state_a.keys())
-            .chain(state_b.keys())
-            .copied()
-            .collect();
-        let mut rows = Vec::new();
-        for key in keys {
-            if is_noise(&key) {
-                continue;
-            }
-            let a_before = pre_a.get(&key).copied();
-            let b_before = pre_b.get(&key).copied();
-            let a_after = state_a.get(&key).copied();
-            let b_after = state_b.get(&key).copied();
-            if reset_scope(&key, op) {
-                if !reset_values_match(a_after, b_after) {
-                    // A reset owns a record only when it changes it.  A
-                    // standing campaign gap that is identical before and
-                    // after the reset is an action-law residual, not a reset
-                    // failure.  A record the reset changed on either endpoint
-                    // is a reset failure even when it was already different.
-                    let standing = !reset_values_match(a_before, b_before)
-                        && reset_values_match(a_before, a_after)
-                        && reset_values_match(b_before, b_after);
-                    if !standing {
+        let compare = |state_a: &State, state_b: &State| -> Vec<DiffRow> {
+            let keys: BTreeSet<Key> = pre_a
+                .keys()
+                .chain(pre_b.keys())
+                .chain(state_a.keys())
+                .chain(state_b.keys())
+                .copied()
+                .collect();
+            let mut rows = Vec::new();
+            for key in keys {
+                if is_noise(&key) {
+                    continue;
+                }
+                let a_before = pre_a.get(&key).copied();
+                let b_before = pre_b.get(&key).copied();
+                let a_after = state_a.get(&key).copied();
+                let b_after = state_b.get(&key).copied();
+                if reset_scope(&key, op) {
+                    if !reset_values_match(a_after, b_after) {
+                        // A reset owns a record only when it changes it.  A
+                        // standing campaign gap that is identical before and
+                        // after the reset is an action-law residual, not a
+                        // reset failure.  A record the reset changed on
+                        // either endpoint is a reset failure even when it was
+                        // already different.
+                        let standing = !reset_values_match(a_before, b_before)
+                            && reset_values_match(a_before, a_after)
+                            && reset_values_match(b_before, b_after);
+                        if !standing {
+                            rows.push(DiffRow {
+                                key,
+                                a_before,
+                                a_after,
+                                b_before,
+                                b_after,
+                                reason: "reset".to_string(),
+                            });
+                        }
+                    }
+                } else {
+                    // A link transition changes which channels are served, so
+                    // a record can appear or disappear on both endpoints.
+                    // That is a served-set change, not a value reset.  A
+                    // value change is a scope violation.
+                    let presence = a_before.is_none() != a_after.is_none()
+                        || b_before.is_none() != b_after.is_none();
+                    let link_change = !matches!(op.link, reset_ops::LinkMode::Keep)
+                        || op.code == 5002;
+                    if presence && link_change && option_values_match(a_after, b_after) {
+                        continue;
+                    }
+                    if !reset_values_match(a_before, a_after)
+                        || !reset_values_match(b_before, b_after)
+                    {
                         rows.push(DiffRow {
                             key,
                             a_before,
                             a_after,
                             b_before,
                             b_after,
-                            reason: "reset".to_string(),
+                            reason: "scope".to_string(),
                         });
                     }
                 }
-            } else {
-                // A link transition changes which channels are served, so a
-                // record can appear or disappear on both endpoints.  That is
-                // a served-set change, not a value reset.  A value change is
-                // a scope violation.
-                let presence = a_before.is_none() != a_after.is_none()
-                    || b_before.is_none() != b_after.is_none();
-                let link_change = !matches!(op.link, reset_ops::LinkMode::Keep)
-                    || op.code == 5002;
-                if presence && link_change && option_values_match(a_after, b_after) {
-                    continue;
-                }
-                if !reset_values_match(a_before, a_after)
-                    || !reset_values_match(b_before, b_after)
-                {
-                    rows.push(DiffRow {
-                        key,
-                        a_before,
-                        a_after,
-                        b_before,
-                        b_after,
-                        reason: "scope".to_string(),
-                    });
-                }
             }
+            rows
+        };
+        let mut rows = compare(&state_a, &state_b);
+        if !rows.is_empty() {
+            // The reference can publish a served set one fetch late after a
+            // reset.  Re-fetch once and use the retry as authoritative.  A
+            // real difference remains; a transient one disappears and is
+            // reported so it is not silently hidden.
+            let first = rows.len();
+            let retry_a = fetch(&a, &config.a.label)?;
+            let retry_b = fetch(&b, &config.b.label)?;
+            let retry_rows = compare(&retry_a, &retry_b);
+            println!(
+                "trial {trial:03} first fetch {first} differences, retry {}",
+                retry_rows.len()
+            );
+            state_a = retry_a;
+            state_b = retry_b;
+            rows = retry_rows;
         }
         if rows.is_empty() {
             clean += 1;

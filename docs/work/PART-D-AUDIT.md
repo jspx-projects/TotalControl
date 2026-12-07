@@ -458,6 +458,10 @@ source pair before the rewrite, split source pair after it.
 
 The full matrix after this change is 20/20 for every selector in the table.
 
+A retry-enabled matrix run is also 20/20 for all eleven selectors. The retry
+did not fire in that run; it remains a guard against the one-fetch-late
+reference served set.
+
 ## Output pair 8 anomaly
 
 A code-6 trial once left the reference with output pair 8 split after Reset 6
