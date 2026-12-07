@@ -157,9 +157,11 @@ pub static ACTIONS: &[ResetAction] = &[
     ),
     // Family 0 selectors (1, 4, 5, 6, 7) go straight to FINISH in
     // reset_mix: no routing pass and no routing Main pass.  A split link
-    // transition has no Main pass of its own, so selectors 4 and 6 add a
-    // final pass over the sources left split.  A join already derives the
-    // pre-fold Main value; it is not recomputed.
+    // transition has no Main pass of its own.  Selector 4 splits every
+    // source pair, so it rebuilds every Main entry after the transition.
+    // Selector 6 splits the inputs and joins the playbacks, so it rebuilds
+    // the sources left split.  A join already derives the pre-fold Main
+    // value; it is not recomputed.
     // 1: clear channel effects, including the Room EQ class pass.
     action(
         1,
@@ -198,7 +200,7 @@ pub static ACTIONS: &[ResetAction] = &[
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Mono),
-            ResetStep::RecomputeMainSplit,
+            ResetStep::RecomputeMain,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Mono),

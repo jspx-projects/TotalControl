@@ -229,22 +229,25 @@ join-law fixes:
 
 | selector | clean | remaining |
 |---|---|---|
-| 4 | 16/20 | 1-2 pan rows per failing trial |
-| 5 | 15/20 | 1 pan row per failing trial |
-| 6 | 15/20 | 1 level/pan row per failing trial |
+| 4 | 17/20 | 1-2 pan rows per failing trial |
+| 5 | 20/20 | none |
+| 6 | pending | after the Main pan law |
 
 The code-4/5 remainder is a pan value in the group-0/1 split or join
 balance. The code-6 remainder adds a playback level row on the same join.
 The Main ordering and the Main pan assignment are decoded and applied.
 
-A per-trial dump locates the first code-5 divergence in trial 9. A Main pan
-write of `0.43` on playback 4 left the send at `0.43` on the reference. The
-model treated it as a delta over the old display pan and produced `0.763`.
-The Main pan assignment fix removes that class. A later trial adds a separate
-standing level gap: playback 4 at destination 8 was -40.18 dB on the
-reference and -47.82 dB on the model before a reset. The reset joins the pair
-and both end at -35.3 dB. The join balance inherits the level difference, so
-the pan still differs. The next decode target is that source-level action.
+A per-trial dump located the first code-5 divergence in trial 9. The Main
+pan write takes the written display pan and shifts every routed send by the
+difference from the old display pan. The model had a stale display pan, so
+it shifted the send to `0.763` where the reference kept `0.43`. The corrected
+law makes selector 5 20/20 clean.
+
+Selector 4 remains at 17/20. The remaining rows are split-cell pans on
+playback 11 and playback 6: after Reset 4 the reference writes `0.0` at
+playback 11 destination 3 and a different Main pan. The next decode target is
+the group-2 split pan branch for a linked source pair (the monitor playback
+pair).
 
 The older remaining classes were action-cell/Main residuals. The largest
 were:
@@ -305,11 +308,13 @@ Verified in `link_normalise_law.c` §4/§5 and implemented:
   publish the final split cells. A joined pair is not recomputed: its join
   already produced the pre-fold value.
   Evidence: the deterministic seed-3 reset-4 campaign and the live replay.
-- **A Main pan write assigns the routed sends.** The earlier delta shift
-  produced `0.763` where the reference kept `0.43`: Main pan `-0.333`, a send
-  at `0.0`, then a write of `0.43`. The assignment law sets the send to
-  `0.43`. A Main level write remains a dB shift. Test
-  `a_main_pan_write_assigns_the_routed_sends`.
+- **A Main pan write shifts the sends and sets the display.** The display
+  takes the written pan. Every routed send shifts by the difference between
+  the written pan and the old display pan. Two reference cases: display `0.0`
+  and write `0.43` gives sends `0.43`; display `0.29` and write `-0.21` gives
+  sends `-0.5` and display `-0.21`. A Main level write is a dB shift and then
+  re-derives both display leaves. Test
+  `a_main_pan_write_shifts_the_sends_and_sets_the_display`.
 
 ## Decoded link-normalisation law
 

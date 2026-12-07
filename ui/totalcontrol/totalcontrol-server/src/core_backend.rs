@@ -6461,15 +6461,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Apply a Main pan write as an assignment over the routed sends.
+    /// Apply a Main pan write as a delta shift over the routed sends.
     ///
-    /// A Main level write is a master shift.  A Main pan write is not: it
-    /// sets the pan of every routed send to the written value, clamped to
-    /// [-1, +1], and then recomputes row 0.  Verified against the reference:
-    /// with the Main pan at -0.333 and a send at 0.0, writing 0.43 leaves
-    /// the send at 0.43, not at 0.763.  A delta shift is a level operation,
-    /// not a pan operation.
-    fn apply_main_pan(&mut self, channel: ChannelId, pan: f32) {
+    /// The display takes the written pan.  Every routed send shifts by the
+    /// difference between the written pan and the old display pan.  Verified
+    /// against the reference on two cases: with the display at 0.0 a write
+    /// of 0.43 gives 0.43; with the display at 0.29 a write of -0.21 gives
+    /// -0.5 on the sends and -0.21 on the display.
+    fn apply_main_pan(&mut self, channel: ChannelId, delta: f32) {
         let (block, source) = match channel {
             ChannelId::Input(index) => (serialize::BLOCK_SOURCE_INPUT, index),
             ChannelId::Playback(index) => (serialize::BLOCK_SOURCE_PLAYBACK, index),
@@ -6491,11 +6490,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             for &src in &sources {
                 let materialised = self.cell_displayed(block, src, dest);
                 let cell = self.cell_mut(block, src, dest);
-                cell.pan = pan.clamp(-1.0, 1.0);
+                cell.pan = (cell.pan + delta).clamp(-1.0, 1.0);
                 cell.materialised = materialised;
             }
             if self.device.output_linked(pair) {
-                let balance = (pan.clamp(-1.0, 1.0) * 100.0).round() as i8;
+                let pan = self.cell(block, source, dest).pan;
+                let balance = (pan * 100.0).round().clamp(-100.0, 100.0) as i8;
                 for &src in &sources {
                     let target = if block == serialize::BLOCK_SOURCE_INPUT {
                         ChannelId::Input(src)
@@ -9434,12 +9434,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         continuation: None,
                     };
                 }
-                self.apply_main_pan(channel, number);
-                // `cell_helper_a` recomputes row 0 after the fan-out.
+                let old = self.main_cell(source_block, source as u8, 1);
+                self.apply_main_pan(channel, number - old);
+                // The display takes the written pan.  The sends carry the
+                // shifted pan; the display is the requested value.
+                let main_source = if linked { source & !1 } else { source };
+                self.set_main_cell_silent(source_block, main_source as u8, 1, number);
                 if linked {
-                    self.recompute_main_pair(source_block, source & !1);
-                } else {
-                    self.recompute_main_source(source_block, source);
+                    self.set_main_cell_silent(
+                        source_block,
+                        (main_source + 1) as u8,
+                        1,
+                        number,
+                    );
                 }
                 self.confirm_derived();
                 return CellStoreOutcome {
@@ -9447,11 +9454,43 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     continuation: None,
                 };
             }
-            // Level and flags are stored on the Main row.  A flags write
-            // (solo) is not a pan master write.
-            self.set_main_cell(source_block, source as u8, field as u8, number);
+            // A Main level write shifts the sends and then re-derives both
+            // display leaves: the level is the new scan maximum and the pan
+            // is the new scan mean.  A flags write (solo) is stored on the
+            // Main row directly.
             if field == 0 {
+                if linked {
+                    self.recompute_main_pair(source_block, source & !1);
+                } else {
+                    self.recompute_main_source(source_block, source);
+                }
+                // A client Main write is part of the action delta.  The
+                // derived recompute marks its leaves silent; a direct write
+                // serves them visibly.
+                let base = if linked { source & !1 } else { source };
+                for src in [base, base ^ 1] {
+                    if src >= self.device.inputs().len()
+                        && source_block == serialize::BLOCK_SOURCE_INPUT
+                    {
+                        continue;
+                    }
+                    if src >= self.device.playbacks().len()
+                        && source_block == serialize::BLOCK_SOURCE_PLAYBACK
+                    {
+                        continue;
+                    }
+                    for field in [0u8, 1u8] {
+                        self.suppress_delta.remove(&crate::state_map::cell_key(
+                            src as u8,
+                            0,
+                            field,
+                            source_block,
+                        ));
+                    }
+                }
                 self.apply_main_source(source_block, source);
+            } else {
+                self.set_main_cell(source_block, source as u8, field as u8, number);
             }
             self.confirm_derived();
             return CellStoreOutcome {
@@ -15097,7 +15136,7 @@ mod tests {
     }
 
     #[test]
-    fn a_main_pan_write_assigns_the_routed_sends() {
+    fn a_main_pan_write_shifts_the_sends_and_sets_the_display() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
@@ -15115,11 +15154,18 @@ mod tests {
         assert!(backend.cell(0, 0, 4).pan.abs() < 0.01);
         assert!(backend.main_cell(0, 0, 1).abs() < 0.01);
 
-        // A Main pan write assigns 0.43 to the send.  It is not a delta
-        // shift; the send does not become 0.43 + the old Main pan.
+        // With the display at 0.0, a write of 0.43 moves the send by +0.43.
         backend.apply(&[(cell_key(0, 0, 1, 0), f32_value(0.43))]);
         assert!((backend.cell(0, 0, 4).pan - 0.43).abs() < 0.01);
         assert!((backend.main_cell(0, 0, 1) - 0.43).abs() < 0.01);
+
+        // With the display at 0.29 and the send at 0.0, a write of -0.21
+        // moves the send by -0.5 and sets the display to -0.21.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -12.0, 0.0, 0.0);
+        backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 1, 0.29);
+        backend.apply(&[(cell_key(0, 0, 1, 0), f32_value(-0.21))]);
+        assert!((backend.cell(0, 0, 4).pan + 0.5).abs() < 0.01);
+        assert!((backend.main_cell(0, 0, 1) + 0.21).abs() < 0.01);
     }
 
     #[test]
