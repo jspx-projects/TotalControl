@@ -10729,6 +10729,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let display_pair = internal_to_display(&order, channel / 2);
         let dest = HARDWARE_DESTINATION_BASE + display_pair * 2;
         let reset_balance_pan = self.device.settings().reset_balance_pan;
+        if !joined && !self.loading {
+            // A group-2 split re-derives Main before it rewrites the split
+            // cells.  The new link leaf is already stored, so the scan uses
+            // the split projection over the current leaves.  Verified in
+            // trial 10: the first split left Main at the pre-split maximum
+            // while its own cells rose +6.02; the next split then published
+            // that earlier cell as the new maximum.
+            self.recompute_main_display();
+        }
         if joined && !self.loading {
             // A linked source pair derives Main from the pre-fold even cell,
             // then folds.  The joined read projection already hides the odd
@@ -11121,11 +11130,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     return;
                 }
                 if block == serialize::BLOCK_SOURCE_OUTPUT {
-                    // `normalise_output_pair` already re-derives the Main
-                    // row for a join, before it folds the cells.  A split
-                    // jumps to the common exit and leaves the Main row
-                    // unchanged.  Do not recompute again here: that would
-                    // use the folded cells and diverge from the reference.
+                    // `normalise_output_pair` re-derives the Main row at the
+                    // correct point for both directions: before the cell
+                    // rewrite on a split, and per source-pair link state on a
+                    // join.  Do not recompute again here.
                 } else {
                     // An input or playback link transition recomputes the
                     // written pair only.
@@ -15332,6 +15340,55 @@ mod tests {
             "main pan {}",
             backend.main_cell(1, 0, 1)
         );
+    }
+
+    #[test]
+    fn an_output_split_derives_the_main_before_rewriting_the_cells() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1.  Keep it linked for the start
+        // state, then split it.
+        backend
+            .device_mut()
+            .set_output_linked(1, true)
+            .expect("link the display pair 0");
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        let order = backend.device().output_display_order();
+        let linked_pair = order[3];
+        backend
+            .device_mut()
+            .set_output_linked(linked_pair, true)
+            .expect("link the destination-8 pair");
+        let input = serialize::BLOCK_SOURCE_INPUT;
+        backend.set_cell(input, 0, 2, 0.0, 0.0, 0.0);
+        backend.set_cell(input, 0, 8, 0.0, 1.0, 0.0);
+        // A stale Main value that is not the scan of the current cells.
+        backend.set_main_cell(input, 0, 0, 0.5);
+        backend.set_main_cell(input, 0, 1, -0.9);
+
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend.normalise_output_pair(2, false);
+
+        // The scan ran over the pre-split leaves: level max 0.0 and pan 1.0
+        // from the still-linked destination-8 pair.  The split then rewrote
+        // the destination-2 cells to the -3.01 dB sine fan.
+        assert!(
+            (backend.main_cell(input, 0, 0)).abs() < 0.01,
+            "main level {}",
+            backend.main_cell(input, 0, 0)
+        );
+        assert!(
+            (backend.main_cell(input, 0, 1) - 1.0).abs() < 0.01,
+            "main pan {}",
+            backend.main_cell(input, 0, 1)
+        );
+        assert!((backend.cell(input, 0, 2).level + 3.01).abs() < 0.01);
     }
 
     #[test]

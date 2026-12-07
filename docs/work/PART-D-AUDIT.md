@@ -404,9 +404,21 @@ source pair folds first, then derives Main from the folded even cell. The
 fan-out destination loop also skips the hidden odd row of a linked output
 pair (`model_setter` 0x14001ecb5..0x14001ecec).
 
-The remaining `5.52 dB` playback-4 row is a served-value difference from an
-earlier transition, not a second Main store. It stays open as O9 until that
-transition is decoded from a captured start state.
+The playback-4 `5.52 dB` row is now decoded and fixed. A group-2 split
+re-derives Main from the current leaves with the split projection, then
+rewrites its own destination cells. The split does not publish its own new
+cell; a later split or Main pass does. In trial 10 the first split left Main
+at the pre-split maximum `0.5` while its cell rose to `6.02`; the next split
+published `6.02`. The old model did no split Main scan, so the next Main level
+write shifted every send by `5.52 dB` too little.
+
+The split law is `main_fanout_law.c` section 4b. Code-6 campaigns go from
+14/20 to **20/20 clean**. Code 5 stays 20/20. Code 4 stays 18/20.
+
+A transient first-split Main pan still differs: the reference wrote `0.044`
+where the model wrote `-0.156`. The next split publishes `-0.156` on both
+endpoints, so it does not reach the reset state. The exact pan ordering inside
+the split remains open.
 
 ## Output pair 8 anomaly
 
