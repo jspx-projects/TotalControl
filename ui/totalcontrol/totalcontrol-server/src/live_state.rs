@@ -218,6 +218,8 @@ pub struct Document {
 pub struct Parsed {
     /// The schema version, or zero for a legacy record blob.
     pub schema_version: u32,
+    /// The device model the document was written for.
+    pub profile_model: Option<String>,
     /// The typed mixer, from schema 2.
     pub mixer: Option<MixerState>,
     /// The typed host stores, from schema 2.
@@ -328,6 +330,7 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
     if data.first() != Some(&b'{') {
         return Ok(Parsed {
             schema_version: 0,
+            profile_model: None,
             mixer: None,
             host: None,
             defaults_version: 0,
@@ -339,7 +342,8 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
         .map_err(|error| format!("typed live state is not valid JSON: {error}"))?;
     let record_order = document.record_order.iter().copied().collect();
     let defaults_version = document.defaults_version;
-    if defaults_version > crate::mixer_projection::DEFAULTS_VERSION {
+    let profile_model = Some(document.profile.model.clone());
+    if defaults_version != 0 && defaults_version != crate::mixer_projection::DEFAULTS_VERSION {
         return Err(format!(
             "unsupported defaults version {defaults_version} (current {})",
             crate::mixer_projection::DEFAULTS_VERSION
@@ -352,6 +356,7 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
                 .ok_or_else(|| "schema-1 document has no host records".to_string())?;
             Ok(Parsed {
                 schema_version: 1,
+                profile_model: profile_model.clone(),
                 mixer: None,
                 host: None,
                 defaults_version: 0,
@@ -370,6 +375,7 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
                 .map_err(|error| format!("typed mixer is not valid: {error}"))?;
             Ok(Parsed {
                 schema_version: document.schema_version,
+                profile_model,
                 mixer: Some(mixer_state(mixer_document)?),
                 host: Some(host),
                 defaults_version,

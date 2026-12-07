@@ -60,6 +60,8 @@ tm-diff — differential between two TotalMix Remote endpoints
                            (no HTTP fetch; for locating the first difference)
     --checkpoint-from <n>  in full-speed mode, start a full-state check after
                            every action from action n onward
+    --reset-trials <n>     run n randomised campaigns, reset both endpoints
+                           after each one and compare the full served state
     --no-reset             keep the current state instead of a Total Reset
     --expect-start-hash <n> fail unless the start state hashes to n
                            (pin a recorded start_hash for reproducible reruns)
@@ -106,6 +108,7 @@ struct Config {
     batch: usize,
     live: bool,
     checkpoint_from: usize,
+    reset_trials: Option<usize>,
     reset: bool,
     expect_start_hash: Option<u64>,
     report: Option<PathBuf>,
@@ -173,6 +176,7 @@ impl Config {
             batch: 0,
             live: false,
             checkpoint_from: 0,
+            reset_trials: None,
             reset: true,
             expect_start_hash: None,
             report: None,
@@ -201,6 +205,10 @@ impl Config {
                     config.checkpoint_from =
                         value()?.parse().map_err(|_| "bad --checkpoint-from")?
                 }
+                "--reset-trials" => {
+                    config.reset_trials =
+                        Some(value()?.parse().map_err(|_| "bad --reset-trials")?)
+                }
                 "--no-reset" => config.reset = false,
                 "--expect-start-hash" => {
                     config.expect_start_hash =
@@ -224,8 +232,19 @@ impl Config {
         if config.script.is_some() && config.random.is_some() {
             return Err("pass --script or --random, not both".to_string());
         }
-        if config.script.is_none() && config.random.is_none() {
-            return Err("pass --script <path> or --random <n>".to_string());
+        if config.script.is_some() && config.reset_trials.is_some() {
+            return Err("pass --script or --reset-trials, not both".to_string());
+        }
+        if config.script.is_none()
+            && config.random.is_none()
+            && config.reset_trials.is_none()
+        {
+            return Err(
+                "pass --script <path>, --random <n> or --reset-trials <n>".to_string(),
+            );
+        }
+        if config.reset_trials == Some(0) {
+            return Err("--reset-trials needs a positive count".to_string());
         }
         if config.a.bind == 0 {
             config.a.bind = config.a.port;
@@ -392,8 +411,23 @@ fn reset_and_confirm(
         }
     }
     Err(format!(
-        "the two endpoints did not reach the same reset state: {} differences remain",
-        last.as_ref().map(|(a, b)| all_diff(a, b).len()).unwrap_or(0)
+        "the two endpoints did not reach the same reset state: {} differences remain{}",
+        last.as_ref().map(|(a, b)| all_diff(a, b).len()).unwrap_or(0),
+        last.as_ref()
+            .map(|(a, b)| {
+                let mut text = String::new();
+                for row in all_diff(a, b) {
+                    text.push_str(&format!(
+                        "\n  {} {} {label_a}={} {label_b}={}",
+                        hex(&row.key),
+                        describe(&row.key),
+                        format_value(row.a_after),
+                        format_value(row.b_after),
+                    ));
+                }
+                text
+            })
+            .unwrap_or_default()
     ))
 }
 
@@ -992,7 +1026,96 @@ fn count_classes(totals: &mut BTreeMap<String, usize>, rows: &[DiffRow]) {
     }
 }
 
+/// Randomised Total Reset trials in one process.
+///
+/// Each trial applies a fresh random campaign to both endpoints, sends Total
+/// Reset, and compares the full served state.  The initial reset establishes
+/// one common start state.  The reported result is the reset postcondition,
+/// separate from the mid-campaign action differential.
+fn run_reset_trials(config: Config) -> Result<bool, String> {
+    let trials = config.reset_trials.expect("reset trials");
+    let per_trial = config.random.unwrap_or(10);
+    let mut a = connect(&config.a)?;
+    let mut b = connect(&config.b)?;
+    println!(
+        "{} {} and {} {}; {trials} trials, {per_trial} random actions each",
+        config.a.label, a.device, config.b.label, b.device
+    );
+    reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
+
+    let mut clean = 0usize;
+    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    let mut failures = Vec::new();
+    for trial in 1..=trials {
+        let mut shadow_a = snapshot(&a, &config.a.label)?;
+        let mut shadow_b = snapshot(&b, &config.b.label)?;
+        let mut rng = Rng::new(config.seed.wrapping_add(trial as u64));
+        for _ in 0..per_trial {
+            let Some((_label, set)) = choose_action(&mut rng, &shadow_a, &shadow_b)
+            else {
+                break;
+            };
+            let mark = a.delta_count();
+            a.send_set(&set)
+                .map_err(|error| format!("{}: set: {error}", config.a.label))?;
+            b.send_set(&set)
+                .map_err(|error| format!("{}: set: {error}", config.b.label))?;
+            let _ = a.wait_for_settled_with(
+                mark,
+                Duration::from_millis(80),
+                Duration::from_millis(300),
+                Duration::from_secs(3),
+            );
+            for (key, value) in &set {
+                shadow_a.insert(*key, *value);
+                shadow_b.insert(*key, *value);
+            }
+        }
+        reset_endpoint(&mut a)?;
+        reset_endpoint(&mut b)?;
+        let state_a = fetch(&a, &config.a.label)?;
+        let state_b = fetch(&b, &config.b.label)?;
+        let rows = all_diff(&state_a, &state_b);
+        if rows.is_empty() {
+            clean += 1;
+            println!("trial {trial:03} reset ok");
+        } else {
+            println!("trial {trial:03} reset {} differences", rows.len());
+            print_rows("", &rows, &config);
+            count_classes(&mut totals, &rows);
+            failures.push(json!({
+                "trial": trial,
+                "differences": rows.iter().map(row_json).collect::<Vec<_>>(),
+            }));
+        }
+    }
+    println!("{clean}/{trials} reset trials clean");
+    if let Some(path) = &config.report {
+        let document = json!({
+            "a": {"label": config.a.label, "device": a.device, "id": a.id},
+            "b": {"label": config.b.label, "device": b.device, "id": b.id},
+            "seed": config.seed,
+            "trials": trials,
+            "actions_per_trial": per_trial,
+            "clean": clean,
+            "by_class": totals,
+            "failures": failures,
+        });
+        fs::write(
+            path,
+            serde_json::to_string_pretty(&document)
+                .map_err(|error| format!("report: {error}"))?,
+        )
+        .map_err(|error| format!("write report {}: {error}", path.display()))?;
+        println!("report written to {}", path.display());
+    }
+    Ok(clean == trials)
+}
+
 fn run(config: Config) -> Result<bool, String> {
+    if config.reset_trials.is_some() {
+        return run_reset_trials(config);
+    }
     let actions = match &config.script {
         Some(path) => Some(load_script(path)?),
         None => None,

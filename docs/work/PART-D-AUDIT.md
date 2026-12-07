@@ -1,0 +1,147 @@
+# Part D audit — cross-model coverage
+
+Status: audit of the mixer stack for every model the server serves. Local
+captures and trial logs stay outside the repository. This note records the
+verified findings, the fixes in this change, and the open items.
+
+## Models served by the Remote mixer
+
+The server serves two models:
+
+- Fireface UCX (`mixer_profile::UCX`, core `profiles::ucx`);
+- Fireface UC (`mixer_profile::UC`, core `profiles::uc`).
+
+The Babyface-classic has a core device backend and a core profile. The server
+has no Babyface device variant, no server profile, no driver map and no
+`--model` value for it. The Remote mixer does not serve that model.
+
+## Verified defects and fixes
+
+### 1. Total Reset re-applied a stale individual mute (fixed)
+
+A client mute followed by Total Reset left the output muted. The field pass
+wrote `mute = false` to the device. The settings pass then wrote the block-3
+mute-group flags, and the Group row's `GroupMute` law recomputed every channel
+mute as `individual OR group_override`. It read `individual` from the typed
+model, which still held the client mute because the final `Reconcile` had not
+run. The law wrote the mute back to the device, and `Reconcile` confirmed it.
+
+Fix: `reset_channel_fields` adopts the device mutes into the typed model after
+the field pass and before the settings pass. Regression test:
+`total_reset_unmutes_an_output_after_a_client_mute`.
+
+### 2. A mock ignored `--model` (fixed)
+
+`Device::open_model("mock", model)` always opened a UCX mock. `--model uc`
+therefore served a UCX with a UC state document. Fix: the mock branch opens
+the requested model and `default_name` reports the matching unit name. Test:
+`a_mock_opens_the_requested_model`.
+
+### 3. A typed document was not tied to its device model (fixed)
+
+The document writes `profile.model`. The parser discarded it. A UCX document
+loaded on a UC passed validation because both models use the same 18-channel
+port list, and the loader materialised the UC's EQ/dynamics defaults over the
+UCX document. Fix: the parser carries the model and `load_live_state` rejects
+a document written for another model. Test:
+`a_live_state_document_is_tied_to_its_device_model`.
+
+## Verified defects, open
+
+### 4. Babyface-classic has no server profile or device variant
+
+`mixer_profile::for_device` returns the UC profile for every model that is not
+"Fireface UCX". `Device` has only a mock and a Fireface variant, and the
+Fireface model enum has `Uc` and `Ucx`. The server binary offers `ucx`, `uc`
+and `auto`.
+
+A Babyface served through `CoreBackend` would be described as a UC: 18 inputs,
+18 outputs, 18 playback channels, UC port identities, UC preamps, UC globals,
+UC monitor paths. Its 10/12/12 topology and pair routing are not represented.
+
+This is a feature gap, not a regression. Closing it needs a server profile, a
+device variant, pair-routing action and reset rows, and a device or capture
+for the Remote served set.
+
+### 5. Profile state facts are not enforced by the read projection
+
+`DeviceProfile::state` (`StateFacts`) is read nowhere outside
+`mixer_profile.rs`. `mixer_projection` treats a driver row of
+`DeviceWrite::Unsupported` as `Authority::Host`, so the field is served. The
+UC profile declares FX send, FX return and Auto Set absent.
+
+A UC mock serves Auto Set and FX return; FX send is absent. The reference UC
+served state decides which of those leaves the UC host serves. No UC capture
+is available in this checkout. The GUI hides the controls from the core
+capabilities, so the visible surface is gated.
+
+### 6. Reset extras write width, M/S, phase and FX on every model
+
+`reset_channel_extras` writes those fields unconditionally. The range pass
+correctly no-ops when the channel has no EQ or dynamics object. On the UC the
+extra fields have no control; on a Babyface the reset would assert values the
+unit cannot hold.
+
+### 7. Reset routing ignores pair routing
+
+`ResetStep::Routing` clears cells and writes a diagonal matrix. A pair-routing
+backend implements the pair fader and refuses matrix cells. The postcondition
+check accepts the diagonal and the reset is reported as applied. The served
+cell store and the unit then disagree for the non-diagonal sends.
+
+### 8. Preset families are one DSP table
+
+`PRESET_FAMILIES` contains only DSP properties. A UC store keeps an empty
+preset and returns success. The block-5 preset slots are one constant for all
+models.
+
+### 9. UC monitor paths come from the UCX table
+
+The server UC profile uses `UCX_MONITOR`: Main, Main B and Phones 1..4. The UC
+has one Phones pair. The projection serves three permanently unassigned phones
+paths. The core profile parity test does not compare the monitor table.
+
+### 10. Present channels use the UCX ADAT lane model
+
+`present_channels` filters ADAT lanes on whatever channel list the profile
+holds. The Babyface optical pair can be S/PDIF in the same port. The identity
+of the present set is derived from the UCX lane model.
+
+## Randomised Total Reset trials
+
+`tm-diff --reset-trials <n>` runs the trials in one process. Each trial applies
+ten random actions to the reference TotalMix FX and the TotalControl mock,
+sends Total Reset to both, and compares the full served state.
+
+First run, seed base 1: **97 of 100 trials exact**. Total Reset has no
+differences in 97 trials. Three trials differ, in two known classes:
+
+- the Main display fold at `dest=0` (a split source shows `+6.02` dB and a
+  `-0.5` pan on the reference, `0` on TotalControl);
+- the last output pair at wire destinations `18/19` (the reference leaves the
+  pair split, with the `-293.98` off sentinel; TotalControl joins it and
+  serves `-300`).
+
+Both classes are the G13 open residual: the Main fold and the last split
+output pair. They are not new defects. The trial run records the exact trial
+number and every differing key.
+
+The mid-campaign action comparison still reports small pan/level residuals.
+Those are action-law residuals, separate from the reset postcondition.
+
+## Verification
+
+- `cargo test -p totalcontrol-core --lib --features alsa`
+- `cargo test -p totalcontrol-mixer`
+- `cargo test -p totalcontrol-server --lib`
+- `cargo test -p totalcontrol-gui`
+- 100 randomised reset trials against the reference UCX, capture order
+  restored afterwards.
+
+## Recommended order
+
+1. UC capture of the served state; settle the FX/status leaf set and the
+   monitor path table.
+2. Babyface-classic server profile and pair-routing rows.
+3. Preset and block-5 tables per profile.
+4. Remove the old action path after the per-family differential passes.

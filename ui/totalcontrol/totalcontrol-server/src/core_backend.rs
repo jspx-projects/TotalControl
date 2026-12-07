@@ -600,21 +600,8 @@ impl Device {
     /// requested Fireface rather than the first one the kernel enumerates.
     pub fn open_model(kind: &str, model: Option<&str>) -> io::Result<Self> {
         match kind {
-            // The mock kind honours the model: --core mock --model uc
-            // must serve a UC, not the UCX default.
-            "mock" => {
-                let device = match model {
-                    Some("uc") => MockDevice::open_uc(),
-                    _ => MockDevice::open_ucx(),
-                };
-                device
-                    .map(Device::Mock)
-                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
-            }
+            "mock" => Self::open_mock(model),
             "ucx" => MockDevice::open_ucx()
-                .map(Device::Mock)
-                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
-            "uc" => MockDevice::open_uc()
                 .map(Device::Mock)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             #[cfg(feature = "alsa")]
@@ -641,6 +628,21 @@ impl Device {
         }
     }
 
+    fn open_mock(model: Option<&str>) -> io::Result<Device> {
+        let device = match model.unwrap_or("ucx") {
+            "ucx" => MockDevice::open_ucx(),
+            "uc" => MockDevice::open_uc(),
+            other => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unknown mock model {other}"),
+                ))
+            }
+        }
+        .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))?;
+        Ok(Device::Mock(device))
+    }
+
     /// Open one unit by model and serial.  The serial selects the physical
     /// unit when two units share a model; an empty serial falls back to the
     /// first matching model.
@@ -653,15 +655,10 @@ impl Device {
             return Self::open_model(kind, model);
         };
         match kind {
-            "mock" | "ucx" => {
-                let device = match model {
-                    Some("uc") => MockDevice::open_uc(),
-                    _ => MockDevice::open_ucx(),
-                };
-                device
-                    .map(Device::Mock)
-                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
-            }
+            "mock" => Self::open_mock(model),
+            "ucx" => MockDevice::open_ucx()
+                .map(Device::Mock)
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             #[cfg(feature = "alsa")]
             "fireface" => {
                 let model = match model.unwrap_or("auto") {
@@ -7141,6 +7138,15 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     ) -> Result<Vec<Record>, String> {
         let parsed = crate::live_state::parse(data)?;
         let defaults_version = parsed.defaults_version;
+        let profile = mixer_profile::for_device(&self.device);
+        if let Some(model) = &parsed.profile_model {
+            if model != profile.model {
+                return Err(format!(
+                    "live state belongs to {model}; this device is {}",
+                    profile.model
+                ));
+            }
+        }
         if !parsed.typed() {
             log::info!("state: loading the legacy record blob");
             let mut records = parsed.legacy_records;
@@ -10141,6 +10147,56 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn reset_channel_fields(&mut self, start: u16, end: u16) {
         self.device.reset_channel_defaults(start, end);
         self.reset_host_fields(start, end);
+        // The field pass is a device write.  A later settings pass re-applies
+        // the mute groups from the model's individual mutes, so adopt the
+        // reset mutes before that pass.  Otherwise a client mute survives the
+        // reset through a stale model value.
+        if (start..=end).contains(&0x0002) {
+            self.adopt_mutes_from_device();
+        }
+    }
+
+    /// Adopt every channel's individual mute from the device.
+    ///
+    /// A reset field pass writes the individual mute to the device.  The mute
+    /// group pass that follows reads the model value, so the model must hold
+    /// the reset value before the groups are re-applied.
+    fn adopt_mutes_from_device(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        for (family, count) in [
+            (Family::Input, self.device.inputs().len()),
+            (Family::Playback, self.device.playbacks().len()),
+            (Family::Output, self.device.outputs().len()),
+        ] {
+            for index in 0..count {
+                let id = match family {
+                    Family::Input => {
+                        mixer_projection::family_id(profile, Family::Input, index)
+                    }
+                    Family::Playback => {
+                        mixer_projection::family_id(profile, Family::Playback, index)
+                    }
+                    Family::Output => {
+                        mixer_projection::output_id(&self.device, profile, index)
+                    }
+                };
+                let Some(id) = id else {
+                    continue;
+                };
+                let Some(actual) = self.family_bool(family, index, FieldId::Mute) else {
+                    continue;
+                };
+                if let Some(entry) = self
+                    .state
+                    .channels
+                    .get_mut(&id)
+                    .and_then(|channel| channel.fields.get_mut(&FieldId::Mute))
+                {
+                    entry.value = Value::Bool(actual);
+                    entry.meta.sync = Sync::InSync;
+                }
+            }
+        }
     }
 
     /// Clear the solo flag of every matrix cell.
@@ -16556,6 +16612,25 @@ mod tests {
     }
 
     #[test]
+    fn total_reset_unmutes_an_output_after_a_client_mute() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+        let key = channel_key(2, 4, 0x0002, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(!changed.is_empty(), "the mute did not apply");
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(5002.0))]);
+        let served = served_records(&backend.blob());
+        assert_eq!(
+            served.get(&key).copied(),
+            Some(f32_value(0.0)),
+            "Total Reset left output 4 muted"
+        );
+    }
+
+    #[test]
     fn total_reset_without_room_eq_keeps_mute_and_gain() {
         use crate::record::f32_value;
         use totalcontrol_core::RmeDevice as _;
@@ -20426,6 +20501,28 @@ mod tests {
         backend.device_mut().inputs_mut()[0].mute = true;
         let _ = backend.poll_changes();
         assert_ne!(backend.live_state_generation(), before);
+    }
+
+    #[test]
+    fn a_live_state_document_is_tied_to_its_device_model() {
+        let ucx = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let typed = ucx.persist_live_state();
+        let mut uc = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        let error = uc
+            .load_live_state(&typed)
+            .expect_err("a UCX document loaded on a UC");
+        assert!(error.contains("Fireface UCX"), "{error}");
+        assert!(error.contains("Fireface UC"), "{error}");
+    }
+
+    #[test]
+    fn a_mock_opens_the_requested_model() {
+        let uc = Device::open_model("mock", Some("uc")).expect("uc mock");
+        assert!(matches!(&uc, Device::Mock(device) if device.is_uc()));
+        assert_eq!(uc.default_name(), "Fireface UC (1)");
+        let ucx = Device::open_model("mock", Some("ucx")).expect("ucx mock");
+        assert!(matches!(&ucx, Device::Mock(device) if device.is_ucx()));
+        assert_eq!(ucx.default_name(), "Fireface UCX (1)");
     }
 
     #[test]

@@ -1069,6 +1069,13 @@ The selector 4/5/6 link passes compare playback pairs in the output display
 domain. A monitor output pair keeps its link on the selector 4 split pass.
 Selectors 5 and 6 skip a Talk or Listen input pair on the join pass.
 
+The field pass writes the individual defaults to the device. The model adopts
+the individual mutes from the device before the settings pass. The settings
+pass rewrites the block-3 mute-group flags, and the group derivation then
+recomputes each effective mute as `individual OR enabled-group membership`.
+The model therefore supplies the reset value to that derivation. A client mute
+does not survive the reset through the settings pass.
+
 Total Reset restores the profile's factory link set before it clears the
 matrix. On the UCX inputs 1/2 and 3/4 are split, the other input pairs are
 linked, and every playback and output pair is linked. A pair that was split
@@ -1120,6 +1127,10 @@ cell, setting and monitor field is checked against the profile and the field
 registry. A document that names a channel or destination outside the profile,
 uses a field in the wrong scope or family, or carries a non-finite number is
 rejected whole; no device write starts.
+
+The document carries the device model it was written for. A load into a
+different model is rejected whole. The two Fireface models share one channel
+port list, so a model check is required in addition to the channel validation.
 
 The typed load writes the primary cells with the Main derivation suppressed,
 then runs one Main derivation pass from the restored cells. The Main cache is
@@ -2164,6 +2175,8 @@ These items need evidence. None changes the model shape.
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
 | Split-pan host preference | Split link normalisation | The captured reference writes hard `-1`/`+1` source pans on a fresh split, which is the preference-off branch. The `ResetBalPan` host preference selects a centred branch; no capture with it on exists. |
+| Last output pair after a reset | Reset, link | Randomised Total Reset trials leave wire destinations `18`/`19` split on the reference in one class. The model joins every output pair. A capture of Total Reset after a split last pair decides the factory link set for that pair. |
+| Main fold at a split destination | Derivation | Randomised Total Reset trials show a split playback source at `dest=0` with `+6.02` dB and a half pan on the reference, and `0` on the model. The split routing pair-sum offset and the unrouted cell default need a decode and capture. |
 | UC input reference level | Input reference level, UC | The UCX keeps and serves the leaf on every input. The UC hardware-switch path is not captured; the model refuses the leaf there. |
 | Playback PFL target | Playback PFL | The playback PFL field serves at the pair-base record (odd engagement mirrors to the even record). A TotalMix FX PFL engage rewrites no target-pair cell in the served state. The host target-pair mapping for playback (pair base to target left, odd to target right) remains a model statement without a TotalMix FX served-cell capture. |
 | Group fan-out membership semantics | Fader-group cell write | Membership is the cell flag word read as a float-valued bitmask (FaderGroup 1 = 4096.0). With the group enable leaf on, a member level move moves every other member by the same delta. Verified identically on UC and UCX. Per-bit words are the block-3 group-enable leaves (properties 2–14); the four Main-row words are the FaderGroup leaves (0x0b–0x0e); the FX-follow gate is the ResetBalPan preference; the fan-out call sites, delta rule and constants are fixed. |

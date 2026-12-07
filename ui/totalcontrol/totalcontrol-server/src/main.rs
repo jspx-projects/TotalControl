@@ -44,7 +44,8 @@ const USAGE: &str = "\
 totalcontrol-server — serve one device model to TotalMix Remote
 
     --core <device>   serve a totalcontrol-core device (mock, fireface)
-    --model <name>    Fireface model for --core fireface: ucx, uc, auto
+    --model <name>    model for --core mock and --core fireface: ucx, uc
+                      (fireface also accepts auto)
     --serial <id>     select one physical unit by serial with --model
     --state <path>    seed TCS-state from a captured blob; with --core,
                       TCS-state is saved per unit under <data>/state
