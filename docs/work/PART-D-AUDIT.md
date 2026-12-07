@@ -355,6 +355,21 @@ Verified in `link_normalise_law.c` §4/§5 and implemented:
   Probe: display `0.0`, write `1.0`, display settles at `0.889`. Test
   `a_main_pan_write_shifts_the_sends_and_rederives_the_display`.
 
+## Playback 4 level offset
+
+The code-6 rows on playback 4 carry a pre-reset gap of exactly
+`6.02 - 0.5 = 5.52 dB`. The origin is trial 10, action `000e04c1 0.5`:
+playback 4, destination 14, cell level `0.5`.
+
+A controlled probe used the same objects from a fresh Reset 5: write the
+cell level `0.5`, split output pair 7, write the Main level `-23.9`, then
+Reset 6. It matched except for a `-0.0` sign residual.
+
+The `5.52` gap therefore depends on a hidden state that the fresh sequence
+does not carry. The served cells and link records are not enough to
+reproduce it. The next decode requires the hidden Main row leaf at the
+write time, or a full internal-state restore.
+
 ## Output pair 8 anomaly
 
 A code-6 trial once left the reference with output pair 8 split after Reset 6
