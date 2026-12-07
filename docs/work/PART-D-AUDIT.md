@@ -256,10 +256,17 @@ At the start of the trial, playback 10 Main pan is `-1.0`, playback 11 Main
 pan is `+1.0`, and both destination cells have pan `0.0`. The model applies
 the full delta `0.07 - 1.0 = -0.93` to the served cell pan `0.0`. The
 reference applies the same delta from a baseline of `0.5`, so the cell lands
-at `-0.43`. The `0.5` is half the source pair's pan span. The output balance
-records are `0.0`, so the baseline comes from the source cell path, not the
-output fader. The next decode target is the split-source Main pan fan-out for
-a source routed into a linked output pair.
+at `-0.43`. The output balance records are `0.0`.
+
+The fan-out assembly shows the formula directly: it reads the old Main row
+cell pan into `xmm11`, subtracts the written value, and applies
+`cell_pan - (old_main_cell_pan - written)`. The model uses the served Main
+display pan `1.0`. The reference used `0.5`.
+
+The conclusion is that the Main row has an internal cell pan leaf separate
+from the served Main display pan. The fan-out reads the leaf. The next decode
+target is the write and update law of that internal Main row leaf, including
+how a split source pair leaves it at `0.5` while the served display is `1.0`.
 
 Selector 6 is 14/20; its rows add playback 4 level differences on the same
 link path.
