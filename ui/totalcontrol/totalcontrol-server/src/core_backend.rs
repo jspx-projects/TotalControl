@@ -1270,7 +1270,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         let before = self.state.clone();
-        let outcome = self.set_input_bool_inner(index, field_id, on);
+        let mut outcome = WriteOutcome::Rejected;
+        for law in order {
+            match law {
+                LawId::SoloPflExclusive => {
+                    self.solo_pfl_exclusive_set_law(
+                        ChannelId::Input(index),
+                        field_id,
+                        on,
+                    );
+                }
+                LawId::SetFieldStore => {
+                    outcome = self.set_input_bool_inner(index, field_id, on);
+                }
+                LawId::SetLinkedMirror
+                | LawId::SetDerivedReconcile
+                | LawId::SetPostcondition => {}
+                other => log::warn!("Set row contains an unsupported law: {other:?}"),
+            }
+        }
         self.finish_law_transition(TransitionKind::Set, &before);
         outcome
     }
@@ -1282,7 +1300,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// field `Divergent`, with the device value when one is readable.
     fn set_input_bool_inner(&mut self, index: usize, field_id: FieldId, on: bool) -> WriteOutcome {
         if field_id == FieldId::Pfl {
-            return self.set_input_pfl(index, on);
+            return self.set_channel_pfl(ChannelId::Input(index), on);
         }
         let profile = mixer_profile::for_device(&self.device);
         let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
@@ -1397,15 +1415,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         outcome
     }
 
-    /// Set one input PFL through the shared monitoring action.  PFL rewrites
-    /// the cue target matrix and the source cells' solo flag; the field itself
-    /// is host-visible state.
-    fn set_input_pfl(&mut self, index: usize, on: bool) -> WriteOutcome {
+    /// Set one input or playback PFL through the shared monitoring action.
+    /// PFL rewrites the cue target matrix and the source cells' solo flag; the
+    /// field itself is host-visible state.  PFL and Solo are independent; the
+    /// exclusive clear runs in the Set row before this action.
+    fn set_channel_pfl(&mut self, channel: ChannelId, on: bool) -> WriteOutcome {
+        let (family, index) = match channel {
+            ChannelId::Input(index) => (Family::Input, index),
+            ChannelId::Playback(index) => (Family::Playback, index),
+            ChannelId::Output(_) => return WriteOutcome::Rejected,
+        };
         let profile = mixer_profile::for_device(&self.device);
-        let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+        let Some(id) = mixer_projection::family_id(profile, family, index) else {
             return WriteOutcome::Rejected;
         };
-        if self.input_bool(index, FieldId::Pfl) == Some(on) {
+        if self.channel_pfl(channel) == Some(on) {
             self.refresh_solo_cell_flags();
             self.reconcile_channel_bool(id, FieldId::Pfl, on, WriteOutcome::Acked, Some(on));
             return WriteOutcome::Acked;
@@ -1427,83 +1451,204 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ),
                 },
             );
-        let outcome = match self.device.set_pfl(ChannelId::Input(index), on) {
+        let outcome = match self.device.set_pfl(channel, on) {
             Ok(()) => WriteOutcome::Acked,
             Err(error) => {
-                log::warn!("input PFL {index} write failed: {error}");
+                log::warn!("{family:?} PFL {index} write failed: {error}");
                 WriteOutcome::TimedOut
             }
         };
-        if outcome == WriteOutcome::Acked {
-            if let Some(input) = self.device.inputs_mut().get_mut(index) {
-                input.pfl = on;
-            }
-            if on && self.pfl_exclusive {
-                // Exclusive PFL keeps one input pair.  The device clears the
-                // previous solo; the PFL button leaves follow here.
-                let profile = mixer_profile::for_device(&self.device);
-                for other in 0..self.device.inputs().len() {
-                    if other / 2 == index / 2 {
-                        continue;
-                    }
-                    if let Some(input) = self.device.inputs_mut().get_mut(other) {
-                        input.pfl = false;
-                    }
-                    // Clear any solo state the backend used for PFL.  On the
-                    // UCX this only clears the input flag; on a backend whose
-                    // PFL is Solo it removes the solo scope too.
-                    let _ = self.device.set_solo(ChannelId::Input(other), false);
-                    let Some(other_id) =
-                        mixer_projection::family_id(profile, Family::Input, other)
-                    else {
-                        continue;
-                    };
-                    if let Some(field) = self
-                        .state
-                        .channels
-                        .get_mut(&other_id)
-                        .and_then(|channel| channel.fields.get_mut(&FieldId::Pfl))
-                    {
-                        field.value = Value::Bool(false);
-                        field.meta.sync = Sync::InSync;
-                    }
-                }
-            }
-        }
         self.refresh_solo_cell_flags();
-        let actual = self.device.inputs().get(index).map(|input| input.pfl);
+        let actual = self.channel_pfl(channel);
         self.reconcile_channel_bool(id, FieldId::Pfl, on, outcome, actual);
         outcome
     }
 
-    /// Mirror the input solo scope into the hardware destination cell flags.
-    /// The Main row is a derived display row; its flags are not a solo scope.
+    /// Read one input or playback PFL leaf from the device model.
+    fn channel_pfl(&self, channel: ChannelId) -> Option<bool> {
+        match channel {
+            ChannelId::Input(index) => self.device.inputs().get(index).map(|c| c.pfl),
+            ChannelId::Playback(index) => {
+                self.device.playbacks().get(index).map(|c| c.pfl)
+            }
+            ChannelId::Output(_) => None,
+        }
+    }
+
+    /// The `SoloPflExclusive` law on the Set row.  An exclusive PFL leaves one
+    /// PFL control active: every other input and playback PFL field is cleared
+    /// before the addressed field is stored.  A linked pair is one control.
+    fn solo_pfl_exclusive_set_law(
+        &mut self,
+        channel: ChannelId,
+        field: FieldId,
+        on: bool,
+    ) {
+        if field != FieldId::Pfl || !on || !self.pfl_exclusive || self.loading {
+            return;
+        }
+        // Clear the device leaves without releasing the cue target, so the
+        // new PFL rewrites the target once and the FX returns stay at
+        // -65.0 dB across the handover.
+        self.device.clear_pfl_except(channel);
+        let profile = mixer_profile::for_device(&self.device);
+        let keep = match channel {
+            ChannelId::Input(index) | ChannelId::Playback(index) => Some(index),
+            ChannelId::Output(_) => None,
+        };
+        let Some(keep) = keep else {
+            return;
+        };
+        let keep_linked = match channel {
+            ChannelId::Input(index) => self.device.input_pair_linked(index / 2),
+            ChannelId::Playback(index) => self.device.playback_linked(index / 2),
+            ChannelId::Output(_) => false,
+        };
+        for family in [Family::Input, Family::Playback] {
+            let count = match family {
+                Family::Input => self.device.inputs().len(),
+                Family::Playback => self.device.playbacks().len(),
+                Family::Output => 0,
+            };
+            for index in 0..count {
+                let same = match channel {
+                    ChannelId::Input(k) if family == Family::Input => k == index,
+                    ChannelId::Playback(k) if family == Family::Playback => k == index,
+                    _ => false,
+                };
+                if same {
+                    continue;
+                }
+                let same_family = matches!(
+                    (channel, family),
+                    (ChannelId::Input(_), Family::Input)
+                        | (ChannelId::Playback(_), Family::Playback)
+                );
+                if keep_linked && same_family && index / 2 == keep / 2 {
+                    continue;
+                }
+                let Some(id) = mixer_projection::family_id(profile, family, index) else {
+                    continue;
+                };
+                if let Some(field) = self
+                    .state
+                    .channels
+                    .get_mut(&id)
+                    .and_then(|channel| channel.fields.get_mut(&FieldId::Pfl))
+                {
+                    field.value = Value::Bool(false);
+                    field.meta.sync = Sync::InSync;
+                }
+            }
+        }
+    }
+
+    /// The `SoloPflExclusive` law on the Cell row.  An exclusive Solo leaves
+    /// one Solo control active at the addressed destination: every other
+    /// source cell's Solo bit is cleared before the addressed flags are
+    /// stored.  A linked source pair is one control.
+    fn solo_pfl_exclusive_cell_law(
+        &mut self,
+        source_block: u8,
+        source: usize,
+        dest: usize,
+        number: f32,
+    ) {
+        if !self.pfl_exclusive || self.loading || self.scene_apply {
+            return;
+        }
+        let next = number.round() as i64;
+        if next & 0x40 == 0 {
+            return;
+        }
+        if self.cell(source_block, source, dest).flags.round() as i64 & 0x40 != 0 {
+            return;
+        }
+        if dest < HARDWARE_DESTINATION_BASE {
+            return;
+        }
+        let output = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+        let pair = output / 2;
+        let source_linked = self.source_linked(source_block, source);
+        for block in [
+            serialize::BLOCK_SOURCE_INPUT,
+            serialize::BLOCK_SOURCE_PLAYBACK,
+        ] {
+            let count = if block == serialize::BLOCK_SOURCE_INPUT {
+                self.device.inputs().len()
+            } else {
+                self.device.playbacks().len()
+            };
+            for index in 0..count {
+                if block == source_block && index == source {
+                    continue;
+                }
+                if source_linked && block == source_block && index / 2 == source / 2 {
+                    continue;
+                }
+                let bits = self.cell(block, index, dest).flags.round() as i64;
+                if bits & 0x40 == 0 {
+                    continue;
+                }
+                let channel = if block == serialize::BLOCK_SOURCE_INPUT {
+                    ChannelId::Input(index)
+                } else {
+                    ChannelId::Playback(index)
+                };
+                self.emit(WriteOp::Solo {
+                    channel,
+                    pair,
+                    on: false,
+                });
+                let cell = self.cell_mut(block, index, dest);
+                cell.flags = (bits & !0x40) as f32;
+            }
+        }
+    }
+
+    /// Mirror the PFL and destination Solo scopes into the hardware
+    /// destination cell flags.  The Main row is a derived display row; its
+    /// flags are not a solo scope.
     fn refresh_solo_cell_flags(&mut self) {
         let outputs = self.device.outputs().len();
-        for source in 0..self.device.inputs().len() {
-            let pfl = self
-                .device
-                .inputs()
-                .get(source)
-                .map(|input| input.pfl)
-                .unwrap_or(false);
-            for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
-                // Solo is scoped to one destination pair.  PFL is a
-                // channel-wide scope and flags every destination.
-                let pair =
-                    display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE) / 2;
-                let scope = pfl
-                    || self
-                        .device
-                        .solo_at(ChannelId::Input(source), pair)
-                        .unwrap_or(false);
-                let cell = self.cell_mut(serialize::BLOCK_SOURCE_INPUT, source, dest);
-                let bits = cell.flags as i64;
-                cell.flags = if scope {
-                    (bits | 0x40) as f32
+        for block in [
+            serialize::BLOCK_SOURCE_INPUT,
+            serialize::BLOCK_SOURCE_PLAYBACK,
+        ] {
+            let count = if block == serialize::BLOCK_SOURCE_INPUT {
+                self.device.inputs().len()
+            } else {
+                self.device.playbacks().len()
+            };
+            for source in 0..count {
+                let pfl = if block == serialize::BLOCK_SOURCE_INPUT {
+                    self.device.inputs().get(source).map(|input| input.pfl)
                 } else {
-                    (bits & !0x40) as f32
+                    self.device.playbacks().get(source).map(|p| p.pfl)
+                }
+                .unwrap_or(false);
+                let channel = if block == serialize::BLOCK_SOURCE_INPUT {
+                    ChannelId::Input(source)
+                } else {
+                    ChannelId::Playback(source)
                 };
+                for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+                    // Solo is scoped to one destination pair.  PFL is a
+                    // channel-wide scope and flags every destination.
+                    let pair = display_to_internal(
+                        &self.device,
+                        dest - HARDWARE_DESTINATION_BASE,
+                    ) / 2;
+                    let scope = (self.pfl_mode && pfl)
+                        || self.device.solo_at(channel, pair).unwrap_or(false);
+                    let cell = self.cell_mut(block, source, dest);
+                    let bits = cell.flags as i64;
+                    cell.flags = if scope {
+                        (bits | 0x40) as f32
+                    } else {
+                        (bits & !0x40) as f32
+                    };
+                }
             }
         }
         self.reconcile_cells();
@@ -1799,6 +1944,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             FieldId::Mute => Some(playback.mute),
             FieldId::Record => Some(playback.record),
             FieldId::MsCoding => Some(playback.ms_proc),
+            FieldId::Pfl => Some(playback.pfl),
             _ => None,
         }
     }
@@ -1819,7 +1965,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         let before = self.state.clone();
-        let outcome = self.set_playback_bool_inner(index, field_id, on);
+        let mut outcome = WriteOutcome::Rejected;
+        for law in order {
+            match law {
+                LawId::SoloPflExclusive => {
+                    self.solo_pfl_exclusive_set_law(
+                        ChannelId::Playback(index),
+                        field_id,
+                        on,
+                    );
+                }
+                LawId::SetFieldStore => {
+                    outcome = self.set_playback_bool_inner(index, field_id, on);
+                }
+                LawId::SetLinkedMirror
+                | LawId::SetDerivedReconcile
+                | LawId::SetPostcondition => {}
+                other => log::warn!("Set row contains an unsupported law: {other:?}"),
+            }
+        }
         self.finish_law_transition(TransitionKind::Set, &before);
         outcome
     }
@@ -1835,6 +1999,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         on: bool,
     ) -> WriteOutcome {
+        if field_id == FieldId::Pfl {
+            return self.set_channel_pfl(ChannelId::Playback(index), on);
+        }
         let profile = mixer_profile::for_device(&self.device);
         let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
         else {
@@ -7347,6 +7514,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             return true;
         }
+        if block == 1 && kind == 0 && property == 0x000a {
+            let index = ((element >> 4) & 0xff) as usize;
+            let on = value_f32(value) >= 0.5;
+            let outcome = self.set_playback_bool(index, FieldId::Pfl, on);
+            if outcome != WriteOutcome::Acked {
+                log::warn!("playback PFL {index} write not acknowledged: {outcome:?}");
+            }
+            if self.device.playback_linked(index / 2) {
+                let partner = index ^ 1;
+                if partner < self.device.playbacks().len() {
+                    let _ = self.set_playback_bool(partner, FieldId::Pfl, on);
+                }
+            }
+            return true;
+        }
         if block == 1 && kind == 0 && property == 0x000f {
             let index = ((element >> 4) & 0xff) as usize;
             let outcome =
@@ -8101,6 +8283,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let mut continuation: Option<CellLawContext> = None;
         for law in order {
             match law {
+                LawId::SoloPflExclusive => {
+                    if field == 2 {
+                        self.solo_pfl_exclusive_cell_law(
+                            source_block,
+                            source,
+                            dest,
+                            number,
+                        );
+                    }
+                }
                 LawId::CellLevelStore if field == 0 => {
                     let outcome =
                         self.cell_store_law(source_block, source, dest, field, number);
@@ -8798,7 +8990,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             let hardware = self.sync_scalar_field(id, block, channel, property, on, number);
             if property == 0x000a && block <= 1 {
-                let scope = self.device.solo(id).unwrap_or(false);
+                let scope = self.device.solo(id).unwrap_or(false)
+                    || (self.pfl_mode && self.channel_pfl(id).unwrap_or(false));
                 let outputs = self.device.outputs().len();
                 for dest in 0..HARDWARE_DESTINATION_BASE + outputs {
                     let cell = self.cell_mut(block, channel, dest);
@@ -8890,7 +9083,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 .device
                 .set_channel_width(id, number.clamp(-1.0, 1.0))
                 .is_ok(),
-            (0, 0x000a) => self.device.set_pfl(id, on).is_ok(),
+            (0, 0x000a) | (1, 0x000a) => self.device.set_pfl(id, on).is_ok(),
             (_, 0x000b) => self
                 .device
                 .set_channel_fx_send(id, number.clamp(-65.0, 0.0))
@@ -10428,7 +10621,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         }
                     }
                 }
-                LawId::SetLinkedMirror | LawId::SetPostcondition => {}
+                LawId::SetLinkedMirror
+                | LawId::SetPostcondition
+                | LawId::SoloPflExclusive => {}
                 other => log::warn!("Set row contains an unsupported law: {other:?}"),
             }
         }
@@ -10643,9 +10838,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x001a => self.device.set_dim(on).is_ok(),
             0x0023 => {
                 self.pfl_mode = on;
-                self.device
+                let ok = self
+                    .device
                     .set_pfl_mode(self.pfl_mode, self.pfl_exclusive)
-                    .is_ok()
+                    .is_ok();
+                if ok {
+                    self.refresh_solo_cell_flags();
+                }
+                ok
             }
             0x0041 => {
                 self.pfl_exclusive = on;
@@ -17227,7 +17427,7 @@ mod tests {
 
         let changed = backend.apply(&[(key, f32_value(1.0))]);
         assert!(!changed.is_empty());
-        assert!(backend.device().solo(ChannelId::Input(0)).unwrap());
+        assert!(backend.device().inputs()[0].pfl);
         let field = backend
             .state
             .channels
@@ -17309,8 +17509,10 @@ mod tests {
     #[test]
     fn a_pfl_record_does_not_flag_another_input() {
         use crate::record::f32_value;
+        use crate::serialize::block3_key;
         use crate::state_map::channel_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(block3_key(0x0023), f32_value(1.0))]);
         // The pair mirror is a separate law; this test is the single-channel
         // PFL scope, so start from a split pair.
         backend.apply(&[(channel_key(0, 0, 0x0000, 0), f32_value(0.0))]);
@@ -17376,6 +17578,63 @@ mod tests {
             backend.state.channels[&second].fields[&FieldId::Pfl].value,
             Value::Bool(true)
         );
+    }
+
+    #[test]
+    fn an_exclusive_pfl_covers_inputs_and_playbacks() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(block3_key(0x0023), f32_value(1.0))]);
+        backend.apply(&[(block3_key(0x0041), f32_value(1.0))]);
+        backend.apply(&[(channel_key(0, 0, 0x000a, 0), f32_value(1.0))]);
+        backend.apply(&[(channel_key(1, 0, 0x000a, 0), f32_value(1.0))]);
+
+        assert!(!backend.device().inputs()[0].pfl);
+        assert!(backend.device().playbacks()[0].pfl);
+        assert!(!backend.device().solo(ChannelId::Input(0)).unwrap());
+        assert!(!backend.device().solo(ChannelId::Playback(0)).unwrap());
+    }
+
+    #[test]
+    fn several_pfl_controls_stay_active_without_exclusive() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(block3_key(0x0023), f32_value(1.0))]);
+        backend.apply(&[(block3_key(0x0041), f32_value(0.0))]);
+        backend.apply(&[(channel_key(0, 0, 0x000a, 0), f32_value(1.0))]);
+        backend.apply(&[(channel_key(1, 0, 0x000a, 0), f32_value(1.0))]);
+
+        assert!(backend.device().inputs()[0].pfl);
+        assert!(backend.device().playbacks()[0].pfl);
+    }
+
+    #[test]
+    fn an_exclusive_solo_clears_other_sources_at_the_destination() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use crate::state_map::{cell_key, channel_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(block3_key(0x0041), f32_value(1.0))]);
+        backend.apply(&[(channel_key(0, 0, 0x000a, 0), f32_value(1.0))]);
+        backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(0x40 as f32))]);
+        backend.apply(&[(cell_key(2, 2, 2, 0), f32_value(0x40 as f32))]);
+
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).flags as i64 & 0x40,
+            0
+        );
+        assert_ne!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 2, 2).flags as i64 & 0x40,
+            0
+        );
+        // Solo and PFL do not cross-clear.
+        assert!(backend.device().inputs()[0].pfl);
+        assert!(backend.device().solo_at(ChannelId::Input(2), 1).unwrap());
+        assert!(!backend.device().solo_at(ChannelId::Input(0), 1).unwrap());
     }
 
     #[test]
@@ -18579,17 +18838,20 @@ mod tests {
     }
 
     #[test]
-    fn a_pfl_record_runs_the_solo_transition() {
+    fn a_pfl_record_flags_the_submix_cells() {
         use crate::record::f32_value;
+        use crate::serialize::block3_key;
         use crate::state_map::channel_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(block3_key(0x0023), f32_value(1.0))]);
         let key = channel_key(0, 0, 0x000a, 0);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
-        // The solo transition changes the solo bit of the submix cells.
+        // The PFL transition changes the solo bit of the submix cells.
         assert!(changed.iter().any(|(changed_key, value)| {
             (changed_key[3] & 0x7f) == 0x40 && crate::record::value_f32(value) != 0.0
         }));
-        assert!(backend.device().solo(ChannelId::Input(0)).unwrap());
+        assert!(backend.device().inputs()[0].pfl);
+        assert!(!backend.device().solo(ChannelId::Input(0)).unwrap());
     }
 
     #[test]

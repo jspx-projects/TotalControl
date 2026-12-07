@@ -4380,17 +4380,23 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
         state.workspace_name.clone()
     };
     let panels = state.sidebar_panels_open;
-    let pfl_inputs = if state.control_room.pfl_replaces_solo {
-        state
-            .device
-            .inputs()
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, input)| input.solo.then_some(ChannelId::Input(idx)))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let pfl_channels: Vec<ChannelId> = state
+        .device
+        .inputs()
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, input)| input.pfl.then_some(ChannelId::Input(idx)))
+        .chain(
+            state
+                .device
+                .playbacks()
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, playback)| {
+                    playback.pfl.then_some(ChannelId::Playback(idx))
+                }),
+        )
+        .collect();
     Workspace {
         schema: workspaces::SCHEMA,
         name,
@@ -4442,7 +4448,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             // compatibility with older files.
             talkback_on: false,
             external_input_on: state.device.settings().external_input,
-            pfl_inputs,
+            pfl_channels,
         },
         control_room: state.control_room.clone(),
         assign: state.assign,
@@ -4700,13 +4706,11 @@ fn apply_workspace_external_input(
 }
 
 /// Restore the workspace's PFL listening set after the PFL mode and Cue/PFL
-/// target have been applied.
+/// target have been applied.  PFL is independent of Solo, so the set is
+/// restored in both PFL Mode states.
 fn apply_workspace_pfl(state: &mut TotalControl, workspace: &Workspace) -> Result<(), String> {
-    if !state.control_room.pfl_replaces_solo {
-        return Ok(());
-    }
-    for channel in &workspace.view.pfl_inputs {
-        if matches!(channel, ChannelId::Input(_)) {
+    for channel in &workspace.view.pfl_channels {
+        if matches!(channel, ChannelId::Input(_) | ChannelId::Playback(_)) {
             state
                 .device
                 .set_pfl(*channel, true)
@@ -6766,18 +6770,34 @@ fn set_channel_pan(state: &mut TotalControl, cid: ChannelId, out: usize, pan: i8
 /// Same idea as `set_channel_volume`, for solo.
 fn set_channel_solo(state: &mut TotalControl, cid: ChannelId, s: bool) {
     if state.control_room.pfl_replaces_solo {
-        if let ChannelId::Input(ch) = cid {
-            let pair = ch / 2;
-            let (left, right) = (pair * 2, pair * 2 + 1);
-            let _ = if state.device.input_pair_linked(pair) {
-                state
-                    .device
-                    .set_pfl(ChannelId::Input(left), s)
-                    .and_then(|_| state.device.set_pfl(ChannelId::Input(right), s))
-            } else {
-                state.device.set_pfl(ChannelId::Input(ch), s)
-            };
-            return;
+        match cid {
+            ChannelId::Input(ch) => {
+                let pair = ch / 2;
+                let (left, right) = (pair * 2, pair * 2 + 1);
+                let _ = if state.device.input_pair_linked(pair) {
+                    state
+                        .device
+                        .set_pfl(ChannelId::Input(left), s)
+                        .and_then(|_| state.device.set_pfl(ChannelId::Input(right), s))
+                } else {
+                    state.device.set_pfl(ChannelId::Input(ch), s)
+                };
+                return;
+            }
+            ChannelId::Playback(ch) => {
+                let pair = ch / 2;
+                let (left, right) = (pair * 2, pair * 2 + 1);
+                let _ = if state.device.playback_linked(pair) {
+                    state
+                        .device
+                        .set_pfl(ChannelId::Playback(left), s)
+                        .and_then(|_| state.device.set_pfl(ChannelId::Playback(right), s))
+                } else {
+                    state.device.set_pfl(ChannelId::Playback(ch), s)
+                };
+                return;
+            }
+            ChannelId::Output(_) => {}
         }
     }
     let _ = match cid {
@@ -6800,6 +6820,16 @@ fn channel_is_soloed(state: &TotalControl, cid: ChannelId) -> bool {
         ChannelId::Input(ch) => state.device.inputs().get(ch).is_some_and(|c| c.solo),
         ChannelId::Playback(ch) => state.device.playbacks().get(ch).is_some_and(|c| c.solo),
         ChannelId::Output(ch) => state.device.outputs().get(ch).is_some_and(|c| c.solo),
+    }
+}
+
+/// Whether one input or playback PFL control is active.  PFL is independent
+/// of Solo; only the presented control changes with PFL Mode.
+fn channel_is_pfl(state: &TotalControl, cid: ChannelId) -> bool {
+    match cid {
+        ChannelId::Input(ch) => state.device.inputs().get(ch).is_some_and(|c| c.pfl),
+        ChannelId::Playback(ch) => state.device.playbacks().get(ch).is_some_and(|c| c.pfl),
+        ChannelId::Output(_) => false,
     }
 }
 
@@ -6927,6 +6957,13 @@ pub(crate) fn any_channel_soloed(state: &TotalControl) -> bool {
     all_channel_ids(state)
         .into_iter()
         .any(|cid| channel_is_soloed(state, cid))
+}
+
+/// Whether any input or playback PFL control is active.
+pub(crate) fn any_channel_pfl(state: &TotalControl) -> bool {
+    all_channel_ids(state)
+        .into_iter()
+        .any(|cid| channel_is_pfl(state, cid))
 }
 
 /// Every *other* channel that should move/mute/solo alongside `cid`
@@ -11160,12 +11197,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::GlobalSoloToggle => {
-            if state.control_room.pfl_replaces_solo && any_channel_soloed(state) {
+            if state.control_room.pfl_replaces_solo && any_channel_pfl(state) {
                 // Measured in TotalMix: the PFL master cancels the active
                 // PFL and does not restore it on a second press.
                 let active: Vec<ChannelId> = all_channel_ids(state)
                     .into_iter()
-                    .filter(|&cid| channel_is_soloed(state, cid))
+                    .filter(|&cid| channel_is_pfl(state, cid))
                     .collect();
                 for cid in active {
                     set_channel_solo(state, cid, false);
@@ -18122,7 +18159,9 @@ fn strip_params<'a>(
             .find(|(c, _)| *c == cid)
             .map(|(_, k)| *k),
         mute: false,
-        pfl: state.control_room.pfl_replaces_solo && matches!(cid, ChannelId::Input(_)),
+        pfl: state.control_room.pfl_replaces_solo
+            && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)),
+        pfl_active: false,
         solo: false,
         mute_armed: false,
         solo_armed: false,
@@ -18279,6 +18318,7 @@ fn strip_params<'a>(
                 phase: ch.phase,
                 stereo_linked: state.device.input_pair_linked(i / 2),
                 mute: ch.mute,
+                pfl_active: ch.pfl,
                 solo: ch.solo,
                 default_vol: 1.0,
                 ..base
@@ -18360,6 +18400,7 @@ fn strip_params<'a>(
                 meter_trim: ch.trim,
                 stereo_linked: state.device.playback_linked(i / 2),
                 mute: ch.mute,
+                pfl_active: ch.pfl,
                 solo: ch.solo,
                 default_vol: 1.0,
                 ..base
@@ -23370,7 +23411,8 @@ mod tests {
         any_channel_muted, any_channel_soloed,
         apply_control_room_assignments, apply_host_settings,
         apply_pending_resize, apply_startup_sync, apply_workspace, apply_workspace_gui,
-        attach_device_service, capture_workspace, channel_is_muted, channel_is_soloed,
+        attach_device_service, capture_workspace, channel_is_muted, channel_is_pfl,
+        channel_is_soloed,
         changes_host_settings, changes_workspace, channel_parity, channel_trim,
         channel_with_parity, choose_startup_kind,
         choose_startup_target, control_room_available, control_room_visual_width,
@@ -25902,6 +25944,26 @@ mod tests {
             state.mute_master.members.is_empty(),
             "removed stays removed"
         );
+    }
+
+    #[test]
+    fn pfl_mode_keeps_pfl_and_solo_separate_on_inputs_and_playbacks() {
+        let mut state = new(true, None, None);
+        state.control_room.pfl_replaces_solo = true;
+        let input = ChannelId::Input(0);
+        let playback = ChannelId::Playback(0);
+        let _ = update(&mut state, Message::Solo(input, true));
+        let _ = update(&mut state, Message::Solo(playback, true));
+        assert!(channel_is_pfl(&state, input));
+        assert!(channel_is_pfl(&state, playback));
+        assert!(!channel_is_soloed(&state, input));
+        assert!(!channel_is_soloed(&state, playback));
+
+        state.control_room.pfl_replaces_solo = false;
+        let _ = update(&mut state, Message::Solo(input, true));
+        assert!(channel_is_soloed(&state, input));
+        assert!(channel_is_pfl(&state, input));
+        assert!(channel_is_pfl(&state, playback));
     }
 
     #[test]

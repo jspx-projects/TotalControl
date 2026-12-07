@@ -1332,6 +1332,43 @@ pub trait RmeDevice {
         self.set_solo(channel, on)
     }
 
+    /// Clear every active PFL leaf except `keep` without releasing the cue
+    /// target.  A backend whose PFL is a simple leaf keeps the default.
+    fn clear_pfl_except(&mut self, keep: ChannelId) {
+        let keep_linked = match keep {
+            ChannelId::Input(index) => self.input_pair_linked(index / 2),
+            ChannelId::Playback(index) => self.playback_linked(index / 2),
+            ChannelId::Output(_) => false,
+        };
+        let mut active = Vec::new();
+        for (index, input) in self.inputs().iter().enumerate() {
+            if input.pfl {
+                active.push(ChannelId::Input(index));
+            }
+        }
+        for (index, playback) in self.playbacks().iter().enumerate() {
+            if playback.pfl {
+                active.push(ChannelId::Playback(index));
+            }
+        }
+        for channel in active {
+            if channel == keep {
+                continue;
+            }
+            let same_pair = match (keep, channel) {
+                (ChannelId::Input(a), ChannelId::Input(b)) => keep_linked && a / 2 == b / 2,
+                (ChannelId::Playback(a), ChannelId::Playback(b)) => {
+                    keep_linked && a / 2 == b / 2
+                }
+                _ => false,
+            };
+            if same_pair {
+                continue;
+            }
+            let _ = self.set_pfl(channel, false);
+        }
+    }
+
     /// Select PFL mode and whether only one input may listen at a time.
     fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
         let _ = (pfl, exclusive);

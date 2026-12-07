@@ -171,6 +171,7 @@ pub enum LawId {
     SetLinkedMirror,
     SetDerivedReconcile,
     SetPostcondition,
+    SoloPflExclusive,
 }
 
 impl LawId {
@@ -220,6 +221,7 @@ impl LawId {
         Self::SetLinkedMirror,
         Self::SetDerivedReconcile,
         Self::SetPostcondition,
+        Self::SoloPflExclusive,
     ];
 }
 
@@ -1022,6 +1024,17 @@ pub static LAW_MATRIX: &[LawRow] = &[
                     ],
                     "the cell pan is stored",
                 ),
+            LawDescriptor::new(LawId::SoloPflExclusive, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::Setting(FieldId::PflExclusive)],
+                    &[AddressPattern::Cell(FieldId::CellFlags)],
+                    &[
+                        LawId::CellFlagsStore,
+                        LawId::MirrorLinkedSource,
+                        LawId::CellReconcile,
+                    ],
+                    "an exclusive Solo leaves one Solo control active at the destination",
+                ),
             LawDescriptor::new(LawId::CellFlagsStore, LawKind::Event, &[], &[])
                 .with_patterns(
                     &[AddressPattern::Cell(FieldId::CellFlags)],
@@ -1568,6 +1581,13 @@ pub static LAW_MATRIX: &[LawRow] = &[
         direction: Direction::Any,
         context: LawContext::ANY,
         laws: &[
+            LawDescriptor::new(LawId::SoloPflExclusive, LawKind::Event, &[], &[])
+                .with_patterns(
+                    &[AddressPattern::Setting(FieldId::PflExclusive)],
+                    &[AddressPattern::AnyChannel(FieldId::Pfl)],
+                    &[LawId::SetFieldStore, LawId::SetLinkedMirror],
+                    "an exclusive PFL leaves one PFL control active",
+                ),
             LawDescriptor::new(LawId::SetFieldStore, LawKind::Event, &[], &[])
                 .with_patterns(
                     &[AddressPattern::AllChannels, AddressPattern::AllMonitors],

@@ -69,8 +69,10 @@ pub struct WorkspaceView {
     pub talkback_on: bool,
     /// External Input is latched on in this workspace.
     pub external_input_on: bool,
-    /// Input channels listening through PFL when the workspace was saved.
-    pub pfl_inputs: Vec<ChannelId>,
+    /// Input and playback channels listening through PFL when the workspace
+    /// was saved.  PFL state is independent of Solo and is kept across a
+    /// PFL Mode switch.
+    pub pfl_channels: Vec<ChannelId>,
 }
 
 impl Default for WorkspaceView {
@@ -101,7 +103,7 @@ impl Default for WorkspaceView {
             scroll: (0.0, 0.0),
             talkback_on: false,
             external_input_on: false,
-            pfl_inputs: Vec::new(),
+            pfl_channels: Vec::new(),
         }
     }
 }
@@ -761,7 +763,7 @@ fn configure_layout(
     workspace.scene.settings.external_input = false;
     workspace.view.talkback_on = false;
     workspace.view.external_input_on = false;
-    workspace.view.pfl_inputs.clear();
+    workspace.view.pfl_channels.clear();
     workspace.view.active_snapshot = None;
     workspace.view.active_layout = None;
     workspace.view.collapsed.clear();
@@ -1265,6 +1267,7 @@ mod tests {
         workspace.groups[0].members.push(ChannelId::Output(0));
         workspace.groups[0].fader_linked = true;
         workspace.view.view = View::Mixer;
+        workspace.view.pfl_channels = vec![ChannelId::Input(0), ChannelId::Playback(2)];
         workspace.snapshots[0].name = "Surround".into();
 
         let json = serde_json::to_string(&workspace).unwrap();
@@ -1274,6 +1277,10 @@ mod tests {
         assert!(back.groups[0].fader_linked);
         assert_eq!(back.snapshots[0].name, "Surround");
         assert_eq!(back.view.view, View::Mixer);
+        assert_eq!(
+            back.view.pfl_channels,
+            vec![ChannelId::Input(0), ChannelId::Playback(2)]
+        );
     }
 
     #[test]

@@ -833,9 +833,9 @@ base while the pair is linked and both channels while it is split.
 
 ### 7.3 PFL
 
-An input PFL record runs the shared Cue/PFL action. The field is host-owned:
-the device has no PFL flag, and the input's solo scope carries the monitoring
-state.
+An input or playback PFL record runs the shared Cue/PFL action. The field is
+host-owned: the device has no PFL flag, and the channel's solo scope carries
+the monitoring state.
 
 The Cue/PFL target is a selector, not an output channel. The target record
 value 0 selects the current Main Out assignment; values 1..4 select the
@@ -843,14 +843,30 @@ Phones 1..4 assignments. Reassigning Main Out moves target 0; reassigning a
 Phones channel moves its target.
 
 The on transition rewrites the assigned Cue/PFL target pair to contain only
-the active PFL inputs at unity. Every other input and playback cell in the
+the active PFL channels at unity. Every other input and playback cell in the
 pair is written to zero, and the pair's FX returns are set to `-65.0 dB`.
-The pressed input's cell flag leaves carry the solo flag on the hardware
+The pressed channel's cell flag leaves carry the solo flag on the hardware
 destination cells. The Main display row is a derived display and is not a solo
 scope. The off transition restores the pair and its FX returns from the cell
-store and clears the solo flag. Under exclusive PFL a second input pair
+store and clears the solo flag. Under exclusive PFL a second channel pair
 replaces the active pair in the target; the target stays cued and the FX
-returns stay at `-65.0 dB` until the last PFL input is released.
+returns stay at `-65.0 dB` until the last PFL channel is released.
+
+PFL and Solo are independent stored states. Every input and playback strip
+owns a PFL field and every destination cell owns a Solo flag. Both persist.
+
+PFL Mode selects the control each input and playback strip presents: the Solo
+button or the PFL button. Changing PFL Mode does not convert, save, clear or
+restore either state.
+
+PFL Solo Exclusive applies to both kinds independently. Engaging a PFL clears
+the PFL field on every other input and playback. Engaging a Solo clears the
+solo flag on every other source cell of its destination. Several PFL controls
+and several Solo controls may be active at once while exclusive is off. The
+law is `SoloPflExclusive`, applied by the Set row for the strip field and by
+the Cell row for the cell flag.
+
+The playback PFL target mapping is open in §14.1.
 
 ### 7.4 Main
 
@@ -1380,6 +1396,9 @@ and reconcile laws. The server Cell transition records the previous value of
 every touched cell, builds the typed change set, validates it against the
 row's declared writes and plans the resulting write intents.
 
+`SoloPflExclusive` appears in the Set row for the PFL strip field and in the
+Cell row for the Solo cell flag. It runs before the addressed value is stored.
+
 The Link, Set, Main, Output, Monitor, Group, InputMix, Reset, Scene, TypedLoad
 and Reconfigure rows declare their law reads and writes and compile a
 deterministic order. Each transition builds a typed change set from the
@@ -1576,14 +1595,14 @@ is not a reason to start another pass.
 | Group | Law ids | Evidence |
 |---|---|---|
 | Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | TotalMix FX 2.1 binary decode; link rebuild; typed change-set validation |
-| Cell | CellLevelStore, CellPanStore, CellFlagsStore, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; separate store, mirror, Main and reconcile laws; typed change-set validation |
+| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; separate store, mirror, exclusive Solo, Main and reconcile laws; typed change-set validation |
 | Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | TotalMix FX 2.1 binary decode; factory Main Out fallback |
 | Group | GroupFlag, GroupMute, GroupMembership, GroupSolo, GroupFader, GroupGlobal | §7.5 and the group decode |
 | Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 and the reset decode |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
 | Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the leaf coupling is open |
-| Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition | §7.1; every input and playback scalar set and every block-3 global monitor field resolves and validates the Set row |
+| Set | SetFieldStore, SetLinkedMirror, SetDerivedReconcile, SetPostcondition, SoloPflExclusive | §7.1; every input and playback scalar set and every block-3 global monitor field resolves and validates the Set row; the PFL field applies the exclusive law |
 | Reconfigure | ReconfigureRetain, ReconfigureRestore, MainScan, MainMirror, MainSend | §7.7; retention, restoration and the Main derivation |
 
 A law id without a row is a design error. A row whose write set is unknown is
@@ -1860,6 +1879,7 @@ same identities.
 | `OutputFaderColumn` | Event | output fader column level or balance | the served output fader is the matrix fader column | `get_cell.c`; output fader tests |
 | `OutputStripLeaf` | Event | output DSP strip leaf | the strip leaf follows its own write path | `cell_main_law_ucx.c` §6.4.7; DSP tests |
 | `OutputReference` | Event | output reference-level leaf | the host reference level is stored and served | output reference projection; settings tests |
+| `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | `model_setter.c`; `solo_pfl_exclusive_law.c`; exclusive PFL and Solo tests |
 | `SetFieldStore` | Event | one channel field | the addressed field takes the requested value | §7.1; channel set tests |
 | `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal | linked-strip tests |
 | `SetDerivedReconcile` | Derivation | derived cells or Main row | a dependent send or display is refreshed | §7.1 and `Cell` row |
@@ -1972,6 +1992,9 @@ These items need evidence. None changes the model shape.
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
 | Reset and load law transform | Reset, Scene, TypedLoad | The measured reset is one ordered phase script. The load applies records in wire order. The Windows sender order is decoded: block-5 scalars, input/playback/output strips, matrix cells, block-3 settings and block-5 names. The measured scripts remain authoritative. Expressing each phase as a law sub-transition, and deciding the Reset row shape, is open. |
+| Playback PFL target | Playback PFL | The input PFL target is captured. The playback target uses the same stereo pair law as the working model: pair base writes the target left, odd writes the target right. A TotalMix FX capture of playback PFL decides the mapping. |
+| Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
+| Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
 
 ### 14.2 Review questions
 

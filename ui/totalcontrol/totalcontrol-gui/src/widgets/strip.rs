@@ -314,8 +314,11 @@ pub struct StripParams<'a> {
     pub open_flyout: Option<FlyoutKind>,
     pub mute: bool,
     pub solo: bool,
-    /// PFL replaces Solo for this input strip (Control Room setting).
+    /// PFL replaces Solo for this input or playback strip (Control Room
+    /// setting).  This is the presented control, not its state.
     pub pfl: bool,
+    /// The presented PFL control is active.  Independent of `solo`.
+    pub pfl_active: bool,
     /// Off, but held for the sidebar's Mute / Solo master to bring back
     /// (`theme::armed_outline_toggle`). Set by `app::finish_params`.
     pub mute_armed: bool,
@@ -868,6 +871,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         },
         scale,
     );
+    let solo_active = if p.pfl { p.pfl_active } else { p.solo };
     let solo_btn = hint(
         button(centered_master_label(
             if p.pfl { "PFL" } else { "S" },
@@ -879,8 +883,8 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         ))
         .width(Length::Fill)
         .height(btn_h)
-        .style(theme::armed_outline_toggle(p.solo, p.solo_armed, theme::solo_color()))
-        .on_press(Message::Solo(cid, !p.solo)),
+        .style(theme::armed_outline_toggle(solo_active, p.solo_armed, theme::solo_color()))
+        .on_press(Message::Solo(cid, !solo_active)),
         if p.pfl {
             "PFL (pre-fader listen) to the Cue/PFL target"
         } else if p.solo_armed {
@@ -1104,6 +1108,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         },
         scale,
     );
+    let solo_active = if p.pfl { p.pfl_active } else { p.solo };
     let solo_btn = hint(
         button(centered_master_label(
             if p.pfl { "PFL" } else { "S" },
@@ -1119,8 +1124,8 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         ))
         .width(Length::Fill)
         .height(btn_h)
-        .style(theme::armed_outline_toggle(p.solo, p.solo_armed, theme::solo_color()))
-        .on_press(Message::Solo(cid, !p.solo)),
+        .style(theme::armed_outline_toggle(solo_active, p.solo_armed, theme::solo_color()))
+        .on_press(Message::Solo(cid, !solo_active)),
         if p.pfl {
             "PFL (pre-fader listen) to the Cue/PFL target"
         } else if p.solo_armed {

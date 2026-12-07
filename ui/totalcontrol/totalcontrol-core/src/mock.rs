@@ -1003,6 +1003,27 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
+        match channel {
+            ChannelId::Input(idx) => {
+                let input = self
+                    .inputs
+                    .get_mut(idx)
+                    .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
+                input.pfl = on;
+            }
+            ChannelId::Playback(idx) => {
+                let playback = self
+                    .playbacks
+                    .get_mut(idx)
+                    .ok_or_else(|| Error::InvalidChannel(format!("Playback {idx}")))?;
+                playback.pfl = on;
+            }
+            ChannelId::Output(_) => {}
+        }
+        Ok(())
+    }
+
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
         if solo {
             self.soloed_at.insert((channel, usize::MAX));
