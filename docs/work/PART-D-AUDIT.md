@@ -377,6 +377,11 @@ conversion. Pairs 0..3 have different display and internal indices, so that
 domain is a latent open item. Pair 8 has the same index in both domains, so it
 is not the cause of this trial.
 
+A stable-fetch trial compared two full states 20 ms apart, excluding the
+sequence, session and status records. It produced the same 14/20 result and
+the same failures, and ran 1m36 instead of 48s. The stale snapshot did not
+recur, so the extra fetch detected nothing and was removed.
+
 ## Decoded link-normalisation law
 
 The full link law is now decoded from the Ghidra decompile of `model_setter`
