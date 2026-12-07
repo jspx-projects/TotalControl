@@ -151,6 +151,9 @@ pub static ACTIONS: &[ResetAction] = &[
         Some(MonitorMode::SetOutputVolumes),
         false,
     ),
+    // Family 0 selectors (1, 4, 5, 6, 7) go straight to FINISH in
+    // reset_mix: no routing pass and no Main pass.  The link transition
+    // recomputes only the written pair through cell_helper_a.
     // 1: clear channel effects, including the Room EQ class pass.
     action(
         1,
@@ -160,7 +163,6 @@ pub static ACTIONS: &[ResetAction] = &[
                 start: 0x15,
                 end: 0x2f,
             },
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         None,
@@ -177,7 +179,6 @@ pub static ACTIONS: &[ResetAction] = &[
                 start: 0x15,
                 end: 0x2f,
             },
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         None,
@@ -191,7 +192,6 @@ pub static ACTIONS: &[ResetAction] = &[
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Mono),
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Mono),
@@ -205,7 +205,6 @@ pub static ACTIONS: &[ResetAction] = &[
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Stereo),
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Stereo),
@@ -219,7 +218,6 @@ pub static ACTIONS: &[ResetAction] = &[
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Admon),
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Admon),

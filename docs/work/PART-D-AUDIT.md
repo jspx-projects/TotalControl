@@ -145,6 +145,31 @@ disposable.
 - 100 randomised reset trials against the reference UCX, capture order
   restored afterwards.
 
+## Reset scope trials, second pass
+
+The scope trials exposed two more facts.
+
+- Family 0 (`1`, `4`, `5`, `6`, `7`) returns directly to the tail in
+  `reset_mix`: no routing pass and no Main pass. The action table ran
+  `ApplyMain`, which recomputed every Main row and sent it. The `1/7` scope
+  rows were that corruption. The action table now has no `ApplyMain` for
+  family 0. Test `reset_1_keeps_the_main_display`. `1`, `7` and `5003` are
+  3/3 clean after the fix.
+- The reference host runs with the `ResetBalPan` preference on. Split pans are
+  0 on the reference and hard +/-1 on the model. The bench mock must run with
+  `--reset-bal-pan` to match. The baseline capture's 0.0 pans are the
+  preference, not only scene values.
+
+The ASM corrected two claims in the annotated decode. The group-2 split puts
+`sin((1-P)*pi/4)` on the even row and `sin((P+1)*pi/4)` on the odd row. The
+group-2 join of a split source pair uses the stereo combiner `FUN_140006840`;
+the both-zero path returns -65.0. The model already matched the ASM in both.
+
+Per-code result before the family-0 fix: `5003` 20/20; `1` and `7` 12/20;
+`4`, `5`, `6` 1/20. The remaining `4/5/6` class is the output-split cell class
+at wire destinations 2/3 and one 0.1 dB Main row. The exact failing trial and
+its recorded actions are in `docs/work/bench/data/part-d/`.
+
 ## Next item: link-reset Main fold and split cells
 
 The per-code scope trials isolate the residual:

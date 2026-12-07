@@ -1092,8 +1092,15 @@ retried: the declared steps are the law, and a repeat would hide a defect.
 The server implements one action per Remote opcode in `reset_action.rs`. The
 ordered steps are defaults, settings, links, routing, monitor, Main recompute,
 solo clear, Main send and reconcile. The postcondition is read from the
-device: link state, the routing diagonal, output levels and solo flags. A
-failed postcondition is retried once and reported; the steps are idempotent.
+device: link state, the routing diagonal, output levels and solo flags. The
+steps are idempotent. A reset is applied once; a failed postcondition is
+logged with the failing scope and is not retried.
+
+Selectors `1`, `4`, `5`, `6` and `7` are family 0. The reference returns to the
+tail directly after the field pass or link transition: no routing pass and no
+Main pass. The Main row changes only through the link transition's pair
+recompute. The reset row for those selectors runs the field or link pass and
+the model reconcile, without a Main step.
 
 Total Reset clears the four stored memberships and enable flags of every kind,
 which clears the Groups card. The shift-click quick group is not a stored

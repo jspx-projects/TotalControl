@@ -71,6 +71,7 @@ Client mode (drive a running TotalMix FX):
     --probe-pause-ms <n>  pause between probe steps (default: 300)
     --probe-hold-ms <n>  pause after a probe write, before its restore
     --no-session-wait  development: do not wait for the first state delta
+    --reset-bal-pan    serve with the ResetBalPan host preference on
     --dump-after <path>  write the state after the probe
 ";
 
@@ -99,6 +100,7 @@ struct Config {
     probe_hold_ms: u64,
     no_session_wait: bool,
     dump_after: Option<PathBuf>,
+    reset_balance_pan: bool,
 }
 
 impl Config {
@@ -128,6 +130,7 @@ impl Config {
             probe_hold_ms: 0,
             no_session_wait: false,
             dump_after: None,
+            reset_balance_pan: false,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -173,6 +176,7 @@ impl Config {
                     config.probe_hold_ms = value()?.parse().map_err(|_| "bad --probe-hold-ms")?
                 }
                 "--no-session-wait" => config.no_session_wait = true,
+                "--reset-bal-pan" => config.reset_balance_pan = true,
                 "--dump-after" => config.dump_after = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
             }
@@ -707,6 +711,7 @@ fn open_core_unit(
     seed: Option<&Path>,
     mismatch: &MismatchSlot,
     settings: &Arc<Mutex<TcsSettings>>,
+    reset_balance_pan: bool,
 ) -> Result<Opened, String> {
     let mut device = CoreDevice::open_identity(kind, model, serial)
         .map_err(|error| format!("cannot open {kind}: {error}"))?;
@@ -808,6 +813,9 @@ fn open_core_unit(
         (default_state_blob(unit_model)?, StateSource::Default)
     };
     let mut backend = device.backend_with(extra.clone());
+    if reset_balance_pan {
+        backend.set_reset_balance_pan(true);
+    }
     let mut recovered = false;
     let mut adopted = false;
     let mut sync_error = None;
@@ -1070,6 +1078,7 @@ fn switch_unit(
         None,
         mismatch,
         settings,
+        false,
     ) {
         Ok(opened) => opened,
         Err(error) => {
@@ -1899,6 +1908,7 @@ fn main() {
             config.state.as_deref(),
             &mismatch,
             &tcs_settings,
+            config.reset_balance_pan,
         ) {
             Ok(opened) => opened,
             Err(error) => {
@@ -2187,7 +2197,7 @@ mod presence_tests {
     ) -> Result<super::Opened, String> {
         let mismatch = MismatchSlot::new();
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
-        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings)
+        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false)
     }
 
     #[test]

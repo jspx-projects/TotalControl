@@ -1159,6 +1159,7 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
     for trial in 1..=trials {
         let mut shadow_a = snapshot(&a, &config.a.label)?;
         let mut shadow_b = snapshot(&b, &config.b.label)?;
+        let mut trial_actions = Vec::new();
         let mut rng = Rng::new(config.seed.wrapping_add(trial as u64));
         for _ in 0..per_trial {
             let Some((_label, set)) = choose_action(&mut rng, &shadow_a, &shadow_b)
@@ -1179,6 +1180,7 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             for (key, value) in &set {
                 shadow_a.insert(*key, *value);
                 shadow_b.insert(*key, *value);
+                trial_actions.push((*key, value_f32(value)));
             }
         }
         // The reset is applied once.  The pre-reset state separates a
@@ -1259,6 +1261,10 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             count_classes(&mut totals, &rows);
             failures.push(json!({
                 "trial": trial,
+                "actions": trial_actions
+                    .iter()
+                    .map(|(key, value)| json!({"key": hex(key), "value": value}))
+                    .collect::<Vec<_>>(),
                 "differences": rows.iter().map(row_json).collect::<Vec<_>>(),
             }));
         }

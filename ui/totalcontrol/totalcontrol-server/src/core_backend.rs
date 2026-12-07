@@ -6691,6 +6691,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 }
 
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
+    fn set_reset_balance_pan(&mut self, on: bool) {
+        self.device.settings_mut().reset_balance_pan = on;
+    }
+
     fn device_present(&self) -> bool {
         self.device.is_connected()
     }
@@ -16637,6 +16641,20 @@ mod tests {
         backend.apply(&[(reset, f32_value(5002.0))]);
         let after = crate::serialize::serialize(backend.device());
         assert_eq!(clean, after, "Total Reset left a strip field dirty");
+    }
+
+    #[test]
+    fn reset_1_keeps_the_main_display() {
+        use crate::record::f32_value;
+        // Family 0 resets have no Main pass in reset_mix.  A Main row set by
+        // an earlier action must survive the effects reset.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.set_cell(0, 7, 0, -4.3, 1.0, 0.0);
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(1.0))]);
+        let cell = backend.cell(0, 7, 0);
+        assert!((cell.level - -4.3).abs() < 0.01, "level {}", cell.level);
+        assert!((cell.pan - 1.0).abs() < 0.01, "pan {}", cell.pan);
     }
 
     #[test]
