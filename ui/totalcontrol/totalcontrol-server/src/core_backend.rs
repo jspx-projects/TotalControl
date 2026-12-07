@@ -137,6 +137,15 @@ enum InputMixTarget {
     },
 }
 
+/// One cell the input-mix inverse law derives from the unit records.
+#[derive(Clone, Copy, Debug)]
+struct InputMixAdoption {
+    input: usize,
+    dest: usize,
+    level: f32,
+    pan: Option<f32>,
+}
+
 /// One written cell whose leaf the action confirms from the device.
 #[derive(Clone, Copy, Debug)]
 struct CellConfirm {
@@ -4541,9 +4550,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             .unwrap_or(serialize::CELL_OFF_DB)
     }
 
-    /// The level and pan words the server's input writer would produce for
-    /// one mono hardware-input send.
-    fn input_mix_mono_expected(
+    /// `InputMixForward` for one mono hardware-input send: the level and pan
+    /// words the server input writer would produce from the stored cell.
+    fn input_mix_forward_mono_law(
         &self,
         input: usize,
         dest: usize,
@@ -4580,8 +4589,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         (level, pan)
     }
 
-    /// The level and pan words for one linked hardware-input pair.
-    fn input_mix_pair_expected(
+    /// `InputMixForward` for one linked hardware-input pair: the two record
+    /// words the server input writer would produce from the pair cells.
+    fn input_mix_forward_pair_law(
         &self,
         even: usize,
         odd: usize,
@@ -4729,8 +4739,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for law in order {
             match law {
                 LawId::InputMixCompare => {
-                    out = self.input_mix_differences_inner(dump);
+                    out = self.input_mix_compare_law(dump);
                 }
+                // Compare calls the forward body for each target; the other
+                // laws belong to the adopt row path.
                 LawId::InputMixForward | LawId::InputMixInverse | LawId::InputMixAdopt => {}
                 other => {
                     log::warn!("InputMix row contains an unsupported law: {other:?}")
@@ -4740,7 +4752,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         out
     }
 
-    fn input_mix_differences_inner(&self, dump: &UcxDump) -> Vec<String> {
+    fn input_mix_compare_law(&self, dump: &UcxDump) -> Vec<String> {
         let mut out = Vec::new();
         if dump.words.is_empty() {
             return out;
@@ -4781,7 +4793,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         }
                         continue;
                     }
-                    let expected = self.input_mix_mono_expected(
+                    let expected = self.input_mix_forward_mono_law(
                         input,
                         dest,
                         trim_output,
@@ -4817,7 +4829,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     if self.input_mix_source_muted(even) {
                         continue;
                     }
-                    let (expected_even, expected_odd) = self.input_mix_pair_expected(
+                    let (expected_even, expected_odd) = self.input_mix_forward_pair_law(
                         even, odd, dest, trim_even, trim_odd,
                     );
                     let device_even = Self::input_mix_record_words(
@@ -4902,18 +4914,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return 0;
         };
         let before = self.state.clone();
+        let mut adoptions = Vec::new();
         let mut changed = 0;
-        let mut adopted = false;
         for law in order {
             match law {
-                // The inverse solves `(V, P)` and the adopt stores the
-                // resulting cells; one inner pass performs both steps in the
-                // row's declared order.
-                LawId::InputMixInverse | LawId::InputMixAdopt if !adopted => {
-                    changed = self.adopt_input_mix_inner(dump);
-                    adopted = true;
+                LawId::InputMixInverse => {
+                    adoptions = self.input_mix_inverse_law(dump);
                 }
-                LawId::InputMixInverse | LawId::InputMixAdopt => {}
+                LawId::InputMixAdopt => {
+                    changed = self.input_mix_adopt_law(&adoptions);
+                }
                 LawId::InputMixForward | LawId::InputMixCompare => {}
                 other => {
                     log::warn!("InputMix row contains an unsupported law: {other:?}")
@@ -4924,8 +4934,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         changed
     }
 
-    fn adopt_input_mix_inner(&mut self, dump: &UcxDump) -> usize {
-        let mut changed = 0;
+    /// `InputMixInverse`: solve the unit records into the cells they describe.
+    ///
+    /// This body is read-only.  It returns the values the adopt law stores, so
+    /// the inverse and the store are separate steps of the row.
+    fn input_mix_inverse_law(&self, dump: &UcxDump) -> Vec<InputMixAdoption> {
+        let mut adoptions = Vec::new();
         for target in self.input_mix_targets() {
             match target {
                 InputMixTarget::Mono {
@@ -4944,9 +4958,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     if let Some(side) = split_side {
                         let offset = if split_offset { 6.02 } else { 0.0 };
                         let level = Self::input_mix_side_db(record, side) + offset;
-                        if self.set_input_mix_cell(input, dest, level, None) {
-                            changed += 1;
-                        }
+                        adoptions.push(InputMixAdoption {
+                            input,
+                            dest,
+                            level,
+                            pan: None,
+                        });
                         continue;
                     }
                     let (tenths, pan) = Self::input_mix_record_words(record);
@@ -4969,10 +4986,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         serialize::linear_to_db(gain)
                             + if split_offset { 6.02 } else { 0.0 }
                     };
-                    let pan = compare_pan.then_some(pan as f32 / 100.0);
-                    if self.set_input_mix_cell(input, dest, level, pan) {
-                        changed += 1;
-                    }
+                    adoptions.push(InputMixAdoption {
+                        input,
+                        dest,
+                        level,
+                        pan: compare_pan.then_some(pan as f32 / 100.0),
+                    });
                 }
                 InputMixTarget::Pair {
                     even,
@@ -5006,11 +5025,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .clamp(-1.0, 1.0);
                     let level = serialize::linear_to_db(level);
                     for source in [even, odd] {
-                        if self.set_input_mix_cell(source, dest, level, Some(balance)) {
-                            changed += 1;
-                        }
+                        adoptions.push(InputMixAdoption {
+                            input: source,
+                            dest,
+                            level,
+                            pan: Some(balance),
+                        });
                     }
                 }
+            }
+        }
+        adoptions
+    }
+
+    /// `InputMixAdopt`: store the values the inverse law solved and rebuild
+    /// the derived Main row.
+    fn input_mix_adopt_law(&mut self, adoptions: &[InputMixAdoption]) -> usize {
+        let mut changed = 0;
+        for adoption in adoptions {
+            if self.set_input_mix_cell(
+                adoption.input,
+                adoption.dest,
+                adoption.level,
+                adoption.pan,
+            ) {
+                changed += 1;
             }
         }
         if changed > 0 {
@@ -11175,11 +11214,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                 }
                 LawId::GroupMembership => {}
-                // A group enable or membership change does not move a fader
-                // or write a solo cell.  The Cell reconcile and flags store
-                // call the `GroupFader` and `GroupSolo` bodies when a cell
-                // that carries a group mask moves.
-                LawId::GroupSolo | LawId::GroupFader => {}
                 LawId::GroupGlobal => {}
                 other => log::warn!("Group row contains an unsupported law: {other:?}"),
             }
@@ -11226,7 +11260,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         self.group_mute_law();
                     }
                 }
-                LawId::GroupFlag | LawId::GroupSolo | LawId::GroupFader => {}
+                LawId::GroupFlag => {}
                 LawId::GroupGlobal => {}
                 other => log::warn!("Group row contains an unsupported law: {other:?}"),
             }

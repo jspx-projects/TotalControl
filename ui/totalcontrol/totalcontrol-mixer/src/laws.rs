@@ -1242,8 +1242,6 @@ pub static LAW_MATRIX: &[LawRow] = &[
                     &[
                         LawId::GroupMute,
                         LawId::GroupMembership,
-                        LawId::GroupSolo,
-                        LawId::GroupFader,
                         LawId::GroupGlobal,
                     ],
                     "an enabled mute group re-applies its override",
@@ -1252,34 +1250,15 @@ pub static LAW_MATRIX: &[LawRow] = &[
                 .with_patterns(
                     &[AddressPattern::AllChannels],
                     &[AddressPattern::AllChannels],
-                    &[
-                        LawId::GroupMembership,
-                        LawId::GroupSolo,
-                        LawId::GroupFader,
-                        LawId::GroupGlobal,
-                    ],
+                    &[LawId::GroupMembership, LawId::GroupGlobal],
                     "the device holds the OR of the individual mute and the group",
                 ),
             LawDescriptor::new(LawId::GroupMembership, LawKind::Event, &[], &[])
                 .with_patterns(
                     &[AddressPattern::AllChannels],
                     &[AddressPattern::AllChannels],
-                    &[LawId::GroupSolo, LawId::GroupFader, LawId::GroupGlobal],
-                    "membership changes re-apply the enabled group",
-                ),
-            LawDescriptor::new(LawId::GroupSolo, LawKind::Event, &[], &[])
-                .with_patterns(
-                    &[AddressPattern::AllCells],
-                    &[AddressPattern::AllCells],
-                    &[LawId::GroupFader, LawId::GroupGlobal],
-                    "the solo flag is fanned out at the selected destination",
-                ),
-            LawDescriptor::new(LawId::GroupFader, LawKind::Event, &[], &[])
-                .with_patterns(
-                    &[AddressPattern::AllCells, AddressPattern::AllChannels],
-                    &[AddressPattern::AllCells, AddressPattern::AllChannels],
                     &[LawId::GroupGlobal],
-                    "every member moves by the same dB delta",
+                    "membership changes re-apply the enabled group",
                 ),
             LawDescriptor::new(LawId::GroupGlobal, LawKind::Event, &[], &[])
                 .with_patterns(

@@ -1426,6 +1426,11 @@ set. `SetFieldStore` validates, stores and writes the addressed field.
 `SetLinkedMirror` writes the partner of a pair-wide field. `SetDerivedReconcile`
 refreshes the playback matrix projection and the PFL destination flags.
 
+The InputMix row splits its four bodies. `InputMixForward` produces the record
+words from the stored cells and feeds `InputMixCompare`. `InputMixInverse`
+solves the unit records into the values to store and changes no state.
+`InputMixAdopt` stores those values and rebuilds the Main row.
+
 The matrix is a total function from one transition to one ordered derivation.
 It is not a rewrite relation. A change set is output, never a new transition.
 
@@ -1603,7 +1608,7 @@ is not a reason to start another pass.
 | Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | TotalMix FX 2.1 binary decode; link rebuild; typed change-set validation |
 | Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; separate store, mirror, exclusive Solo, group fan-out, Main and reconcile laws; typed change-set validation |
 | Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | TotalMix FX 2.1 binary decode; factory Main Out fallback |
-| Group | GroupFlag, GroupMute, GroupMembership, GroupSolo, GroupFader, GroupGlobal | §7.5 and the group decode |
+| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5 and the group decode; `GroupSolo` and `GroupFader` are Cell-row laws |
 | Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 and the reset decode |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
@@ -1862,8 +1867,8 @@ same identities.
 | `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group decode; group tests |
 | `GroupMute` | Event | member mute leaves | the device holds the OR of the individual mute and the group override | group tests |
 | `GroupMembership` | Event | one group member set | membership changes re-apply the enabled group | group tests |
-| `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests; Cell row trigger |
-| `GroupFader` | Event | member fader leaves | every member moves by the same dB delta | group tests; Cell row trigger |
+| `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests; Cell row |
+| `GroupFader` | Event | member fader leaves | every member moves by the same dB delta | group tests; Cell row |
 | `GroupGlobal` | Event | global member set and enable | the shift-click group survives a stored-group reset | group tests |
 | `ReconfigureRetain` | Event | absent channels and dormant cells | absent addresses move to the retained store | §7.7; reconfigure tests |
 | `ReconfigureRestore` | Event | returned channels and cells | returned addresses are restored | §7.7; reconfigure tests |
