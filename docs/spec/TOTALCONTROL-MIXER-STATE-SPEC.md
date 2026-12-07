@@ -963,6 +963,11 @@ linked copy and group rebuild. The action table is the semantic form of that
 dispatch. The Reset row's body is the action script; the `Reset*` laws name its
 phases and postconditions. The script is not decomposed into per-field laws.
 
+A Reset Mix command is an action, not state. The command travels as a set
+record and is not stored. The reference served state can still carry the
+action-scalar record at its previous value; that record is an echo, not state,
+and the comparison counts it separately.
+
 The selector 4/5/6 link passes compare playback pairs in the output display
 domain. A monitor output pair keeps its link on the selector 4 split pass.
 Selectors 5 and 6 skip a Talk or Listen input pair on the join pass.
