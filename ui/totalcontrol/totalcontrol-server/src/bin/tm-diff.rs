@@ -504,6 +504,27 @@ fn option_values_match(a: Option<Value>, b: Option<Value>) -> bool {
     }
 }
 
+/// A reset comparison uses an absolute tolerance.
+///
+/// A reset result can be a near-zero floating-point residual (for example
+/// `-1e-8` against `0.0`).  The set-confirmation matcher adds a relative
+/// check, which rejects that residual.  The reset check compares the served
+/// values with the 0.01 dB/unit absolute tolerance only.
+fn reset_values_match(a: Option<Value>, b: Option<Value>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            if a == b {
+                return true;
+            }
+            let a = value_f32(&a);
+            let b = value_f32(&b);
+            a.is_finite() && b.is_finite() && (a - b).abs() < 0.01
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The records an action changed relative to the pre-action state.
 fn changed_set(
     before: &State,
@@ -1193,7 +1214,7 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             let a_after = state_a.get(&key).copied();
             let b_after = state_b.get(&key).copied();
             if reset_scope(&key, op) {
-                if !option_values_match(a_after, b_after) {
+                if !reset_values_match(a_after, b_after) {
                     rows.push(DiffRow {
                         key,
                         a_before,
@@ -1215,8 +1236,8 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
                 if presence && link_change && option_values_match(a_after, b_after) {
                     continue;
                 }
-                if !option_values_match(a_before, a_after)
-                    || !option_values_match(b_before, b_after)
+                if !reset_values_match(a_before, a_after)
+                    || !reset_values_match(b_before, b_after)
                 {
                     rows.push(DiffRow {
                         key,
