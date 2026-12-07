@@ -155,10 +155,12 @@ The scope trials exposed two more facts.
   rows were that corruption. The action table now has no `ApplyMain` for
   family 0. Test `reset_1_keeps_the_main_display`. `1`, `7` and `5003` are
   3/3 clean after the fix.
-- The reference host runs with the `ResetBalPan` preference on. Split pans are
-  0 on the reference and hard +/-1 on the model. The bench mock must run with
-  `--reset-bal-pan` to match. The baseline capture's 0.0 pans are the
-  preference, not only scene values.
+- The reference host runs with the `ResetBalPan` preference **off**
+  (`ResetBalPan = 0` in `rme.totalmix.preferences.xml`). Split pans are hard
+  +/-1 on the reference; `--reset-bal-pan` on the mock centres them and makes
+  every split comparison fail. The bench mock runs without that flag. The
+  earlier conclusion that the preference was on came from a report produced
+  while the mock had the flag and the reference did not.
 
 The ASM corrected two claims in the annotated decode. The group-2 split puts
 `sin((1-P)*pi/4)` on the even row and `sin((P+1)*pi/4)` on the odd row. The
@@ -170,36 +172,93 @@ Per-code result before the family-0 fix: `5003` 20/20; `1` and `7` 12/20;
 at wire destinations 2/3 and one 0.1 dB Main row. The exact failing trial and
 its recorded actions are in `docs/work/bench/data/part-d/`.
 
-## Next item: link-reset Main fold and split cells
+## Link-reset fixes and remaining classes
 
-The per-code scope trials isolate the residual:
+Verified and fixed in the link-reset path:
 
-- `5003` is clean.
-- `1` and `7` are clean apart from a Main-row reconcile of a standing
-  campaign gap.
-- `4`, `5` and `6` leave Main-row level and pan differences, plus
-  split-destination cell differences.
+- **The Main display scans the present output pairs of the live layout.** The
+  UCX table row is nine pairs at 1x, seven at 2x and six at 4x. The profile
+  hardcoded the captured 2x row (seven pairs) while the reference and mock run
+  at 48 kHz. The reference at 1x keeps a Main level for routes to pairs 7 and
+  8 after a source split; the model dropped them to -65. The projection now
+  derives the scan width from the present output pairs at the device sample
+  rate. Decode: `cell_main_law_ucx.c` §5.3.3 and §5.4.
+- **A hidden odd destination row does not carry the linked pair balance.**
+  The device projection exposed the pair balance as the pan of both sides.
+  When the output pair later split, the stale odd-side pan became visible.
+  The reference keeps the odd row at 0 until a split law writes it. The model
+  imports only the served even side's pan for a linked output pair.
+- **Pan percentages round, not truncate.** A client pan of -0.14999999 was
+  stored as -0.14 instead of -0.15, which shifted the split level by 0.1 dB.
+- **Group-2 split re-runs the Main scan for every source.** The decompiled
+  `model_setter` ends both the split and join paths with
+  `for (s = 0; s < in + pb; s++) cell_helper_a(...)`.
+- **A playback mute does not rebuild the matrix.** The model rebuilt the whole
+  cell store after any playback boolean, so a mute discarded link-normalised
+  cell leaves. Replaying trial 12 action by action showed the state jump from
+  9 to 192 rows at the playback-14 mute. The rebuild is now limited to the
+  fields that rewrite sends. With that fix, trial 12 stays at the same 9
+  standing rows through every action and through the reset.
 
-The decode is `cell_main_law_ucx.c` section 5 and `reset_mix_link.c`:
+The deterministic seed-3 code-4 trial is reproduced as the unit test
+`reset_4_matches_the_recorded_campaign_cells` and is clean.
 
-- the Main display is the maximum over output pairs 0..6 (wire destinations
-  2..15), floored at -65 dB;
-- the pan is the arithmetic mean over the destinations where the destination
-  pair or the source pair is linked;
-- a link transition writes the link through `model_setter`; a no-change link
-  does not rebuild the cells;
-- a join folds a linked source pair and removes the +6.02 dB display offset at
-  a linked destination;
-- a split writes hard -1/+1 (preference off) and stores the pair-sum offset at
-  a split destination;
-- a mono source into a split destination uses the sine split.
+With the visible-side Main fix and the silence of the mute rebuild, the
+second regime is gone. The reset metric now separates a standing campaign gap
+from a record the reset changed; a reset failure is a record whose post-reset
+values differ and whose value the reset changed on either endpoint.
 
-The model implements these in `normalise_source_pair`,
-`normalise_output_pair` and `main_display`. The trial finds a remaining
-difference from a random pre-state. The next step is to reproduce one failing
-trial's action sequence from its report in a unit test, then compare the cell
-store after each action and after the reset. The law changes only after that
-comparison.
+Current 20-trial results with the mock at 48 kHz:
+
+| selector | clean | remaining |
+|---|---|---|
+| 4 | 12/20 | 2-8 rows per failing trial |
+| 5 | 12/20 | 2-16 rows per failing trial |
+| 6 | 13/20 | 2-6 rows per failing trial |
+
+Every remaining row is a standing action-cell/Main residual that the reset
+does not change. The largest remaining classes are:
+
+- a cell written on one side of a split destination where the source pair was
+  linked at write time; the model loses or remaps the addressed source cell;
+- the Main row after a first-routing or a split-source cell write;
+- a flat/low output pan on a split destination.
+
+These belong to the per-family action differential, not to the reset
+transition. The next decode target is the `model_setter` cell-write fan-out:
+the addressed source cell, the pair mirror, `cell_followup`, and the Main
+recompute. The reset link law itself is decoded and recorded in
+`link_normalise_law.c`.
+
+## Decoded link-normalisation law
+
+The full link law is now decoded from the Ghidra decompile of `model_setter`
+and written to `docs/rme/totalmix-fx-2.1/TotalMixFX/decompiled/link_normalise_law.c`.
+The companion mapping note is `output_mapping_ucx.c`. Verified points that
+change the model:
+
+- both group-2 split and join end with `cell_helper_a` for every source;
+- the Main row reads the cell leaf directly, including the `+6.02` link
+  offset;
+- a no-change link write returns before any rebuild;
+- the group-0/1 split writes both source channels at the same destination row;
+- the group-0/1 join writes the even source and the pair mirror supplies the
+  odd member;
+- with `ResetBalPan` on, a group-0/1 split at a linked destination centres
+  both pans and leaves the level leaves untouched;
+- the stereo combiner (`FUN_140006840`) gives equal-energy level and
+  `pan = 1 - (4/pi)*atan2(a, b)`; both-zero gives level -65 and an ignored
+  pan 20.
+
+The reference Remote state endpoint can return HTTP 200 with an empty body
+while TotalMix is still running. Reattach the UCX USB device and restart
+TotalMix before the next trial. The desk note records the recovery steps.
+
+Other observed defects to classify:
+
+- `Monitor transition wrote outside its row` is logged during reset;
+- the mock startup logs rejected `input gain`, `Pad`, `width` and `MsCoding`
+  writes.
 
 ## Recommended order
 

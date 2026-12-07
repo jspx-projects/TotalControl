@@ -759,12 +759,17 @@ a linked source pair. A split source into a split destination contributes to
 the level but not to the pan. Device cell-array row 1 has no wire record and is
 not modelled.
 
-The scan set is the profile's present output pairs for the device-reported
-layout. The UCX at layout 5 reports output pairs 0..6, which are wire
-destinations 2..15. A routed send to the last output pair (wire destinations
-16..19) does not raise the display, because the presence predicate rejects
-those pairs. After Reset 2000 the last pair carries 0 dB cells and its sources
-keep the -65 dB Main display.
+A link normalisation stores the display-only `+6.02 dB` pair-sum offset in a
+linked source's cell leaf at a split destination. The Main display reads the
+cell leaf directly. An output split re-derives the Main row only for a source
+whose own pair is split; a linked source pair keeps its Main row. An output
+join re-derives every source and publishes the leaf, including the offset.
+
+The scan set is the present output pairs at the device sample rate. The UCX
+scans nine pairs at 1x, seven at 2x and six at 4x, so the wire boundary moves
+with the rate. At 1x every output pair contributes; at 2x the last two pairs do
+not raise the display; at 4x the last three do not. After Reset 2000 a routed
+send outside the present set keeps the -65 dB Main display.
 
 Every level or pan cell write rebuilds the display. A level write that is the
 first routing of an unrouted source, or that targets the reference submix
