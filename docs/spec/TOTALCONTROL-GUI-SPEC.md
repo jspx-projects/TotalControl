@@ -59,8 +59,9 @@ is empty. The set is global: it silences the channel on every routing.
 
 The middle button is the **Solo master**, the same machine with the pause mark
 after the letter, over the current submix; it is also lit from the first frame
-and its membership is automatic. In PFL mode it shows `F` while an input is
-listening; a press then cancels the active PFL and does not restore it.
+and its membership is automatic. In PFL mode it shows `F` while an input or
+playback strip is listening; a press then cancels the active PFL and does not
+restore it.
 
 The right `F` is the **global fader group** master, not the FX panel.
 Shift+click a strip adds or removes it; the first member turns `F` on. A plain
@@ -2066,11 +2067,13 @@ restores the normal monitor submixes. Phones keeps its own mix. The button is
 disabled until a source pair is configured. Changing the source or gain while
 active re-engages the path.
 
-With `PFL replaces Solo`, each input strip's Solo button is labelled `PFL`
-and routes the input pre-fader at unity to the Cue/PFL target, with the
-target's other sources and FX returns suppressed. The global Solo master
-shows `F` while a PFL is active and `S` otherwise; it turns active PFL inputs
-off and can restore them. `Exclusive Solo/PFL` keeps one input pair active.
+With `PFL replaces Solo`, each input and playback strip's Solo button is
+labelled `PFL` and routes the channel pre-fader at unity to the Cue/PFL
+target, with the target's other sources and FX returns suppressed. The PFL
+state is independent of Solo and is kept when the mode changes. The global
+Solo master shows `F` while a PFL is active and `S` otherwise; it turns active
+PFL channels off and does not restore them. `Exclusive Solo/PFL` keeps one PFL
+control and one Solo control active.
 
 Control Room channels are always stereo. An assigned pair is linked and
 cannot be unlinked, so the Settings panel's `STEREO` control stays engaged

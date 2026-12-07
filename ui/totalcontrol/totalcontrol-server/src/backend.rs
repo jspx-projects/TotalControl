@@ -64,6 +64,14 @@ pub trait Backend: Send {
         true
     }
 
+    /// Wait until every queued control write has reached the device.
+    ///
+    /// A backend with an asynchronous writer reports when the device holds
+    /// the state the model already serves.
+    fn flush_writes(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The state to persist, including host-only state that is not served to
     /// a client.  Defaults to the served blob.
     fn persist(&self) -> Vec<u8> {
@@ -102,6 +110,14 @@ pub trait Backend: Send {
     /// The default reads the legacy record blob.
     fn load_live_state(&mut self, data: &[u8]) -> Result<Vec<Record>, String> {
         Ok(self.load_state(&decode_records(data)))
+    }
+
+    /// The first record a load could not apply, if any.
+    ///
+    /// A caller checks this after `load_live_state` and must not save or serve
+    /// the load as clean when it is set.
+    fn load_failure(&self) -> Option<Key> {
+        None
     }
 
     /// Apply a scene and report how far it reached.

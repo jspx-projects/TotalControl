@@ -1665,6 +1665,30 @@ impl Fireface {
         result
     }
 
+    /// Write one fader record: the level and the pan are two ordered words
+    /// on the same address and must not coalesce.
+    fn write_fader_record(&self, addr: u16, level: u16, pan: u16) -> Result<(), Error> {
+        if self.dry_run {
+            return Ok(());
+        }
+        if self.model == Model::Ucx && self.queue_fader(addr, level, pan) {
+            return Ok(());
+        }
+        // The level and pan share one address, so they must reach the
+        // control-I/O worker as one ordered record.  Sending them as two
+        // plain words would coalesce them and drop the level.
+        if let Some(writer) = &self.async_writer {
+            return writer.send_fader(addr, level, pan);
+        }
+        let result = self.write_words_paced(&[(addr, level), (addr, pan)]);
+        if let Err(e) = &result {
+            log::warn!(
+                "IF1 fader record 0x{addr:04x}=0x{level:04x}/0x{pan:04x} failed: {e:?}"
+            );
+        }
+        result
+    }
+
     fn write_words(&self, words: &[(u16, u16)]) -> Result<(), Error> {
         if self.dry_run {
             return Ok(());
@@ -1714,6 +1738,18 @@ impl Fireface {
         match slot.as_mut() {
             Some(batch) => {
                 batch.extend(words.iter().map(|&(a, v)| BatchOp::Word(a, v)));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Append one fader record to the open scene batch.
+    fn queue_fader(&self, addr: u16, level: u16, pan: u16) -> bool {
+        let mut slot = self.write_batch.lock().unwrap();
+        match slot.as_mut() {
+            Some(batch) => {
+                batch.push(BatchOp::Fader(addr, level, pan));
                 true
             }
             None => false,
@@ -3059,8 +3095,7 @@ impl Fireface {
             // volume change forces a refresh.
             for dsp_side in [dsp, dsp + 1] {
                 let table = ucx::fader_table_reg(dsp_side as u8, idx);
-                self.write_word(table, ucx::fader_level(level))?;
-                self.write_word(table, pan_word)?;
+                self.write_fader_record(table, ucx::fader_level(level), pan_word)?;
             }
             return Ok(());
         }
@@ -3076,10 +3111,16 @@ impl Fireface {
         for dsp_side in [dsp, dsp + 1] {
             let t0 = ucx::fader_table_reg(dsp_side as u8, base);
             let t1 = ucx::fader_table_reg(dsp_side as u8, other);
-            self.write_word(t0, ucx::fader_level(ucx::linear_to_tenths(gl) as i16))?;
-            self.write_word(t0, ucx::fader_pan(0))?;
-            self.write_word(t1, ucx::fader_level(ucx::linear_to_tenths(gr) as i16))?;
-            self.write_word(t1, ucx::fader_pan(0))?;
+            self.write_fader_record(
+                t0,
+                ucx::fader_level(ucx::linear_to_tenths(gl) as i16),
+                ucx::fader_pan(0),
+            )?;
+            self.write_fader_record(
+                t1,
+                ucx::fader_level(ucx::linear_to_tenths(gr) as i16),
+                ucx::fader_pan(0),
+            )?;
         }
         Ok(())
     }
@@ -5337,8 +5378,7 @@ impl Fireface {
             let pan_word = ucx::fader_pan(pan as i16);
             for side in 0..2 {
                 let table = ucx::fader_table_reg((target_dsp + side) as u8, idx);
-                self.write_word(table, ucx::fader_level(level))?;
-                self.write_word(table, pan_word)?;
+                self.write_fader_record(table, ucx::fader_level(level), pan_word)?;
             }
         }
         Ok(())
@@ -5409,10 +5449,12 @@ impl Fireface {
             }
         }
         for channel in &self.pfl_active {
-            let ChannelId::Input(idx) = *channel else {
-                continue;
+            let (idx, family) = match *channel {
+                ChannelId::Input(idx) => (idx, 0u8),
+                ChannelId::Playback(idx) => (idx, 1u8),
+                ChannelId::Output(_) => continue,
             };
-            if idx < 4 {
+            if family == 0 && idx < 4 {
                 for block in [dsp, dsp + 1] {
                     writes.push((
                         ucx::matrix_reg(block as u8, Source::Input(idx)),
@@ -5421,13 +5463,28 @@ impl Fireface {
                 }
             } else {
                 let base = idx & !1;
-                if base + 1 < self.inputs.len() {
+                let count = if family == 0 {
+                    self.inputs.len()
+                } else {
+                    self.playbacks.len()
+                };
+                if base + 1 < count {
+                    let source = if family == 0 {
+                        Source::Input(base)
+                    } else {
+                        Source::Playback(base)
+                    };
+                    let odd = if family == 0 {
+                        Source::Input(base + 1)
+                    } else {
+                        Source::Playback(base + 1)
+                    };
                     writes.push((
-                        ucx::matrix_reg(dsp as u8, Source::Input(base)),
+                        ucx::matrix_reg(dsp as u8, source),
                         ucx::matrix_gain(1.0),
                     ));
                     writes.push((
-                        ucx::matrix_reg((dsp + 1) as u8, Source::Input(base + 1)),
+                        ucx::matrix_reg((dsp + 1) as u8, odd),
                         ucx::matrix_gain(1.0),
                     ));
                 }
@@ -5437,26 +5494,68 @@ impl Fireface {
     }
 
     fn release_pfl(&mut self) -> Result<(), Error> {
-        let Some((target, fx)) = self.pfl_saved.take() else {
-            self.pfl_active.clear();
-            return Ok(());
-        };
-        self.restore_pair_from_model(target)?;
-        for (idx, db) in fx {
-            self.ucx_write_fx_return(idx, db)?;
+        if let Some(saved) = self.pfl_saved.take() {
+            self.restore_pfl_target(saved)?;
         }
         for channel in std::mem::take(&mut self.pfl_active) {
-            if let ChannelId::Input(idx) = channel {
-                if let Some(input) = self.inputs.get_mut(idx) {
-                    input.solo = false;
-                }
-            }
+            self.set_pfl_state(channel, false);
         }
         Ok(())
     }
 }
 
 impl Fireface {
+    /// Write one PFL leaf without touching the cue target.
+    fn set_pfl_state(&mut self, channel: ChannelId, on: bool) {
+        match channel {
+            ChannelId::Input(idx) => {
+                if let Some(input) = self.inputs.get_mut(idx) {
+                    input.pfl = on;
+                }
+            }
+            ChannelId::Playback(idx) => {
+                if let Some(playback) = self.playbacks.get_mut(idx) {
+                    playback.pfl = on;
+                }
+            }
+            ChannelId::Output(_) => {}
+        }
+        if on {
+            self.pfl_active.insert(channel);
+        } else {
+            self.pfl_active.remove(&channel);
+        }
+    }
+
+    /// Save the target pair and its FX returns while PFL is listening.
+    fn save_pfl_target(&mut self) -> Result<(), Error> {
+        let target = self
+            .pfl_target
+            .ok_or_else(|| Error::InvalidChannel("PFL needs a Cue/PFL target".into()))?;
+        let mut fx_saved = Vec::new();
+        for side in 0..2 {
+            let out = target * 2 + side;
+            if let Some(output) = self.outputs.get(out) {
+                fx_saved.push((out, output.fx_return_db));
+            }
+        }
+        for (out, _) in &fx_saved {
+            self.ucx_write_fx_return(*out, -65.0)?;
+        }
+        self.pfl_saved = Some((target, fx_saved));
+        Ok(())
+    }
+
+    /// Restore the target pair and its FX returns without clearing PFL state.
+    fn restore_pfl_target(&mut self, saved: (usize, Vec<(usize, f32)>)) -> Result<(), Error> {
+        let (target, fx) = saved;
+        self.restore_pair_from_model(target)?;
+        for (idx, db) in fx {
+            self.ucx_write_fx_return(idx, db)?;
+        }
+        Ok(())
+    }
+
     /// Track whether a crosspoint write leaves an active send.  A cell at
     /// or below zero gain is not a send; every other write is.
     fn record_routing(&mut self, source: usize, pair: usize, gain: f32) {
@@ -5506,6 +5605,13 @@ impl Fireface {
 }
 
 impl RmeDevice for Fireface {
+    fn flush_control_writes(&self) -> Result<(), Error> {
+        match &self.async_writer {
+            Some(writer) => writer.flush(),
+            None => Ok(()),
+        }
+    }
+
     fn model_name(&self) -> &str {
         self.model.name()
     }
@@ -6499,6 +6605,36 @@ impl RmeDevice for Fireface {
         // Solo is a monitoring state, not a fader move.  While any channel
         // is soloed, every other input/playback send is written as zero; the
         // fader model keeps its level and unsolo restores the sends.
+        if solo && self.pfl_exclusive {
+            let linked = match channel {
+                ChannelId::Input(index) => self.input_pair_linked(index / 2),
+                ChannelId::Playback(index) => self.playback_linked(index / 2),
+                ChannelId::Output(_) => false,
+            };
+            let cleared: Vec<ChannelId> = self
+                .soloed
+                .iter()
+                .copied()
+                .filter(|other| {
+                    if *other == channel {
+                        return false;
+                    }
+                    let same_pair = match (channel, *other) {
+                        (ChannelId::Input(a), ChannelId::Input(b)) => {
+                            linked && a / 2 == b / 2
+                        }
+                        (ChannelId::Playback(a), ChannelId::Playback(b)) => {
+                            linked && a / 2 == b / 2
+                        }
+                        _ => false,
+                    };
+                    !same_pair
+                })
+                .collect();
+            for other in cleared {
+                self.set_solo(other, false)?;
+            }
+        }
         let was_soloed = self.soloed.contains(&channel);
         match channel {
             ChannelId::Output(idx) => {
@@ -7253,84 +7389,140 @@ impl RmeDevice for Fireface {
             }
         }
         self.settings.cue_target_pair = pair;
-        if self.pfl_saved.is_some() {
-            self.release_pfl()?;
+        let pfl_target_changed = self.pfl_target != pair;
+        if pfl_target_changed {
+            // The PFL state is kept.  Restore the old target, then cue the
+            // stored PFL set to the new target when PFL Mode is on.
+            if let Some(saved) = self.pfl_saved.take() {
+                self.restore_pfl_target(saved)?;
+            }
         }
         if self.cue_state.is_some() {
             self.release_cue()?;
         }
         self.pfl_target = pair;
+        if pfl_target_changed && self.pfl_mode && !self.pfl_active.is_empty() {
+            if pair.is_some() {
+                self.save_pfl_target()?;
+                self.rewrite_pfl_target()?;
+            }
+        }
         Ok(())
     }
 
     fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
+        let was = self.pfl_mode;
         self.pfl_mode = pfl;
         self.pfl_exclusive = exclusive;
-        if !pfl && self.pfl_saved.is_some() {
-            self.release_pfl()?;
+        // PFL Mode selects the presented control.  The PFL state is kept:
+        // leaving PFL mode restores the target but keeps every PFL field;
+        // entering the mode cues the stored PFL set again.
+        if was && !pfl {
+            if let Some(saved) = self.pfl_saved.take() {
+                self.restore_pfl_target(saved)?;
+            }
+        } else if !was && pfl && !self.pfl_active.is_empty() {
+            self.save_pfl_target()?;
+            self.rewrite_pfl_target()?;
         }
         Ok(())
     }
 
-    fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
-        if !self.pfl_mode {
-            return self.set_solo(channel, on);
-        }
-        let ChannelId::Input(idx) = channel else {
-            return Ok(());
+    fn clear_pfl_except(&mut self, keep: ChannelId) {
+        let (keep_index, keep_family) = match keep {
+            ChannelId::Input(index) => (index, 0u8),
+            ChannelId::Playback(index) => (index, 1u8),
+            ChannelId::Output(_) => return,
         };
-        let _batch = self.begin_write_batch();
-        if idx >= self.inputs.len() {
-            return Err(Error::InvalidChannel(format!("input {idx}")));
+        let linked = if keep_family == 0 {
+            self.input_pair_linked(keep_index / 2)
+        } else {
+            self.playback_linked(keep_index / 2)
+        };
+        let mut active: HashSet<ChannelId> = self.pfl_active.clone();
+        for (index, input) in self.inputs.iter().enumerate() {
+            if input.pfl {
+                active.insert(ChannelId::Input(index));
+            }
         }
+        for (index, playback) in self.playbacks.iter().enumerate() {
+            if playback.pfl {
+                active.insert(ChannelId::Playback(index));
+            }
+        }
+        let cleared: Vec<ChannelId> = active
+            .into_iter()
+            .filter(|active| {
+                let (index, family) = match *active {
+                    ChannelId::Input(index) => (index, 0u8),
+                    ChannelId::Playback(index) => (index, 1u8),
+                    ChannelId::Output(_) => return false,
+                };
+                !(linked && family == keep_family && index / 2 == keep_index / 2)
+            })
+            .collect();
+        for channel in cleared {
+            self.set_pfl_state(channel, false);
+        }
+    }
+
+    fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
+        let (idx, family) = match channel {
+            ChannelId::Input(idx) => (idx, 0u8),
+            ChannelId::Playback(idx) => (idx, 1u8),
+            ChannelId::Output(_) => return Ok(()),
+        };
+        let count = if family == 0 {
+            self.inputs.len()
+        } else {
+            self.playbacks.len()
+        };
+        if idx >= count {
+            return Err(Error::InvalidChannel(format!("{channel:?}")));
+        }
+        let _batch = self.begin_write_batch();
         if on {
             if self.cue_state.is_some() {
                 self.release_cue()?;
             }
-            if self.pfl_exclusive
-                && !self
+            if self.pfl_exclusive {
+                let linked = if family == 0 {
+                    self.input_pair_linked(idx / 2)
+                } else {
+                    self.playback_linked(idx / 2)
+                };
+                let cleared: Vec<ChannelId> = self
                     .pfl_active
                     .iter()
-                    .any(|active| matches!(active, ChannelId::Input(i) if i / 2 == idx / 2))
-            {
-                for active in std::mem::take(&mut self.pfl_active) {
-                    if let ChannelId::Input(i) = active {
-                        if let Some(input) = self.inputs.get_mut(i) {
-                            input.solo = false;
-                        }
-                    }
+                    .copied()
+                    .filter(|active| {
+                        let (other, other_family) = match *active {
+                            ChannelId::Input(i) => (i, 0u8),
+                            ChannelId::Playback(i) => (i, 1u8),
+                            ChannelId::Output(_) => return false,
+                        };
+                        !(linked && other_family == family && other / 2 == idx / 2)
+                    })
+                    .collect();
+                for active in cleared {
+                    self.set_pfl_state(active, false);
                 }
             }
-            if let Some(input) = self.inputs.get_mut(idx) {
-                input.solo = true;
-            }
-            self.pfl_active.insert(channel);
-            if self.pfl_saved.is_none() {
-                let target = self
-                    .pfl_target
-                    .ok_or_else(|| Error::InvalidChannel("PFL needs a Cue/PFL target".into()))?;
-                let mut fx_saved = Vec::new();
-                for side in 0..2 {
-                    let out = target * 2 + side;
-                    if let Some(output) = self.outputs.get(out) {
-                        fx_saved.push((out, output.fx_return_db));
-                    }
+            self.set_pfl_state(channel, true);
+            if self.pfl_mode {
+                if self.pfl_saved.is_none() {
+                    self.save_pfl_target()?;
                 }
-                for (out, _) in &fx_saved {
-                    self.ucx_write_fx_return(*out, -65.0)?;
-                }
-                self.pfl_saved = Some((target, fx_saved));
-            }
-            self.rewrite_pfl_target()?;
-        } else {
-            self.pfl_active.remove(&channel);
-            if let Some(input) = self.inputs.get_mut(idx) {
-                input.solo = false;
-            }
-            if self.pfl_active.is_empty() {
-                self.release_pfl()?;
-            } else {
                 self.rewrite_pfl_target()?;
+            }
+        } else {
+            self.set_pfl_state(channel, false);
+            if self.pfl_mode {
+                if self.pfl_active.is_empty() {
+                    self.release_pfl()?;
+                } else {
+                    self.rewrite_pfl_target()?;
+                }
             }
         }
         Ok(())
@@ -7615,6 +7807,10 @@ impl RmeDevice for Fireface {
 
     fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
         Fireface::set_talkback_receive(self, output, on)
+    }
+
+    fn talkback_active(&self) -> Option<bool> {
+        Some(self.talkback_active)
     }
 
     fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
@@ -8634,11 +8830,17 @@ impl RmeDevice for Fireface {
             self.settings.dim = scene_dim;
             self.settings.external_input = false;
             self.external_input_saved = None;
-            for channel in std::mem::take(&mut self.pfl_active) {
-                if let ChannelId::Input(idx) = channel {
-                    if let Some(input) = self.inputs.get_mut(idx) {
-                        input.solo = false;
-                    }
+            // The scene restores the PFL fields.  Listening starts from the
+            // restored set; the cue target is not re-engaged by a scene load.
+            self.pfl_active.clear();
+            for (idx, input) in self.inputs.iter().enumerate() {
+                if input.pfl {
+                    self.pfl_active.insert(ChannelId::Input(idx));
+                }
+            }
+            for (idx, playback) in self.playbacks.iter().enumerate() {
+                if playback.pfl {
+                    self.pfl_active.insert(ChannelId::Playback(idx));
                 }
             }
             self.pfl_saved = None;
@@ -10772,13 +10974,13 @@ mod tests {
         dev.set_pfl(ChannelId::Input(0), true).unwrap();
         let words = written_words(&writes);
         assert!(words.contains(&(ucx::matrix_reg(6, Source::Input(0)), ucx::matrix_gain(1.0))));
-        assert!(dev.inputs[0].solo);
+        assert!(dev.inputs[0].pfl);
         assert!(words.contains(&(0x1803, 0xfd76)));
         assert!(words.contains(&(0x1903, 0xfd76)));
 
         writes.lock().unwrap().clear();
         dev.set_pfl(ChannelId::Input(0), false).unwrap();
-        assert!(!dev.inputs[0].solo);
+        assert!(!dev.inputs[0].pfl);
         // The target FX returns come back and the listening set is empty.
         assert!(words.contains(&(0x1803, 0xfd76)));
         assert!(words.contains(&(0x1903, 0xfd76)));
@@ -10794,10 +10996,61 @@ mod tests {
         dev.set_pfl(ChannelId::Input(2), true).unwrap();
         assert!(dev.pfl_active.contains(&ChannelId::Input(2)));
         assert!(!dev.pfl_active.contains(&ChannelId::Input(0)));
-        assert!(!dev.inputs[0].solo);
-        assert!(dev.inputs[2].solo);
+        assert!(!dev.inputs[0].pfl);
+        assert!(dev.inputs[2].pfl);
         dev.set_pfl(ChannelId::Input(2), false).unwrap();
         assert!(dev.pfl_active.is_empty());
+    }
+
+    #[test]
+    fn ucx_playback_pfl_routes_the_pair_and_keeps_solo_separate() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_cue_target(Some(0)).unwrap();
+        dev.set_pfl_mode(true, false).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_pfl(ChannelId::Playback(0), true).unwrap();
+        let words = written_words(&writes);
+        assert!(words.contains(&(
+            ucx::matrix_reg(6, Source::Playback(0)),
+            ucx::matrix_gain(1.0)
+        )));
+        assert!(words.contains(&(
+            ucx::matrix_reg(7, Source::Playback(1)),
+            ucx::matrix_gain(1.0)
+        )));
+        assert!(dev.playbacks[0].pfl);
+        assert!(!dev.playbacks[0].solo);
+
+        // Leaving PFL Mode restores the target but keeps the stored PFL.
+        dev.set_pfl_mode(false, false).unwrap();
+        assert!(dev.playbacks[0].pfl);
+
+        // Entering PFL Mode cues the stored set again.
+        writes.lock().unwrap().clear();
+        dev.set_pfl_mode(true, false).unwrap();
+        let words = written_words(&writes);
+        assert!(words.contains(&(
+            ucx::matrix_reg(6, Source::Playback(0)),
+            ucx::matrix_gain(1.0)
+        )));
+    }
+
+    #[test]
+    fn ucx_exclusive_solo_keeps_one_control_and_leaves_pfl_state() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.set_pfl_mode(false, true).unwrap();
+        dev.set_solo(ChannelId::Input(0), true).unwrap();
+        dev.set_solo(ChannelId::Input(2), true).unwrap();
+        assert!(!dev.inputs[0].solo);
+        assert!(dev.inputs[2].solo);
+
+        dev.set_pfl(ChannelId::Input(0), true).unwrap();
+        assert!(dev.inputs[0].pfl);
+        // PFL does not clear Solo and Solo does not clear PFL.
+        assert!(dev.inputs[2].solo);
+        dev.set_solo(ChannelId::Input(4), true).unwrap();
+        assert!(!dev.inputs[2].solo);
+        assert!(dev.inputs[0].pfl);
     }
 
     #[test]

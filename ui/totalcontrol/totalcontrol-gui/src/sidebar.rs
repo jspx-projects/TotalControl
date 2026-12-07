@@ -629,7 +629,7 @@ fn master_cell<'a>(
 }
 
 fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
-    let any_solo = crate::app::any_channel_soloed(state);
+    let any_pfl = crate::app::any_channel_pfl(state);
     let has_group = crate::app::temporary_group_exists(state);
     let pfl = state.control_room.pfl_replaces_solo;
     // Mute and solo start lit and have no idle face: `applied` means the
@@ -664,7 +664,7 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     } else {
         letter("M")
     };
-    let solo_content: Element<'_, Message> = if pfl && any_solo {
+    let solo_content: Element<'_, Message> = if pfl && any_pfl {
         centered_label_wide("F", theme::TEXT_XS * scale)
     } else if pfl || solo_pause {
         container(
@@ -696,7 +696,7 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             master_cell(solo_content, scale)
                 .style(theme::master_button(solo_applied, theme::solo_color()))
                 .on_press(Message::GlobalSoloToggle),
-            if pfl && any_solo {
+            if pfl && any_pfl {
                 "PFL master: cancel the active PFL"
             } else if pfl {
                 "PFL master: no input is listening"

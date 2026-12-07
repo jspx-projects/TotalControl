@@ -10,7 +10,7 @@
 //! its model with the same transition, so the constructor and the reset share
 //! this table.
 
-use totalcontrol_core::channel::{Dynamics, EqBand, EqBandType, InputEq};
+use totalcontrol_core::channel::{Dynamics, EqBandType, InputEq};
 use totalcontrol_core::{InputChannel, InputLevel, OutputChannel, PlaybackChannel, RmeDevice};
 
 /// First field in the host reset range.
@@ -54,32 +54,7 @@ pub enum Family {
 
 /// The EQ state the host writes at Total Reset.
 pub fn factory_eq() -> InputEq {
-    InputEq {
-        enabled: false,
-        bands: [
-            EqBand {
-                band_type: EqBandType::LowShelf,
-                freq_hz: 80,
-                q: 1.0,
-                gain_db: 0.0,
-            },
-            EqBand {
-                band_type: EqBandType::Bell,
-                freq_hz: 1_000,
-                q: 1.0,
-                gain_db: 0.0,
-            },
-            EqBand {
-                band_type: EqBandType::HighShelf,
-                freq_hz: 5_000,
-                q: 1.0,
-                gain_db: 0.0,
-            },
-        ],
-        low_cut_freq_hz: 20,
-        low_cut_slope_db_oct: 12,
-        low_cut_enabled: false,
-    }
+    InputEq::factory()
 }
 
 /// The dynamics state the host writes at Total Reset.

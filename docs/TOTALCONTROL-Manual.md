@@ -894,8 +894,8 @@ unaffected. Muting a channel that is not in the group mutes it as usual and
 adds it, even while the group is off.
 
 `S` works the same way for solos over the current submix. In PFL mode the same
-button becomes the PFL master: it shows `F` while an input is listening, and
-pressing it cancels the active PFL rather than restoring it.
+button becomes the PFL master: it shows `F` while an input or playback strip
+is listening, and pressing it cancels the active PFL rather than restoring it.
 
 `F` is different: it gangs faders and remembers the group, but has no pause
 face. Shift+click a strip to add it to the global fader group; the first
@@ -1530,17 +1530,21 @@ stored in TCS-state and restored when that scene is opened.
 ### PFL
 
 With `Live Mode, PFL replaces Solo` enabled, the Solo button on every input
-strip becomes **PFL**. PFL sends that input pre-fader and at unity to the
-selected `Cue/PFL to` output, silences the other sources in that output, and
-temporarily mutes that output's FX returns. Releasing the last PFL input
-restores the previous submix and FX returns.
+and playback strip becomes **PFL**. PFL sends that channel pre-fader and at
+unity to the selected `Cue/PFL to` output, silences the other sources in that
+output, and temporarily mutes that output's FX returns. Releasing the last PFL
+channel restores the previous submix and FX returns.
 
-`Exclusive Solo/PFL Mode` keeps only one input pair listening at a time. The
-Control Strip's global Solo master shows `F` while a PFL input is active; it
-turns the active PFL inputs off and can bring them back, like the ordinary
-Solo master. Playback and input Solo behave normally. Output strips use Cue.
-The active PFL inputs are stored in TCS-state and restored when that scene
-is opened.
+PFL and Solo are separate states. Switching the mode changes which button the
+strips show; it does not convert, clear or restore either state. Both are
+stored in TCS-state.
+
+`Exclusive Solo/PFL Mode` keeps one PFL control and one Solo control active.
+Engaging another PFL releases the previous PFL; engaging another Solo releases
+the previous Solo. PFL and Solo do not release each other. The Control Strip's
+global Solo master shows `F` while a PFL is active; it turns the active PFL
+off and does not restore it. Output strips use Cue. The active PFL channels
+are stored in TCS-state and restored when that scene is opened.
 
 ### What is stored where
 
@@ -2206,8 +2210,9 @@ gain, 48 V, Level, Inst, AutoSet, input mute, FX send, phase, M/S and input
 link; input EQ/low cut and dynamics; output volume, balance, mute, FX return,
 phase, EQ and dynamics; output link; and the device-backed Control Room
 effects (Speaker B, the monitor mutes, Mono and Dim). The stored input-mix
-sends are decoded from the same dump, but their typed comparison is still
-being completed, so TCS does not offer that group yet.
+sends are compared from the same dump as a second group of mixer differences.
+The comparison covers the hardware-input sends; software-playback sends and
+the output fader are not part of it.
 
 The dump does not include the options word (clock source, optical format,
 SPDIF professional, word-clock rate and termination, EQ + D for record),

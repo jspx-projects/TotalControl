@@ -170,6 +170,7 @@ const MONITOR_FIELDS: &[(u16, FieldId)] = &[
     (0x0024, FieldId::ExternalInputEnabled),
     (0x0025, FieldId::ExternalInputSource),
     (0x0026, FieldId::ExternalInputGain),
+    (0x0027, FieldId::TalkbackEnabled),
     (0x0028, FieldId::TalkbackSource),
     (0x0029, FieldId::ListenbackSource),
     (0x002a, FieldId::TalkbackDim),
@@ -177,6 +178,14 @@ const MONITOR_FIELDS: &[(u16, FieldId)] = &[
     (0x0020, FieldId::MuteFx),
     (0x0022, FieldId::Mono),
 ];
+
+/// The model field of one block-3 global monitor property.
+pub(crate) fn monitor_field(property: u16) -> Option<FieldId> {
+    MONITOR_FIELDS
+        .iter()
+        .find(|(candidate, _)| *candidate == property)
+        .map(|(_, field)| *field)
+}
 
 /// One served monitor-assignment property and the path it belongs to.
 const MONITOR_PATH_PROPERTIES: &[(u16, MonitorPath, u16)] = &[

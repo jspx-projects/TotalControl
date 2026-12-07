@@ -189,10 +189,13 @@ TCS-state is invalid or does not match the unit, TCS rejects it without
 writing the unit and starts from the default TCS-state. TCS records the reason
 and continues.
 
-Within one TCS-state, TCS applies the pair links before the saved cells, pans
-and levels. A split rewrites the mono pans hard left/right; applying the saved
-cells afterwards leaves the restored mix independent of the record order in
-the file.
+Within one TCS-state, TCS applies Monitor assignments, then mutes, then pair
+links, then cell pans and cell levels. The assignment runs first so a link
+record is evaluated against the pair the saved state assigns. A mute runs
+before the sends so a muted source receives no device send. A split rewrites
+the mono pans hard left/right; applying the saved cells afterwards leaves the
+restored mix independent of the record order in the file. A refused Monitor
+pair split or Talk/Listen input join stops a clean load and is reported.
 
 When a GUI connects, TCS pushes the current TCS-state. The GUI restores its
 own GUI config for that unit. The GUI config does not restore mixer values.
@@ -457,4 +460,4 @@ pitch are not scene state.
 | TODO: store snapshots, layouts and groups in TCS-state | in progress |
 | Per-unit startup policy in TCS settings | implemented |
 | Startup mismatch: channel/FX group and pending tray question | implemented |
-| Startup mismatch: hardware-input mixer-send group | open |
+| Startup mismatch: hardware-input mixer-send group | implemented |

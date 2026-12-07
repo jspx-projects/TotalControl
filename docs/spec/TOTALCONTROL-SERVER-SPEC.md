@@ -207,9 +207,11 @@ or an invalid TCS-state builds the default TCS-state and runs the same
 comparison; TCS does not write the default before a choice is received.
 
 The comparison is decoded from the unit's requested state dump. The channel
-and FX group is offered first. The hardware-input mixer-send group is decoded
-from the same dump, but its typed cell comparison is still open; TCS does not
-offer a choice it cannot persist. The choice is stored per unit in TCS
+and FX group is offered first. The hardware-input mixer-send group is offered
+second, after the channel choice establishes the link, trim and No-Trim
+predicates. Both groups compare against the typed state and are persisted. The
+mixer group reads the normal and split input-mix record shapes and adopts both
+side levels at a split destination. The choice is stored per unit in TCS
 settings.
 
 After the chosen state is applied, TCS requests a fresh dump and compares it
@@ -270,6 +272,6 @@ belongs to an older epoch.
 | Per-unit TCS-state path and legacy migration | implemented |
 | Per-unit startup policy in TCS settings | implemented |
 | Channel and FX startup group | implemented |
-| Hardware-input mixer-send startup group | open: decoded, typed cell comparison pending |
+| Hardware-input mixer-send startup group | implemented: normal and split record shapes; both split sides adopted |
 | TODO: split `host-settings.json` into TCS settings, tray config and GUI config | not implemented |
 | Save TCS-state on the 60-second interval, release, switch and clean shutdown | implemented |

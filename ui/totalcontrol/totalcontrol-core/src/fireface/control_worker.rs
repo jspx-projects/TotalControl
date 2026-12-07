@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::Error;
 
@@ -18,15 +18,22 @@ use super::abi::HWDEP_MAX_WORDS;
 use super::device::ControlTransport;
 use super::hwdep::Direction;
 
-/// Minimum gap between IF1 register writes. Without it, a full scene
-/// restore can fill the device's receive FIFO and `usb_bulk_msg` reports
-/// ETIMEDOUT even though the endpoint itself is healthy.
+/// Gap after a small IF1 burst.  The reference host sends a small action
+/// as one transfer and inserts no per-word wait.  The Linux hwdep path uses
+/// a short gap here; without it a run of live writes can fill the device
+/// receive FIFO and `usb_bulk_msg` reports ETIMEDOUT.
 const IF1_WRITE_GAP: Duration = Duration::from_millis(5);
-/// Pause after a multi-word IF1 burst. The device drains a 63-word
-/// burst slower than a single register; the reference host spaces its
-/// connect bursts by roughly 16-33 ms. 5 ms per burst overflows the
-/// receive FIFO (ETIMEDOUT).
+/// Pause after a multi-word IF1 burst.  The reference host chunks a large
+/// action at 63 words and spaces the transfers by a roughly 30 Hz cadence.
+/// A Total Reset capture measured 20-51 ms between its 63-word transfers.
+/// The Linux hwdep path needs at least the 16 ms floor; 5 ms per burst
+/// overflows the receive FIFO (ETIMEDOUT).
 const IF1_WRITE_BURST_GAP: Duration = Duration::from_millis(16);
+/// Upper bound for a full control-I/O drain.  A healthy device drains a
+/// scene in well under this; a stuck transport is reported instead of
+/// blocking the open forever.
+const CONTROL_IO_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Largest IF1 burst the hwdep ABI accepts. Scene writes are coalesced
 /// into chunks of this size so the pacing applies once per burst rather
 /// than once per register.
@@ -68,26 +75,91 @@ impl ControlSink for dyn ControlTransport {
 /// word bursts, so a scene stays one queued command.
 pub(crate) enum BatchOp {
     Word(u16, u16),
+    /// A fader record: level then pan on the same address.  The two words
+    /// are one ordered record and are never coalesced.
+    Fader(u16, u16, u16),
     Vendor { request: u8, value: u16, index: u16 },
 }
 
-/// A run of register words. A later value for the same address replaces the
-/// earlier one; distinct addresses keep their first position.
+/// One value in a word run.
+///
+/// A fader record writes the level and the pan to the same address.  The two
+/// words are one ordered value and stay adjacent in every burst.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WordEntry {
+    Word(u16, u16),
+    Fader(u16, u16, u16),
+}
+
+impl WordEntry {
+    fn len(self) -> usize {
+        match self {
+            Self::Word(..) => 1,
+            Self::Fader(..) => 2,
+        }
+    }
+
+    fn append(self, words: &mut Vec<(u16, u16)>) {
+        match self {
+            Self::Word(addr, value) => words.push((addr, value)),
+            Self::Fader(addr, level, pan) => {
+                words.push((addr, level));
+                words.push((addr, pan));
+            }
+        }
+    }
+}
+
+/// A run of register values. A later value for the same address replaces the
+/// earlier one; distinct addresses keep their first position.  A fader record
+/// is one value at its address, so a repeated fader write collapses as a whole
+/// record and never leaves a level without its pan.
 #[derive(Default)]
 struct WordSegment {
-    words: Vec<(u16, u16)>,
+    entries: Vec<WordEntry>,
     slots: HashMap<u16, usize>,
 }
 
 impl WordSegment {
-    fn push(&mut self, addr: u16, value: u16) {
-        match self.slots.get(&addr) {
-            Some(&slot) => self.words[slot] = (addr, value),
-            None => {
-                self.slots.insert(addr, self.words.len());
-                self.words.push((addr, value));
+    /// Merge one plain word.  `coalesce` keeps the queue bounded by replacing
+    /// an earlier value at the same address.  A value of a different kind at
+    /// that address is appended, so no write is silently dropped.
+    fn push_word(&mut self, addr: u16, value: u16, coalesce: bool) {
+        if coalesce {
+            if let Some(&slot) = self.slots.get(&addr) {
+                if matches!(self.entries[slot], WordEntry::Word(..)) {
+                    self.entries[slot] = WordEntry::Word(addr, value);
+                    return;
+                }
             }
         }
+        self.slots.insert(addr, self.entries.len());
+        self.entries.push(WordEntry::Word(addr, value));
+    }
+
+    /// Merge one fader record as an ordered pair.  A later record at the same
+    /// address replaces the earlier record as a whole.
+    fn push_fader(&mut self, addr: u16, level: u16, pan: u16, coalesce: bool) {
+        if coalesce {
+            if let Some(&slot) = self.slots.get(&addr) {
+                if matches!(self.entries[slot], WordEntry::Fader(..)) {
+                    self.entries[slot] = WordEntry::Fader(addr, level, pan);
+                    return;
+                }
+            }
+        }
+        self.slots.insert(addr, self.entries.len());
+        self.entries.push(WordEntry::Fader(addr, level, pan));
+    }
+
+    /// Expand the run to the wire words.  Only used by tests.
+    #[cfg(test)]
+    fn words(&self) -> Vec<(u16, u16)> {
+        let mut words = Vec::new();
+        for entry in &self.entries {
+            entry.append(&mut words);
+        }
+        words
     }
 }
 
@@ -183,20 +255,40 @@ impl WorkerQueue {
     /// back of the queue when the writer has already taken the open run but
     /// not yet popped it. A later value for one address replaces the earlier
     /// value, so the state backlog stays bounded by the device key set.
-    fn push_word(state: &mut QueueState, addr: u16, value: u16) {
+    fn push_word(state: &mut QueueState, addr: u16, value: u16, coalesce: bool) {
         if let Some(Segment::Words(run)) = state.current.as_mut() {
-            run.push(addr, value);
+            run.push_word(addr, value, coalesce);
             return;
         }
         if state.current.is_none() {
             if let Some(Segment::Words(run)) = state.segments.back_mut() {
-                run.push(addr, value);
+                run.push_word(addr, value, coalesce);
                 return;
             }
         }
         Self::seal_current(state);
         let mut run = WordSegment::default();
-        run.push(addr, value);
+        run.push_word(addr, value, coalesce);
+        state.current = Some(Segment::Words(run));
+    }
+
+    /// Merge one fader record into the open word run.  The pair stays
+    /// adjacent inside larger bursts, so a scene needs one pacing gap per
+    /// burst rather than one per record.
+    fn push_fader(state: &mut QueueState, addr: u16, level: u16, pan: u16) {
+        if let Some(Segment::Words(run)) = state.current.as_mut() {
+            run.push_fader(addr, level, pan, true);
+            return;
+        }
+        if state.current.is_none() {
+            if let Some(Segment::Words(run)) = state.segments.back_mut() {
+                run.push_fader(addr, level, pan, true);
+                return;
+            }
+        }
+        Self::seal_current(state);
+        let mut run = WordSegment::default();
+        run.push_fader(addr, level, pan, true);
         state.current = Some(Segment::Words(run));
     }
 
@@ -220,6 +312,18 @@ impl WorkerQueue {
     }
 
     /// Merge word state into the pending word run. This never waits.
+    fn push_fader_state(&self, addr: u16, level: u16, pan: u16) -> Result<(), Error> {
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(writer_stopped());
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            Self::push_fader(&mut state, addr, level, pan);
+            self.cv.notify_one();
+        }
+        Ok(())
+    }
+
     fn push_words(&self, words: impl IntoIterator<Item = (u16, u16)>) -> Result<(), Error> {
         if self.closed.load(Ordering::Relaxed) {
             return Err(writer_stopped());
@@ -227,7 +331,7 @@ impl WorkerQueue {
         {
             let mut state = self.state.lock().unwrap();
             for (addr, value) in words {
-                Self::push_word(&mut state, addr, value);
+                Self::push_word(&mut state, addr, value, true);
             }
             self.cv.notify_one();
         }
@@ -259,7 +363,12 @@ impl WorkerQueue {
             let mut state = self.state.lock().unwrap();
             for op in ops {
                 match op {
-                    BatchOp::Word(addr, value) => Self::push_word(&mut state, addr, value),
+                    BatchOp::Word(addr, value) => {
+                        Self::push_word(&mut state, addr, value, true);
+                    }
+                    BatchOp::Fader(addr, level, pan) => {
+                        Self::push_fader(&mut state, addr, level, pan);
+                    }
                     BatchOp::Vendor {
                         request,
                         value,
@@ -275,6 +384,7 @@ impl WorkerQueue {
     /// Seal the open state and queue one barrier after it.
     fn push_barrier(&self, cmd: WriterCommand) -> Result<(), Error> {
         let mut state = self.state.lock().unwrap();
+        let deadline = Instant::now() + CONTROL_IO_DRAIN_TIMEOUT;
         loop {
             let need = 1 + usize::from(state.current.is_some());
             if state.segments.len() + need <= WORKER_QUEUE_CAP {
@@ -283,7 +393,14 @@ impl WorkerQueue {
             if self.closed.load(Ordering::Relaxed) {
                 return Err(writer_stopped());
             }
-            state = self.cv.wait(state).unwrap();
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::Io(std::io::Error::other(
+                    "control-I/O queue did not drain",
+                )));
+            }
+            let (next, _) = self.cv.wait_timeout(state, remaining).unwrap();
+            state = next;
         }
         if self.closed.load(Ordering::Relaxed) {
             return Err(writer_stopped());
@@ -346,6 +463,11 @@ impl AsyncWriter {
 
     pub(crate) fn send_words(&self, words: Vec<(u16, u16)>) -> Result<(), Error> {
         self.queue.push_words(words)
+    }
+
+    /// Queue one fader record without coalescing its two words.
+    pub(crate) fn send_fader(&self, addr: u16, level: u16, pan: u16) -> Result<(), Error> {
+        self.queue.push_fader_state(addr, level, pan)
     }
 
     pub(crate) fn send_batch(&self, ops: Vec<BatchOp>) -> Result<(), Error> {
@@ -415,10 +537,13 @@ impl AsyncWriter {
     pub(crate) fn flush(&self) -> Result<(), Error> {
         let (tx, rx) = mpsc::channel();
         self.queue.push_barrier(WriterCommand::Flush(tx))?;
-        match rx.recv() {
+        match rx.recv_timeout(CONTROL_IO_DRAIN_TIMEOUT) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(Error::Io(std::io::Error::other(e))),
-            Err(_) => Err(writer_stopped()),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(Error::Io(
+                std::io::Error::other("control-I/O flush timed out"),
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(writer_stopped()),
         }
     }
 }
@@ -439,17 +564,16 @@ fn writer_stopped() -> Error {
 fn writer_loop(queue: Arc<WorkerQueue>, sink: Arc<Mutex<Box<dyn ControlSink>>>) {
     while let Some(segment) = queue.recv() {
         match segment {
-            Segment::Words(run) => execute_words(&sink, &run.words),
+            Segment::Words(run) => execute_words(&sink, &run),
             Segment::Vendors(run) => execute_vendors(&sink, &run.writes),
             Segment::Barrier(command) => execute_barrier(&sink, command),
         }
     }
 }
 
-/// Send one coalesced word run with the device pacing.
-fn execute_words(sink: &Arc<Mutex<Box<dyn ControlSink>>>, words: &[(u16, u16)]) {
-    let mut pending = words.to_vec();
-    let _ = flush_pending(sink, &mut pending);
+/// Send one coalesced value run with the device pacing.
+fn execute_words(sink: &Arc<Mutex<Box<dyn ControlSink>>>, run: &WordSegment) {
+    let _ = paced_entries(sink, &run.entries);
 }
 
 /// Send one coalesced vendor state run in order.
@@ -499,48 +623,33 @@ fn execute_barrier(sink: &Arc<Mutex<Box<dyn ControlSink>>>, cmd: WriterCommand) 
     }
 }
 
-fn flush_pending(
-    sink: &Arc<Mutex<Box<dyn ControlSink>>>,
-    pending: &mut Vec<(u16, u16)>,
-) -> Result<(), String> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let words = std::mem::take(pending);
-    match paced_words(sink, &words) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let message = format!("{e:?}");
-            log::warn!("Control-I/O worker failed: {message}");
-            Err(message)
-        }
-    }
-}
-
 /// Execute an ordered batch without a worker (the synchronous fallback):
 /// word runs are paced, vendor writes execute in their place.
 pub(crate) fn exec_batch_inline<T: ControlSink + ?Sized>(
     sink: &Mutex<Box<T>>,
     ops: &[BatchOp],
 ) -> Result<(), Error> {
-    let mut words: Vec<(u16, u16)> = Vec::new();
+    let mut entries: Vec<WordEntry> = Vec::new();
     for op in ops {
         match op {
-            BatchOp::Word(addr, value) => words.push((*addr, *value)),
+            BatchOp::Word(addr, value) => entries.push(WordEntry::Word(*addr, *value)),
+            BatchOp::Fader(addr, level, pan) => {
+                entries.push(WordEntry::Fader(*addr, *level, *pan));
+            }
             BatchOp::Vendor {
                 request,
                 value,
                 index,
             } => {
-                paced_words(sink, &words)?;
-                words.clear();
+                paced_entries(sink, &entries)?;
+                entries.clear();
                 sink.lock()
                     .unwrap()
                     .vendor(*request, Direction::Out, *value, *index, &[])?;
             }
         }
     }
-    paced_words(sink, &words)
+    paced_entries(sink, &entries)
 }
 
 /// Send a word list in ABI-sized bursts, pacing each burst so the
@@ -549,25 +658,54 @@ pub(crate) fn paced_words<T: ControlSink + ?Sized>(
     sink: &Mutex<Box<T>>,
     words: &[(u16, u16)],
 ) -> Result<(), Error> {
-    for chunk in words.chunks(IF1_WRITE_CHUNK) {
-        let result = sink.lock().unwrap().write_words(chunk);
-        if let Err(e) = &result {
-            log::warn!(
-                "IF1 burst of {} words starting 0x{:04x} failed: {e:?}",
-                chunk.len(),
-                chunk.first().map(|w| w.0).unwrap_or(0)
-            );
-            return result;
+    let entries: Vec<WordEntry> = words
+        .iter()
+        .map(|&(addr, value)| WordEntry::Word(addr, value))
+        .collect();
+    paced_entries(sink, &entries)
+}
+
+/// Send ordered values in ABI-sized bursts.  A fader record is never split
+/// across a burst boundary, so its level and pan always arrive together.
+fn paced_entries<T: ControlSink + ?Sized>(
+    sink: &Mutex<Box<T>>,
+    entries: &[WordEntry],
+) -> Result<(), Error> {
+    let mut chunk: Vec<(u16, u16)> = Vec::with_capacity(IF1_WRITE_CHUNK);
+    for entry in entries {
+        if !chunk.is_empty() && chunk.len() + entry.len() > IF1_WRITE_CHUNK {
+            send_chunk(sink, &mut chunk)?;
         }
-        // Small bursts are the live-parameter path; a full 63-word
-        // scene burst needs the device's drain time.
-        let gap = if chunk.len() <= 8 {
-            IF1_WRITE_GAP
-        } else {
-            IF1_WRITE_BURST_GAP
-        };
-        std::thread::sleep(gap);
+        entry.append(&mut chunk);
     }
+    send_chunk(sink, &mut chunk)
+}
+
+fn send_chunk<T: ControlSink + ?Sized>(
+    sink: &Mutex<Box<T>>,
+    chunk: &mut Vec<(u16, u16)>,
+) -> Result<(), Error> {
+    if chunk.is_empty() {
+        return Ok(());
+    }
+    let result = sink.lock().unwrap().write_words(chunk);
+    if let Err(e) = &result {
+        log::warn!(
+            "IF1 burst of {} words starting 0x{:04x} failed: {e:?}",
+            chunk.len(),
+            chunk.first().map(|w| w.0).unwrap_or(0)
+        );
+        return result;
+    }
+    // Small bursts are the live-parameter path; a full 63-word scene burst
+    // needs the device's drain time.
+    let gap = if chunk.len() <= 8 {
+        IF1_WRITE_GAP
+    } else {
+        IF1_WRITE_BURST_GAP
+    };
+    chunk.clear();
+    std::thread::sleep(gap);
     Ok(())
 }
 
@@ -665,11 +803,62 @@ mod tests {
     #[test]
     fn a_word_run_keeps_the_latest_value_per_address() {
         let mut run = WordSegment::default();
-        run.push(0x1000, 1);
-        run.push(0x1004, 2);
-        run.push(0x1000, 3);
+        run.push_word(0x1000, 1, true);
+        run.push_word(0x1004, 2, true);
+        run.push_word(0x1000, 3, true);
 
-        assert_eq!(run.words, vec![(0x1000, 3), (0x1004, 2)]);
+        assert_eq!(run.words(), vec![(0x1000, 3), (0x1004, 2)]);
+    }
+
+    #[test]
+    fn a_fader_record_keeps_the_level_and_pan_adjacent() {
+        let mut run = WordSegment::default();
+        run.push_fader(0x12e0, 0xfc40, 0x0008, true);
+        assert_eq!(run.words(), vec![(0x12e0, 0xfc40), (0x12e0, 0x0008)]);
+    }
+
+    #[test]
+    fn a_repeated_fader_record_replaces_the_whole_pair() {
+        let mut run = WordSegment::default();
+        run.push_fader(0x12e0, 0xfc40, 0x0008, true);
+        run.push_fader(0x12e0, 0xf000, 0x0010, true);
+        assert_eq!(
+            run.words(),
+            vec![(0x12e0, 0xf000), (0x12e0, 0x0010)],
+            "a repeated record must not leave the old pan behind"
+        );
+    }
+
+    #[test]
+    fn fader_records_share_one_large_burst_and_never_straddle_a_boundary() {
+        let mut run = WordSegment::default();
+        let records = IF1_WRITE_CHUNK / 2 + 4;
+        for index in 0..records {
+            run.push_fader(0x1000 + index as u16, 0xfc40, 0x0008, true);
+        }
+        let entries = &run.entries;
+        let mut chunk: Vec<(u16, u16)> = Vec::new();
+        let mut bursts = 0;
+        for entry in entries {
+            if !chunk.is_empty() && chunk.len() + entry.len() > IF1_WRITE_CHUNK {
+                assert!(chunk.len() <= IF1_WRITE_CHUNK);
+                bursts += 1;
+                chunk.clear();
+            }
+            entry.append(&mut chunk);
+        }
+        if !chunk.is_empty() {
+            bursts += 1;
+        }
+        assert_eq!(
+            bursts,
+            (entries.len() * 2).div_ceil(IF1_WRITE_CHUNK),
+            "fader records must fill whole bursts, not one burst each"
+        );
+        assert!(
+            bursts < records,
+            "the run must batch multiple records into one burst"
+        );
     }
 
     #[test]
@@ -678,17 +867,17 @@ mod tests {
         // A later word still merges into that pending run instead of forming
         // a second backlog entry.
         let mut run = WordSegment::default();
-        run.push(0x1000, 1);
+        run.push_word(0x1000, 1, true);
         let mut state = QueueState {
             segments: VecDeque::from([Segment::Words(run)]),
             current: None,
         };
-        WorkerQueue::push_word(&mut state, 0x1000, 2);
+        WorkerQueue::push_word(&mut state, 0x1000, 2, true);
 
         assert!(state.current.is_none());
         assert_eq!(state.segments.len(), 1);
         match &state.segments[0] {
-            Segment::Words(run) => assert_eq!(run.words, vec![(0x1000, 2)]),
+            Segment::Words(run) => assert_eq!(run.words(), vec![(0x1000, 2)]),
             _ => panic!("the word run stays at the back"),
         }
     }
@@ -696,7 +885,7 @@ mod tests {
     #[test]
     fn a_barrier_prevents_merging_a_word_before_it() {
         let mut run = WordSegment::default();
-        run.push(0x1000, 1);
+        run.push_word(0x1000, 1, true);
         let (tx, _rx) = mpsc::channel();
         let mut state = QueueState {
             segments: VecDeque::from([
@@ -705,12 +894,12 @@ mod tests {
             ]),
             current: None,
         };
-        WorkerQueue::push_word(&mut state, 0x1000, 2);
+        WorkerQueue::push_word(&mut state, 0x1000, 2, true);
 
         // The later word starts a new run after the barrier.
         assert_eq!(state.segments.len(), 2);
         match state.current.as_ref().expect("a new open run") {
-            Segment::Words(run) => assert_eq!(run.words, vec![(0x1000, 2)]),
+            Segment::Words(run) => assert_eq!(run.words(), vec![(0x1000, 2)]),
             _ => panic!("the later word starts a new run"),
         }
     }
@@ -759,7 +948,11 @@ mod tests {
             started.elapsed()
         );
 
-        release_tx.send(()).expect("release the sink");
+        // The gate applies to each sink call; release the first write and
+        // the coalesced run that follows it.
+        for _ in 0..4 {
+            release_tx.send(()).expect("release the sink");
+        }
         writer.flush().expect("flush");
         let words = observed_words(&log);
         assert!(words.contains(&(0x2000, 0)));
@@ -846,6 +1039,75 @@ mod tests {
                 Observed::Words(vec![(0x1000, 2)]),
             ]
         );
+    }
+
+    #[test]
+    fn a_fader_record_batch_keeps_the_level_and_pan() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_with(&log, None);
+        writer
+            .send_batch(vec![BatchOp::Fader(0x12e0, 0xfc40, 0x0008)])
+            .expect("fader record");
+        writer.flush().expect("flush");
+        assert_eq!(
+            observed_words(&log),
+            vec![(0x12e0, 0xfc40), (0x12e0, 0x0008)]
+        );
+    }
+
+    #[test]
+    fn a_large_fader_batch_stays_one_word_run() {
+        let queue = WorkerQueue::new();
+        let ops: Vec<BatchOp> = (0..700u16)
+            .map(|index| BatchOp::Fader(0x2000 + index, 0xfc40, 0x0008))
+            .collect();
+        queue.push_batch(ops).expect("batch");
+        let state = queue.state.lock().unwrap();
+        assert!(state.segments.is_empty(), "a fader record must not seal a run");
+        match state.current.as_ref().expect("one open run") {
+            Segment::Words(run) => assert_eq!(run.entries.len(), 700),
+            _ => panic!("the batch is one word run"),
+        }
+    }
+
+    #[test]
+    fn many_fader_records_share_large_bursts() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let writer = writer_with(&log, None);
+        let records = 300u16;
+        let ops: Vec<BatchOp> = (0..records)
+            .map(|index| BatchOp::Fader(0x2000 + index, 0xfc40, 0x0008))
+            .collect();
+        writer.send_batch(ops).expect("fader records");
+        writer.flush().expect("flush");
+
+        let bursts: Vec<Vec<(u16, u16)>> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                Observed::Words(words) => Some(words.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            bursts.len() < records as usize / 4,
+            "fader records must batch into large bursts, got {} bursts",
+            bursts.len()
+        );
+        for burst in &bursts {
+            assert!(burst.len() <= IF1_WRITE_CHUNK);
+            for pair in burst.chunks_exact(2) {
+                assert_eq!(pair[0].0, pair[1].0, "a fader pair was split");
+            }
+        }
+        assert_eq!(observed_words(&log).len(), records as usize * 2);
+        // Every record keeps its level and pan in that order.
+        let words = observed_words(&log);
+        for (index, pair) in words.chunks_exact(2).enumerate() {
+            assert_eq!(pair[0], (0x2000 + index as u16, 0xfc40));
+            assert_eq!(pair[1], (0x2000 + index as u16, 0x0008));
+        }
     }
 
     #[test]

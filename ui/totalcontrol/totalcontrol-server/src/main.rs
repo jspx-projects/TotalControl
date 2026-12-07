@@ -491,6 +491,16 @@ fn default_state_blob(
     Ok(backend.persist_live_state())
 }
 
+/// Reject a load whose device plan did not complete.
+fn load_clean(backend: &dyn Backend) -> Result<(), String> {
+    match backend.load_failure() {
+        Some(key) => Err(format!(
+            "state load device plan failed at {key:02x?}; the requested state was not applied"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Offer the two UCX comparison groups and apply the answers.
 ///
 /// The channel group comes first because it settles the input link state,
@@ -508,11 +518,11 @@ fn apply_ucx_choice(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> Result<bool, String> {
     let mut adopted = false;
-    // The channel/FX group is the decoded group the typed store can keep.
-    // The hardware-input mixer-send group is decoded by the core dump but its
-    // typed cell mapping is still open (TODO E12/H17), so the server does not
-    // offer a choice that would not round-trip.
-    for group in [MismatchGroup::ChannelFx] {
+    let mut policy = policy;
+    // The channel/FX group settles the input link state, which decides how
+    // the device stores each mixer send.  The mixer group then compares the
+    // stored input records with the typed cell store.
+    for group in [MismatchGroup::ChannelFx, MismatchGroup::Mixer] {
         let items = match group {
             MismatchGroup::ChannelFx => comparison.channel_differences(),
             MismatchGroup::Mixer => comparison.mixer_differences(),
@@ -585,6 +595,7 @@ fn apply_ucx_choice(
                 adopted = true;
             }
             Answer::AlwaysTotalControl => {
+                policy = StartupSync::TotalControl;
                 if let Ok(mut settings) = settings.lock() {
                     settings.set_policy(unit_key, StartupSync::TotalControl);
                     if let Err(error) = settings.save() {
@@ -636,6 +647,14 @@ fn open_core_unit(
     // The pre-connect capture is the first thing after the open and before
     // any state write.  The UCX is asked for its stored state here.
     let pre_connect = device.capture_pre_connect()?;
+    if let Some(words) = &pre_connect {
+        let dump = totalcontrol_core::fireface::UcxDump::new(words.clone());
+        info!(
+            "UCX stored input mix: {} record(s) {:?}",
+            dump.stored_input_mix().len(),
+            dump.stored_input_mix()
+        );
+    }
     let extra = extra_path
         .and_then(|path| std::fs::read(path).ok())
         .map(|blob| {
@@ -738,11 +757,15 @@ fn open_core_unit(
                             settings,
                         )?;
                         let document = comparison.document()?;
-                        break backend.load_live_state(&document)?;
+                        let changed = backend.load_live_state(&document)?;
+                        load_clean(&*backend)?;
+                        break changed;
                     }
                     // No dump: the unit has no readable state.  Write the
                     // loaded TCS-state, as the UC path does.
-                    break backend.load_live_state(&blob)?;
+                    let changed = backend.load_live_state(&blob)?;
+                    load_clean(&*backend)?;
+                    break changed;
                 }
                 Err(error) if seed.is_none() && !recovered => {
                     log::warn!(
@@ -777,7 +800,10 @@ fn open_core_unit(
         Vec::new()
     } else {
         match backend.load_live_state(&blob) {
-            Ok(changed) => changed,
+            Ok(changed) => {
+                load_clean(&*backend)?;
+                changed
+            }
             Err(error) if seed.is_none() => {
                 log::warn!(
                     "state: {} could not be loaded: {error}; using the default TCS-state",
@@ -801,7 +827,16 @@ fn open_core_unit(
         source.label()
     );
     backend.write_full_mixer();
-    if unit_model == totalcontrol_core::fireface::device::Model::Ucx {
+    // The control-I/O writer is asynchronous.  Confirm the device holds the
+    // queued state before comparing it or advertising it.
+    if let Err(error) = backend.flush_writes() {
+        let text = format!("control-I/O writes did not drain: {error}");
+        log::warn!("{text}");
+        sync_error = Some(text);
+    }
+    if unit_model == totalcontrol_core::fireface::device::Model::Ucx
+        && sync_error.is_none()
+    {
         if let Some(remaining) = ucx_remaining(&mut *backend, unit_model) {
             let text = format!(
                 "the unit still differs from TCS-state after the chosen write: {}",
