@@ -38,6 +38,7 @@ use serde_json::{json, Value as Json};
 use totalcontrol_server::record::{
     f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY, SESSION_ID_KEY,
 };
+use totalcontrol_server::reset_ops;
 use totalcontrol_server::remote_client::{value_matches, Client};
 
 const USAGE: &str = "\
@@ -598,50 +599,85 @@ fn new_cell_differences(
         .collect()
 }
 
-/// The differences a reset introduced or failed to repair.
+/// The scope of one reset selector.
 ///
-/// A scoped reset leaves the rest of the mix as the campaign left it.  A
-/// standing gap that the reset did not touch is not a reset failure.  A key
-/// whose post-reset values differ and whose pre-reset values changed is a
-/// reset failure.
-fn new_state_differences(
-    pre_a: &State,
-    pre_b: &State,
-    post_a: &State,
-    post_b: &State,
-) -> Vec<DiffRow> {
-    let keys: BTreeSet<Key> = pre_a
-        .keys()
-        .chain(pre_b.keys())
-        .chain(post_a.keys())
-        .chain(post_b.keys())
-        .copied()
-        .collect();
-    let mut rows = Vec::new();
-    for key in keys {
-        let a_before = pre_a.get(&key).copied();
-        let b_before = pre_b.get(&key).copied();
-        let a_after = post_a.get(&key).copied();
-        let b_after = post_b.get(&key).copied();
-        if option_values_match(a_after, b_after) {
-            continue;
-        }
-        let standing = !option_values_match(a_before, b_before)
-            && option_values_match(a_before, a_after)
-            && option_values_match(b_before, b_after);
-        if standing {
-            continue;
-        }
-        rows.push(DiffRow {
-            key,
-            a_before,
-            a_after,
-            b_before,
-            b_after,
-            reason: "reset".to_string(),
-        });
+/// The mask follows the measured transition table: field range and extras,
+/// settings table, link, routing, monitor and solos.  The Main row is derived
+/// and is in scope for every reset.  A link or split reset also creates the
+/// odd output fader records.
+fn reset_scope(key: &Key, op: &reset_ops::ResetOp) -> bool {
+    let prop = key[0] as u16 | (key[1] as u16) << 8;
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    let block = ((element >> 12) & 7) as u8;
+    let kind = key[3] & 0x7f;
+    let cell = is_cell(key);
+    let fader = key[1] == 0 && kind == 0x42;
+    // A channel record is a channel block whose element low nibble is zero.
+    // The key byte also carries the group bit and the channel's high nibble.
+    let channel = block <= 2 && !cell && !fader && (element & 0x0f) == 0;
+    let main_cell = cell && key[1] == 0;
+
+    if main_cell {
+        // The Main row is derived from the cells.  A reset that changes a
+        // cell owns it; a field-only or fader-only reset does not.
+        return op.code == 5002
+            || !matches!(op.link, reset_ops::LinkMode::Keep)
+            || !matches!(op.routing, reset_ops::RoutingMode::Keep)
+            || !matches!(op.monitor, reset_ops::MonitorMode::Keep);
     }
-    rows
+    if op.code == 5002 {
+        return true;
+    }
+    if let reset_ops::FieldPass::Range(lo, hi) = op.field {
+        if channel && prop >= lo && prop <= hi {
+            return true;
+        }
+        if channel && block <= 1 && matches!(prop, 0x0007 | 0x0008 | 0x0009 | 0x000b) {
+            return true;
+        }
+        if channel && block == 2 && matches!(prop, 0x0003 | 0x0007) {
+            return true;
+        }
+        if channel && block == 2 && op.selector == 3 && prop == 0x000c {
+            return true;
+        }
+    }
+    if op.settings_table && block == 3 && !cell && !fader {
+        return true;
+    }
+    if !matches!(op.link, reset_ops::LinkMode::Keep) {
+        if channel && prop == 0x0000 {
+            return true;
+        }
+        if cell || fader {
+            return true;
+        }
+    }
+    if !matches!(op.routing, reset_ops::RoutingMode::Keep) {
+        if cell {
+            return true;
+        }
+        if channel && block <= 1 && prop == 0x0009 {
+            return true;
+        }
+    }
+    if !matches!(op.monitor, reset_ops::MonitorMode::Keep) {
+        if fader {
+            return true;
+        }
+    }
+    if op.solos && cell && key[0] == 2 {
+        return true;
+    }
+    false
+}
+
+/// A meta record that changes without a parameter write.
+fn is_noise(key: &Key) -> bool {
+    *key == SEQUENCE_KEY
+        || *key == SESSION_ID_KEY
+        || *key == REGISTRATION_KEY
+        || NOISE_BLOCKS.contains(&key[3])
 }
 
 /// Absolute differences in every served record.  This is the authoritative
@@ -1137,7 +1173,62 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
         let _ = b.wait_for_settled(mark_b, Duration::from_secs(5));
         let state_a = fetch(&a, &config.a.label)?;
         let state_b = fetch(&b, &config.b.label)?;
-        let rows = new_state_differences(&pre_a, &pre_b, &state_a, &state_b);
+        let Some(op) = reset_ops::get(config.reset_code.round() as i64) else {
+            return Err(format!("unknown reset selector {}", config.reset_code));
+        };
+        let keys: BTreeSet<Key> = pre_a
+            .keys()
+            .chain(pre_b.keys())
+            .chain(state_a.keys())
+            .chain(state_b.keys())
+            .copied()
+            .collect();
+        let mut rows = Vec::new();
+        for key in keys {
+            if is_noise(&key) {
+                continue;
+            }
+            let a_before = pre_a.get(&key).copied();
+            let b_before = pre_b.get(&key).copied();
+            let a_after = state_a.get(&key).copied();
+            let b_after = state_b.get(&key).copied();
+            if reset_scope(&key, op) {
+                if !option_values_match(a_after, b_after) {
+                    rows.push(DiffRow {
+                        key,
+                        a_before,
+                        a_after,
+                        b_before,
+                        b_after,
+                        reason: "reset".to_string(),
+                    });
+                }
+            } else {
+                // A link transition changes which channels are served, so a
+                // record can appear or disappear on both endpoints.  That is
+                // a served-set change, not a value reset.  A value change is
+                // a scope violation.
+                let presence = a_before.is_none() != a_after.is_none()
+                    || b_before.is_none() != b_after.is_none();
+                let link_change = !matches!(op.link, reset_ops::LinkMode::Keep)
+                    || op.code == 5002;
+                if presence && link_change && option_values_match(a_after, b_after) {
+                    continue;
+                }
+                if !option_values_match(a_before, a_after)
+                    || !option_values_match(b_before, b_after)
+                {
+                    rows.push(DiffRow {
+                        key,
+                        a_before,
+                        a_after,
+                        b_before,
+                        b_after,
+                        reason: "scope".to_string(),
+                    });
+                }
+            }
+        }
         if rows.is_empty() {
             clean += 1;
             println!("trial {trial:03} reset ok");
