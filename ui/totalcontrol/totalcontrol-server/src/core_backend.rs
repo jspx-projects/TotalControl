@@ -10514,9 +10514,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Apply one monitor assignment or cue target through the Monitor row.
     ///
-    /// The assignment path establishes the pair link and the cue target from
-    /// the same record, so `MonitorAssignment` performs the write and the
-    /// remaining laws check the postconditions the row names.
+    /// Each row law has its own body: the assignment writes the selected
+    /// monitor pair, the link law establishes the pair link and Main send,
+    /// and the cue law moves the cue target.  Protection and refusal validate
+    /// the postconditions.
     fn write_monitor_row(&mut self, property: u16, value: f32) -> bool {
         let Some(order) =
             compiled_law_order(TransitionKind::Monitor, Direction::Any, LawContext::ANY)
@@ -10524,19 +10525,50 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return false;
         };
         let before = self.state.clone();
+        let assignment = (0x0011..=0x0016).contains(&property);
         let mut handled = false;
         for law in order {
             match law {
                 LawId::MonitorAssignment => {
-                    handled = self.write_monitor_inner(property, value);
+                    if assignment {
+                        handled = self.monitor_assignment_law(property, value);
+                        if !handled {
+                            break;
+                        }
+                    }
                 }
-                LawId::MonitorLink | LawId::MonitorCueTarget => {}
+                LawId::MonitorLink => {
+                    if assignment {
+                        let ok = self.monitor_link_law(property, value);
+                        handled &= ok;
+                        if !ok {
+                            break;
+                        }
+                    }
+                }
+                LawId::MonitorCueTarget => {
+                    let ok = self.monitor_cue_law(property, value);
+                    if assignment {
+                        handled &= ok;
+                    } else {
+                        handled = ok;
+                    }
+                    if !ok {
+                        break;
+                    }
+                }
                 LawId::MonitorProtection => {
-                    // A Monitor output pair stays linked.  The assignment
-                    // above establishes that; a record that tries to split it
-                    // is refused by the link transition.
+                    if assignment {
+                        let ok = self.monitor_protection_law(property, value);
+                        handled &= ok;
+                        if !ok {
+                            break;
+                        }
+                    }
                 }
-                LawId::MonitorLinkRefusal => {}
+                LawId::MonitorLinkRefusal => {
+                    let _ = self.monitor_link_refusal_law(property, value);
+                }
                 other => log::warn!("Monitor row contains an unsupported law: {other:?}"),
             }
         }
@@ -10545,6 +10577,119 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         self.finish_law_transition(TransitionKind::Monitor, &before);
         handled
+    }
+
+    /// `MonitorAssignment`: write the selected monitor pair or store the
+    /// Phones assignment.  The link and cue work belongs to the later laws.
+    fn monitor_assignment_law(&mut self, property: u16, value: f32) -> bool {
+        match property {
+            0x0011 => {
+                // Main Out is always assigned.  A request to clear it leaves
+                // the current assignment in place.
+                if value < 0.0 {
+                    return true;
+                }
+                let pair = monitor_pair(&self.device, value);
+                self.device.set_main_out(pair).is_ok()
+            }
+            0x0012 => {
+                let pair = monitor_pair(&self.device, value);
+                self.device.set_main_out_b(pair).is_ok()
+            }
+            0x0013..=0x0016 => {
+                let slot = (property - 0x0013 + 1) as usize;
+                if let Some(assignment) = self.phones_assignment_mut(slot) {
+                    // A monitor path is a stereo pair.  Store the pair's base
+                    // display channel, as the host does for Main Out.
+                    *assignment = (value >= 0.0).then_some(value as usize & !1);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `MonitorLink`: keep the assigned monitor pair linked and send the Main
+    /// bus after a Main Out move.
+    fn monitor_link_law(&mut self, property: u16, _value: f32) -> bool {
+        match property {
+            0x0011 => {
+                if let Some(pair) = self.device.settings().main_out {
+                    self.confirm_monitor_link(Some(pair));
+                    self.apply_main_to_device();
+                }
+                true
+            }
+            0x0012 => {
+                if let Some(pair) = self.device.settings().main_b_out {
+                    self.confirm_monitor_link(Some(pair));
+                }
+                true
+            }
+            0x0013..=0x0016 => {
+                let slot = (property - 0x0013 + 1) as usize;
+                if let Some(pair) = self.phones_assignment_pair(slot) {
+                    // A Control Room monitor path is stereo; assigning a
+                    // mono pair relinks it, as Main Out does.
+                    let _ = self.device.set_output_linked(pair, true);
+                    self.confirm_monitor_link(Some(pair));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `MonitorCueTarget`: move the Cue/PFL target after an assignment, or
+    /// apply the Cue/PFL target switch.
+    fn monitor_cue_law(&mut self, property: u16, value: f32) -> bool {
+        match property {
+            0x0011 => {
+                // Target code 0 follows the Main Out assignment.
+                self.refresh_cue_target(0);
+                true
+            }
+            0x0013..=0x0016 => {
+                let slot = (property - 0x0013 + 1) as usize;
+                self.refresh_cue_target(slot);
+                true
+            }
+            0x0019 => {
+                // CueToChannel is a switch 0..4: 0 selects the Main Out
+                // assignment, 1..4 select the four Phones assignments.  The
+                // record is not an output channel number.
+                let code = value.round();
+                if !(0.0..=4.0).contains(&code) {
+                    return false;
+                }
+                let code = code as usize;
+                self.device.settings_mut().cue_target = Some(code);
+                let pair = self.cue_target_pair_for_code(code);
+                self.device.set_cue_target(pair).is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    /// `MonitorProtection`: an assigned monitor output pair stays linked.
+    fn monitor_protection_law(&self, property: u16, _value: f32) -> bool {
+        let pair = match property {
+            0x0011 => self.device.settings().main_out,
+            0x0012 => self.device.settings().main_b_out,
+            0x0013..=0x0016 => {
+                let slot = (property - 0x0013 + 1) as usize;
+                self.phones_assignment_pair(slot)
+            }
+            _ => None,
+        };
+        pair.map_or(true, |pair| self.device.output_linked(pair))
+    }
+
+    /// `MonitorLinkRefusal`: a Talk or Listen input join is refused.  Those
+    /// records are Set-row monitor globals, not Monitor-row assignments, so
+    /// the row itself has nothing to refuse.
+    fn monitor_link_refusal_law(&self, _property: u16, _value: f32) -> bool {
+        true
     }
 
     /// Apply one block-3 global monitor field through the Set row.
@@ -10781,60 +10926,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match property {
             0x0010 => self.device.set_speaker_b_linked(on).is_ok(),
             0x0011 => {
-                // Main Out is always assigned.  A request to clear it leaves
-                // the current assignment in place.
-                if value < 0.0 {
-                    return true;
-                }
-                let pair = monitor_pair(&self.device, value);
-                let ok = self.device.set_main_out(pair).is_ok();
-                if ok {
-                    self.confirm_monitor_link(pair);
-                    self.apply_main_to_device();
-                    // Target code 0 follows the Main Out assignment.
-                    self.refresh_cue_target(0);
-                }
-                ok
+                self.monitor_assignment_law(property, value)
+                    && self.monitor_link_law(property, value)
+                    && self.monitor_cue_law(property, value)
+                    && self.monitor_protection_law(property, value)
             }
             0x0012 => {
-                let pair = monitor_pair(&self.device, value);
-                let ok = self.device.set_main_out_b(pair).is_ok();
-                if ok {
-                    self.confirm_monitor_link(pair);
-                }
-                ok
+                self.monitor_assignment_law(property, value)
+                    && self.monitor_link_law(property, value)
+                    && self.monitor_protection_law(property, value)
             }
             0x0013..=0x0016 => {
-                let slot = (property - 0x0013 + 1) as usize;
-                if let Some(assignment) = self.phones_assignment_mut(slot) {
-                    // A monitor path is a stereo pair.  Store the pair's base
-                    // display channel, as the host does for Main Out.
-                    *assignment =
-                        (value >= 0.0).then_some(value as usize & !1);
-                }
-                if let Some(pair) = self.phones_assignment_pair(slot) {
-                    // A Control Room monitor path is stereo; assigning a
-                    // mono pair relinks it, as Main Out does.
-                    let _ = self.device.set_output_linked(pair, true);
-                    self.confirm_monitor_link(Some(pair));
-                }
-                self.refresh_cue_target(slot);
-                true
+                self.monitor_assignment_law(property, value)
+                    && self.monitor_link_law(property, value)
+                    && self.monitor_cue_law(property, value)
+                    && self.monitor_protection_law(property, value)
             }
             0x0017 => self.device.set_speaker_b(on).is_ok(),
-            0x0019 => {
-                // CueToChannel is a switch 0..4: 0 selects the Main Out
-                // assignment, 1..4 select the four Phones assignments.  The
-                // record is not an output channel number.
-                let code = value.round();
-                if !(0.0..=4.0).contains(&code) {
-                    return false;
-                }
-                let code = code as usize;
-                self.device.settings_mut().cue_target = Some(code);
-                let pair = self.cue_target_pair_for_code(code);
-                self.device.set_cue_target(pair).is_ok()
-            }
+            0x0019 => self.monitor_cue_law(property, value),
             0x001a => self.device.set_dim(on).is_ok(),
             0x0023 => {
                 self.pfl_mode = on;
