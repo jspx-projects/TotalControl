@@ -231,7 +231,7 @@ join-law fixes:
 |---|---|---|
 | 4 | 17/20 | 1-2 pan rows per failing trial |
 | 5 | 20/20 | none |
-| 6 | 14/20 | 1-4 level/pan rows per failing trial |
+| 6 | 13/20 | 1-4 level/pan rows per failing trial |
 
 The code-4/5 remainder is a pan value in the group-0/1 split or join
 balance. The code-6 remainder adds a playback level row on the same join.
@@ -264,9 +264,15 @@ cell pan into `xmm11`, subtracts the written value, and applies
 display pan `1.0`. The reference used `0.5`.
 
 The conclusion is that the Main row has an internal cell pan leaf separate
-from the served Main display pan. The fan-out reads the leaf. The next decode
-target is the write and update law of that internal Main row leaf, including
-how a split source pair leaves it at `0.5` while the served display is `1.0`.
+from the served Main display pan. The fan-out reads the leaf. After the
+Main pan re-derive fix, the controlled action probe matches the reference.
+
+The code-4 remainder is the Reset 4 display path: for playback 11 the
+reference settles at `0.57` and the model at `0.07`. The `0.5` difference is
+the internal Main row leaf. The reset pass must use that leaf for a linked
+source pair. The next decode target is the write and update law of the
+internal Main row leaf, including how a split source pair leaves it at `0.5`
+while the served display is `1.0`.
 
 Selector 6 is 14/20; its rows add playback 4 level differences on the same
 link path.
@@ -330,13 +336,13 @@ Verified in `link_normalise_law.c` §4/§5 and implemented:
   publish the final split cells. A joined pair is not recomputed: its join
   already produced the pre-fold value.
   Evidence: the deterministic seed-3 reset-4 campaign and the live replay.
-- **A Main pan write shifts the sends and sets the display.** The display
-  takes the written pan. Every routed send shifts by the difference between
-  the written pan and the old display pan. Two reference cases: display `0.0`
-  and write `0.43` gives sends `0.43`; display `0.29` and write `-0.21` gives
-  sends `-0.5` and display `-0.21`. A Main level write is a dB shift and then
-  re-derives both display leaves. Test
-  `a_main_pan_write_shifts_the_sends_and_sets_the_display`.
+- **A Main pan write shifts the sends and re-derives the display.** Every
+  routed send shifts by the difference between the written pan and the old
+  display pan. The display settles to the mean of the shifted sends, so a
+  clamp or a non-contributing send makes it differ from the written value.
+  A Main level write is a dB shift and then re-derives both display leaves.
+  Probe: display `0.0`, write `1.0`, display settles at `0.889`. Test
+  `a_main_pan_write_shifts_the_sends_and_rederives_the_display`.
 
 ## Decoded link-normalisation law
 

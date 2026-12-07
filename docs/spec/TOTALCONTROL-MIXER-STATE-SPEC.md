@@ -789,9 +789,9 @@ The host adds the difference between the written value and the old display
 level to every routed cell level, clamped to the field range, then rebuilds
 the display. A pan write shifts every routed send by the difference between
 the written pan and the old display pan, clamped to the field range, and
-sets the display pan to the written value. The served display level is the
-scan maximum. A source with no routed send has no cell to change and keeps
-the default display.
+re-derives the display pan as the mean of the shifted sends. The served
+display level is the scan maximum. A source with no routed send has no cell
+to change and keeps the default display.
 
 A strip field on a linked pair is pair-wide. A write to either member writes
 the same value to the partner, for every strip field below `0x36` except link

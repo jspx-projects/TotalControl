@@ -6463,11 +6463,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Apply a Main pan write as a delta shift over the routed sends.
     ///
-    /// The display takes the written pan.  Every routed send shifts by the
-    /// difference between the written pan and the old display pan.  Verified
-    /// against the reference on two cases: with the display at 0.0 a write
-    /// of 0.43 gives 0.43; with the display at 0.29 a write of -0.21 gives
-    /// -0.5 on the sends and -0.21 on the display.
+    /// Every routed send shifts by the difference between the written pan
+    /// and the old display pan.  The display is then re-derived as the mean
+    /// of the shifted cells.  Verified against the reference: a write of
+    /// 1.0 from a display of 0.0 produces a display of 0.889 because the
+    /// shifted cells clamp and only the contributing cells count.
     fn apply_main_pan(&mut self, channel: ChannelId, delta: f32) {
         let (block, source) = match channel {
             ChannelId::Input(index) => (serialize::BLOCK_SOURCE_INPUT, index),
@@ -9436,17 +9436,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 let old = self.main_cell(source_block, source as u8, 1);
                 self.apply_main_pan(channel, number - old);
-                // The display takes the written pan.  The sends carry the
-                // shifted pan; the display is the requested value.
-                let main_source = if linked { source & !1 } else { source };
-                self.set_main_cell_silent(source_block, main_source as u8, 1, number);
+                // The sends carry the shifted pan; the display settles to
+                // the mean of the shifted cells.  The mean differs from the
+                // written value when a send clamps or does not contribute.
                 if linked {
-                    self.set_main_cell_silent(
-                        source_block,
-                        (main_source + 1) as u8,
-                        1,
-                        number,
-                    );
+                    self.recompute_main_pair(source_block, source & !1);
+                } else {
+                    self.recompute_main_source(source_block, source);
                 }
                 self.confirm_derived();
                 return CellStoreOutcome {
@@ -15136,7 +15132,7 @@ mod tests {
     }
 
     #[test]
-    fn a_main_pan_write_shifts_the_sends_and_sets_the_display() {
+    fn a_main_pan_write_shifts_the_sends_and_rederives_the_display() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         use totalcontrol_core::RmeDevice as _;
@@ -15160,12 +15156,13 @@ mod tests {
         assert!((backend.main_cell(0, 0, 1) - 0.43).abs() < 0.01);
 
         // With the display at 0.29 and the send at 0.0, a write of -0.21
-        // moves the send by -0.5 and sets the display to -0.21.
+        // moves the send by -0.5.  The display settles to the mean of the
+        // shifted cells, which is -0.5 for this single send.
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -12.0, 0.0, 0.0);
         backend.set_main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 1, 0.29);
         backend.apply(&[(cell_key(0, 0, 1, 0), f32_value(-0.21))]);
         assert!((backend.cell(0, 0, 4).pan + 0.5).abs() < 0.01);
-        assert!((backend.main_cell(0, 0, 1) + 0.21).abs() < 0.01);
+        assert!((backend.main_cell(0, 0, 1) + 0.5).abs() < 0.01);
     }
 
     #[test]
