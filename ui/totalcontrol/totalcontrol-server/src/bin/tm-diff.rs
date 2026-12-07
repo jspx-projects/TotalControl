@@ -69,6 +69,9 @@ tm-diff — differential between two TotalMix Remote endpoints
                            (pin a recorded start_hash for reproducible reruns)
     --report <path>        write the JSON report
     --show <n>             rows per action in the summary (default: 8)
+    --settle-quiet-ms <n>  quiet window after a delta (default: 30)
+    --settle-absence-ms <n> absence window when no delta arrives (default: 60)
+    --settle-timeout-ms <n> hard settle cap (default: 300)
 
 The script shape:
 
@@ -85,6 +88,14 @@ const RESET_KEY: Key = [0x05, 0x00, 0x00, 0xd0];
 const REGISTRATION_KEY: Key = [0x1e, 0x00, 0x00, 0xb0];
 const RESET_NAMES_KEY: Key = [0x06, 0x00, 0x00, 0xd0];
 const TOTAL_RESET: f32 = 5002.0;
+
+/// A trial action is one independent set.  The `09` acknowledgement already
+/// proves the reference applied it; only a short quiet buffer is needed before
+/// the next action.  A 20-trial campaign gives the same result at 0, 10 and
+/// 60 ms absence, so the shipped window is twice the measured minimum of 5 ms.
+const TRIAL_SETTLE_QUIET: Duration = Duration::from_millis(5);
+const TRIAL_SETTLE_ABSENCE: Duration = Duration::from_millis(10);
+const TRIAL_SETTLE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Record kinds that change without a parameter write: the sequence and the
 /// clock and status blocks.
@@ -116,6 +127,9 @@ struct Config {
     expect_start_hash: Option<u64>,
     report: Option<PathBuf>,
     show: usize,
+    settle_quiet: Duration,
+    settle_absence: Duration,
+    settle_timeout: Duration,
 }
 
 #[derive(Clone)]
@@ -185,6 +199,9 @@ impl Config {
             expect_start_hash: None,
             report: None,
             show: 8,
+            settle_quiet: TRIAL_SETTLE_QUIET,
+            settle_absence: TRIAL_SETTLE_ABSENCE,
+            settle_timeout: TRIAL_SETTLE_TIMEOUT,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -224,6 +241,21 @@ impl Config {
                 }
                 "--report" => config.report = Some(PathBuf::from(value()?)),
                 "--show" => config.show = value()?.parse().map_err(|_| "bad --show")?,
+                "--settle-quiet-ms" => {
+                    config.settle_quiet = Duration::from_millis(
+                        value()?.parse().map_err(|_| "bad --settle-quiet-ms")?,
+                    )
+                }
+                "--settle-absence-ms" => {
+                    config.settle_absence = Duration::from_millis(
+                        value()?.parse().map_err(|_| "bad --settle-absence-ms")?,
+                    )
+                }
+                "--settle-timeout-ms" => {
+                    config.settle_timeout = Duration::from_millis(
+                        value()?.parse().map_err(|_| "bad --settle-timeout-ms")?,
+                    )
+                }
                 "--help" | "-h" => {
                     print!("{USAGE}");
                     std::process::exit(0);
@@ -1173,9 +1205,9 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
                 .map_err(|error| format!("{}: set: {error}", config.b.label))?;
             let _ = a.wait_for_settled_with(
                 mark,
-                Duration::from_millis(80),
-                Duration::from_millis(300),
-                Duration::from_secs(3),
+                config.settle_quiet,
+                config.settle_absence,
+                config.settle_timeout,
             );
             for (key, value) in &set {
                 shadow_a.insert(*key, *value);
@@ -1188,12 +1220,11 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
         // completion evidence is the quiesced delta stream.
         let pre_a = fetch(&a, &config.a.label)?;
         let pre_b = fetch(&b, &config.b.label)?;
-        let mark_a = a.delta_count();
-        let mark_b = b.delta_count();
+        // The reset acknowledgement is the completion of the transition.
+        // The full-state fetch below reads the applied state directly; a
+        // delta-drain wait here would only add a fixed delay per trial.
         reset_endpoint(&mut a, config.reset_code)?;
         reset_endpoint(&mut b, config.reset_code)?;
-        let _ = a.wait_for_settled(mark_a, Duration::from_secs(5));
-        let _ = b.wait_for_settled(mark_b, Duration::from_secs(5));
         let state_a = fetch(&a, &config.a.label)?;
         let state_b = fetch(&b, &config.b.label)?;
         let Some(op) = reset_ops::get(config.reset_code.round() as i64) else {

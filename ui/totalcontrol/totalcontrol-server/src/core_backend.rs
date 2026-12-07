@@ -272,15 +272,8 @@ struct CellLawContext {
     dest: usize,
     field: u16,
     number: f32,
-    channel: ChannelId,
     linked: bool,
     split: bool,
-    side: usize,
-    matrix_block: usize,
-    gain: f32,
-    level: f32,
-    was_unrouted: bool,
-    reference: bool,
     fader_old: Option<f32>,
     source_indexes: Vec<usize>,
 }
@@ -9281,35 +9274,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         } else {
             context.source
         };
+        // `cell_helper_a` always recomputes the display from the scanned
+        // cell leaves.  The write itself never assigns the display value; a
+        // first routing is a `cell_followup` send move, not a Main write.
         self.recompute_main_source(context.source_block, main_source);
-        // A write to the hidden odd side of a linked output pair does not
-        // reach the Main row: the scan skips that side.  Only a split
-        // destination or the even side is a visible write.
-        let visible = context.split || context.side == 0;
-        if visible
-            && context.field == 0
-            && context.gain > 0.0
-            && (context.was_unrouted || context.reference)
-        {
-            self.set_main_cell_silent(
-                context.source_block,
-                main_source as u8,
-                0,
-                context.level,
-            );
-            if context.split && context.linked {
-                let pan = self
-                    .device
-                    .pair_block_balance(context.channel, context.matrix_block)
-                    .unwrap_or(if context.side == 0 { -100 } else { 100 });
-                self.set_main_cell_silent(
-                    context.source_block,
-                    main_source as u8,
-                    1,
-                    pan as f32 / 100.0,
-                );
-            }
-        }
     }
 
     /// The `MainMirror` law.  The hidden odd Main row follows the even row of
@@ -9498,17 +9466,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 ChannelId::Output(_) => sources,
             };
         }
-        // A live cell write replaces the stored leaf for the addressed
-        // source channel.  On a split destination the side selects the
-        // source, so only that side's source leaf changes.
-        let store_sources: Vec<ChannelId> = if split {
-            vec![if linked {
-                Self::source_for_destination_side(channel, side)
-            } else {
-                channel
+        // A linked source pair is served as one base column.  A split
+        // destination stores both sides under that base: the even cell at
+        // the left row and the same base cell at the right row.  The wire
+        // key always names the base source.  The device write still targets
+        // the side's physical source (`model_setter` writes the addressed
+        // cell; the split fader write selects the side).
+        let store_sources: Vec<ChannelId> = if linked {
+            vec![match channel {
+                ChannelId::Input(index) => ChannelId::Input(index & !1),
+                ChannelId::Playback(index) => ChannelId::Playback(index & !1),
+                ChannelId::Output(index) => ChannelId::Output(index & !1),
             }]
         } else {
-            sources.clone()
+            vec![channel]
         };
         let source_indexes: Vec<usize> = store_sources
             .iter()
@@ -9524,10 +9495,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         } else {
             None
         };
-        let mut gain = 0.0f32;
-        let mut level = number;
-        let mut was_unrouted = false;
-        let mut reference = false;
         let handled = match field {
             0 => {
                 // A split destination shows a linked source pair with
@@ -9559,10 +9526,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     };
                     (gain, level)
                 };
-                gain = computed_gain;
-                level = computed_level;
-                was_unrouted = self.device.routed_pairs_for(channel).is_empty();
-                reference = dest - HARDWARE_DESTINATION_BASE < 2;
+                let gain = computed_gain;
+                let level = computed_level;
                 if !muted {
                     if !split {
                         // A linked output pair has one pair-level send.
@@ -9659,15 +9624,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 dest,
                 field,
                 number,
-                channel,
                 linked,
                 split,
-                side,
-                matrix_block: block,
-                gain,
-                level,
-                was_unrouted,
-                reference,
                 fader_old,
                 source_indexes,
             })
@@ -10792,12 +10750,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         if joined {
-            // The odd destination row is no longer a served mono row.  Its
-            // absence marks that the fold already ran, so the repair below is
-            // idempotent.
+            // A join folds into the even row and leaves the odd row stored.
+            // The device keeps the cell array; the protocol hides the odd row
+            // while the pair is linked (`cell_displayed`).  The stored value
+            // becomes visible again when the pair later splits, so erasing it
+            // would invent a default.  The hidden marker keeps the repair
+            // from folding a joined pair a second time.
             let odd = dest + 1;
-            self.cells
-                .retain(|(_, _, destination), _| *destination as usize != odd);
+            for ((_, _, destination), cell) in self.cells.iter_mut() {
+                if *destination as usize == odd {
+                    cell.materialised = false;
+                }
+            }
         }
     }
 
@@ -13971,14 +13935,14 @@ mod tests {
             "the left source does not reach the right block"
         );
         assert_eq!(
-            backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 5).level,
-            -18.0,
-            "the right source cell is updated"
-        );
-        assert_ne!(
             backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 5).level,
             -18.0,
-            "the left source cell at the right destination is not updated"
+            "the pair base cell carries the right side value"
+        );
+        assert_ne!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 5).level,
+            -18.0,
+            "the hidden odd cell is not the served value"
         );
         assert!(
             (backend
@@ -15107,6 +15071,102 @@ mod tests {
         assert!((main(&backend) + 10.0).abs() < 0.01);
         assert!((level(&backend, 2) + 10.0).abs() < 0.01);
         assert!((level(&backend, 4) + 24.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_quieter_reference_write_leaves_the_louder_send_on_the_main() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut device = MockDevice::open_uc().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("unlink input pair 0");
+        device.set_pan(ChannelId::Input(0), 0, 0).expect("centre");
+        device.settings_mut().main_out = Some(0);
+        let mut backend = CoreBackend::new(device);
+
+        // A routed send on another pair sets the display to -12 dB.
+        backend.apply(&[(cell_key(0, 4, 0, 0), f32_value(-12.0))]);
+        assert!((backend.main_cell(0, 0, 0) + 12.0).abs() < 0.01);
+        // A quieter write to the reference pair does not assign the display
+        // value; `cell_helper_a` keeps the scan maximum.
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-20.0))]);
+        assert!((backend.main_cell(0, 0, 0) + 12.0).abs() < 0.01);
+        // A louder reference send does raise it.
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        assert!((backend.main_cell(0, 0, 0) + 6.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn an_output_join_keeps_the_hidden_odd_row_for_a_later_split() {
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display pair 0 is internal pair 1 on the UCX.  Playback pair 0 is
+        // split so the two destination rows carry independent pans.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_playback_linked(0, false)
+            .expect("split playback pair 0");
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 2, -6.0, 0.3, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 0, 3, -6.0, 0.7, 0.0);
+
+        // The join folds the even row and hides the odd row.  The stored odd
+        // pan stays for the next split (`model_setter` group-2 join writes
+        // only the even row).
+        backend.normalise_output_pair(2, true);
+        assert!((backend.cell(1, 0, 3).pan - 0.7).abs() < 0.001);
+        assert!(!backend.cell(1, 0, 3).materialised);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!(!blob.contains_key(&cell_key(0, 3, 1, 1)));
+
+        // A later split serves the preserved value again.
+        backend.normalise_output_pair(2, false);
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let pan = crate::record::value_f32(&blob[&cell_key(0, 3, 1, 1)]);
+        assert!((pan - 0.7).abs() < 0.001, "odd pan {pan}");
+    }
+
+    #[test]
+    fn a_split_destination_right_write_keeps_the_pair_base_cell() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Output pair 0 is split.  Playback pair 5 (sources 10/11) is
+        // linked and carries a loud send on the linked Phones pair, so the
+        // Main display stays at +6.02 dB.
+        // Display pair 0 is internal pair 1 on the UCX.
+        backend
+            .device_mut()
+            .set_output_linked(1, false)
+            .expect("split the display pair 0");
+        backend
+            .device_mut()
+            .set_playback_linked(5, true)
+            .expect("link playback pair 5");
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 10, 12, 6.02, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_PLAYBACK, 10, 3, -293.98, 0.0, 0.0);
+        backend.recompute_main_source(serialize::BLOCK_SOURCE_PLAYBACK, 10);
+
+        backend.apply(&[(cell_key(10, 3, 0, 1), f32_value(-53.0))]);
+
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        let level = crate::record::value_f32(&blob[&cell_key(10, 3, 0, 1)]);
+        assert!((level + 53.0).abs() < 0.01, "right cell {level}");
+        // The odd source column is hidden; the pair base carries the value.
+        assert!(!blob.contains_key(&cell_key(11, 3, 0, 1)));
+        // The write does not assign the Main display.
+        assert!((backend.main_cell(1, 10, 0) - 6.02).abs() < 0.01);
+        assert!(backend.main_cell(1, 10, 1).abs() < 0.01);
     }
 
     #[test]

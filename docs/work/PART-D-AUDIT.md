@@ -136,6 +136,22 @@ accepted as set records outside a full-state restore, so they remain at the
 reset value. They carry no mixer state. The desk note marks the scene
 disposable.
 
+## Tooling timing
+
+A set is complete when the peer returns its `09` acknowledgement. The state
+delta stream is secondary evidence for a derived value a later action reads;
+it is not the completion of the primary write. Trial tooling therefore uses a
+short quiet buffer, not a multi-second cap. A 20-trial code-4 campaign gives
+the same 17/20 result at 0, 10 and 60 ms absence, so the shipped window is
+5 ms quiet, 10 ms absence and a 100 ms cap. A multi-second wait per action
+only makes a campaign slow and has no correctness value. The reset
+acknowledgement is also completion evidence; the trial loop does not drain
+the reset delta stream before fetching. At this window a campaign runs at
+the reference's own change rate (about 7 changes/s), which is the floor. New
+differential or trial tooling must use the shortest evidence-backed window
+and make it configurable when a slower peer needs more. The rule is in
+`docs/work/bench/tools/TOOLING-TIMING.md`.
+
 ## Verification
 
 - `cargo test -p totalcontrol-core --lib --features alsa`
@@ -208,16 +224,23 @@ second regime is gone. The reset metric now separates a standing campaign gap
 from a record the reset changed; a reset failure is a record whose post-reset
 values differ and whose value the reset changed on either endpoint.
 
-Current 20-trial results with the mock at 48 kHz:
+Current 20-trial results with the mock at 48 kHz after the cell-write and
+join-law fixes:
 
 | selector | clean | remaining |
 |---|---|---|
-| 4 | 12/20 | 2-8 rows per failing trial |
-| 5 | 12/20 | 2-16 rows per failing trial |
-| 6 | 13/20 | 2-6 rows per failing trial |
+| 4 | 17/20 | 1 row per failing trial |
+| 5 | 12/20 | 2-10 rows per failing trial |
+| 6 | 13/20 | 4-6 rows per failing trial |
 
-Every remaining row is a standing action-cell/Main residual that the reset
-does not change. The largest remaining classes are:
+The code-4 remainder is a hidden odd-row pan on a split destination. The
+code-5/6 remainder is the Main row after a group-0/1 join: the level and pan
+of playback sources. The group-0/1 join decode needs a second pass; the
+current ratio formula does not explain the pan-derived gains in the
+`model_setter` join branch.
+
+The older remaining classes were action-cell/Main residuals. The largest
+were:
 
 - a cell written on one side of a split destination where the source pair was
   linked at write time; the model loses or remaps the addressed source cell;
@@ -229,6 +252,31 @@ transition. The next decode target is the `model_setter` cell-write fan-out:
 the addressed source cell, the pair mirror, `cell_followup`, and the Main
 recompute. The reset link law itself is decoded and recorded in
 `link_normalise_law.c`.
+
+## Decoded cell-write, display and join laws
+
+Verified in `link_normalise_law.c` §5, §8b and §11 and implemented in
+`core_backend.rs`:
+
+- **A client cell write stores the addressed value in the pair-base column.**
+  `model_setter` writes the addressed cell through `cell_value_setter`; a
+  linked source's odd column is hidden, so the served key always names the
+  even base. At a split destination the base cell on the left row carries the
+  even source and the base cell on the right row carries the odd source. The
+  device write is separate and addresses the side's physical source.
+  Evidence: reference state after a right-side write, plus the split fader
+  capture in `bench/data/ucx-split-link-20261203/`.
+- **The Main display is always the `cell_helper_a` scan.** A cell write never
+  assigns the display level or pan. A quieter write to the reference submix
+  leaves a louder send's display value in place. The direct-assignment branch
+  in `cell_main_scan_law` is removed. Evidence: reference left/right writes
+  at display pair 0 while a +6.02 dB send on the linked Phones pair stayed
+  the maximum.
+- **An output join hides the odd row and keeps its leaves.** `model_setter`'s
+  group-2 join writes the even row; `FUN_140009d10` skips the odd row of a
+  linked output pair. The stored odd level, pan and flags are not erased and
+  become visible again at the next split. Evidence: decompiled join branch,
+  pair-mirror served-row test, and the deterministic join/split trial.
 
 ## Decoded link-normalisation law
 

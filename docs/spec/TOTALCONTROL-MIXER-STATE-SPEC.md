@@ -709,11 +709,16 @@ and flags. The read projection hides the odd row while the pair is linked. A
 later split reveals the stored odd leaves again. The split body rewrites the
 row levels and preserves the row pans.
 
-A split destination has one mono cell per side. A cell write addresses that
-side's source: a linked source pair uses its even channel on the left and its
-odd channel on the right. The other source cell at that destination does not
-change. The displayed level of a linked source pair is the device gain plus
-6.02 dB.
+A split destination has one mono cell per side. The served key names the
+source pair base: a linked source pair is served by its even column, and the
+odd column is hidden. The even cell at the left row carries the even source's
+value; the same base cell at the right row carries the odd source's value.
+A client write stores the addressed value in the base column at the addressed
+row. The device write is separate: it addresses the side's source, the even
+source on the left block and the odd source on the right block. A split
+destination's cell pan is a stored value and writes no device pan; the side
+is the pan. The displayed level of a linked source pair is the device gain
+plus 6.02 dB.
 
 A stored cell level above the fader maximum is written at the maximum and
 stored at the matching display value. The fader maximum is linear `2.0`,
@@ -771,11 +776,13 @@ with the rate. At 1x every output pair contributes; at 2x the last two pairs do
 not raise the display; at 4x the last three do not. After Reset 2000 a routed
 send outside the present set keeps the -65 dB Main display.
 
-Every level or pan cell write rebuilds the display. A level write that is the
-first routing of an unrouted source, or that targets the reference submix
-(display output pair 0), also sets the display level directly to the written
-value. The display change is silent in the action delta: the served state
-changes and the delta does not carry the Main record.
+Every level or pan cell write recomputes the display from the scanned leaves.
+The write never assigns the display level or pan. A write to the reference
+submix (display output pair 0) follows the same maximum over the scanned sends
+as any other write; a quieter send there leaves a louder send's value in
+place. A first routing moves the source's other sends through the separate
+`cell_followup` law. The display change is silent in the action delta: the
+served state changes and the delta does not carry the Main record.
 
 A level or pan write to the Main display is a master shift over the routed
 sends, not an assignment. The host adds the difference between the written
