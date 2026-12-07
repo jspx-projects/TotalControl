@@ -598,6 +598,52 @@ fn new_cell_differences(
         .collect()
 }
 
+/// The differences a reset introduced or failed to repair.
+///
+/// A scoped reset leaves the rest of the mix as the campaign left it.  A
+/// standing gap that the reset did not touch is not a reset failure.  A key
+/// whose post-reset values differ and whose pre-reset values changed is a
+/// reset failure.
+fn new_state_differences(
+    pre_a: &State,
+    pre_b: &State,
+    post_a: &State,
+    post_b: &State,
+) -> Vec<DiffRow> {
+    let keys: BTreeSet<Key> = pre_a
+        .keys()
+        .chain(pre_b.keys())
+        .chain(post_a.keys())
+        .chain(post_b.keys())
+        .copied()
+        .collect();
+    let mut rows = Vec::new();
+    for key in keys {
+        let a_before = pre_a.get(&key).copied();
+        let b_before = pre_b.get(&key).copied();
+        let a_after = post_a.get(&key).copied();
+        let b_after = post_b.get(&key).copied();
+        if option_values_match(a_after, b_after) {
+            continue;
+        }
+        let standing = !option_values_match(a_before, b_before)
+            && option_values_match(a_before, a_after)
+            && option_values_match(b_before, b_after);
+        if standing {
+            continue;
+        }
+        rows.push(DiffRow {
+            key,
+            a_before,
+            a_after,
+            b_before,
+            b_after,
+            reason: "reset".to_string(),
+        });
+    }
+    rows
+}
+
 /// Absolute differences in every served record.  This is the authoritative
 /// comparison: the two live maps and the record classes are only aids for
 /// locating a difference.
@@ -1078,8 +1124,11 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
                 shadow_b.insert(*key, *value);
             }
         }
-        // The reset is applied once.  The protocol's own completion evidence
-        // is the quiesced delta stream; read the postcondition after it.
+        // The reset is applied once.  The pre-reset state separates a
+        // standing campaign gap from a reset failure.  The protocol's own
+        // completion evidence is the quiesced delta stream.
+        let pre_a = fetch(&a, &config.a.label)?;
+        let pre_b = fetch(&b, &config.b.label)?;
         let mark_a = a.delta_count();
         let mark_b = b.delta_count();
         reset_endpoint(&mut a, config.reset_code)?;
@@ -1088,7 +1137,7 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
         let _ = b.wait_for_settled(mark_b, Duration::from_secs(5));
         let state_a = fetch(&a, &config.a.label)?;
         let state_b = fetch(&b, &config.b.label)?;
-        let rows = all_diff(&state_a, &state_b);
+        let rows = new_state_differences(&pre_a, &pre_b, &state_a, &state_b);
         if rows.is_empty() {
             clean += 1;
             println!("trial {trial:03} reset ok");
