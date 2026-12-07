@@ -145,6 +145,37 @@ disposable.
 - 100 randomised reset trials against the reference UCX, capture order
   restored afterwards.
 
+## Next item: link-reset Main fold and split cells
+
+The per-code scope trials isolate the residual:
+
+- `5003` is clean.
+- `1` and `7` are clean apart from a Main-row reconcile of a standing
+  campaign gap.
+- `4`, `5` and `6` leave Main-row level and pan differences, plus
+  split-destination cell differences.
+
+The decode is `cell_main_law_ucx.c` section 5 and `reset_mix_link.c`:
+
+- the Main display is the maximum over output pairs 0..6 (wire destinations
+  2..15), floored at -65 dB;
+- the pan is the arithmetic mean over the destinations where the destination
+  pair or the source pair is linked;
+- a link transition writes the link through `model_setter`; a no-change link
+  does not rebuild the cells;
+- a join folds a linked source pair and removes the +6.02 dB display offset at
+  a linked destination;
+- a split writes hard -1/+1 (preference off) and stores the pair-sum offset at
+  a split destination;
+- a mono source into a split destination uses the sine split.
+
+The model implements these in `normalise_source_pair`,
+`normalise_output_pair` and `main_display`. The trial finds a remaining
+difference from a random pre-state. The next step is to reproduce one failing
+trial's action sequence from its report in a unit test, then compare the cell
+store after each action and after the reset. The law changes only after that
+comparison.
+
 ## Recommended order
 
 1. UC capture of the served state; settle the FX/status leaf set and the
