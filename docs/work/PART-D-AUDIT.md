@@ -231,7 +231,7 @@ join-law fixes:
 |---|---|---|
 | 4 | 17/20 | 1-2 pan rows per failing trial |
 | 5 | 20/20 | none |
-| 6 | pending | after the Main pan law |
+| 6 | 14/20 | 1-4 level/pan rows per failing trial |
 
 The code-4/5 remainder is a pan value in the group-0/1 split or join
 balance. The code-6 remainder adds a playback level row on the same join.
@@ -245,9 +245,10 @@ law makes selector 5 20/20 clean.
 
 Selector 4 remains at 17/20. The remaining rows are split-cell pans on
 playback 11 and playback 6: after Reset 4 the reference writes `0.0` at
-playback 11 destination 3 and a different Main pan. The next decode target is
-the group-2 split pan branch for a linked source pair (the monitor playback
-pair).
+playback 11 destination 3 and a different Main pan. Selector 6 is 14/20; its
+rows add playback 4 level differences on the same linked-source link path.
+The next decode target is the group-2 split/join pan branch for a linked
+source pair (the monitor playback pair).
 
 The older remaining classes were action-cell/Main residuals. The largest
 were:
