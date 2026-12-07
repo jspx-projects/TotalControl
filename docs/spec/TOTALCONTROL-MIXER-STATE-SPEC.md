@@ -1420,6 +1420,11 @@ other block-3 global is a `Set` on a monitor field: `SetFieldStore` stores the
 field and `SetDerivedReconcile` applies the device side effect and reprojects
 the monitor state.
 
+The Set row runs three separate bodies for every input and playback scalar
+set. `SetFieldStore` validates, stores and writes the addressed field.
+`SetLinkedMirror` writes the partner of a pair-wide field. `SetDerivedReconcile`
+refreshes the playback matrix projection and the PFL destination flags.
+
 The matrix is a total function from one transition to one ordered derivation.
 It is not a rewrite relation. A change set is output, never a new transition.
 

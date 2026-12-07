@@ -1271,6 +1271,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         let before = self.state.clone();
         let mut outcome = WriteOutcome::Rejected;
+        let mut stored = false;
         for law in order {
             match law {
                 LawId::SoloPflExclusive => {
@@ -1282,15 +1283,52 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 LawId::SetFieldStore => {
                     outcome = self.set_input_bool_inner(index, field_id, on);
+                    stored = outcome != WriteOutcome::Rejected;
                 }
-                LawId::SetLinkedMirror
-                | LawId::SetDerivedReconcile
-                | LawId::SetPostcondition => {}
+                LawId::SetLinkedMirror => {
+                    if stored {
+                        self.set_input_bool_mirror(index, field_id, on);
+                    }
+                }
+                LawId::SetDerivedReconcile => {
+                    if stored {
+                        self.set_input_bool_derived(field_id);
+                    }
+                }
+                LawId::SetPostcondition => {}
                 other => log::warn!("Set row contains an unsupported law: {other:?}"),
             }
         }
         self.finish_law_transition(TransitionKind::Set, &before);
         outcome
+    }
+
+    /// `SetLinkedMirror` for an input boolean.  A linked pair carries one
+    /// value for every field except Phase.  The addressed store already ran;
+    /// this writes the partner through the same store body, not through the
+    /// row, so the mirror cannot recurse.
+    fn set_input_bool_mirror(&mut self, index: usize, field_id: FieldId, on: bool) {
+        if field_id == FieldId::Phase || !self.device.input_pair_linked(index / 2) {
+            return;
+        }
+        let partner = index ^ 1;
+        if partner < self.device.inputs().len() {
+            let outcome = self.set_input_bool_inner(partner, field_id, on);
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "linked input {} {field_id:?} mirror did not confirm: {outcome:?}",
+                    partner
+                );
+            }
+        }
+    }
+
+    /// `SetDerivedReconcile` for an input boolean.  PFL flags the destination
+    /// cells; other input booleans have no derived leaf.
+    fn set_input_bool_derived(&mut self, field_id: FieldId) {
+        if field_id == FieldId::Pfl {
+            self.refresh_solo_cell_flags();
+        }
     }
 
     /// Set one model-owned input boolean through the state and a write plan.
@@ -1430,7 +1468,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         };
         if self.channel_pfl(channel) == Some(on) {
-            self.refresh_solo_cell_flags();
             self.reconcile_channel_bool(id, FieldId::Pfl, on, WriteOutcome::Acked, Some(on));
             return WriteOutcome::Acked;
         }
@@ -1458,7 +1495,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::TimedOut
             }
         };
-        self.refresh_solo_cell_flags();
         let actual = self.channel_pfl(channel);
         self.reconcile_channel_bool(id, FieldId::Pfl, on, outcome, actual);
         outcome
@@ -1966,6 +2002,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         let before = self.state.clone();
         let mut outcome = WriteOutcome::Rejected;
+        let mut stored = false;
         for law in order {
             match law {
                 LawId::SoloPflExclusive => {
@@ -1977,15 +2014,54 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 LawId::SetFieldStore => {
                     outcome = self.set_playback_bool_inner(index, field_id, on);
+                    stored = outcome != WriteOutcome::Rejected;
                 }
-                LawId::SetLinkedMirror
-                | LawId::SetDerivedReconcile
-                | LawId::SetPostcondition => {}
+                LawId::SetLinkedMirror => {
+                    if stored {
+                        self.set_playback_bool_mirror(index, field_id, on);
+                    }
+                }
+                LawId::SetDerivedReconcile => {
+                    if stored {
+                        self.set_playback_bool_derived(field_id, outcome);
+                    }
+                }
+                LawId::SetPostcondition => {}
                 other => log::warn!("Set row contains an unsupported law: {other:?}"),
             }
         }
         self.finish_law_transition(TransitionKind::Set, &before);
         outcome
+    }
+
+    /// `SetLinkedMirror` for a playback boolean.  PFL is the pair-wide
+    /// playback boolean; mute already carries its linked-pair target list.
+    fn set_playback_bool_mirror(&mut self, index: usize, field_id: FieldId, on: bool) {
+        if field_id != FieldId::Pfl || !self.device.playback_linked(index / 2) {
+            return;
+        }
+        let partner = index ^ 1;
+        if partner < self.device.playbacks().len() {
+            let outcome = self.set_playback_bool_inner(partner, field_id, on);
+            if outcome != WriteOutcome::Acked {
+                log::warn!(
+                    "linked playback {} {field_id:?} mirror did not confirm: {outcome:?}",
+                    partner
+                );
+            }
+        }
+    }
+
+    /// `SetDerivedReconcile` for a playback boolean.  PFL refreshes the
+    /// destination cells; a confirmed non-PFL boolean refreshes the matrix
+    /// projection and the playback read-back.
+    fn set_playback_bool_derived(&mut self, field_id: FieldId, outcome: WriteOutcome) {
+        if field_id == FieldId::Pfl {
+            self.refresh_solo_cell_flags();
+        } else if outcome == WriteOutcome::Acked {
+            self.refresh_cells_from_device();
+            self.reconcile_playback_bools();
+        }
     }
 
     /// Set one playback boolean from the typed action.
@@ -2114,10 +2190,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let outcome = plan.execute(&mut self.device);
         let actual = self.playback_bool(index, field_id);
         self.reconcile_channel_bool_with(id, field_id, on, expected, outcome, actual);
-        if outcome == WriteOutcome::Acked {
-            self.refresh_cells_from_device();
-            self.reconcile_playback_bools();
-        }
         outcome
     }
 
@@ -2147,9 +2219,58 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         let before = self.state.clone();
-        let outcome = self.set_playback_number_inner(index, field_id, requested);
+        let mut outcome = WriteOutcome::Rejected;
+        let mut stored = false;
+        for law in order {
+            match law {
+                LawId::SetFieldStore => {
+                    outcome = self.set_playback_number_inner(index, field_id, requested);
+                    stored = outcome != WriteOutcome::Rejected;
+                }
+                LawId::SetLinkedMirror => {
+                    if stored {
+                        self.set_playback_number_mirror(
+                            index,
+                            field_id,
+                            requested,
+                            outcome,
+                        );
+                    }
+                }
+                LawId::SetDerivedReconcile => {
+                    if stored && outcome == WriteOutcome::Acked {
+                        self.refresh_cells_from_device();
+                    }
+                }
+                LawId::SetPostcondition | LawId::SoloPflExclusive => {}
+                other => log::warn!("Set row contains an unsupported law: {other:?}"),
+            }
+        }
         self.finish_law_transition(TransitionKind::Set, &before);
         outcome
+    }
+
+    /// `SetLinkedMirror` for a playback number.  Width is the pair-wide
+    /// playback number; the partner model leaf follows the same outcome.
+    fn set_playback_number_mirror(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+        outcome: WriteOutcome,
+    ) {
+        if field_id != FieldId::Width || !self.device.playback_linked(index / 2) {
+            return;
+        }
+        let partner = index ^ 1;
+        let actual = self.playback_number(partner, field_id);
+        self.reconcile_width_partner(
+            Family::Playback,
+            index,
+            requested,
+            outcome,
+            actual,
+        );
     }
 
     /// Set one playback numeric field through the state and a write plan.
@@ -2201,15 +2322,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::Acked,
                 Some(requested),
             );
-            if field_id == FieldId::Width {
-                self.reconcile_width_partner(
-                    Family::Playback,
-                    index,
-                    requested,
-                    WriteOutcome::Acked,
-                    Some(requested),
-                );
-            }
             return WriteOutcome::Acked;
         }
         self.state
@@ -2239,18 +2351,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let outcome = plan.execute(&mut self.device);
         let actual = self.playback_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
-        if field_id == FieldId::Width {
-            self.reconcile_width_partner(
-                Family::Playback,
-                index,
-                requested,
-                outcome,
-                actual,
-            );
-        }
-        if outcome == WriteOutcome::Acked {
-            self.refresh_cells_from_device();
-        }
         outcome
     }
 
@@ -3092,9 +3192,50 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         let before = self.state.clone();
-        let outcome = self.set_input_number_inner(index, field_id, requested);
+        let mut outcome = WriteOutcome::Rejected;
+        let mut stored = false;
+        for law in order {
+            match law {
+                LawId::SetFieldStore => {
+                    outcome = self.set_input_number_inner(index, field_id, requested);
+                    stored = outcome != WriteOutcome::Rejected;
+                }
+                LawId::SetLinkedMirror => {
+                    if stored {
+                        self.set_input_number_mirror(index, field_id, requested, outcome);
+                    }
+                }
+                LawId::SetDerivedReconcile | LawId::SetPostcondition => {}
+                LawId::SoloPflExclusive => {}
+                other => log::warn!("Set row contains an unsupported law: {other:?}"),
+            }
+        }
         self.finish_law_transition(TransitionKind::Set, &before);
         outcome
+    }
+
+    /// `SetLinkedMirror` for an input number.  Width is the pair-wide input
+    /// number; the device write already reaches both sides, so the partner
+    /// model leaf follows the same outcome.
+    fn set_input_number_mirror(
+        &mut self,
+        index: usize,
+        field_id: FieldId,
+        requested: f32,
+        outcome: WriteOutcome,
+    ) {
+        if field_id != FieldId::Width || !self.device.input_pair_linked(index / 2) {
+            return;
+        }
+        let partner = index ^ 1;
+        let actual = self.input_number(partner, field_id);
+        self.reconcile_width_partner(
+            Family::Input,
+            index,
+            requested,
+            outcome,
+            actual,
+        );
     }
 
     /// Set one model-owned input numeric field through the state and a write
@@ -3180,15 +3321,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::Acked,
                 Some(requested),
             );
-            if field_id == FieldId::Width {
-                self.reconcile_width_partner(
-                    Family::Input,
-                    index,
-                    requested,
-                    WriteOutcome::Acked,
-                    Some(requested),
-                );
-            }
             return WriteOutcome::Acked;
         }
         self.state
@@ -3218,15 +3350,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let outcome = plan.execute(&mut self.device);
         let actual = self.input_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
-        if field_id == FieldId::Width {
-            self.reconcile_width_partner(
-                Family::Input,
-                index,
-                requested,
-                outcome,
-                actual,
-            );
-        }
         outcome
     }
 
@@ -7311,16 +7434,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         "input {field_id:?} {index} write not acknowledged: {outcome:?}"
                     );
                 }
-                // The typed semantic path bypasses the generic strip
-                // mirror.  A linked pair still mirrors every strip field
-                // below 0x36 except link (0) and phase (7); gain is a
-                // per-channel preamp value on this model family.
-                if property != 0x0007 && self.device.input_pair_linked(index / 2) {
-                    let partner = index ^ 1;
-                    if partner < self.device.inputs().len() {
-                        let _ = self.set_input_bool(partner, field_id, on);
-                    }
-                }
                 return true;
             }
             if property == 0x0009 {
@@ -7520,12 +7633,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let outcome = self.set_playback_bool(index, FieldId::Pfl, on);
             if outcome != WriteOutcome::Acked {
                 log::warn!("playback PFL {index} write not acknowledged: {outcome:?}");
-            }
-            if self.device.playback_linked(index / 2) {
-                let partner = index ^ 1;
-                if partner < self.device.playbacks().len() {
-                    let _ = self.set_playback_bool(partner, FieldId::Pfl, on);
-                }
             }
             return true;
         }
