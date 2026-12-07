@@ -243,12 +243,24 @@ difference from the old display pan. The model had a stale display pan, so
 it shifted the send to `0.763` where the reference kept `0.43`. The corrected
 law makes selector 5 20/20 clean.
 
-Selector 4 remains at 17/20. The remaining rows are split-cell pans on
-playback 11 and playback 6: after Reset 4 the reference writes `0.0` at
-playback 11 destination 3 and a different Main pan. Selector 6 is 14/20; its
-rows add playback 4 level differences on the same linked-source link path.
-The next decode target is the group-2 split/join pan branch for a linked
-source pair (the monitor playback pair).
+Selector 4 remains at 17/20. The trace for trial 16 shows the exact path:
+
+- output pair 0 is linked before the reset, and the source pair 10/11 is
+  split;
+- the Main display pan of playback 11 is `1.0` before the action;
+- the action writes `0.07`;
+- the reference cell at playback 11 destination 2 becomes `-0.43`;
+- the model cell becomes `-0.93`.
+
+The model applies the full delta `0.07 - 1.0 = -0.93` to the served cell
+pan `0.0`. The reference applies the same delta from a baseline of `0.5`, so
+the cell lands at `-0.43`. The baseline is the next decode target: the
+split-source Main pan fan-out for a source routed into a linked output pair.
+The output balance records are `0.0`, so the baseline comes from the source
+cell path, not the output fader.
+
+Selector 6 is 14/20; its rows add playback 4 level differences on the same
+link path.
 
 The older remaining classes were action-cell/Main residuals. The largest
 were:
