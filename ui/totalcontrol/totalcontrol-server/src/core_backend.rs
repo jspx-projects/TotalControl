@@ -2883,7 +2883,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.reconcile_output_numbers();
         if outcome == WriteOutcome::Acked && field_id == FieldId::OutputFaderLevel {
             if let Some(old) = fader_old {
-                self.fan_out_fader_delta(
+                self.group_fader_law(
                     Family::Output,
                     serialize::BLOCK_SOURCE_OUTPUT,
                     index,
@@ -8186,13 +8186,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             && candidate & enabled_stored == 0
     }
 
-    /// Move every other member of a fader group by the same dB delta.
+    /// The `GroupFader` law.  Move every other member of a fader group by the
+    /// same dB delta.
     ///
     /// The host reads the moved cell's own property-2 mask and moves the
     /// cells whose mask shares a selected group bit.  The stored-group enable
     /// flags only exclude their members from the free group; the free group
-    /// is the shift-click group.
-    fn fan_out_fader_delta(
+    /// is the shift-click group.  A Group row flag or membership change does
+    /// not move a fader; the Cell reconcile calls this body when a fader cell
+    /// moves.
+    fn group_fader_law(
         &mut self,
         family: Family,
         source_block: u8,
@@ -8296,9 +8299,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.group_fanout = false;
     }
 
-    /// Apply a solo flag to the other members of an enabled solo group at the
-    /// same destination.  The written cell supplies the current submix.
-    fn fan_out_solo_group(
+    /// The `GroupSolo` law.  Apply a solo flag to the other members of an
+    /// enabled solo group at the same destination.  The written cell supplies
+    /// the current submix.  A Group row flag or membership change does not
+    /// write a solo cell; the Cell flags store calls this body when the
+    /// written cell carries a group mask.
+    fn group_solo_law(
         &mut self,
         source_block: u8,
         source: usize,
@@ -8582,7 +8588,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.sync_cell(family, index, context.dest);
         }
         if let Some(old) = context.fader_old {
-            self.fan_out_fader_delta(
+            self.group_fader_law(
                 family,
                 context.source_block,
                 context.source,
@@ -8870,7 +8876,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // A plain click leaves it unchanged; a Groups card edit
                 // writes the new mask here.  A cell click does not select
                 // a submix; only an output fader does.
-                self.fan_out_solo_group(source_block, source, dest, number);
+                self.group_solo_law(source_block, source, dest, number);
                 true
             }
             _ => false,
@@ -11143,7 +11149,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         self.apply_mute_group_override();
                     }
                 }
-                LawId::GroupMembership | LawId::GroupSolo | LawId::GroupFader => {}
+                LawId::GroupMembership => {}
+                // A group enable or membership change does not move a fader
+                // or write a solo cell.  The Cell reconcile and flags store
+                // call the `GroupFader` and `GroupSolo` bodies when a cell
+                // that carries a group mask moves.
+                LawId::GroupSolo | LawId::GroupFader => {}
                 LawId::GroupGlobal => {}
                 other => log::warn!("Group row contains an unsupported law: {other:?}"),
             }
