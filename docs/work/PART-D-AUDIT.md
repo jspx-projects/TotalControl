@@ -355,6 +355,28 @@ Verified in `link_normalise_law.c` §4/§5 and implemented:
   Probe: display `0.0`, write `1.0`, display settles at `0.889`. Test
   `a_main_pan_write_shifts_the_sends_and_rederives_the_display`.
 
+## Output pair 8 anomaly
+
+A code-6 trial once left the reference with output pair 8 split after Reset 6
+while the model joined it, producing 183 rows.
+
+The monitor assignments at that trial are identical on both endpoints:
+Main Out `6`, Main B `-1`, Phones 1..4 `-1`. No trial action writes a block-3
+monitor assignment. Pair 8 is not in the monitor list, so the model's split
+refusal does not fire for it.
+
+The model's `1.0` link value is Reset 6's output join. Reset 6 uses
+`LinkMode::Admon`, which joins every playback and output pair. The reference
+kept pair 8 split in that run. The latest trace has both endpoints split pair
+8 after the action and both join it after Reset 6, so the 183-row result did
+not reproduce and is not a model refusal.
+
+The output link write path passes the wire channel to
+`is_monitor_output_pair` and `output_linked` without a display-to-internal
+conversion. Pairs 0..3 have different display and internal indices, so that
+domain is a latent open item. Pair 8 has the same index in both domains, so it
+is not the cause of this trial.
+
 ## Decoded link-normalisation law
 
 The full link law is now decoded from the Ghidra decompile of `model_setter`
