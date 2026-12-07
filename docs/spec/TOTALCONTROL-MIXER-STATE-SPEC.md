@@ -954,6 +954,10 @@ linked copy and group rebuild. The action table is the semantic form of that
 dispatch. The Reset row's body is the action script; the `Reset*` laws name its
 phases and postconditions. The script is not decomposed into per-field laws.
 
+The selector 4/5/6 link passes compare playback pairs in the output display
+domain. A monitor output pair keeps its link on the selector 4 split pass.
+Selectors 5 and 6 skip a Talk or Listen input pair on the join pass.
+
 Total Reset restores the profile's factory link set before it clears the
 matrix. On the UCX inputs 1/2 and 3/4 are split, the other input pairs are
 linked, and every playback and output pair is linked. A pair that was split

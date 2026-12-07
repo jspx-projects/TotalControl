@@ -9634,6 +9634,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             || (1..=4).any(|slot| self.phones_assignment_pair(slot) == Some(pair))
     }
 
+    /// The monitor output pair in the output display domain.
+    ///
+    /// Playback records and the block-3 Main/Phones assignments use display
+    /// channels.  The reset link transition compares its playback pair index
+    /// in that domain.  Main Out and Main B are stored internally, so convert
+    /// them back to display pairs first.
+    fn is_monitor_output_display_pair(&self, display_pair: usize) -> bool {
+        let settings = self.device.settings();
+        let order = self.device.output_display_order();
+        let main = settings
+            .main_out
+            .map(|pair| internal_to_display(&order, pair))
+            .or_else(|| {
+                let display = self.device.factory_main_out_channel();
+                (display >= 0.0).then_some(display as usize / 2)
+            });
+        let main_b = settings
+            .main_b_out
+            .map(|pair| internal_to_display(&order, pair));
+        Some(display_pair) == main
+            || Some(display_pair) == main_b
+            || (1..=4).any(|slot| {
+                self.phones_assignment(slot)
+                    .map(|channel| channel / 2)
+                    == Some(display_pair)
+            })
+    }
+
     /// The factory Main Out pair used when no Main Out assignment is stored.
     /// The unit reports the display channel; the model stores the internal
     /// pair.
@@ -10192,6 +10220,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.write_link(serialize::BLOCK_SOURCE_INPUT, channel, false);
         }
         for channel in 0..self.device.playbacks().len() {
+            // Playback records are addressed in display order.  The monitor
+            // assignments hold the output display channel; compare in that
+            // domain, not against the internal output pair.
+            if self.is_monitor_output_display_pair(channel / 2) {
+                continue;
+            }
             self.write_link(serialize::BLOCK_SOURCE_PLAYBACK, channel, false);
         }
         for channel in 0..self.device.outputs().len() {
@@ -10212,6 +10246,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             self.write_link(serialize::BLOCK_SOURCE_OUTPUT, pair * 2, true);
         }
         for pair in 0..(self.device.inputs().len() + 1) / 2 {
+            if self.is_monitor_input_pair(pair) {
+                continue;
+            }
             self.write_link(serialize::BLOCK_SOURCE_INPUT, pair * 2, true);
         }
         for pair in 0..(self.device.playbacks().len() + 1) / 2 {
@@ -10383,7 +10420,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                 }
                 for pair in 0..playbacks {
-                    if self.is_monitor_output_pair(pair) {
+                    if self.is_monitor_output_display_pair(pair) {
                         continue;
                     }
                     if self.device.playback_linked(pair) {
@@ -14855,6 +14892,61 @@ mod tests {
             backend.device().pan(ChannelId::Input(0), 0).unwrap(),
             0,
             "factory pans are centred"
+        );
+    }
+
+    #[test]
+    fn reset_4_keeps_the_display_monitor_pair_linked() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Main Out on the internal Phones pair. It is display pair 3 in the
+        // playback row, while the output row addresses internal pair 0.
+        backend.device_mut().settings_mut().main_out = Some(0);
+        backend
+            .device_mut()
+            .set_playback_linked(3, true)
+            .expect("link the Main Out playback pair");
+        backend
+            .device_mut()
+            .set_playback_linked(0, false)
+            .expect("split another playback pair");
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(4.0))]);
+
+        assert!(
+            backend.device().playback_linked(3),
+            "the display monitor pair stays linked"
+        );
+        assert!(
+            !backend.device().playback_linked(0),
+            "a non-monitor playback pair splits"
+        );
+        assert!(
+            backend.device().output_linked(0),
+            "the internal monitor output pair stays linked"
+        );
+    }
+
+    #[test]
+    fn reset_5_keeps_a_talk_or_listen_input_pair_split() {
+        use crate::record::f32_value;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().talk_channel = Some(2);
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split the Talk input pair");
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        backend.apply(&[(reset, f32_value(5.0))]);
+        assert!(
+            !backend.device().input_pair_linked(1),
+            "the Talk input pair keeps its link"
+        );
+        assert!(
+            backend.device().input_pair_linked(0),
+            "a non-monitor input pair joins"
         );
     }
 
