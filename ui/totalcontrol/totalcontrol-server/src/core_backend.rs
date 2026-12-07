@@ -6669,20 +6669,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// Rebuild the Main display for every source whose pair is split.
-    ///
-    /// A reset link transition splits pairs; the split path has no Main pass
-    /// of its own.  A join already derived the pre-fold Main value, so the
-    /// reset must not recompute a joined pair.
-    fn recompute_main_split(&mut self) {
-        let sources = self.all_sources();
-        for (source_block, source) in sources {
-            if !self.source_linked(source_block, source) {
-                self.recompute_main_source(source_block, source);
-            }
-        }
-    }
-
     /// The pair mirror `FUN_140009d10(model, 1)`: for every linked source
     /// pair, copy the even source's level, pan and flags cells to the odd
     /// source at every served destination row.  A served row is an even
@@ -11334,7 +11320,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 crate::reset_ops::MonitorMode::ClearAndZero => self.set_output_volumes(),
             },
             ResetStep::RecomputeMain => self.recompute_main_display(),
-            ResetStep::RecomputeMainSplit => self.recompute_main_split(),
             ResetStep::ClearSolos => self.clear_solos(),
             ResetStep::ApplyMain => self.apply_main_to_device(),
             ResetStep::Reconcile => {

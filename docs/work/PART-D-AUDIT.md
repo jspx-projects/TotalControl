@@ -341,17 +341,20 @@ Verified in `link_normalise_law.c` §4/§5 and implemented:
   destination cells (with the `+6.02` display offset for a linked source)
   but leaves the Main level and pan at their previous values. The controlled
   split showed cells `0 -> 6.02` with Main staying `0`.
-- **An output join derives Main from the pre-fold cells.** The join then
-  folds the cells. The controlled join showed cells `6.02 -> 0` with Main
-  becoming `6.02`; input 12 folded `-4.48 -> -10.5` with Main `-4.48`.
-  Equivalently the joined pair displays the folded gain plus the `+6.02`
-  pair-sum offset.
-- **A reset that splits pairs ends with a Main pass for the split sources.**
-  Selector 4 and the input part of selector 6 run `RecomputeMainSplit` after
-  the link transition. A split pair has no own Main pass, so the reset must
-  publish the final split cells. A joined pair is not recomputed: its join
-  already produced the pre-fold value.
-  Evidence: the deterministic seed-3 reset-4 campaign and the live replay.
+- **An output split publishes Main before it rewrites its own cells.** The
+  scan uses the new split projection over the current leaves. The split's own
+  `+6.02` cell is published by a later split or Main pass. This is the
+  playback-4 `5.52 dB` fix.
+- **An output join derives Main by the source-pair link state, then folds.**
+  A linked source pair derives from the pre-fold even cell, then folds; a
+  split source pair folds first, then derives from the folded even cell.
+  The controlled join with a linked pair showed cells `6.02 -> 0` with Main
+  staying `6.02`; trial 16 showed the split-source join writing `0.5`.
+- **Family 0 reset selectors run no separate Main pass.** Selectors `1`, `4`,
+  `5`, `6` and `7` publish Main only through the link transition's per-pair
+  scan. Selector 4 and the input part of selector 6 no longer run
+  `RecomputeMainSplit`.
+  Evidence: decoded `reset_mix_law.c` and the selector-4 campaign.
 - **A Main pan write shifts the sends and re-derives the display.** Every
   routed send shifts by the difference between the written pan and the old
   display pan. The display settles to the mean of the shifted sends, so a
@@ -413,12 +416,43 @@ published `6.02`. The old model did no split Main scan, so the next Main level
 write shifted every send by `5.52 dB` too little.
 
 The split law is `main_fanout_law.c` section 4b. Code-6 campaigns go from
-14/20 to **20/20 clean**. Code 5 stays 20/20. Code 4 stays 18/20.
+14/20 to **20/20 clean**. Code 5 stays 20/20. Code 4 improves from 18/20 to
+**19/20**: the playback-6 Main pan row is fixed by removing the extra family-0
+`RecomputeMain` step. The remaining selector-4 row is input 15 Main level, a
+`0.015 dB` difference that appears with family-0's per-pair Main pass.
 
-A transient first-split Main pan still differs: the reference wrote `0.044`
-where the model wrote `-0.156`. The next split publishes `-0.156` on both
-endpoints, so it does not reach the reset state. The exact pan ordering inside
-the split remains open.
+The transient first-split Main pan is a served-state replay artifact, not a
+law defect. Restoring a served dump does not restore the hidden odd
+destination cells. A controlled clean cycle that splits, joins and splits
+output pair 2 from Reset 5 produces the same Main pan `0.2043` on both
+endpoints. It is closed as O11.
+
+## Full reset matrix
+
+20 trials per selector, 10 random actions per trial, seed base 1:
+
+| selector | clean | remaining |
+|---|---|---|
+| 1 | 20/20 | none |
+| 4 | 19/20 | input 15 Main level `0.015 dB` |
+| 5 | 20/20 | none in the clean rerun |
+| 6 | 20/20 | none |
+| 7 | 20/20 | none |
+| 1000 | 20/20 | none |
+| 2000 | 20/20 | none |
+| 3000 | 20/20 | none |
+| 4000 | 20/20 | none |
+| 5002 | 20/20 | none |
+| 5003 | 20/20 | none |
+
+The first matrix run reported selector 5 at 18/20. Trial 18 lost output 17
+from the served model set and trial 19 then inherited the gap. A solo rerun
+of selector 5 is 20/20. The matrix is stateful; a lost served set is not a
+law defect without a repeat.
+
+The selector 4 row is input 15 Main level: reference `-7.744`, model
+`-7.729`. The served cells match. It appears only after family 0 drops the
+extra Main pass, so it needs a hidden-leaf trace.
 
 ## Output pair 8 anomaly
 

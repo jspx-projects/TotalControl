@@ -43,10 +43,6 @@ pub enum ResetStep {
     Monitor(MonitorMode),
     /// Rebuild the derived Main display from the new routing.
     RecomputeMain,
-    /// Rebuild the Main display for every source whose pair is split after
-    /// a link transition.  A split has no Main pass of its own; a join has
-    /// already derived the pre-fold value.
-    RecomputeMainSplit,
     /// Clear the solo flag on every matrix cell and its solo scope.
     ClearSolos,
     /// Send the Main display to the Main Out pair.
@@ -194,13 +190,13 @@ pub static ACTIONS: &[ResetAction] = &[
         None,
         false,
     ),
-    // 4: every channel split.
+    // 4: every channel split.  The link transition publishes Main for each
+    // pair; family 0 has no separate Main pass.
     action(
         4,
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Mono),
-            ResetStep::RecomputeMain,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Mono),
@@ -221,13 +217,13 @@ pub static ACTIONS: &[ResetAction] = &[
         None,
         false,
     ),
-    // 6: inputs split, playbacks and outputs joined.
+    // 6: inputs split, playbacks and outputs joined.  The link transition
+    // publishes Main for each pair; family 0 has no separate Main pass.
     action(
         6,
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Admon),
-            ResetStep::RecomputeMainSplit,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Admon),
