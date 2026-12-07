@@ -18,14 +18,16 @@ use super::abi::HWDEP_MAX_WORDS;
 use super::device::ControlTransport;
 use super::hwdep::Direction;
 
-/// Minimum gap between IF1 register writes. Without it, a full scene
-/// restore can fill the device's receive FIFO and `usb_bulk_msg` reports
-/// ETIMEDOUT even though the endpoint itself is healthy.
+/// Gap after a small IF1 burst.  The reference host sends a small action
+/// as one transfer and inserts no per-word wait.  The Linux hwdep path uses
+/// a short gap here; without it a run of live writes can fill the device
+/// receive FIFO and `usb_bulk_msg` reports ETIMEDOUT.
 const IF1_WRITE_GAP: Duration = Duration::from_millis(5);
-/// Pause after a multi-word IF1 burst. The device drains a 63-word
-/// burst slower than a single register; the reference host spaces its
-/// connect bursts by roughly 16-33 ms. 5 ms per burst overflows the
-/// receive FIFO (ETIMEDOUT).
+/// Pause after a multi-word IF1 burst.  The reference host chunks a large
+/// action at 63 words and spaces the transfers by a roughly 30 Hz cadence.
+/// A Total Reset capture measured 20-51 ms between its 63-word transfers.
+/// The Linux hwdep path needs at least the 16 ms floor; 5 ms per burst
+/// overflows the receive FIFO (ETIMEDOUT).
 const IF1_WRITE_BURST_GAP: Duration = Duration::from_millis(16);
 /// Upper bound for a full control-I/O drain.  A healthy device drains a
 /// scene in well under this; a stuck transport is reported instead of

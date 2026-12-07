@@ -180,9 +180,26 @@ backend waits 5 ms after a burst of up to 8 words and 16 ms after a larger
 burst. A full scene is sent as 63-word bursts; closer spacing overflows the
 device receive FIFO and the bulk transfer times out.
 
+The reference host sends one bulk transfer per burst. A PFL engage wrote 26
+matrix words as one 104-byte transfer. A Total Reset wrote 390 words as six
+63-word transfers and a 12-word tail. The gaps between those transfers were
+51.2, 38.3, 20.4, 24.4 and 24.4 ms. A small action therefore carries no
+per-word delay; a larger action is chunked at 63 words and spaced at roughly
+a 30 Hz host cadence. The reference host timer behind that cadence has a
+30 ms due time and a 20 ms period, and its callback runs at time-critical
+priority. The reference writes only the matrix cells that differ.
+
 Live width, pan and volume changes use the same queue: one control event is
 sent as one or more bursts rather than one transfer per register. A live
 change made while a scene is being applied joins the scene batch.
+
+Open items:
+
+- The exact reference cadence is one sample. A second Total Reset capture
+  with a changed scene decides whether the 20–51 ms span is the host timer,
+  the device drain, or scheduler jitter.
+- The reference PFL update fits one transfer. The write shape for a PFL set
+  larger than 63 words is not captured.
 
 ### 2.5 MIDI
 
