@@ -240,6 +240,20 @@ pub struct DeviceProfile {
     pub state: &'static [StateSpec],
 }
 
+/// The output pairs the Main display scans at one sample rate.
+///
+/// `cell_helper_a` uses the presence row the device layout selects.  The UCX
+/// row has one entry per present output pair: nine at 1x, seven at 2x and six
+/// at 4x.  The present channel set carries the same rate rule, so the Main
+/// display follows it instead of one fixed captured layout.
+pub fn main_display_pairs(profile: &DeviceProfile, sample_rate: u32) -> usize {
+    let outputs = present_channels(profile, sample_rate)
+        .iter()
+        .filter(|channel| channel.family == Family::Output)
+        .count();
+    (outputs / 2).max(1)
+}
+
 /// The channels present at one sample rate.
 ///
 /// The optical port carries six ADAT channels named ADAT 3..8.  At 2x the last
@@ -1148,6 +1162,16 @@ mod tests {
                 "{family:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_ucx_main_display_scans_the_present_output_pairs() {
+        // The presence row follows the device layout, which follows the
+        // sample rate: nine output pairs at 1x, seven at 2x, six at 4x.
+        assert_eq!(main_display_pairs(&UCX, 44_100), 9);
+        assert_eq!(main_display_pairs(&UCX, 48_000), 9);
+        assert_eq!(main_display_pairs(&UCX, 96_000), 7);
+        assert_eq!(main_display_pairs(&UCX, 192_000), 6);
     }
 
     #[test]

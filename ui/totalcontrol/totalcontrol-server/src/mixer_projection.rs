@@ -640,13 +640,11 @@ where
     if family == Family::Input && device.settings().listen_channel == Some(index) {
         return None;
     }
-    // `cell_helper_a` scans only the output pairs the model's presence
-    // predicate reports for the device-reported layout.  The UCX at layout 5
-    // reports pairs 0..6, so a routed send to the last pair (wire
-    // destinations 16..19) does not raise the Main display.
-    let pairs = profile
-        .main_display_pairs
-        .unwrap_or_else(|| device.main_display_pairs());
+    // `cell_helper_a` scans only the output pairs the presence row declares.
+    // The row follows the device layout, which follows the sample rate: the
+    // UCX scans nine pairs at 1x, seven at 2x and six at 4x.
+    let pairs =
+        crate::mixer_profile::main_display_pairs(profile, device.settings().sample_rate);
     let order = device.output_display_order();
     let source_linked = match family {
         Family::Input => device.input_pair_linked(index / 2),
@@ -680,9 +678,8 @@ where
             let Some((level, pan)) = cell(Destination::Output(destination)) else {
                 continue;
             };
-            // `cell_helper_a` reads the cell level leaf directly.  A split
-            // destination already stores the +6.02 dB pair-sum offset in
-            // that leaf; the Main display includes it.
+            // `cell_helper_a` reads the cell level leaf directly, including
+            // the +6.02 dB pair-sum offset that a link normalisation stores.
             if level <= -200.0 {
                 continue;
             }

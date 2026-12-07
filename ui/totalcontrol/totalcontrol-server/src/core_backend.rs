@@ -2208,14 +2208,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::Pfl {
             self.refresh_solo_cell_flags();
         } else if outcome == WriteOutcome::Acked {
-            // A batched load queues the cell plan and executes it at the end.
-            // Reading the device here would replace the authoritative loaded
-            // cells with the stale pre-plan matrix.
-            if !self.loading {
+            // Only a field that rewrites the send matrix rebuilds the cell
+            // store.  Mute, phase, record and the other strip booleans leave
+            // every cell leaf intact.
+            if !self.loading && Self::rewrites_cells(field_id) {
                 self.refresh_cells_from_device();
             }
             self.reconcile_playback_bools();
         }
+    }
+
+    /// Whether a channel field changes the send matrix as a side effect.
+    fn rewrites_cells(field_id: FieldId) -> bool {
+        matches!(
+            field_id,
+            FieldId::Width | FieldId::MsCoding | FieldId::FxSend
+        )
     }
 
     /// Set one playback boolean from the typed action.
@@ -2393,7 +2401,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                 }
                 LawId::SetDerivedReconcile => {
-                    if stored && outcome == WriteOutcome::Acked && !self.loading {
+                    if stored
+                        && outcome == WriteOutcome::Acked
+                        && !self.loading
+                        && Self::rewrites_cells(field_id)
+                    {
                         self.refresh_cells_from_device();
                     }
                 }
@@ -3172,11 +3184,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             else {
                 continue;
             };
+            // A linked output pair serves its even base row.  The projection
+            // carries the pair balance as the pan of both rows, but the odd
+            // row is hidden: its per-side pan is the cleared value, not the
+            // pair balance.  Importing the balance there would expose a stale
+            // pan when the pair is later split.
+            let hidden_linked_side = dest >= HARDWARE_DESTINATION_BASE && {
+                let output =
+                    display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+                output % 2 == 1 && self.device.output_linked(output / 2)
+            };
+            let pan = if hidden_linked_side { 0.0 } else { *pan };
             cells.insert(
                 (block, index as u8, dest as u8),
                 CellValue {
                     level: *level,
-                    pan: *pan,
+                    pan,
                     flags: flags.bits() as f32,
                     materialised: self.cell_displayed(block, index, dest),
                 },
@@ -6478,7 +6501,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             if self.device.output_linked(pair) {
                 let pan = self.cell(block, source, dest).pan;
-                let balance = (pan * 100.0).clamp(-100.0, 100.0) as i8;
+                let balance = (pan * 100.0).round().clamp(-100.0, 100.0) as i8;
                 for &src in &sources {
                     let target = if block == serialize::BLOCK_SOURCE_INPUT {
                         ChannelId::Input(src)
@@ -9259,7 +9282,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             context.source
         };
         self.recompute_main_source(context.source_block, main_source);
-        if context.field == 0 && context.gain > 0.0 && (context.was_unrouted || context.reference) {
+        // A write to the hidden odd side of a linked output pair does not
+        // reach the Main row: the scan skips that side.  Only a split
+        // destination or the even side is a visible write.
+        let visible = context.split || context.side == 0;
+        if visible
+            && context.field == 0
+            && context.gain > 0.0
+            && (context.was_unrouted || context.reference)
+        {
             self.set_main_cell_silent(
                 context.source_block,
                 main_source as u8,
@@ -9573,7 +9604,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 true
             }
             1 => {
-                let balance = (number * 100.0).clamp(-100.0, 100.0) as i8;
+                let balance = (number * 100.0).round().clamp(-100.0, 100.0) as i8;
                 if !muted && self.device.output_linked(pair) {
                     for target in &sources {
                         self.emit(WriteOp::PairPan {
@@ -10854,6 +10885,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let low = (1.0 - pan).min(1.0);
                 let high = (pan + 1.0).min(1.0);
                 let (level_even, level_odd, pan_even, pan_odd) = if output_linked {
+                    if reset_balance_pan {
+                        // ResetBalPan on: the split centres both pans and
+                        // leaves the level leaves untouched.  Verified in the
+                        // decompiled preference-on branch.
+                        let even = self.cell(block, base, dest);
+                        let odd = self.cell(block, base + 1, dest);
+                        self.set_cell(block, base, dest, even.level, 0.0, even.flags);
+                        self.set_cell(
+                            block,
+                            base + 1,
+                            dest,
+                            odd.level,
+                            0.0,
+                            odd.flags,
+                        );
+                        continue;
+                    }
                     // The pair balance is split by the linear clamp: low and
                     // high are (1 - pan) and (1 + pan), so a balance of -0.62
                     // leaves the even side unchanged and attenuates the odd
@@ -10861,8 +10909,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     (
                         Self::level_from_amp(amp * low),
                         Self::level_from_amp(amp * high),
-                        if reset_balance_pan { 0.0 } else { -1.0 },
-                        if reset_balance_pan { 0.0 } else { 1.0 },
+                        -1.0,
+                        1.0,
                     )
                 } else {
                     (
@@ -11023,19 +11071,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     return;
                 }
                 if block == serialize::BLOCK_SOURCE_OUTPUT {
-                    // The group-2 join branch (new value > 0.5) runs
-                    // cell_helper_a for every source after it folds the two
-                    // destination rows.  The split branch writes the two mono
-                    // cells and the strip offset and does not recompute the
-                    // Main display (model_setter 0x140020405, join tail
-                    // 0x140020cc5).  A split of the reference display pair is
-                    // the exception: it re-derives the source-fader row
-                    // (measured against the oracle on the UCX).
-                    let reference =
-                        internal_to_display(&self.device.output_display_order(), source / 2) == 0;
-                    if joined || reference {
-                        self.recompute_main_display();
-                    }
+                    // Both group-2 branches rebuild every source's Main row:
+                    // `model_setter` ends both the split and join paths with
+                    // `for (s = 0; s < in + pb; s++) cell_helper_a(model, s,
+                    // 0, -1, 1)`.
+                    self.recompute_main_display();
                 } else {
                     // An input or playback link transition recomputes the
                     // written pair only.
@@ -16011,13 +16051,14 @@ mod tests {
     fn the_main_display_stops_at_the_last_present_output_pair() {
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // At 2x the UCX presence row reports output pairs 0..6.  A send to
+        // wire destinations 16..19 is routed but never scanned by
+        // `cell_helper_a` (`cell_main_law_ucx.c` §5.2-§5.4).
+        backend.device_mut().settings_mut().sample_rate = 96_000;
         backend
             .device_mut()
             .set_input_pair_linked(4, false)
             .expect("split input pair 4");
-        // The UCX layout-5 presence row reports output pairs 0..6.  A send to
-        // wire destinations 16..19 is routed but never scanned by
-        // `cell_helper_a` (`cell_main_law_ucx.c` §5.2-§5.4).
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 18, -9.0, -1.0, 0.0);
         backend.recompute_main_source(serialize::BLOCK_SOURCE_INPUT, 8);
         assert!(
@@ -16658,6 +16699,86 @@ mod tests {
     }
 
     #[test]
+    fn a_playback_mute_keeps_the_cell_store() {
+        use crate::record::{f32_value, parse_key};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 6, 6.02, 0.5, 0.0);
+        let key = parse_key("0200e010").expect("playback 14 mute");
+        backend.apply(&[(key, f32_value(1.0))]);
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 6);
+        assert!((cell.level - 6.02).abs() < 0.001, "level {}", cell.level);
+        assert!((cell.pan - 0.5).abs() < 0.001, "pan {}", cell.pan);
+    }
+
+    #[test]
+    fn reset_4_matches_the_recorded_campaign_cells() {
+        use crate::record::{f32_value, parse_key, value_f32};
+        let reset = [0x05, 0x00, 0x00, 0xd0];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let mut apply = |key: &str, value: f32| {
+            backend.apply(&[(parse_key(key).expect("key"), f32_value(value))]);
+        };
+        // Total Reset establishes the campaign start.
+        apply("050000d0", 5002.0);
+        apply("060000d0", 0.0);
+        // The recorded campaign of the deterministic seed-3 trial.
+        for (key, value) in [
+            ("000a0ec0", -10.5),
+            ("010a0e40", -0.14999999105930328),
+            ("00060ec0", -42.900001525878906),
+            ("000020a0", 0.0),
+            ("02006090", 1.0),
+            ("010c00c0", -0.6299999952316284),
+            ("010e0ec0", -0.7999999523162842),
+            ("0200c090", 1.0),
+            ("000210c1", -32.70000076293945),
+            ("01021041", -0.07999999821186066),
+            ("00061041", -4.200000286102295),
+            ("00000080", 1.0),
+        ] {
+            apply(key, value);
+        }
+        // Reset Mix 4.
+        apply("050000d0", 4.0);
+        apply("060000d0", 0.0);
+
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        for (key, expected) in [
+            ("00000f40", -11.91162109375), // input 15 -> dest 0
+            ("01000e40", 0.0),             // input 14 -> dest 0 pan
+            ("01000fc0", 0.0),             // input 15 -> dest 0 pan
+            ("010b0ec0", 0.0),             // input 14 -> dest 11 pan
+            ("010b0f40", 0.0),             // input 15 -> dest 11 pan
+            ("000b0fc0", -11.91162109375), // input 15 -> dest 11
+            ("010d0040", 0.0),             // input 0 -> dest 13 pan
+            ("010f0e40", 0.0),             // input 14 -> dest 15 pan
+            ("010f0fc0", 0.0),             // input 15 -> dest 15 pan
+            ("00020041", 0.0),             // playback 0 -> dest 2
+            ("000201c1", -300.0),          // playback 1 -> dest 2
+            ("000210c1", -32.70000076293945),
+            ("00021141", -300.0),
+            ("000300c1", -300.0),
+            ("00030141", 0.0),
+            ("00031041", -300.0),
+            ("000311c1", -33.42424392700195),
+            ("00060441", 0.0), // playback 4 -> dest 6
+            ("000605c1", -300.0),
+            ("00061041", -4.200000286102295),
+            ("000611c1", -300.0),
+        ] {
+            let key = parse_key(key).expect("key");
+            let value = served.get(&key).copied().expect("served cell");
+            assert!(
+                (value_f32(&value) - expected).abs() < 0.01,
+                "{:?}: {} != {expected}",
+                key,
+                value_f32(&value)
+            );
+        }
+    }
+
+    #[test]
     fn total_reset_unmutes_an_output_after_a_client_mute() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -17185,15 +17306,16 @@ mod tests {
     }
 
 
-    /// Reset 2000 routes playback to the matching output.  The captured UCX
-    /// state leaves output pairs 7 and 8 split, so the last pair is routed at
-    /// 0 dB, but the layout-5 presence row keeps it out of the Main display.
+    /// Reset 2000 routes playback to the matching output.  At 2x the UCX
+    /// presence row reports output pairs 0..6, so the last pair is routed at
+    /// 0 dB but stays out of the Main display.
     #[test]
     fn reset_2000_routes_the_last_output_pair_without_scanning_it() {
         use crate::record::f32_value;
         use totalcontrol_core::RmeDevice as _;
         let reset = [0x05, 0x00, 0x00, 0xd0];
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.device_mut().settings_mut().sample_rate = 96_000;
         // The capture has playback pair 7 linked, playback pair 8 split, and
         // output pairs 7 and 8 split.
         backend
@@ -17224,6 +17346,18 @@ mod tests {
                 backend.main_cell(block, source, 0),
                 -65.0,
                 "playback {source} Main display must stay at the floor"
+            );
+        }
+
+        // At 1x the presence row scans pairs 0..8, so the same routed cells
+        // raise the Main display.
+        backend.device_mut().settings_mut().sample_rate = 48_000;
+        backend.recompute_main_display();
+        for source in [14, 16, 17] {
+            assert_eq!(
+                backend.main_cell(block, source, 0),
+                0.0,
+                "playback {source} Main display must scan pair 7/8 at 1x"
             );
         }
     }
