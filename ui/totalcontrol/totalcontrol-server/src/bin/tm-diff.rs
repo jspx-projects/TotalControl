@@ -1217,14 +1217,24 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             let b_after = state_b.get(&key).copied();
             if reset_scope(&key, op) {
                 if !reset_values_match(a_after, b_after) {
-                    rows.push(DiffRow {
-                        key,
-                        a_before,
-                        a_after,
-                        b_before,
-                        b_after,
-                        reason: "reset".to_string(),
-                    });
+                    // A reset owns a record only when it changes it.  A
+                    // standing campaign gap that is identical before and
+                    // after the reset is an action-law residual, not a reset
+                    // failure.  A record the reset changed on either endpoint
+                    // is a reset failure even when it was already different.
+                    let standing = !reset_values_match(a_before, b_before)
+                        && reset_values_match(a_before, a_after)
+                        && reset_values_match(b_before, b_after);
+                    if !standing {
+                        rows.push(DiffRow {
+                            key,
+                            a_before,
+                            a_after,
+                            b_before,
+                            b_after,
+                            reason: "reset".to_string(),
+                        });
+                    }
                 }
             } else {
                 // A link transition changes which channels are served, so a
