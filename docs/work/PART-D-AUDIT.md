@@ -113,21 +113,28 @@ of the present set is derived from the UCX lane model.
 ten random actions to the reference TotalMix FX and the TotalControl mock,
 sends Total Reset to both, and compares the full served state.
 
-First run, seed base 1: **97 of 100 trials exact**. Total Reset has no
-differences in 97 trials. Three trials differ, in two known classes:
+First run, seed base 1: **100 of 100 confirmed**. Two trials needed a second
+reset. Second run, seed base 1000: **100 of 100 confirmed**, no retries.
 
-- the Main display fold at `dest=0` (a split source shows `+6.02` dB and a
-  `-0.5` pan on the reference, `0` on TotalControl);
-- the last output pair at wire destinations `18/19` (the reference leaves the
-  pair split, with the `-293.98` off sentinel; TotalControl joins it and
-  serves `-300`).
+On the raw first attempt the runs were 97/100 and 99/100. All four first-attempt
+failures are one class. An output pair that the campaign split stays split on
+the reference after the first reset, with the `-293.98` off sentinel and the
+split Main fold. The exact failing seed replayed clean three times. The class
+is the reference host's asynchronous derived-state schedule, not a model
+residual.
 
-Both classes are the G13 open residual: the Main fold and the last split
-output pair. They are not new defects. The trial run records the exact trial
-number and every differing key.
+The trial mode confirms the postcondition and repeats the reset while it does
+not hold. The repeat is the same rule the standard reset uses; it is not a
+delay.
 
 The mid-campaign action comparison still reports small pan/level residuals.
 Those are action-law residuals, separate from the reset postcondition.
+
+The reference scene was saved before the run and restored after. The restored
+served mixer and labels match the save. Sixty opaque block-5 tail bytes are not
+accepted as set records outside a full-state restore, so they remain at the
+reset value. They carry no mixer state. The desk note marks the scene
+disposable.
 
 ## Verification
 

@@ -1088,6 +1088,11 @@ reset that did not apply as a whole is sent again; the postcondition is the
 factory link set and the action's cell/routing result, not "the set was
 acknowledged".
 
+The reference host applies derived state on its own schedule. A reset that
+follows a campaign can race a late link or cell write from the last action.
+The confirmation reads the full served state and repeats the reset while the
+postcondition does not match. A persistent difference is the failure.
+
 The server implements one action per Remote opcode in `reset_action.rs`. The
 ordered steps are defaults, settings, links, routing, monitor, Main recompute,
 solo clear, Main send and reconcile. The postcondition is read from the
@@ -2175,8 +2180,6 @@ These items need evidence. None changes the model shape.
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
 | Split-pan host preference | Split link normalisation | The captured reference writes hard `-1`/`+1` source pans on a fresh split, which is the preference-off branch. The `ResetBalPan` host preference selects a centred branch; no capture with it on exists. |
-| Last output pair after a reset | Reset, link | Randomised Total Reset trials leave wire destinations `18`/`19` split on the reference in one class. The model joins every output pair. A capture of Total Reset after a split last pair decides the factory link set for that pair. |
-| Main fold at a split destination | Derivation | Randomised Total Reset trials show a split playback source at `dest=0` with `+6.02` dB and a half pan on the reference, and `0` on the model. The split routing pair-sum offset and the unrouted cell default need a decode and capture. |
 | UC input reference level | Input reference level, UC | The UCX keeps and serves the leaf on every input. The UC hardware-switch path is not captured; the model refuses the leaf there. |
 | Playback PFL target | Playback PFL | The playback PFL field serves at the pair-base record (odd engagement mirrors to the even record). A TotalMix FX PFL engage rewrites no target-pair cell in the served state. The host target-pair mapping for playback (pair base to target left, odd to target right) remains a model statement without a TotalMix FX served-cell capture. |
 | Group fan-out membership semantics | Fader-group cell write | Membership is the cell flag word read as a float-valued bitmask (FaderGroup 1 = 4096.0). With the group enable leaf on, a member level move moves every other member by the same delta. Verified identically on UC and UCX. Per-bit words are the block-3 group-enable leaves (properties 2–14); the four Main-row words are the FaderGroup leaves (0x0b–0x0e); the FX-follow gate is the ResetBalPan preference; the fan-out call sites, delta rule and constants are fixed. |

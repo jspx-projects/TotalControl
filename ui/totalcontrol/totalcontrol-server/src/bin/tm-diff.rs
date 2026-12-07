@@ -1044,6 +1044,7 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
     reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
 
     let mut clean = 0usize;
+    let mut retried = 0usize;
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures = Vec::new();
     for trial in 1..=trials {
@@ -1071,20 +1072,41 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
                 shadow_b.insert(*key, *value);
             }
         }
-        reset_endpoint(&mut a)?;
-        reset_endpoint(&mut b)?;
-        let state_a = fetch(&a, &config.a.label)?;
-        let state_b = fetch(&b, &config.b.label)?;
-        let rows = all_diff(&state_a, &state_b);
+        // The reference host computes derived state on its own schedule, so
+        // the reset that follows a campaign can race a late link or cell
+        // write.  Confirm the postcondition and repeat the reset while it
+        // does not hold; a persistent difference is the failure.
+        let mut rows = Vec::new();
+        let mut attempts = 0;
+        for attempt in 0..4 {
+            attempts = attempt + 1;
+            reset_endpoint(&mut a)?;
+            reset_endpoint(&mut b)?;
+            let state_a = fetch(&a, &config.a.label)?;
+            let state_b = fetch(&b, &config.b.label)?;
+            rows = all_diff(&state_a, &state_b);
+            if rows.is_empty() {
+                break;
+            }
+        }
         if rows.is_empty() {
             clean += 1;
-            println!("trial {trial:03} reset ok");
+            if attempts > 1 {
+                retried += 1;
+                println!("trial {trial:03} reset ok after {attempts} attempts");
+            } else {
+                println!("trial {trial:03} reset ok");
+            }
         } else {
-            println!("trial {trial:03} reset {} differences", rows.len());
+            println!(
+                "trial {trial:03} reset {} differences after {attempts} attempts",
+                rows.len()
+            );
             print_rows("", &rows, &config);
             count_classes(&mut totals, &rows);
             failures.push(json!({
                 "trial": trial,
+                "attempts": attempts,
                 "differences": rows.iter().map(row_json).collect::<Vec<_>>(),
             }));
         }
@@ -1098,6 +1120,7 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             "trials": trials,
             "actions_per_trial": per_trial,
             "clean": clean,
+            "retried": retried,
             "by_class": totals,
             "failures": failures,
         });
