@@ -449,6 +449,43 @@ impl Default for InputEq {
     }
 }
 
+impl InputEq {
+    /// The host descriptor defaults the model is built with.
+    ///
+    /// These are the values the reference writes on construction and at a
+    /// field-pass reset, so a channel that never received a served value
+    /// carries them.  They differ from [`InputEq::default`], which is the
+    /// generic starting point for a strip the host has not described.
+    pub fn factory() -> Self {
+        Self {
+            enabled: false,
+            bands: [
+                EqBand {
+                    band_type: EqBandType::LowShelf,
+                    freq_hz: 80,
+                    q: 1.0,
+                    gain_db: 0.0,
+                },
+                EqBand {
+                    band_type: EqBandType::Bell,
+                    freq_hz: 1_000,
+                    q: 1.0,
+                    gain_db: 0.0,
+                },
+                EqBand {
+                    band_type: EqBandType::HighShelf,
+                    freq_hz: 5_000,
+                    q: 1.0,
+                    gain_db: 0.0,
+                },
+            ],
+            low_cut_freq_hz: 20,
+            low_cut_slope_db_oct: 12,
+            low_cut_enabled: false,
+        }
+    }
+}
+
 /// A single software playback channel (from the computer to the device).
 ///
 /// Same submix model: one volume + pan per hardware output pair.

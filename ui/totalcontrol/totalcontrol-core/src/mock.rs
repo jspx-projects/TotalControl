@@ -170,19 +170,36 @@ impl MockDevice {
         }
 
         // A unit with the DSP (the UCX) carries EQ/low cut and dynamics on
-        // every hardware input and output, matching `Fireface::open`.
+        // every hardware input and output, matching `Fireface::open`.  The
+        // host builds its model from the descriptor defaults, so the fields a
+        // served state does not carry (the hidden odd side of a linked pair)
+        // hold these values, not the generic strip defaults.
         if capabilities.dynamics {
             for ch in inputs.iter_mut() {
-                ch.eq = Some(InputEq::default());
+                ch.eq = Some(InputEq::factory());
                 ch.dynamics = Some(Dynamics::default());
             }
         }
         let mut outputs = profile.build_outputs();
         if capabilities.dynamics {
             for ch in outputs.iter_mut() {
-                ch.eq = Some(InputEq::default());
+                ch.eq = Some(InputEq::factory());
                 ch.dynamics = Some(Dynamics::default());
             }
+        }
+        // The descriptor defaults of the host-owned strip leaves.  A served
+        // state overrides every displayed channel; the hidden leaves keep
+        // these values and become served when a pair splits.
+        for ch in inputs.iter_mut() {
+            ch.ref_level = 1;
+            ch.fx_send_db = -300.0;
+        }
+        let mut playbacks = profile.build_playbacks();
+        for ch in playbacks.iter_mut() {
+            ch.fx_send_db = -300.0;
+        }
+        for ch in outputs.iter_mut() {
+            ch.ref_level = 1;
         }
 
         let fx = capabilities.fx;
@@ -191,7 +208,7 @@ impl MockDevice {
             profile,
             capabilities,
             inputs,
-            playbacks: profile.build_playbacks(),
+            playbacks,
             outputs,
             settings: DeviceSettings {
                 clock_source: "Internal".into(),

@@ -2068,7 +2068,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::Pfl {
             self.refresh_solo_cell_flags();
         } else if outcome == WriteOutcome::Acked {
-            self.refresh_cells_from_device();
+            // A batched load queues the cell plan and executes it at the end.
+            // Reading the device here would replace the authoritative loaded
+            // cells with the stale pre-plan matrix.
+            if !self.loading {
+                self.refresh_cells_from_device();
+            }
             self.reconcile_playback_bools();
         }
     }
@@ -2247,7 +2252,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                 }
                 LawId::SetDerivedReconcile => {
-                    if stored && outcome == WriteOutcome::Acked {
+                    if stored && outcome == WriteOutcome::Acked && !self.loading {
                         self.refresh_cells_from_device();
                     }
                 }
@@ -3298,9 +3303,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 requested.round().clamp(0.0, max)
             }
             FieldId::ReferenceLevel => {
-                if !self.input_has_level(index) {
-                    return WriteOutcome::Rejected;
-                }
                 let code = requested.round();
                 if !(0.0..=2.0).contains(&code) {
                     return WriteOutcome::Rejected;
@@ -3330,6 +3332,41 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 WriteOutcome::Acked,
                 Some(requested),
             );
+            return WriteOutcome::Acked;
+        }
+        // The host keeps the reference-level leaf on every input when the
+        // unit has software reference levels.  Only a channel with a
+        // physical level switch reaches the device; the rest store the model
+        // value and serve it.  A unit whose levels are hardware-only keeps
+        // the leaf refused.
+        if field_id == FieldId::ReferenceLevel && !self.input_has_level(index) {
+            let unit_has_software_level = mixer_profile::for_device(&self.device)
+                .preamps
+                .iter()
+                .any(|preamp| preamp.level);
+            if !unit_has_software_level {
+                return WriteOutcome::Rejected;
+            }
+            if let Some(channel) = self.device.inputs_mut().get_mut(index) {
+                channel.ref_level = requested as u16;
+            }
+            self.state
+                .channels
+                .entry(id)
+                .or_default()
+                .fields
+                .insert(
+                    field_id,
+                    FieldValue {
+                        value: Value::Number(requested),
+                        meta: ValueMeta::new(
+                            Authority::Host,
+                            Sync::InSync,
+                            Storage::Primary,
+                            Persistence::Snapshot,
+                        ),
+                    },
+                );
             return WriteOutcome::Acked;
         }
         self.state
@@ -18317,16 +18354,40 @@ mod tests {
     }
 
     #[test]
-    fn a_reference_level_record_needs_a_level_control() {
+    fn a_batched_load_keeps_a_cell_through_a_playback_field_write() {
+        use crate::record::f32_value;
+        use crate::state_map::{cell_key, channel_key};
+        // Destination 8 is the assigned Main Out row.  A playback field
+        // record is applied after the cell records in load order.  Its
+        // derived reconcile must not read the device before the queued cell
+        // plan runs.
+        let cell = cell_key(0, 8, 0, 1);
+        let phase = channel_key(1, 0, 0x0007, 0);
+        let records = vec![(cell, f32_value(0.0)), (phase, f32_value(0.0))];
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.load_state(&records);
+        let served = served_records(&backend.blob());
+        assert_eq!(served.get(&cell).copied(), Some(f32_value(0.0)));
+    }
+
+    #[test]
+    fn a_reference_level_record_is_model_owned_without_a_level_switch() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
+        // The UCX serves the reference-level leaf on every input.  A channel
+        // with no physical switch stores the model value; only the physical
+        // `level` stays `None`.
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.refresh_state();
         let before = backend.device().inputs()[0].level;
         let key = channel_key(0, 0, 0x0004, 0);
         let changed = backend.apply(&[(key, f32_value(0.0))]);
-        assert!(changed.is_empty());
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
         assert_eq!(backend.device().inputs()[0].level, before);
+        assert_eq!(backend.device().inputs()[0].ref_level, 0);
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(served.get(&key).copied(), Some(f32_value(0.0)));
     }
 
     #[test]
@@ -18656,7 +18717,7 @@ mod tests {
             (0x001f, FieldId::EqBand3Freq, 6000.0),
             (0x0020, FieldId::EqBand3Q, 0.9),
             (0x0021, FieldId::EqBand3Gain, 4.0),
-            (0x0022, FieldId::EqBand1Type, 1.0),
+            (0x0022, FieldId::EqBand1Type, 0.0),
             (0x0023, FieldId::EqBand3Type, 2.0),
         ];
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));

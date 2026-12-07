@@ -605,7 +605,16 @@ words and the fader-derived word; it does not rewrite the output strip leaf.
 Playback width, M/S and FX send are model-owned device actions. Width and M/S
 require a linked pair. Each rewrites the send matrix, so the action refreshes
 the working cell leaves from the device projection before it serves the
-result.
+result. The refresh runs after the action's plan has executed. A batched load
+queues its plan and executes it after the primary pass, so the load does not
+refresh from the device: the queued plan has not run and the stored cells are
+authoritative. The stored cells remain authoritative for the rest of the
+load.
+
+Input reference level is model-owned on every input when the unit has software
+reference levels. The host keeps and serves the stored leaf on a channel with
+no physical level switch; only a channel with a switch writes the device. A
+unit whose reference levels are hardware-only refuses the leaf.
 
 Playback mute is model-owned. It zeroes the channel's sends on the device and
 restores them on unmute; the action refreshes the working matrix from the
@@ -1023,6 +1032,12 @@ remains for labels, status records and opaque records; no live output DSP or
 reference field uses it. The record-write operations of a load are collected
 into one plan and executed after the primary pass, before the Main
 derivation.
+
+A captured UCX served state replays with no missing, extra or different record
+for the baseline and for resets `4`, `5` and `6`. The resets run in capture
+order: baseline, then `4`, then `5`, then `6`. A reset applied to a different
+precondition is a different transition: a pair already split keeps its stored
+pan instead of taking the fresh-split pan.
 
 A scene apply uses the same typed path. A record whose value equals the live
 state is not a change and is skipped. Validation runs before any write. The
@@ -1675,6 +1690,13 @@ destination serves the even row; a split destination serves both rows. The
 hidden odd cells and strip leaves remain in the model and feed the link
 normalisation.
 
+The hidden odd cells mirror the even side. The hidden odd strip leaves keep
+the host descriptor defaults until a served or written value replaces them. A
+split reveals those defaults; it does not reconstruct them from the even side.
+A sampled UCX served state confirms the revealed values: low-cut slope code 1
+(12 dB/octave), EQ Q 1.0, EQ band types 1/1, FX send `-300` and input
+reference level 1.
+
 The server drains the queued control writes before it captures the confirm
 dump. A load report is clean only after the device holds the queued state. On
 a typed load, a linked source pair mirrors its hidden odd-side cell from the
@@ -2005,7 +2027,7 @@ These items need evidence. None changes the model shape.
 | Device store and power-cycle persistence | Device profile | The capabilities and hazard bounds are not captured for every model. |
 | UCX ADAT and UFX III MADI presence | Configuration expansion | The channel presence at 2x/4x and 64/56 MADI is not captured. |
 | Model profiles | Device profile | UC and UCX are implemented. UFX III, UCX II, UFX/UFX II and Babyface Pro are profile data to be captured. |
-| Main display pan on transitions | Derivation | The stable resets settle the level and pan. Ten pan rows on link transitions `4/5/6`, field passes `1/7` and fader-only `4000` are not settled. |
+| Main display pan on transitions | Derivation | The stable resets `4/5/6` settle the level and pan. Pan rows on field passes `1/7` and fader-only `4000` are not settled. |
 | Semantic name and preset stores | Host stores | The `block5` host section is the current protocol-shaped carrier. Channel labels, snapshot and layout names, and preset payloads need semantic sections; the raw 32-byte slots then belong only to the Remote map. |
 | Library stores | TCS-state | Snapshot, layout, group and master libraries are not yet typed host sections. TODO. |
 
@@ -2021,7 +2043,8 @@ These items need evidence. None changes the model shape.
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
-| Reset and load replay evidence | Reset, Scene, TypedLoad | The reset and load scripts are the row bodies. The measured scripts remain authoritative. A reference capture of resets `4/5/6` confirms the served-set rule: the baseline served 3081 records, reset 4 served 5336, reset 5 served 2919 and reset 6 served 3648; a linked pair serves the even base and the hidden odd channel only `0x05/0x07/0x33`, while a split pair serves both. The TotalControl replay diff against those captured served states remains open. |
+| Split-pan host preference | Split link normalisation | The captured reference writes hard `-1`/`+1` source pans on a fresh split, which is the preference-off branch. The `ResetBalPan` host preference selects a centred branch; no capture with it on exists. |
+| UC input reference level | Input reference level, UC | The UCX keeps and serves the leaf on every input. The UC hardware-switch path is not captured; the model refuses the leaf there. |
 | Playback PFL target | Playback PFL | The input PFL target is captured. The playback target uses the same stereo pair law as the working model: pair base writes the target left, odd writes the target right. A TotalMix FX capture of playback PFL decides the mapping. |
 | Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
 | Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
