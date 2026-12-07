@@ -156,12 +156,12 @@ pub static ACTIONS: &[ResetAction] = &[
         false,
     ),
     // Family 0 selectors (1, 4, 5, 6, 7) go straight to FINISH in
-    // reset_mix: no routing pass and no routing Main pass.  A split link
-    // transition has no Main pass of its own.  Selector 4 splits every
-    // source pair, so it rebuilds every Main entry after the transition.
-    // Selector 6 splits the inputs and joins the playbacks, so it rebuilds
-    // the sources left split.  A join already derives the pre-fold Main
-    // value; it is not recomputed.
+    // reset_mix: no routing pass and no step-7 Main pass for family 0.  A
+    // reset that splits pairs still settles the Main row after the link
+    // transition: selector 4 rebuilds every source, selector 6 the sources
+    // left split.  Selector 5 uses the join value and adds no pass.  The
+    // reset-only pass is open in the decode (O6); the live reference needs
+    // it for the deterministic reset-4 campaign.
     // 1: clear channel effects, including the Room EQ class pass.
     action(
         1,

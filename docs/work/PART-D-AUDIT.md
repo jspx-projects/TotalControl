@@ -264,15 +264,26 @@ cell pan into `xmm11`, subtracts the written value, and applies
 display pan `1.0`. The reference used `0.5`.
 
 The conclusion is that the Main row has an internal cell pan leaf separate
-from the served Main display pan. The fan-out reads the leaf. After the
-Main pan re-derive fix, the controlled action probe matches the reference.
+from the served Main display pan. The fan-out reads the leaf. The controlled
+action probe matches the reference.
 
-The code-4 remainder is the Reset 4 display path: for playback 11 the
-reference settles at `0.57` and the model at `0.07`. The `0.5` difference is
-the internal Main row leaf. The reset pass must use that leaf for a linked
-source pair. The next decode target is the write and update law of the
-internal Main row leaf, including how a split source pair leaves it at `0.5`
-while the served display is `1.0`.
+The code-4 trace after the re-derive build shows the deeper case at the
+pre-reset state:
+
+- playback 11 Main display pan: reference `0.07`, model `-0.43`;
+- playback 11 destination 2 cell pan: reference `-0.43`, model `-0.93`;
+- the written value is `0.07`;
+- the reference used an old Main leaf of `0.5`;
+- the model used the served Main `1.0`.
+
+The reference display stays at the written `0.07`; the model re-derives to
+the cell mean `-0.43` because it counts the `-65.0` destination cell. The
+reference keeps the written display value for this split source with an off
+destination cell.
+
+The next decode target is the scan contribution rule for a split source with
+an off destination cell, and the write law of the internal Main row leaf.
+The reset-4 display then follows from that leaf.
 
 Selector 6 is 14/20; its rows add playback 4 level differences on the same
 link path.
