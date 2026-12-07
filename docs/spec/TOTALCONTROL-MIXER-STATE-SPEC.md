@@ -1664,6 +1664,13 @@ send. The device receives no send write while the source is muted. The startup
 comparison does not compare a muted source's send record. Adoption does not
 overwrite the stored send from a muted record.
 
+The served state follows the pair link. A linked pair serves the even base and
+hides the odd channel; the hidden odd channel carries only strip properties
+`0x05`, `0x07` and `0x33`. A split pair serves both channels. A linked
+destination serves the even row; a split destination serves both rows. The
+hidden odd cells and strip leaves remain in the model and feed the link
+normalisation.
+
 The server drains the queued control writes before it captures the confirm
 dump. A load report is clean only after the device holds the queued state. On
 a typed load, a linked source pair mirrors its hidden odd-side cell from the
@@ -2010,7 +2017,7 @@ These items need evidence. None changes the model shape.
 | Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
-| Reset and load replay evidence | Reset, Scene, TypedLoad | The reset and load scripts are the row bodies. The measured scripts remain authoritative. The `4/5/6` reset replay cannot assert the full served state because the normalisation reads hidden source and destination leaves the state builder does not serve; the cell and link differences are zero. A capture that exposes the hidden leaves decides the full-state assertion. |
+| Reset and load replay evidence | Reset, Scene, TypedLoad | The reset and load scripts are the row bodies. The measured scripts remain authoritative. A reference capture of resets `4/5/6` confirms the served-set rule: the baseline served 3081 records, reset 4 served 5336, reset 5 served 2919 and reset 6 served 3648; a linked pair serves the even base and the hidden odd channel only `0x05/0x07/0x33`, while a split pair serves both. The TotalControl replay diff against those captured served states remains open. |
 | Playback PFL target | Playback PFL | The input PFL target is captured. The playback target uses the same stereo pair law as the working model: pair base writes the target left, odd writes the target right. A TotalMix FX capture of playback PFL decides the mapping. |
 | Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
 | Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
