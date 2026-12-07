@@ -1083,15 +1083,11 @@ before the reset is linked again. The matrix clear and factory routing then
 write the cells; the resulting pans are the factory pans, not the pans of the
 previous mix.
 
-A reset transition confirms its postcondition from the full served state. A
-reset that did not apply as a whole is sent again; the postcondition is the
-factory link set and the action's cell/routing result, not "the set was
-acknowledged".
-
-The reference host applies derived state on its own schedule. A reset that
-follows a campaign can race a late link or cell write from the last action.
-The confirmation reads the full served state and repeats the reset while the
-postcondition does not match. A persistent difference is the failure.
+A reset transition applies its declared steps once and then confirms the
+postcondition from the full served state. The postcondition is the factory
+link set and the action's cell/routing result, not "the set was acknowledged".
+A failed postcondition is logged with the failing scope. The command is not
+retried: the declared steps are the law, and a repeat would hide a defect.
 
 The server implements one action per Remote opcode in `reset_action.rs`. The
 ordered steps are defaults, settings, links, routing, monitor, Main recompute,

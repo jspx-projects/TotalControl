@@ -11109,8 +11109,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Run one Reset Mix command through the semantic action table.
     ///
-    /// The action runs its ordered steps.  The postcondition is read from the
-    /// device; a failed postcondition is retried once and then reported.
+    /// The action runs its ordered steps once.  The postcondition is read from
+    /// the device.  A failed postcondition is logged with the failing scope
+    /// and the command is not retried.
     fn run_reset(&mut self, command: f32) -> bool {
         let command = command.round() as i64;
         let Some(action) = crate::reset_action::get(command) else {
@@ -11129,18 +11130,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return false;
         }
         let before = self.state.clone();
-        let mut outcome = WriteOutcome::Rejected;
-        for attempt in 0..2 {
-            for step in action.steps {
-                self.apply_reset_step(*step);
-            }
-            outcome = self.verify_reset(action);
-            if outcome == WriteOutcome::Acked {
-                break;
-            }
-            log::warn!(
-                "reset {command} postcondition not met: {outcome:?} (attempt {})",
-                attempt + 1
+        for step in action.steps {
+            self.apply_reset_step(*step);
+        }
+        let outcome = self.verify_reset(action);
+        self.last_action_outcome = outcome;
+        if outcome != WriteOutcome::Acked {
+            log::error!(
+                "reset {command} postcondition failed: {outcome:?}: {}",
+                self.reset_postcondition_detail(action)
             );
         }
         // The settings reset clears the four stored groups of each kind.
@@ -11156,9 +11154,39 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // restore bit 16 for every global member.
             self.reset_fader_masks();
         }
-        let _ = outcome;
         self.finish_law_transition(TransitionKind::Reset, &before);
         true
+    }
+
+    /// The declared postcondition of a reset that did not hold.
+    fn reset_postcondition_detail(
+        &self,
+        action: &crate::reset_action::ResetAction,
+    ) -> String {
+        let mut parts = Vec::new();
+        if let Some(mode) = action.expect_links {
+            if !self.links_match(mode) {
+                parts.push(format!("links expected {mode:?}, observed mismatch"));
+            }
+        }
+        if let Some(mode) = action.expect_routing {
+            if !self.routing_matches(mode) {
+                parts.push(format!("routing expected {mode:?}, observed mismatch"));
+            }
+        }
+        if let Some(mode) = action.expect_monitor {
+            if !self.monitor_matches(mode) {
+                parts.push(format!("monitor expected {mode:?}, observed mismatch"));
+            }
+        }
+        if action.expect_solos_clear && !self.solos_clear() {
+            parts.push("solo flags not clear".to_string());
+        }
+        if parts.is_empty() {
+            "no declared check reports a mismatch".to_string()
+        } else {
+            parts.join("; ")
+        }
     }
 
     /// Execute one semantic reset step.

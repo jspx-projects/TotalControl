@@ -62,6 +62,7 @@ tm-diff — differential between two TotalMix Remote endpoints
                            every action from action n onward
     --reset-trials <n>     run n randomised campaigns, reset both endpoints
                            after each one and compare the full served state
+    --reset-code <n>       Reset Mix selector for the trial reset (default 5002)
     --no-reset             keep the current state instead of a Total Reset
     --expect-start-hash <n> fail unless the start state hashes to n
                            (pin a recorded start_hash for reproducible reruns)
@@ -109,6 +110,7 @@ struct Config {
     live: bool,
     checkpoint_from: usize,
     reset_trials: Option<usize>,
+    reset_code: f32,
     reset: bool,
     expect_start_hash: Option<u64>,
     report: Option<PathBuf>,
@@ -177,6 +179,7 @@ impl Config {
             live: false,
             checkpoint_from: 0,
             reset_trials: None,
+            reset_code: TOTAL_RESET,
             reset: true,
             expect_start_hash: None,
             report: None,
@@ -208,6 +211,10 @@ impl Config {
                 "--reset-trials" => {
                     config.reset_trials =
                         Some(value()?.parse().map_err(|_| "bad --reset-trials")?)
+                }
+                "--reset-code" => {
+                    config.reset_code =
+                        value()?.parse().map_err(|_| "bad --reset-code")?
                 }
                 "--no-reset" => config.reset = false,
                 "--expect-start-hash" => {
@@ -360,13 +367,13 @@ fn snapshot(client: &Client, label: &str) -> Result<State, String> {
 /// Send a Total Reset and wait for its `09` acknowledgement.  The caller
 /// reads the full state afterwards: a reset changes the served channel set,
 /// and a delta carries no removal marker for records that leave it.
-fn reset_endpoint(client: &mut Client) -> Result<(), String> {
+fn reset_endpoint(client: &mut Client, code: f32) -> Result<(), String> {
     client
         .send_set(&[
-            (RESET_KEY, f32_value(TOTAL_RESET)),
+            (RESET_KEY, f32_value(code)),
             (RESET_NAMES_KEY, f32_value(0.0)),
         ])
-        .map_err(|error| format!("{}: Total Reset: {error}", client.device))
+        .map_err(|error| format!("{}: Reset Mix {code}: {error}", client.device))
 }
 
 /// Reset both endpoints and confirm the complete factory postcondition.
@@ -380,23 +387,32 @@ fn reset_and_confirm(
     b: &mut Client,
     label_a: &str,
     label_b: &str,
+    code: f32,
 ) -> Result<(State, State), String> {
-    let mut last = None;
-    for attempt in 0..4 {
-        reset_endpoint(a)?;
-        reset_endpoint(b)?;
-        let state_a = fetch(a, label_a)?;
-        let state_b = fetch(b, label_b)?;
-        let differences = all_diff(&state_a, &state_b);
-        if differences.is_empty() {
-            return Ok((state_a, state_b));
-        }
-        eprintln!(
-            "reset postcondition not reached on attempt {}: {} differences",
-            attempt + 1,
-            differences.len()
-        );
-        last = Some((state_a, state_b));
+    // The reset is applied once.  The protocol's completion evidence is the
+    // quiesced delta stream; read the postcondition after it.  A difference
+    // is reported, not retried.
+    let mark_a = a.delta_count();
+    let mark_b = b.delta_count();
+    reset_endpoint(a, code)?;
+    reset_endpoint(b, code)?;
+    let _ = a.wait_for_settled(mark_a, Duration::from_secs(5));
+    let _ = b.wait_for_settled(mark_b, Duration::from_secs(5));
+    let state_a = fetch(a, label_a)?;
+    let state_b = fetch(b, label_b)?;
+    let differences = all_diff(&state_a, &state_b);
+    if differences.is_empty() {
+        return Ok((state_a, state_b));
+    }
+    let mut detail = String::new();
+    for row in &differences {
+        detail.push_str(&format!(
+            "\n  {} {} {label_a}={} {label_b}={}",
+            hex(&row.key),
+            describe(&row.key),
+            format_value(row.a_after),
+            format_value(row.b_after),
+        ));
     }
     if let Some((state_a, state_b)) = &last {
         for row in all_diff(state_a, state_b) {
@@ -411,23 +427,8 @@ fn reset_and_confirm(
         }
     }
     Err(format!(
-        "the two endpoints did not reach the same reset state: {} differences remain{}",
-        last.as_ref().map(|(a, b)| all_diff(a, b).len()).unwrap_or(0),
-        last.as_ref()
-            .map(|(a, b)| {
-                let mut text = String::new();
-                for row in all_diff(a, b) {
-                    text.push_str(&format!(
-                        "\n  {} {} {label_a}={} {label_b}={}",
-                        hex(&row.key),
-                        describe(&row.key),
-                        format_value(row.a_after),
-                        format_value(row.b_after),
-                    ));
-                }
-                text
-            })
-            .unwrap_or_default()
+        "the two endpoints did not reach the same reset state: {} differences remain{detail}",
+        differences.len()
     ))
 }
 
@@ -1041,10 +1042,15 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
         "{} {} and {} {}; {trials} trials, {per_trial} random actions each",
         config.a.label, a.device, config.b.label, b.device
     );
-    reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
+    reset_and_confirm(
+        &mut a,
+        &mut b,
+        &config.a.label,
+        &config.b.label,
+        TOTAL_RESET,
+    )?;
 
     let mut clean = 0usize;
-    let mut retried = 0usize;
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures = Vec::new();
     for trial in 1..=trials {
@@ -1072,41 +1078,26 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
                 shadow_b.insert(*key, *value);
             }
         }
-        // The reference host computes derived state on its own schedule, so
-        // the reset that follows a campaign can race a late link or cell
-        // write.  Confirm the postcondition and repeat the reset while it
-        // does not hold; a persistent difference is the failure.
-        let mut rows = Vec::new();
-        let mut attempts = 0;
-        for attempt in 0..4 {
-            attempts = attempt + 1;
-            reset_endpoint(&mut a)?;
-            reset_endpoint(&mut b)?;
-            let state_a = fetch(&a, &config.a.label)?;
-            let state_b = fetch(&b, &config.b.label)?;
-            rows = all_diff(&state_a, &state_b);
-            if rows.is_empty() {
-                break;
-            }
-        }
+        // The reset is applied once.  The protocol's own completion evidence
+        // is the quiesced delta stream; read the postcondition after it.
+        let mark_a = a.delta_count();
+        let mark_b = b.delta_count();
+        reset_endpoint(&mut a, config.reset_code)?;
+        reset_endpoint(&mut b, config.reset_code)?;
+        let _ = a.wait_for_settled(mark_a, Duration::from_secs(5));
+        let _ = b.wait_for_settled(mark_b, Duration::from_secs(5));
+        let state_a = fetch(&a, &config.a.label)?;
+        let state_b = fetch(&b, &config.b.label)?;
+        let rows = all_diff(&state_a, &state_b);
         if rows.is_empty() {
             clean += 1;
-            if attempts > 1 {
-                retried += 1;
-                println!("trial {trial:03} reset ok after {attempts} attempts");
-            } else {
-                println!("trial {trial:03} reset ok");
-            }
+            println!("trial {trial:03} reset ok");
         } else {
-            println!(
-                "trial {trial:03} reset {} differences after {attempts} attempts",
-                rows.len()
-            );
+            println!("trial {trial:03} reset {} differences", rows.len());
             print_rows("", &rows, &config);
             count_classes(&mut totals, &rows);
             failures.push(json!({
                 "trial": trial,
-                "attempts": attempts,
                 "differences": rows.iter().map(row_json).collect::<Vec<_>>(),
             }));
         }
@@ -1120,7 +1111,6 @@ fn run_reset_trials(config: Config) -> Result<bool, String> {
             "trials": trials,
             "actions_per_trial": per_trial,
             "clean": clean,
-            "retried": retried,
             "by_class": totals,
             "failures": failures,
         });
@@ -1165,8 +1155,17 @@ fn run(config: Config) -> Result<bool, String> {
     let mut reset_rows = Vec::new();
     let mut start_state: Option<(State, State)> = None;
     if config.reset {
-        let (state_a, state_b) = reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
-        println!("total reset: confirmed on {} and {}", config.a.label, config.b.label);
+        let (state_a, state_b) = reset_and_confirm(
+            &mut a,
+            &mut b,
+            &config.a.label,
+            &config.b.label,
+            TOTAL_RESET,
+        )?;
+        println!(
+            "total reset: confirmed on {} and {}",
+            config.a.label, config.b.label
+        );
         // A reset changes which channel records are served.  A delta cannot
         // express a removed record, so the reset boundary reads the full
         // served state on both endpoints.
@@ -1434,7 +1433,13 @@ fn run(config: Config) -> Result<bool, String> {
     clean &= settle_timeouts == 0;
     let mut final_rows = Vec::new();
     if config.reset {
-        let (state_a, state_b) = reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
+        let (state_a, state_b) = reset_and_confirm(
+            &mut a,
+            &mut b,
+            &config.a.label,
+            &config.b.label,
+            TOTAL_RESET,
+        )?;
         final_rows = all_diff(&state_a, &state_b);
         print_rows("final reset", &final_rows, &config);
         clean &= final_rows.is_empty();

@@ -113,19 +113,19 @@ of the present set is derived from the UCX lane model.
 ten random actions to the reference TotalMix FX and the TotalControl mock,
 sends Total Reset to both, and compares the full served state.
 
-First run, seed base 1: **100 of 100 confirmed**. Two trials needed a second
-reset. Second run, seed base 1000: **100 of 100 confirmed**, no retries.
+The reset is applied once. The trial reads the postcondition after the
+protocol's delta stream quiesces. The harness does not re-send the reset.
 
-On the raw first attempt the runs were 97/100 and 99/100. All four first-attempt
-failures are one class. An output pair that the campaign split stays split on
-the reference after the first reset, with the `-293.98` off sentinel and the
-split Main fold. The exact failing seed replayed clean three times. The class
-is the reference host's asynchronous derived-state schedule, not a model
-residual.
+Seed base 1: **98 of 100**. Trials 47 and 50 differ in the split-pair class: an
+output pair that the campaign split stays split on the reference after the
+reset, with the `-293.98` off sentinel and the split Main fold. The model joins
+the pair. Seed base 1000 stopped at trial 60 on a reference set
+acknowledgement.
 
-The trial mode confirms the postcondition and repeats the reset while it does
-not hold. The repeat is the same rule the standard reset uses; it is not a
-delay.
+An earlier run with a reset retry reported 100/100. That retry is removed. One
+of its first-attempt failures (seed 1000, trial 2) replayed clean three times,
+so that one was a reference timing race. Trials 47 and 50 recur, so they are a
+deterministic split-pair difference and the next decode/capture item.
 
 The mid-campaign action comparison still reports small pan/level residuals.
 Those are action-law residuals, separate from the reset postcondition.
