@@ -1,4 +1,4 @@
-//! The settings document TotalDaemon edits.
+//! The settings document TotalControl edits.
 //!
 //! The four dialogs read and write the same `host-settings.json` the mixer
 //! uses, so a change made here is what the next mixer start reads.  Fields

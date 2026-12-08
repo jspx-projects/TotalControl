@@ -1,10 +1,10 @@
-//! The TotalDaemon settings application.
+//! The TotalControl settings application.
 //!
 //! One process owns every settings window.  The tray opens either the tabbed
 //! window with all pages or one page in its own window.  Every window shares
 //! one settings document and one writer.
 //!
-//! Audio asks TotalDaemon for the device.  The OSC, MIDI, TotalControl and
+//! Audio asks TotalControl Server for the device.  The OSC, MIDI, TotalControl and
 //! Remote pages edit the shared host settings document.
 
 use std::collections::HashMap;
@@ -98,6 +98,9 @@ pub enum Command {
     ShowAll,
     /// Open one page in its own window, or bring it forward.
     Show(Page),
+    /// Close every settings window, or open the tabbed window when none is
+    /// open.  The tray's settings gear sends this so a second click closes.
+    Toggle,
     /// Close every settings window.
     Hide,
 }
@@ -110,6 +113,7 @@ impl Command {
                 "all" => Some(Self::ShowAll),
                 name => Page::parse(name).map(Self::Show),
             },
+            "toggle" => Some(Self::Toggle),
             "hide" => Some(Self::Hide),
             _ => None,
         }
@@ -119,13 +123,16 @@ impl Command {
         match self {
             Self::ShowAll => "show all".into(),
             Self::Show(page) => format!("show {}", page.id()),
+            Self::Toggle => "toggle".into(),
             Self::Hide => "hide".into(),
         }
     }
 
     fn surface(self) -> Option<Surface> {
         match self {
-            Self::ShowAll => Some(Surface::All { tab: Page::Audio }),
+            // A fresh `toggle` has no windows yet, so it opens the tabbed
+            // window.  A forwarded toggle is handled by `update`.
+            Self::ShowAll | Self::Toggle => Some(Surface::All { tab: Page::Audio }),
             Self::Show(page) => Some(Surface::Single(page)),
             Self::Hide => None,
         }
@@ -272,7 +279,7 @@ impl State {
 
     fn save(&mut self) {
         if let Err(error) = self.settings.save() {
-            eprintln!("cannot save TotalDaemon settings: {error}");
+            eprintln!("cannot save TotalControl settings: {error}");
         }
     }
 
@@ -299,7 +306,7 @@ impl State {
     fn title(&self, id: window::Id) -> String {
         match self.surfaces.get(&id) {
             Some(Surface::Single(page)) => page.title().to_string(),
-            _ => "TotalDaemon Settings".into(),
+            _ => "TotalControl Settings".into(),
         }
     }
 
@@ -711,6 +718,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             return Task::none();
         }
         Message::Command(Command::Hide) => return close_all(state),
+        Message::Command(Command::Toggle) => {
+            if state.surfaces.is_empty() {
+                return show(state, Surface::All { tab: Page::Audio });
+            }
+            return close_all(state);
+        }
         Message::Command(command) => {
             if let Some(surface) = command.surface() {
                 return show(state, surface);
@@ -1210,7 +1223,7 @@ fn totalcontrol_page(state: &State) -> Element<'_, Message> {
                 false,
                 scale,
             ),
-            dialog::help("Read-only until TotalDaemon owns the mixer.", scale),
+            dialog::help("Read-only until TotalControl Server owns the mixer.", scale),
         ]
         .spacing(theme::SPACE_SM * scale)
         .width(Length::Fill),
@@ -1271,7 +1284,7 @@ fn totalcontrol_page(state: &State) -> Element<'_, Message> {
             ]
             .spacing(theme::SPACE_SM * scale)
             .align_y(iced::Alignment::Center),
-            dialog::help("Read-only until TotalDaemon owns the mixer.", scale),
+            dialog::help("Read-only until TotalControl Server owns the mixer.", scale),
         ]
         .spacing(theme::SPACE_SM * scale)
         .width(Length::Fill),
@@ -1304,7 +1317,7 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                 state
                     .audio_error
                     .clone()
-                    .unwrap_or_else(|| "TotalDaemon is not running.".into()),
+                    .unwrap_or_else(|| "TotalControl Server is not running.".into()),
                 scale,
             ),
             row![dialog::action_button("Retry", Message::AudioRetry, scale)],
@@ -2509,9 +2522,11 @@ mod tests {
             Some(Command::Show(Page::TotalControl))
         );
         assert_eq!(Command::parse("hide"), Some(Command::Hide));
+        assert_eq!(Command::parse("toggle"), Some(Command::Toggle));
         assert_eq!(Command::parse("show"), None);
         assert_eq!(Command::Show(Page::Osc).line(), "show osc");
         assert_eq!(Command::ShowAll.line(), "show all");
+        assert_eq!(Command::Toggle.line(), "toggle");
         assert_eq!(Command::Hide.line(), "hide");
     }
 

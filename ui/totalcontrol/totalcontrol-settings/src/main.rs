@@ -1,11 +1,11 @@
-//! `totaldaemon-settings` — the TotalDaemon settings windows.
+//! `totaldaemon-settings` — the TotalControl settings windows.
 //!
 //! The first launch serves every settings window and listens on the
-//! single-instance socket.  A later launch sends `show all` or `show <page>`
-//! to the running process and exits.
+//! single-instance socket.  A later launch sends `show all`, `show <page>`,
+//! `toggle` or `hide` to the running process and exits.
 //!
-//! Audio talks to the running daemon; the OSC, MIDI, TotalControl and Remote
-//! pages edit the shared host settings document.
+//! Audio talks to the running TotalControl Server; the OSC, MIDI, TotalControl
+//! and Remote pages edit the shared host settings document.
 
 mod app;
 mod controllers;
@@ -18,10 +18,10 @@ mod td;
 mod theme;
 
 const USAGE: &str = "\
-totaldaemon-settings — TotalDaemon settings
+totaldaemon-settings — TotalControl settings
 
 USAGE:
-    totaldaemon-settings [--all | --page <page>]
+    totaldaemon-settings [--all | --page <page> | --toggle]
 
 PAGES:
     audio         device facts, clock, sample rate and the device switches
@@ -36,6 +36,7 @@ fn main() {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--all" => command = app::Command::ShowAll,
+            "--toggle" => command = app::Command::Toggle,
             "--page" | "--settings" => match args.next().as_deref().and_then(app::Page::parse) {
                 Some(page) => command = app::Command::Show(page),
                 None => {

@@ -26,6 +26,13 @@ pub const REPO_URL: &str = "https://github.com/jspx-projects/TotalControl";
 /// distinguishes them, in About, in a bug report and in `--build-id`.
 pub const BUILD_ID: &str = env!("TC_BUILD_ID");
 
+/// The distributed revision: `0.1.0` is shown as `0.1`.  A revision names one
+/// RPM or DEB release.
+fn version() -> String {
+    let raw = env!("CARGO_PKG_VERSION");
+    raw.strip_suffix(".0").unwrap_or(raw).to_string()
+}
+
 /// The card's width cap at `ui_scale == 1.0`: wide enough for the repo URL
 /// on one line, narrow enough to read as a dialog, and capped rather than
 /// fixed so a narrow window shrinks it instead of clipping it.
@@ -122,10 +129,10 @@ pub fn about_modal(state: &TotalControl) -> Element<'_, Message> {
 
     let identity = column![
         row![
-            text("TotalControl")
+            text("TotalControl GUI")
                 .color(theme::text_primary())
                 .size(theme::TEXT_DIALOG * scale),
-            text(format!("v{}", env!("CARGO_PKG_VERSION")))
+            text(format!("v{}", version()))
                 .color(theme::text_sec())
                 .size(theme::TEXT_DIALOG * scale),
         ]

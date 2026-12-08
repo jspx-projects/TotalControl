@@ -23,6 +23,8 @@ end-user manual is [`../TOTALCONTROL-Manual.md`](../TOTALCONTROL-Manual.md).
 13. [Latency display](#13-latency-display)
 14. [State references](#14-state-references)
 15. [Control invariants](#15-control-invariants)
+16. [TCS tray surface](#16-tcs-tray-surface)
+17. [GUI design rules](#17-gui-design-rules)
 
 ## 1. Mixer layout
 
@@ -391,7 +393,8 @@ current title.
 The brand lockup in the top bar (mark and wordmark) opens the About dialog: a
 modal over a dimmed scrim, anchored below the top bar (§1.3), closed by
 `Close`, `Esc` or a click
-outside the card. It shows the product name, the package version, the build
+outside the card. It shows the product name `TotalControl GUI`, the
+distributed revision (`0.1`, `0.2`, … with a trailing `.0` removed), the build
 identifier, one line naming the device it is driving and that device's state
 (`disconnected`, `simulated`, `class-compliant` or `proprietary`), the
 repository link and the shortcut table.
@@ -2485,10 +2488,14 @@ and is stored per unit.
 
 ## 16. TCS tray surface
 
-The TCS tray is a StatusNotifierItem with an iced popup. The TCS state is one
-model: `Stopped`, `Starting`, `Mismatch`, `Running`, `NoDevice`, `Stopping`,
-`Failed`. A stopped TCS and a running TCS with no device are distinct states.
-The server state machine behind this model is defined in
+The TCS tray is a StatusNotifierItem with an iced popup. Starting the tray
+starts TotalControl Server (TCS). TCS always runs and waits while no unit is
+present; the tray has no user-visible stopped state. Quit stops TCS cleanly,
+disconnects the GUI and Remote clients, then exits.
+
+The popup presents one TCS state: `Stopped` while the server is starting,
+`Starting <model>` during a switch, `Running`, `Mismatch`, `NoDevice` or
+`Failed`. The server state machine behind this model is defined in
 [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
 
 In `Mismatch` the popup shows the pending startup card with the decoded
@@ -2496,77 +2503,158 @@ differences and the three choices. The comparison and the stored choice stay
 in TCS; the tray only presents the question and returns the answer. A foreign
 GUI such as RME Remote never displays this card.
 
-- Left click toggles the popup.  Right click opens the standard menu.  The
-  menu carries every action, so a host that never calls `Activate` still has
-  the full surface.
-- The popup header shows a state dot, `Connected <model>` or `Disconnected`,
-  and, when there is one, the reason underneath: TCS stopped, starting, no
-  Fireface connected, a pending mismatch, or the failure.  `Connected <model>` is
-  shown only when TCS serves that unit and the unit is present. A
-  failed start or switch keeps its reason visible until TCS serves the
-  requested unit.
-- Devices are one radio row per connected unit.  The served unit is selected.
-  An incompatible unit is listed disabled with its reason.  The list scrolls.
-- Remote shows the listening endpoint and the connected client addresses,
-  with a copy action.
-- Mixer GUI is a `Show TotalControl GUI` checkbox. It is checked while the
-  mixer GUI process runs; checking it opens the GUI.
-- The top-right controls are settings, pin and the action menu.  The pin
-  keeps the popup open; an unpinned popup closes on focus loss or Escape.
-- The action menu holds Start or Stop, Rescan, Start with session, Open
-  TotalControl, Settings, the version line and Quit.
-- A second launch claims the single instance, asks the first to toggle the
-  popup and exits.
+### 16.1 Vocabulary
 
-The popup is a normal window placed from the `Activate` icon coordinates.
-When the session offers XWayland, the event loop runs on the X11 backend so
-KDE honours those coordinates and the popup sits against the icon.  A
-Wayland-only session places the window itself; the popup does not use
-layer-shell.
+A **present** unit is visible to the kernel. A **connected** unit is the one
+TCS serves. The device list holds every present supported unit. The
+`Connected` state word describes the served unit, and the selected row marks
+it; the two words are never used for each other.
+
+### 16.2 Header
+
+The header carries a state dot, two lines of text and the three top-right
+controls.
+
+- The first line is the state word: `Connected`, `Disconnected` or
+  `Startup mismatch`.
+- The second line is the identity while a unit is served: the model and, when
+  the unit reports one, the serial, as `Fireface UCX (serial)`.
+- The second line is the reason while nothing is served: starting, no device
+  detected, the pending mismatch, or the failure.
+- A post-write difference the server still reports is a third line in the
+  warning colour.
+
+`Connected` is shown only when TCS serves a unit and that unit is present. A
+failed start or switch keeps its reason visible until TCS serves the requested
+unit. A unit that loses presence moves the header to `Disconnected` with the
+reason. The tray tooltip carries the same two lines.
+
+### 16.3 Devices
+
+The DEVICES section lists every present supported unit.
+
+- With no present unit the section shows `No device detected`.
+- Each row names the unit and its serial as `Fireface UCX (serial)`. The
+  serial is the stable identity; the card index is not shown.
+- One to three present units are radio rows inline in the card.
+- Four or more present units sit in a bordered, scrollable listbox of fixed
+  height. The card keeps one height regardless of the count.
+- Selecting a present unit connects TCS to it. The last connected unit is
+  remembered and is connected automatically when it is present.
+- A present unit whose driver this build cannot serve is listed with a driver
+  warning and cannot be selected. It is never silently hidden.
+- A mock is never a present unit and never appears in this list.
+
+### 16.4 Remote and mixer
+
+Remote shows the listening endpoint and the connected client addresses, with a
+copy action. Mixer GUI is a `Show TotalControl GUI` checkbox; checking it
+opens the GUI. A checkbox draws its box before its label.
+
+### 16.5 Top-right controls
+
+The top-right controls are settings, pin and the action menu.
+
+- The settings control toggles the settings windows. The first activation
+  opens them; a second activation closes them. Activation sends `toggle` to
+  the settings process.
+- The pin keeps the popup open. An unpinned popup closes on focus loss or
+  Escape.
+- The action menu holds every action, so a host that never calls `Activate`
+  still has the full surface.
+
+### 16.6 Action menu
+
+The action menu holds the device list, the settings entries, `Autostart
+minimized`, `About` and `Quit`. `Autostart minimized` starts the tray minimized
+at login. The menu has no inert rows: every row is an action, a checkable
+choice, a submenu or the state line.
+
+The menu does not carry Start, Stop, Rescan or an Open TotalControl entry. TCS
+runs whenever the tray runs, and the `Show TotalControl GUI` checkbox opens the
+GUI.
+
+### 16.7 About
+
+About is an active dialog above the popup, not a disabled menu row. It shows:
+
+- the product name `TotalControl Server`;
+- the distributed revision, with trailing `.0` removed: `0.1`, not `0.1.0`;
+- the repository URL `https://github.com/jspx-projects/TotalControl` as a
+  link that opens the session browser;
+- a Close action.
+
+Revisions are `0.1`, `0.2`, and so on, one per distributed RPM or DEB release.
+The About dialog of the TotalControl GUI follows the same rule.
+
+### 16.8 Popover layering
+
+The menu and About are overlays above a dimming scrim.
+
+- A click outside the card closes the open popover.
+- A click inside the card reaches the card and does not close the popover.
+- Escape dismisses one layer at a time: the menu first, then About, then the
+  popup.
+- One popover is open at a time. Opening the menu closes About, and opening
+  About closes the menu.
+
+### 16.9 Window placement
+
+The popup is a normal window placed from the `Activate` icon coordinates. When
+the session offers XWayland, the event loop runs on the X11 backend so KDE
+honours those coordinates and the popup sits against the icon. A Wayland-only
+session places the window itself; the popup does not use layer-shell.
+
+A second launch claims the single instance, asks the first to toggle the popup
+and exits. The single-instance socket is
+`$XDG_RUNTIME_DIR/totalcontrol-server.sock`.
+
+### 16.10 Settings windows
 
 The Settings entry opens one settings window with five tabs in this order:
-Audio Config, OSC, MIDI, Startup and Remote. The tabs sit at the top.
-The selected tab shares the page surface and joins the page below it; an
-unselected tab is a darker face with an outline.  The window keeps the selected
-tab until the user chooses another.  Every tab writes each change immediately
+Audio Config, OSC, MIDI, Startup and Remote. The tabs sit at the top. The
+selected tab shares the page surface and joins the page below it; an
+unselected tab is a darker face with an outline. The window keeps the selected
+tab until the user chooses another. Every tab writes each change immediately
 and the window closes from its Close action.
 
 The tray menu opens the tabbed window from All Settings and one page in its own
-window from the page entries.  A page window has the page title in the window
-title, the page and a Close action, with no tab strip.  A page body does not
-repeat the tab name; the tab strip or the window title names it.  Every window shares one settings document and
-one writer.  The settings process listens on
-`$XDG_RUNTIME_DIR/totalcontrol/tcs-settings.sock`. A second launch sends
-`show all`, `show <page>` or `hide` to the running process and exits. The page
-names are `audio`, `osc`, `midi`, `startup` and `remote`.
+window from the page entries. A page window has the page title in the window
+title, the page and a Close action, with no tab strip. A page body does not
+repeat the tab name; the tab strip or the window title names it. Every window
+shares one settings document and one writer. The settings process listens on
+`$XDG_RUNTIME_DIR/totaldaemon-settings.sock`, the compatibility name of the
+settings binary. A second launch sends `show all`, `show <page>`, `toggle` or
+`hide` to the running process and exits. The page names are `audio`, `osc`,
+`midi`, `startup` and `remote`.
 
-All settings tabs use one label column and one control column.  Text uses the
+All settings tabs use one label column and one control column. Text uses the
 16 pt dialog tier at scale 1, and row spacing follows the TotalControl surface
-each tab copies.  An editable row's caption and value use the primary text
+each tab copies. An editable row's caption and value use the primary text
 colour; a report-only row uses the secondary colour. The tabs follow the
 corresponding TotalControl surfaces: the OSC tab carries the OSC surface
 settings from the MIDI and OSC dialog, the MIDI tab carries that dialog's
 controller part, and the Startup tab carries the TCS startup rows.
 
-The Audio Config tab keeps the Audio Configuration inspector's shape.  The left
-column is 360 px at scale 1 and holds DEVICE SETTINGS and AUDIO ENGINE.  A
-vertical rule separates it from DEVICE INFO and DIAGNOSTICS.  DEVICE INFO is at
+The Audio Config tab keeps the Audio Configuration inspector's shape. The left
+column is 360 px at scale 1 and holds DEVICE SETTINGS and AUDIO ENGINE. A
+vertical rule separates it from DEVICE INFO and DIAGNOSTICS. DEVICE INFO is at
 the top of the right column and reports the model, serial, firmware and the
-digital-input lock state.  DIAGNOSTICS follows it and reports the card stream
+digital-input lock state. DIAGNOSTICS follows it and reports the card stream
 state, format and channel count, the delay and the ring fill. When TCS
 publishes driver diagnostics, it also shows the transport counters in
 Scheduling, This stream and Session groups: underrun/overrun; max stall, USB,
 bad packets and feedback; and recover, gaps, rate mismatch, pointer and events
-dropped.  Max stall is red when it exceeds the playable ring cushion.  Reset
-rebaselines the counters to the current reading.  AUDIO ENGINE
-reports the detected path (PipeWire, JACK or ALSA), the graph rate and quantum,
-the graph latency, the card stream's rate, period, buffer, format and channels,
-and the owning process.  The current rate sits directly under the sample-rate
-row.  The device rows follow the inspector's dynamics: the clock source is
-read-only while audio runs; the sample-rate row is an editable picker with no
-host stream, a grayed report while a stream or external owner sets the rate, and
-an empty slot under an external clock; the pitch row is a white slider on the
-internal clock and a gray 0 % report under an external clock.  The UC adds the
+dropped. Max stall is red when it exceeds the playable ring cushion. Reset
+rebaselines the counters to the current reading. AUDIO ENGINE reports the
+detected path (PipeWire, JACK or ALSA), the graph rate and quantum, the graph
+latency, the card stream's rate, period, buffer, format and channels, and the
+owning process. The current rate sits directly under the sample-rate row. The
+device rows follow the inspector's dynamics: the clock source is read-only
+while audio runs; the sample-rate row is an editable picker with no host
+stream, a grayed report while a stream or external owner sets the rate, and an
+empty slot under an external clock; the pitch row is a white slider on the
+internal clock and a gray 0 % report under an external clock. The UC adds the
 Line In, Line Out and Phones reference pickers at the bottom of DEVICE
 SETTINGS.
 
@@ -2575,8 +2663,8 @@ The port is editable while no TCS process answers and read-only while TCS is
 connected. An edited port is stored in TCS settings; the next TCS start binds
 it.
 
-The Startup tab carries the TCS-owned startup sync and audio performance
-rows. They write TCS settings immediately. Audio performance has the
+The Startup tab carries the TCS-owned startup sync and audio performance rows.
+They write TCS settings immediately. Audio performance has the
 `Keep the audio CPUs awake while streaming` checkbox and the `Max sleep time`
 row with `10 µs` and `0 µs`; it holds a kernel latency constraint while the
 card streams and releases it when the stream stops. Virtual surround is
@@ -2588,5 +2676,71 @@ OVR rule.
 The tray reads the TCS state from the settings socket. The socket's `get`,
 `set`, `switch` and pending-mismatch answers carry the Remote endpoint, the
 connected client addresses and the pending startup question. A watcher
-refreshes the devices and TCS every two seconds; Rescan is the manual
-fallback. The tray presents a pending mismatch dialog when TCS reports one.
+refreshes the devices and TCS every two seconds. The tray presents a pending
+mismatch dialog when TCS reports one.
+
+### 16.11 Mock isolation
+
+A mock server is a command-line development aid. It runs only when the user
+asks for it with `--core mock`. Its settings endpoint is
+`$XDG_RUNTIME_DIR/totalcontrol/settings-mock.sock`, so a mock never owns the
+hardware server's `settings.sock`. Every mock answer carries
+`"simulated": true`. A mock is never listed as a present unit, and selecting a
+real unit never connects the mock.
+
+## 17. GUI design rules
+
+These rules apply to every TotalControl surface: the tray popup, the settings
+windows and the mixer GUI.
+
+### 17.1 Controls and labels
+
+- A checkbox draws its box before its label. A radio button draws its mark
+  before its label.
+- A control is enabled only when its action has an effect. A row that cannot
+  act is either absent or a report row in the secondary text colour; a menu
+  never carries an inert action row.
+- Every button centres its label or icon. Menu and listbox rows are the
+  exception: their text is left aligned so a list reads as a table.
+- A toggle states its current value positively: `Autostart minimized` with a
+  check mark, not `Do not autostart`.
+- Labels name the value or the action. Explanations belong in the manual and
+  in a short tooltip when the effect is not obvious.
+
+### 17.2 Overlays and dismissal
+
+- A menu, popover or dialog is one layer above a dimming scrim.
+- A click outside the card closes the layer. A click inside the card reaches
+  the card.
+- Escape dismisses one layer at a time, innermost first.
+- One layer is open at a time. Opening a layer closes its peer.
+- An overlay never extends the window or pushes page content. It is drawn over
+  the page.
+
+### 17.3 Lists
+
+- One to three items sit inline. Four or more items sit in a bordered,
+  scrollable listbox of fixed height.
+- A list keeps its height when an item appears or disappears.
+- A present, supported device is never silently hidden. An unservable device
+  is listed with its warning.
+- A row selects one value. The selected row carries a mark, not only a colour.
+
+### 17.4 Identity and versions
+
+- The first line of a status header is the state word. The second line is the
+  identity or the reason. The state and the identity are never fused into one
+  phrase.
+- The product name is `TotalControl Server` for the server and tray, and
+  `TotalControl GUI` for the mixer. Together they are `TotalControl`.
+- A distributed revision is `0.1`, `0.2`, and so on, one per RPM or DEB
+  release. A display trims a trailing `.0`; the package version may keep the
+  three-part form.
+
+### 17.5 Menus
+
+- A menu opens from the control that owns it and closes on a second
+  activation of that control.
+- A menu has no disabled filler. A heading that is not an action is a label,
+  not a menu row.
+- A checkable menu row shows a check mark for its current state.

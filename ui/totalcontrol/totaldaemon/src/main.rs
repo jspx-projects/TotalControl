@@ -1,14 +1,14 @@
-//! TotalDaemon tray entry and popup.
+//! TotalControl tray entry and popup.
 //!
-//! TotalDaemon is the host.  It owns the device, the live state and the Remote
-//! server.  This process is the desktop surface: a StatusNotifierItem that
-//! shows the daemon state, selects the served unit and launches the settings
-//! application and the mixer GUI.
+//! Starting the tray starts TotalControl Server (TCS).  TCS owns the device,
+//! the live state and the Remote server, and always runs; with no unit it
+//! waits.  This process is the desktop surface: a StatusNotifierItem that
+//! shows the server state, lists every present unit, selects the served unit
+//! and launches the settings application and the mixer GUI.
 //!
 //! One Fireface is served at a time.  Selecting a unit switches the running
-//! daemon under its live listeners, or starts it on the chosen unit and waits
-//! until that unit answers.  A unit that is present with an incompatible
-//! driver is listed, not hidden.
+//! server under its live listeners.  A unit that is present with an
+//! incompatible driver is listed with a warning, not hidden.
 //!
 //! The popup is an iced window in this process.  The icon's menu and the
 //! watcher send events; the popup owns the state and publishes it back.  A
@@ -36,7 +36,7 @@ fn socket_path() -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    dir.join("totaldaemon.sock")
+    dir.join("totalcontrol-server.sock")
 }
 
 enum Instance {
@@ -48,7 +48,9 @@ enum Instance {
 /// first one's socket, asks it to toggle the popup and reports `Secondary`.
 /// A stale socket left by a crash refuses the connection and is taken over.
 fn claim() -> Instance {
-    if std::env::var_os("TOTALDAEMON_MULTIPLE_INSTANCES").is_some() {
+    if std::env::var_os("TOTALCONTROL_MULTIPLE_INSTANCES").is_some()
+        || std::env::var_os("TOTALDAEMON_MULTIPLE_INSTANCES").is_some()
+    {
         return Instance::Primary;
     }
     let path = socket_path();
@@ -60,7 +62,7 @@ fn claim() -> Instance {
     match UnixListener::bind(&path) {
         Ok(listener) => {
             std::thread::Builder::new()
-                .name("totaldaemon-instance".into())
+                .name("totalcontrol-instance".into())
                 .spawn(move || serve(listener))
                 .ok();
             Instance::Primary
@@ -80,17 +82,23 @@ fn serve(listener: UnixListener) {
     }
 }
 
-/// Keep the popup true to the machine.  A unit that is plugged in or removed,
-/// a daemon that starts or stops outside the tray, and the Remote client list
-/// are all reflected without the user asking for a rescan.
+/// Keep TCS running and keep the popup true to the machine.
+///
+/// The tray owns the server lifecycle: TCS always runs and waits with no
+/// device, and the watcher restarts it if it exits.  A unit that is plugged in
+/// or removed, a server that restarts, and the Remote client list are all
+/// reflected without the user asking for a rescan.
 ///
 /// The two-second poll is the fallback until a D-Bus state subscription
 /// exists.  The listing is a sysfs read and the probe is one settings-socket
 /// round trip.
-fn watch() {
+fn supervise() {
     loop {
-        thread::sleep(Duration::from_secs(2));
+        if let Err(error) = daemon::ensure_server() {
+            eprintln!("{error}");
+        }
         events::send(Event::Snapshot(tray::Snapshot::now()));
+        thread::sleep(Duration::from_secs(2));
     }
 }
 
@@ -105,6 +113,6 @@ fn main() -> iced::Result {
         // open it so the daemon is still reachable.
         events::send(Event::Show);
     }
-    thread::spawn(watch);
+    thread::spawn(supervise);
     popup::run(initial)
 }

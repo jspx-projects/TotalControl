@@ -59,6 +59,12 @@ assumes that an open, a switch or a release took effect.
 TCS works with no GUI process attached. The tray is a TCS surface, not a
 separate GUI client.
 
+The tray owns the server lifecycle. Starting the tray starts one TCS process
+with `--model auto`; TCS then selects the unit. Quit sends the stop request,
+waits for TCS to release the unit and close its listeners, then exits. TCS
+always runs while the tray runs, and waits in `Waiting` when no unit is
+present.
+
 ## 3. States
 
 | State | Held unit | Advertise | Settings answer | Tray state |
@@ -68,7 +74,7 @@ separate GUI client.
 | `Mismatch` | held, compared, not confirmed | no | `ok:false` with the pending mismatch | `Mismatch` |
 | `Serving` | held and present | yes, exactly that unit | `ok:true` with the unit | `Running` |
 | `Switching` | old held, new being opened | no | `ok:false`, no device | `Starting` |
-| `Stopping` | released or being released | no | closing | `Stopping` |
+| `Stopping` | released or being released | no | closing | — (Quit exits the tray) |
 
 TCS remains alive in `Waiting`, `Opening` and `Mismatch`. A missing unit never
 terminates TCS. TCS exits only on an explicit stop request, an invalid command
@@ -108,9 +114,8 @@ In `Waiting`, TCS selects one candidate in this order:
 
 1. The last served identity, when that unit is present.
 2. The unit named on the command line, when it is present.
-3. The unit selected in TCS settings, when that unit is present.
-4. The last requested unit in the tray config, when that unit is present.
-5. The only compatible unit present.
+3. The unit selected in the tray config, when that unit is present.
+4. The only compatible unit present.
 
 TCS waits when no candidate matches. A unit with an incompatible driver is
 never opened. A unit that fails to open or fails state validation is not
@@ -138,6 +143,11 @@ state before it registers on the new identity.
 
 While no unit is served, the Remote client shows `(offline)`. TCS accepts the
 next device-list request after it enters `Serving` again.
+
+The settings socket is `$XDG_RUNTIME_DIR/totalcontrol/settings.sock`. A mock
+server, started explicitly with `--core mock`, owns
+`settings-mock.sock` instead and marks every answer with
+`"simulated": true`, so a mock never answers for the hardware server.
 
 ## 7. Release transition
 
@@ -264,7 +274,7 @@ belongs to an older epoch.
 
 | Item | Status |
 |---|---|
-| TODO: rename TD/TotalDaemon to TCS in code, comments and service names | not implemented |
+| Product vocabulary and visible names use TotalControl Server (TCS); compatibility identifiers keep their historical names | implemented |
 | Settings listener before the first open; one thread per request | implemented |
 | `Mismatch` state and pending-question transport | implemented |
 | Pre-connect capture before any write | implemented |

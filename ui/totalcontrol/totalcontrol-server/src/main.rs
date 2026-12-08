@@ -1046,7 +1046,7 @@ fn switch_callback(
 ) -> totalcontrol_server::settings::SwitchFn {
     Arc::new(move |model: &str, serial: Option<&str>| {
         let Some(kind) = kind.as_deref() else {
-            return Err("this daemon serves a captured state, not a device".into());
+            return Err("this server serves a captured state, not a device".into());
         };
         let result = switch_unit(
             &backend,
@@ -1636,6 +1636,7 @@ fn main() {
         Arc::clone(&mismatch),
         Arc::clone(&tcs_settings),
         Arc::clone(&sync_error),
+        config.core.as_deref() == Some("mock"),
     );
     if is_fireface {
         spawn_supervisor(

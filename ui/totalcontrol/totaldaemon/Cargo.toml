@@ -2,7 +2,7 @@
 name = "totaldaemon"
 version = "0.1.0"
 edition = "2021"
-description = "TotalDaemon tray entry: device and settings launcher"
+description = "TotalControl Server tray entry: device and settings launcher"
 license = "GPL-3.0-only"
 
 [dependencies]

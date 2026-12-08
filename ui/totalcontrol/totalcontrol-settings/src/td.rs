@@ -1,6 +1,6 @@
 //! The daemon's settings client.
 //!
-//! TotalDaemon owns the device, so the audio dialog asks the daemon for the
+//! TotalControl Server owns the device, so the audio dialog asks the daemon for the
 //! device facts and writes changes through it.  One JSON request and one
 //! JSON response per line on the user's runtime socket.
 
@@ -109,7 +109,7 @@ struct Response {
 fn request_response(line: &str) -> Result<Response, String> {
     let path = socket_path().ok_or_else(|| "no runtime directory".to_string())?;
     let mut stream = UnixStream::connect(&path)
-        .map_err(|_| "TotalDaemon is not running".to_string())?;
+        .map_err(|_| "TotalControl Server is not running".to_string())?;
     stream
         .write_all(line.as_bytes())
         .and_then(|_| stream.write_all(b"\n"))

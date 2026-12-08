@@ -1,9 +1,10 @@
-//! The TotalDaemon tray configuration.
+//! The tray configuration.
 //!
-//! `$XDG_CONFIG_HOME/totalcontrol/totaldaemon.json` keeps the unit the tray
-//! served last and the Remote listener port.  The tray writes the unit when a
-//! switch succeeds; the settings application writes the port while no daemon
-//! is connected.  Both surfaces read the same file.
+//! `$XDG_CONFIG_HOME/totalcontrol/tray.json` keeps the unit the tray served
+//! last and the Remote listener port.  The tray writes the unit when a switch
+//! succeeds; the settings application writes the port while no server is
+//! connected.  Both surfaces read the same file.  A pre-rename
+//! `totaldaemon.json` is read once and replaced on the next save.
 
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// The address TotalMix Remote reaches by default.
 pub const DEFAULT_HOST: &str = "127.0.0.2";
-/// The Remote listener port the daemon binds by default.
+/// The Remote listener port the server binds by default.
 pub const DEFAULT_PORT: u16 = 7010;
 
 /// The tray's per-user document.
@@ -27,22 +28,35 @@ pub struct Config {
     pub port: Option<u16>,
 }
 
-/// `$XDG_CONFIG_HOME/totalcontrol/totaldaemon.json`.
-pub fn path() -> Option<PathBuf> {
+fn directory() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
         })?;
-    Some(base.join("totalcontrol").join("totaldaemon.json"))
+    Some(base.join("totalcontrol"))
+}
+
+/// `$XDG_CONFIG_HOME/totalcontrol/tray.json`.
+pub fn path() -> Option<PathBuf> {
+    directory().map(|dir| dir.join("tray.json"))
+}
+
+/// The pre-rename document, read for an upgrade and removed on next save.
+fn legacy_path() -> Option<PathBuf> {
+    directory().map(|dir| dir.join("totaldaemon.json"))
 }
 
 pub fn load() -> Config {
-    path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    for path in [path(), legacy_path()].into_iter().flatten() {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(config) = serde_json::from_str(&text) {
+                return config;
+            }
+        }
+    }
+    Config::default()
 }
 
 pub fn load_from(path: &Path) -> Config {
@@ -57,12 +71,19 @@ pub fn save(config: &Config) -> Result<(), String> {
     save_to(config, &path)
 }
 
-pub fn save_to(config: &Config, path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
+pub fn save_to(config: &Config, target: &Path) -> Result<(), String> {
+    if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let text = serde_json::to_string_pretty(config).map_err(|error| error.to_string())?;
-    std::fs::write(path, text).map_err(|error| error.to_string())
+    std::fs::write(target, text).map_err(|error| error.to_string())?;
+    // The canonical document now holds everything the legacy one did.
+    if path().as_deref() == Some(target) {
+        if let Some(legacy) = legacy_path().filter(|legacy| legacy != target) {
+            let _ = std::fs::remove_file(legacy);
+        }
+    }
+    Ok(())
 }
 
 /// Remember the unit and keep the saved port.
@@ -134,5 +155,12 @@ mod tests {
         assert_eq!(config.port, Some(7011));
         let empty: Config = serde_json::from_str("{}").expect("parse empty");
         assert_eq!(empty.port, None);
+    }
+
+    #[test]
+    fn the_document_is_tray_json() {
+        if let Some(path) = super::path() {
+            assert!(path.ends_with("totalcontrol/tray.json"), "{path:?}");
+        }
     }
 }

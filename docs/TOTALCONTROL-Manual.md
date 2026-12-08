@@ -253,33 +253,48 @@ TCS (TotalControl Server) is the user-space server that owns the device, the
 current mix, the startup policy and the Remote listeners. Its tray icon sits
 next to the TotalControl GUI icon in the panel; the two are separate entries.
 
-Left click opens the TCS popup. The header shows a state dot and
-**Connected <model>** or **Disconnected**, with the reason underneath: TCS
-stopped, starting, no Fireface connected, a pending startup mismatch, or the
-failure. The device list holds one radio row per connected unit and scrolls
-as the list grows. The Remote line shows the endpoint TotalMix Remote connects
-to and the addresses of the connected clients, with a copy action. The mixer
-line is a **Show TotalControl GUI** checkbox, checked while the mixer runs;
-checking it opens the GUI. The settings
-icon opens the tabbed settings window, the pin keeps the popup open, and the
-hamburger holds Start or Stop, Rescan, Start with session, Open TotalControl,
-Settings, the version line and Quit. An unpinned popup closes when it loses
-focus or on Escape. The popup opens against the tray icon: on KDE Wayland it
-runs through XWayland so the icon coordinates are honoured; a Wayland-only
-session places the window itself.
+The tray starts TotalControl Server (TCS) automatically. TCS owns the device,
+the current mix, the startup policy and the Remote listeners, and it always
+runs: when no unit is present it waits. There is no separate Start or Stop
+action. Quit stops TCS cleanly, disconnects the GUI and Remote clients, then
+exits.
+
+Left click opens the TCS popup. The header's first line is **Connected**,
+**Disconnected** or **Startup mismatch**. Under **Connected** the second line
+names the served unit and its serial; under **Disconnected** it gives the
+reason: starting, no device detected, a pending startup mismatch, or the
+failure. A post-write difference still reported by TCS appears as a third
+line. The device list holds every present supported unit. With none it says
+**No device detected**. Each row names the unit and its serial, as
+`Fireface UCX (serial)`. Up to three units are shown inline; four or more sit
+in a bordered, scrollable list. A unit whose driver does not match the
+installed build is listed with a warning and cannot be selected. The Remote
+line shows the endpoint TotalMix Remote connects to and the addresses of the
+connected clients, with a copy action. The mixer line is a **Show TotalControl
+GUI** checkbox, checked while the mixer runs; checking it opens the GUI.
+
+The settings icon toggles the tabbed settings window: a first click opens it,
+a second click closes it. The pin keeps the popup open, and the hamburger
+holds **Autostart minimized**, **About** and **Quit**. **Autostart minimized**
+starts the tray minimized at login. **About** shows **TotalControl Server**,
+the distributed revision (for example `0.1`) and the repository link. An
+unpinned popup closes when it loses focus or on Escape. A click outside an
+open menu or the About dialog closes it. Escape closes the menu first, then
+About, then the popup. Only one of the menu and About is open at a time. The
+popup opens against the tray icon: on KDE Wayland it runs through XWayland so
+the icon coordinates are honoured; a Wayland-only session places the window
+itself.
 
 The popup and the menu share one state. A unit that is plugged in or removed,
-or a server that starts or stops outside the tray, appears without a manual
-rescan. A second launch of TCS brings the existing popup forward instead of
-starting a second tray icon.
+or a server that restarts, appears without a manual rescan. A second launch of
+the tray brings the existing popup forward instead of starting a second tray
+icon.
 
-The menu lists every connected Fireface under **Devices**, with the served
-unit checked. Selecting a unit starts TCS on it; selecting another unit
-switches the running server to it without stopping the server. One unit is
-served at a time. TotalMix Remote reloads the state and reconnects to the new
-unit. A unit whose driver does not match the installed build is listed with a
-warning and cannot be selected. **Start TCS** and **Stop TCS** control the
-server directly, and the status line names the served unit.
+The menu lists every present Fireface under **Devices**, with the served unit
+checked. The unit connected last is remembered and is connected automatically
+when it is present. Selecting another unit switches the running server to it
+without stopping the server. One unit is served at a time. TotalMix Remote
+reloads the state and reconnects to the new unit.
 
 When TCS starts on a unit it compares the unit's stored mix with its own
 current mix. If they differ it shows the startup mismatch card before it
@@ -296,7 +311,8 @@ number of simultaneous state sessions; a client that asks for a new full state
 while all sessions are busy waits for one to be released.
 
 If the served unit is unplugged, TCS saves the current mix before it releases
-the unit, keeps running and shows no Fireface connected. It stops serving the
+the unit, keeps running and shows **Disconnected** with **No device detected**.
+It stops serving the
 old unit, closes the Remote sessions and waits for a supported unit. TotalMix
 Remote shows `(offline)`. When a supported unit is connected, TCS serves it
 and TotalMix Remote reconnects by itself.
@@ -387,10 +403,10 @@ through TCS settings.
 
 #### Connect from another machine
 
-1. Start TCS and select the unit to serve from its tray menu.
-2. Start TCS so the server listens on the network address. Set
-   `TOTALCONTROL_HOST_IP` to the address clients use and keep
-   `TOTALCONTROL_PORT` at `7010`:
+1. Quit the tray if it is running. TCS reads the listen variables when the
+   tray starts it.
+2. Set `TOTALCONTROL_HOST_IP` to the address clients use and keep
+   `TOTALCONTROL_PORT` at `7010`, then start the tray:
 
    ```sh
    TOTALCONTROL_HOST_IP=0.0.0.0 TOTALCONTROL_PORT=7010 totaldaemon
@@ -404,9 +420,9 @@ through TCS settings.
    ```
 
    `0.0.0.0` listens on every interface.  A specific address listens on that
-   interface only.  TCS reads the variables when it starts, so set
-   them before the tray or the script starts.
-3. Allow both TCP and UDP on the same port in the host firewall.  For
+   interface only.  Set the variables before the tray or the script starts.
+3. Select the unit to serve from the tray menu.
+4. Allow both TCP and UDP on the same port in the host firewall.  For
    firewalld:
 
    ```sh
@@ -415,21 +431,21 @@ through TCS settings.
    sudo firewall-cmd --reload
    ```
 
-4. In TotalMix Remote open **Host Connection Settings**.  Set **Host Name**
+5. In TotalMix Remote open **Host Connection Settings**.  Set **Host Name**
    to the TCS machine's address, set **Port** to `7010`, enable the
    host and connect.
-5. The client title shows the served unit and its sample rate.
+6. The client title shows the served unit and its sample rate.
 
 The Remote uses one port for both sockets: it sends to the host on that port
-and binds the same port locally.  Use the same number for the daemon and the
+and binds the same port locally.  Use the same number for the server and the
 client.
 
 #### Connect on the same machine
 
-Run the daemon on `127.0.0.2` and the client on `127.0.0.1`, with both on
+Run the server on `127.0.0.2` and the client on `127.0.0.1`, with both on
 port `7010`.  The client's Host Name is `127.0.0.2`.  The supplied
 `scripts/tm-remote-client.sh` sets the client side up, including the local
-bind and the host-name lookup.  Do not run the daemon on `0.0.0.0` and the
+bind and the host-name lookup.  Do not run the server on `0.0.0.0` and the
 client on the same machine: both would try to bind the same port.
 
 #### Use the Remote

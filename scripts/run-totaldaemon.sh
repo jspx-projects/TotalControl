@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build the current TotalControl sources and start the TotalDaemon tray.
+# Build the current TotalControl sources and start the TotalControl Server tray.
 #
-# TotalDaemon and TotalControl are separate tray entries: this one is the
-# daemon's device/settings entry, TotalControl keeps its mixer icon.  Opening
-# a settings dialog starts totaldaemon-settings, never the mixer.
+# The tray owns TotalControl Server: starting it starts TCS, which serves the
+# selected unit and waits while none is present.  TotalControl GUI keeps its
+# own mixer icon.  Opening a settings dialog starts totaldaemon-settings,
+# never the mixer.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,13 +25,13 @@ if [ -z "$CARGO" ] && [ -x "$HOME/.cargo/bin/cargo" ]; then
     CARGO="$HOME/.cargo/bin/cargo"
 fi
 if [ -z "$CARGO" ]; then
-    "${NOTIFY_SEND:-notify-send}" "TotalDaemon" "cargo was not found" 2>/dev/null || true
+    "${NOTIFY_SEND:-notify-send}" "TotalControl Server" "cargo was not found" 2>/dev/null || true
     exit 1
 fi
 
 cd "$WORKSPACE"
 if ! "$CARGO" build -p totalcontrol-server -p totalcontrol-settings -p totaldaemon --profile "$PROFILE" --quiet; then
-    "${NOTIFY_SEND:-notify-send}" "TotalDaemon" "Build failed; see the terminal" 2>/dev/null || true
+    "${NOTIFY_SEND:-notify-send}" "TotalControl Server" "Build failed; see the terminal" 2>/dev/null || true
     exit 1
 fi
 

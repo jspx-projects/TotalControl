@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the current TotalControl sources and start the daemon (remote server).
+# Build the current TotalControl sources and start TotalControl Server (TCS).
 #
 # The desktop entry points here so a menu launch never starts a stale
 # development build.  The release profile is the default; set
 # TOTALCONTROL_BUILD_PROFILE=dev for the fast-to-build development binary.
 #
-# The daemon serves the opened RME unit to TotalMix Remote on the local
+# TCS serves the opened RME unit to TotalMix Remote on the local
 # Remote address (TCP and UDP 127.0.0.2:7010).  It keeps its live state per
 # unit under the user data directory and saves on client disconnect and on
 # SIGTERM/SIGINT.  TOTALCONTROL_MODEL selects uc, ucx or auto; the default
@@ -35,7 +35,7 @@ fi
 
 cd "$WORKSPACE"
 if ! "$CARGO" build -p totalcontrol-server --profile "$PROFILE" --quiet; then
-    "${NOTIFY_SEND:-notify-send}" "TotalControl" "Daemon build failed; see the terminal" 2>/dev/null || true
+    "${NOTIFY_SEND:-notify-send}" "TotalControl Server" "TotalControl Server build failed; see the terminal" 2>/dev/null || true
     exit 1
 fi
 
