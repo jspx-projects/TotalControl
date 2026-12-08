@@ -229,6 +229,17 @@ again. A remaining difference is reported as `sync_error` in the settings
 answer and by the tray. TCS serves the unit and keeps the difference visible
 rather than claiming a silent sync.
 
+A full-mixer write that is not acknowledged is reported as a write failure,
+not as a state difference. A dump that ends on its timeout with a partial word
+set is not compared; the comparison runs only on a complete dump.
+
+A typed store owns its field. A legacy opaque record for a field that a typed
+store owns is not replayed; it cannot override the saved link, cell, monitor
+or block-5 value.
+
+A monitor output pair is linked. A saved split of a monitor pair is adopted as
+the linked pair rather than refused during the startup load.
+
 ### 10.1 Pending-question transport
 
 The settings socket carries the question on `get` and accepts the answer:

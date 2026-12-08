@@ -248,6 +248,8 @@ pub struct UcxComparison {
     base: Scene,
     backend: CoreBackend<MockDevice>,
     channel_device: Option<Scene>,
+    /// The user chose the device for the hardware-input mixer group.
+    mixer_adopted: bool,
 }
 
 impl UcxComparison {
@@ -265,12 +267,16 @@ impl UcxComparison {
         if !state.is_empty() {
             backend.load_live_state(state)?;
         }
+        // A Main/Phones pair is linked by definition.  A saved split is
+        // stale host state; normalize it before comparing or saving.
+        backend.normalize_monitor_links();
         let base = backend.device().capture_scene();
         Ok(Self {
             dump: UcxDump::default(),
             base,
             backend,
             channel_device: None,
+            mixer_adopted: false,
         })
     }
 
@@ -317,6 +323,7 @@ impl UcxComparison {
     pub fn apply_mixer_device(&mut self) {
         self.apply_base_to_backend();
         self.backend.adopt_input_mix(&self.dump);
+        self.mixer_adopted = true;
     }
 
     /// Apply the chosen channel scene to the offline model without touching
@@ -347,6 +354,13 @@ impl UcxComparison {
         // store carries the chosen mixer sends.
         self.backend.refresh_state();
         self.backend.refresh_link_leaves();
+        // `refresh_state` rebuilds the model from the applied scene, which
+        // does not carry the adopted hardware-input sends.  Put the adopted
+        // cell store back into the served model before it is saved.
+        if self.mixer_adopted {
+            self.backend.resync_input_mix_state();
+            self.backend.refresh_link_leaves();
+        }
         Ok(self.backend.persist_live_state())
     }
 
@@ -454,6 +468,36 @@ mod tests {
         );
         let document = comparison.document().expect("document");
         assert!(document.starts_with(b"{"));
+    }
+
+    #[test]
+    fn a_stale_opaque_link_does_not_report_a_startup_difference() {
+        use crate::state_map::channel_key;
+
+        let source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        let state = source.persist_live_state();
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&state).expect("typed document");
+        document["host"]["opaque"]
+            .as_array_mut()
+            .expect("opaque array")
+            .push(serde_json::json!({
+                "key": channel_key(2, 7, 0x0000, 0),
+                "value": crate::record::f32_value(0.0),
+            }));
+        let state = serde_json::to_vec(&document).expect("encode");
+
+        let mut words = HashMap::new();
+        // The unit reports the Phones 7/8 pair linked.
+        words.insert(0x1804, 1);
+        let mut comparison = UcxComparison::new(Model::Ucx, &state)
+            .expect("comparison")
+            .with_dump(words);
+        let items = comparison.channel_differences();
+        assert!(
+            !items.iter().any(|item| item.contains("Phones 7/8 link")),
+            "a stale opaque link produced a false startup difference: {items:?}"
+        );
     }
 
     #[test]
