@@ -84,7 +84,7 @@ impl UcxDump {
             scene,
             CompareOptions {
                 effects: false,
-                output_reference: false,
+                output_reference: true,
             },
         )
     }
@@ -98,133 +98,11 @@ impl UcxDump {
         if self.words.is_empty() {
             return out;
         }
-        // Compare against the same pair-normalised model that the apply
-        // path writes.
-        scene.normalize_ucx_pairs();
-
-        for (idx, input) in scene.inputs.iter_mut().enumerate().take(18) {
-            if idx < 4 {
-                if let Some(word) = self.input(idx, 0x07) {
-                    let gain = if idx < 2 {
-                        word as u32 / 10
-                    } else {
-                        word as u32 / 5
-                    };
-                    if input.gain != Some(gain) {
-                        let old = input
-                            .gain
-                            .map(|g| format!("{g}"))
-                            .unwrap_or_else(|| "-".into());
-                        out.push(format!(
-                            "AN{} gain: device {gain}, TotalControl {old}",
-                            idx + 1
-                        ));
-                        input.gain = Some(gain);
-                    }
-                }
-            }
-            if let Some(word) = self.input(idx, 0x08) {
-                if idx < 2 {
-                    let phantom = word & 1 != 0;
-                    if input.phantom != phantom {
-                        out.push(format!(
-                            "AN{} 48 V: device {phantom}, TotalControl {}",
-                            idx + 1,
-                            input.phantom
-                        ));
-                        input.phantom = phantom;
-                    }
-                } else if let Some(level) = InputLevel::from_code(word) {
-                    if input.level != Some(level) {
-                        out.push(format!(
-                            "AN{} Level: device {:?}, TotalControl {:?}",
-                            idx + 1,
-                            level,
-                            input.level
-                        ));
-                        input.level = Some(level);
-                        input.ref_level = level.code();
-                    }
-                }
-            }
-            if let Some(word) = self.input(idx, 0x09) {
-                let on = word != 0;
-                if input.instrument != on {
-                    out.push(format!(
-                        "AN{} Inst: device {on}, TotalControl {}",
-                        idx + 1,
-                        input.instrument
-                    ));
-                    input.instrument = on;
-                }
-            }
-            if let Some(word) = self.input(idx, 0x0a) {
-                let on = word != 0;
-                if input.autoset != on {
-                    out.push(format!(
-                        "AN{} AutoSet: device {on}, TotalControl {}",
-                        idx + 1,
-                        input.autoset
-                    ));
-                    input.autoset = on;
-                }
-            }
-            if let Some(word) = self.input(idx, 0x00) {
-                let mute = word != 0;
-                if input.mute != mute {
-                    out.push(format!(
-                        "AN{} mute: device {mute}, TotalControl {}",
-                        idx + 1,
-                        input.mute
-                    ));
-                    input.mute = mute;
-                }
-            }
-            if let Some(word) = self.input(idx, 0x01) {
-                let db = Self::tenths_db(word);
-                // The device reports an off FX send at -65 dB.  The host
-                // stores the off sentinel at -300 dB.  Both mean off.
-                let both_off = input.fx_send_db <= -65.0 && db <= -65.0;
-                if !both_off && (input.fx_send_db - db).abs() > 0.05 {
-                    out.push(format!(
-                        "AN{} FX send: device {db:.1} dB, TotalControl {:.1} dB",
-                        idx + 1,
-                        input.fx_send_db
-                    ));
-                    input.fx_send_db = db;
-                }
-            }
-            if let Some(word) = self.input(idx, 0x06) {
-                let phase = word != 0;
-                if input.phase != phase {
-                    out.push(format!(
-                        "AN{} phase: device {phase}, TotalControl {}",
-                        idx + 1,
-                        input.phase
-                    ));
-                    input.phase = phase;
-                }
-            }
-            if let Some(word) = self.input(idx, 0x05) {
-                let ms = word != 0;
-                if input.ms_proc != ms {
-                    out.push(format!(
-                        "AN{} MS: device {ms}, TotalControl {}",
-                        idx + 1,
-                        input.ms_proc
-                    ));
-                    input.ms_proc = ms;
-                }
-            }
-            if let Some(eq) = input.eq.as_mut() {
-                apply_eq(&|off| self.input(idx, off), &format!("AN{}", idx + 1), eq, &mut out);
-            }
-            if let Some(dyn_) = input.dynamics.as_mut() {
-                apply_dynamics(&|off| self.input(idx, off), &format!("AN{}", idx + 1), dyn_, &mut out);
-            }
-
-        }
-
+        // The link state is the precondition for reading a strip.  Compare
+        // and apply it before the pair normalisation, then compare only the
+        // member the linked read projection serves.  A saved split on a unit
+        // that reports a join must not hide the saved odd strip; a saved join
+        // on a unit that reports a split must not lose the unit's odd values.
         // Input stereo/mono link (`0xNN02`).  The dump carries one word per
         // input channel; both channels of a pair agree.  This is a
         // channel/FX setting, so it belongs to the first startup dialog.
@@ -293,6 +171,179 @@ impl UcxDump {
             scene.settings.output_link[pair] = linked;
         }
 
+        // Compare against the same pair-normalised model that the apply
+        // path writes, using the link state the unit just established.
+        scene.normalize_ucx_pairs();
+        let input_links: Vec<bool> = (0..scene.inputs.len().min(18))
+            .map(|idx| {
+                scene
+                    .settings
+                    .input_pair_link
+                    .get(idx / 2)
+                    .copied()
+                    .unwrap_or(true)
+            })
+            .collect();
+        let output_links: Vec<bool> = (0..9)
+            .map(|pair| {
+                scene
+                    .settings
+                    .output_link
+                    .get(pair)
+                    .copied()
+                    .unwrap_or(true)
+            })
+            .collect();
+
+        for (idx, input) in scene.inputs.iter_mut().enumerate().take(18) {
+            let hidden = input_links.get(idx).copied().unwrap_or(true) && idx % 2 == 1;
+            if idx < 4 {
+                if let Some(word) = self.input(idx, 0x07) {
+                    let gain = if idx < 2 {
+                        word as u32 / 10
+                    } else {
+                        word as u32 / 5
+                    };
+                    if input.gain != Some(gain) {
+                        let old = input
+                            .gain
+                            .map(|g| format!("{g}"))
+                            .unwrap_or_else(|| "-".into());
+                        out.push(format!(
+                            "AN{} gain: device {gain}, TotalControl {old}",
+                            idx + 1
+                        ));
+                        input.gain = Some(gain);
+                    }
+                }
+            }
+            if !hidden {
+                if let Some(word) = self.input(idx, 0x08) {
+                    if idx < 2 {
+                        let phantom = word & 1 != 0;
+                        if input.phantom != phantom {
+                            out.push(format!(
+                                "AN{} 48 V: device {phantom}, TotalControl {}",
+                                idx + 1,
+                                input.phantom
+                            ));
+                            input.phantom = phantom;
+                        }
+                    } else if (2..4).contains(&idx) {
+                        if let Some(level) = InputLevel::from_code(word) {
+                            if input.level != Some(level) {
+                                out.push(format!(
+                                    "AN{} Level: device {:?}, TotalControl {:?}",
+                                    idx + 1,
+                                    level,
+                                    input.level
+                                ));
+                                input.level = Some(level);
+                                input.ref_level = level.code();
+                            }
+                        }
+                    }
+                }
+                if let Some(word) = self.input(idx, 0x09) {
+                    let on = word != 0;
+                    if input.instrument != on {
+                        out.push(format!(
+                            "AN{} Inst: device {on}, TotalControl {}",
+                            idx + 1,
+                            input.instrument
+                        ));
+                        input.instrument = on;
+                    }
+                }
+                if let Some(word) = self.input(idx, 0x0a) {
+                    let on = word != 0;
+                    if input.autoset != on {
+                        out.push(format!(
+                            "AN{} AutoSet: device {on}, TotalControl {}",
+                            idx + 1,
+                            input.autoset
+                        ));
+                        input.autoset = on;
+                    }
+                }
+                if let Some(word) = self.input(idx, 0x00) {
+                    let mute = word != 0;
+                    if input.mute != mute {
+                        out.push(format!(
+                            "AN{} mute: device {mute}, TotalControl {}",
+                            idx + 1,
+                            input.mute
+                        ));
+                        input.mute = mute;
+                    }
+                }
+                if let Some(word) = self.input(idx, 0x01) {
+                    let db = Self::tenths_db(word);
+                    // The device reports an off FX send at -65 dB.  The host
+                    // stores the off sentinel at -300 dB.  Both mean off.
+                    let both_off = input.fx_send_db <= -65.0 && db <= -65.0;
+                    if !both_off && (input.fx_send_db - db).abs() > 0.05 {
+                        out.push(format!(
+                            "AN{} FX send: device {db:.1} dB, TotalControl {:.1} dB",
+                            idx + 1,
+                            input.fx_send_db
+                        ));
+                        input.fx_send_db = db;
+                    }
+                }
+            }
+            if let Some(word) = self.input(idx, 0x06) {
+                let phase = word != 0;
+                if input.phase != phase {
+                    out.push(format!(
+                        "AN{} phase: device {phase}, TotalControl {}",
+                        idx + 1,
+                        input.phase
+                    ));
+                    input.phase = phase;
+                }
+            }
+            if !hidden {
+                if let Some(word) = self.input(idx, 0x05) {
+                    let ms = word != 0;
+                    if input.ms_proc != ms {
+                        out.push(format!(
+                            "AN{} MS: device {ms}, TotalControl {}",
+                            idx + 1,
+                            input.ms_proc
+                        ));
+                        input.ms_proc = ms;
+                    }
+                }
+                if let Some(eq) = input.eq.as_mut() {
+                    apply_eq(&|off| self.input(idx, off), &format!("AN{}", idx + 1), eq, &mut out);
+                }
+                if let Some(dyn_) = input.dynamics.as_mut() {
+                    apply_dynamics(&|off| self.input(idx, off), &format!("AN{}", idx + 1), dyn_, &mut out);
+                }
+
+            }
+        }
+
+        // Input reference group 5-8 (`0x0407`..`0x0707`).  One code drives
+        // inputs 4..7; the per-channel leaves are its projection.
+        if let Some(word) = self.words.get(&0x0407).copied() {
+            if word != scene.settings.line_in_ref_58 {
+                out.push(format!(
+                    "AN5-8 reference: device {}, TotalControl {}",
+                    input_reference_label(word),
+                    input_reference_label(scene.settings.line_in_ref_58)
+                ));
+                scene.settings.line_in_ref_58 = word;
+                for idx in 4..8 {
+                    if let Some(input) = scene.inputs.get_mut(idx) {
+                        input.ref_level = word;
+                        input.level = InputLevel::from_code(word);
+                    }
+                }
+            }
+        }
+
         // Output reference (`0xNN08`).  The Phones pair has its own code;
         // the three line-output pairs share one group code, so they produce
         // one difference item and one applied value.
@@ -304,8 +355,9 @@ impl UcxDump {
         {
             if word != scene.settings.phones_ref {
                 out.push(format!(
-                    "Phones reference: device {word}, TotalControl {}",
-                    scene.settings.phones_ref
+                    "Phones reference: device {}, TotalControl {}",
+                    output_reference_label(word),
+                    output_reference_label(scene.settings.phones_ref)
                 ));
                 scene.settings.phones_ref = word;
                 for idx in 0..2 {
@@ -329,8 +381,9 @@ impl UcxDump {
         }
         if let Some(word) = line_reference {
             out.push(format!(
-                "Line outputs reference: device {word}, TotalControl {}",
-                scene.settings.line_out_ref
+                "Line outputs reference: device {}, TotalControl {}",
+                output_reference_label(word),
+                output_reference_label(scene.settings.line_out_ref)
             ));
             scene.settings.line_out_ref = word;
             // One group code drives AN 1/2, AN 3/4 and AN 5/6 together.
@@ -348,46 +401,50 @@ impl UcxDump {
                 let Some(output) = scene.outputs.get_mut(idx) else {
                     continue;
                 };
-                if let Some(word) = self.output(pair, side, 0x00) {
-                    let db = Self::tenths_db(word);
-                    let volume = Self::db_to_linear(db);
-                    if (output.volume - volume).abs() > 0.005 {
-                        out.push(format!(
-                            "output {idx} volume: device {db:.1} dB, TotalControl {:.1} dB",
-                            linear_db(output.volume)
-                        ));
-                        output.volume = volume;
+                let hidden =
+                    output_links.get(pair).copied().unwrap_or(true) && side == 1;
+                if !hidden {
+                    if let Some(word) = self.output(pair, side, 0x00) {
+                        let db = Self::tenths_db(word);
+                        let volume = Self::db_to_linear(db);
+                        if (output.volume - volume).abs() > 0.005 {
+                            out.push(format!(
+                                "output {idx} volume: device {db:.1} dB, TotalControl {:.1} dB",
+                                linear_db(output.volume)
+                            ));
+                            output.volume = volume;
+                        }
                     }
-                }
-                if let Some(word) = self.output(pair, side, 0x01) {
-                    let balance = Self::signed(word).clamp(-100, 100) as i8;
-                    if output.balance != balance {
-                        out.push(format!(
-                            "output {idx} balance: device {balance}, TotalControl {}",
-                            output.balance
-                        ));
-                        output.balance = balance;
+                    if let Some(word) = self.output(pair, side, 0x01) {
+                        let balance = Self::signed(word).clamp(-100, 100) as i8;
+                        if output.balance != balance {
+                            out.push(format!(
+                                "output {idx} balance: device {balance}, TotalControl {}",
+                                output.balance
+                            ));
+                            output.balance = balance;
+                        }
                     }
-                }
-                if let Some(word) = self.output(pair, side, 0x02) {
-                    // Bit 0 is mute; bit 1 marks this pair as Main Out.
-                    let mute = word & 1 != 0;
-                    if output.mute != mute {
-                        out.push(format!(
-                            "output {idx} mute: device {mute}, TotalControl {}",
-                            output.mute
-                        ));
-                        output.mute = mute;
+                    if let Some(word) = self.output(pair, side, 0x02) {
+                        // Bit 0 is mute; bit 1 marks this pair as Main Out.
+                        let mute = word & 1 != 0;
+                        if output.mute != mute {
+                            out.push(format!(
+                                "output {idx} mute: device {mute}, TotalControl {}",
+                                output.mute
+                            ));
+                            output.mute = mute;
+                        }
                     }
-                }
-                if let Some(word) = self.output(pair, side, 0x03) {
-                    let db = Self::tenths_db(word);
-                    if (output.fx_return_db - db).abs() > 0.05 {
-                        out.push(format!(
-                            "output {idx} FX return: device {db:.1} dB, TotalControl {:.1} dB",
-                            output.fx_return_db
-                        ));
-                        output.fx_return_db = db;
+                    if let Some(word) = self.output(pair, side, 0x03) {
+                        let db = Self::tenths_db(word);
+                        if (output.fx_return_db - db).abs() > 0.05 {
+                            out.push(format!(
+                                "output {idx} FX return: device {db:.1} dB, TotalControl {:.1} dB",
+                                output.fx_return_db
+                            ));
+                            output.fx_return_db = db;
+                        }
                     }
                 }
                 if let Some(word) = self.output(pair, side, 0x07) {
@@ -408,12 +465,14 @@ impl UcxDump {
                         output.phase_r = phase;
                     }
                 }
-                let label = format!("output {idx}");
-                if let Some(eq) = output.eq.as_mut() {
-                    apply_eq(&|off| self.output(pair, side, off), &label, eq, &mut out);
-                }
-                if let Some(dyn_) = output.dynamics.as_mut() {
-                    apply_dynamics(&|off| self.output(pair, side, off), &label, dyn_, &mut out);
+                if !hidden {
+                    let label = format!("output {idx}");
+                    if let Some(eq) = output.eq.as_mut() {
+                        apply_eq(&|off| self.output(pair, side, off), &label, eq, &mut out);
+                    }
+                    if let Some(dyn_) = output.dynamics.as_mut() {
+                        apply_dynamics(&|off| self.output(pair, side, off), &label, dyn_, &mut out);
+                    }
                 }
             }
         }
@@ -583,6 +642,25 @@ impl UcxDump {
 
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         self.differences_into(scene)
+    }
+}
+
+/// The label of one UCX input reference code.  Inputs 5-8 share the same
+/// three codes as inputs 3/4.
+fn input_reference_label(code: u16) -> String {
+    InputLevel::from_code(code)
+        .map(|level| level.label().to_string())
+        .unwrap_or_else(|| format!("code {code}"))
+}
+
+/// The label of one UCX output reference code.  Line outputs and Phones use
+/// the same three codes: 0 -10 dBV, 1 +4 dBu, 2 Hi Gain.
+fn output_reference_label(code: u16) -> String {
+    match code {
+        0 => "-10 dBV".into(),
+        1 => "+4 dBu".into(),
+        2 => "Hi Gain".into(),
+        _ => format!("code {code}"),
     }
 }
 
@@ -1151,6 +1229,132 @@ mod tests {
 
         let diff = UcxDump::new(words).differences_into(&mut scene);
         assert!(diff.is_empty(), "{diff:?}");
+    }
+
+    #[test]
+    fn a_device_split_keeps_the_saved_odd_strip() {
+        let mut scene = scene();
+        scene.settings.input_pair_link = vec![true, false, false];
+        scene.inputs[0].eq = Some(InputEq {
+            enabled: true,
+            low_cut_enabled: true,
+            ..Default::default()
+        });
+        scene.inputs[1].eq = Some(InputEq::default());
+
+        let mut words = HashMap::new();
+        // The saved pair is linked; the unit reports it split.
+        words.insert(0x0002, 0);
+        words.insert(0x0102, 0);
+        // The unit carries the saved split strips: AN1 on, AN2 off.
+        words.insert(0x0020, 1);
+        words.insert(0x0120, 0);
+        words.insert(0x0040, 1);
+        words.insert(0x0140, 0);
+
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert!(diff.iter().any(|item| item.contains("AN1/2 link")), "{diff:?}");
+        assert_eq!(scene.settings.input_pair_link[0], false);
+        assert!(
+            !diff.iter().any(|item| item.contains("AN2 EQ")),
+            "the saved odd strip was normalised before the split was known: {diff:?}"
+        );
+        assert_eq!(scene.inputs[1].eq.unwrap().enabled, false);
+    }
+
+    #[test]
+    fn a_linked_pair_reports_one_visible_reference_level() {
+        let mut scene = scene();
+        scene.settings.input_pair_link = vec![true, true, true, false];
+        scene.inputs[2].level = Some(InputLevel::Plus4dBu);
+        scene.inputs[3].level = Some(InputLevel::Plus4dBu);
+
+        let mut words = HashMap::new();
+        // AN3/4 is linked and the unit reports LoGain on both sides.
+        words.insert(0x0202, 1);
+        words.insert(0x0302, 1);
+        words.insert(0x0208, InputLevel::LoGain.code());
+        words.insert(0x0308, InputLevel::LoGain.code());
+
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert_eq!(
+            diff.iter()
+                .filter(|item| item.contains(" Level:"))
+                .count(),
+            1,
+            "a linked pair has one visible level control: {diff:?}"
+        );
+        assert!(diff.iter().any(|item| item.contains("AN3 Level")), "{diff:?}");
+        assert!(
+            !diff.iter().any(|item| item.contains("AN4 Level")),
+            "the hidden odd member was compared as a second control: {diff:?}"
+        );
+        assert_eq!(scene.inputs[2].level, Some(InputLevel::LoGain));
+    }
+
+    #[test]
+    fn the_input_5_8_reference_is_one_group() {
+        let mut scene = scene();
+        scene.settings.line_in_ref_58 = InputLevel::Plus4dBu.code();
+        for idx in 4..8 {
+            scene.inputs[idx].ref_level = InputLevel::Plus4dBu.code();
+            scene.inputs[idx].level = Some(InputLevel::Plus4dBu);
+        }
+        let mut words = HashMap::new();
+        // The unit reports LoGain for the whole 5-8 group.  The per-channel
+        // 0x08 word is not a reference control on these channels.
+        words.insert(0x0407, InputLevel::LoGain.code());
+        words.insert(0x0408, 0);
+
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert_eq!(
+            diff.iter()
+                .filter(|item| item.contains("AN5-8 reference"))
+                .count(),
+            1,
+            "{diff:?}"
+        );
+        assert!(!diff.iter().any(|item| item.contains("AN5 Level")), "{diff:?}");
+        assert_eq!(scene.settings.line_in_ref_58, InputLevel::LoGain.code());
+        for idx in 4..8 {
+            assert_eq!(scene.inputs[idx].ref_level, InputLevel::LoGain.code());
+            assert_eq!(scene.inputs[idx].level, Some(InputLevel::LoGain));
+        }
+    }
+
+    #[test]
+    fn the_output_reference_groups_are_one_item_each() {
+        let mut scene = scene();
+        scene.settings.line_out_ref = 1;
+        scene.settings.phones_ref = 1;
+        let mut words = HashMap::new();
+        for addr in [0x1208, 0x1408, 0x1608, 0x1808] {
+            words.insert(addr, 0);
+        }
+
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert_eq!(
+            diff.iter()
+                .filter(|item| item.contains("Line outputs reference"))
+                .count(),
+            1,
+            "{diff:?}"
+        );
+        assert_eq!(
+            diff.iter()
+                .filter(|item| item.contains("Phones reference"))
+                .count(),
+            1,
+            "{diff:?}"
+        );
+        assert_eq!(scene.settings.line_out_ref, 0);
+        assert_eq!(scene.settings.phones_ref, 0);
+        for idx in 2..8 {
+            assert_eq!(scene.outputs[idx].ref_level, 0);
+        }
+        for idx in 0..2 {
+            assert_eq!(scene.outputs[idx].ref_level, 0);
+        }
     }
 
     #[test]

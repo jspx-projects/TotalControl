@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
 
+use totalcontrol_core::channel::InputLevel;
 use totalcontrol_core::fireface::{dump::output_pair_label, protocol::ucx, UcxDump};
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice, TalkbackConfig};
 use totalcontrol_mixer::laws::{
@@ -2269,27 +2270,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         outcome
     }
 
-    /// `SetLinkedMirror` for a playback number.  Width is the pair-wide
-    /// playback number; the partner model leaf follows the same outcome.
+    /// `SetLinkedMirror` for a playback number.
+    ///
+    /// A linked playback pair has one value for width and FX send.  Run the
+    /// same store body for the partner so both leaves and both device blocks
+    /// take the value.
     fn set_playback_number_mirror(
         &mut self,
         index: usize,
         field_id: FieldId,
         requested: f32,
-        outcome: WriteOutcome,
+        _outcome: WriteOutcome,
     ) {
-        if field_id != FieldId::Width || !self.device.playback_linked(index / 2) {
+        if !self.device.playback_linked(index / 2) {
+            return;
+        }
+        if matches!(field_id, FieldId::Phase) {
             return;
         }
         let partner = index ^ 1;
-        let actual = self.playback_number(partner, field_id);
-        self.reconcile_width_partner(
-            Family::Playback,
-            index,
-            requested,
-            outcome,
-            actual,
-        );
+        if partner >= self.device.playbacks().len() {
+            return;
+        }
+        let partner_outcome = self.set_playback_number_inner(partner, field_id, requested);
+        if partner_outcome != WriteOutcome::Acked {
+            log::warn!(
+                "linked playback {partner} {field_id:?} mirror did not confirm: {partner_outcome:?}"
+            );
+        }
     }
 
     /// Set one playback numeric field through the state and a write plan.
@@ -2769,7 +2777,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
-        self.apply_output_number(index, field_id, requested)
+        if field_id != FieldId::ReferenceLevel {
+            return self.apply_output_number(index, field_id, requested);
+        }
+        let profile = mixer_profile::for_device(&self.device);
+        if profile.model != "Fireface UCX" || index >= 8 {
+            return self.apply_output_number(index, field_id, requested);
+        }
+        let code = requested.round().clamp(0.0, 4.0) as u16;
+        self.apply_reference_group(Family::Output, index, code)
     }
 
     /// The shared output numeric body. Each Output law selects the field it
@@ -3233,28 +3249,41 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         outcome
     }
 
-    /// `SetLinkedMirror` for an input number.  Width is the pair-wide input
-    /// number; the device write already reaches both sides, so the partner
-    /// model leaf follows the same outcome.
+    /// `SetLinkedMirror` for an input number.
+    ///
+    /// A linked pair has one value for every pair-wide field: the RME link
+    /// law mirrors every strip field except phase and preamp gain.  Run the
+    /// same store body for the partner so both model leaves and both device
+    /// channel blocks take the value.  Width already writes both sides in the
+    /// device setter; the partner body then only reconciles its leaf.
     fn set_input_number_mirror(
         &mut self,
         index: usize,
         field_id: FieldId,
         requested: f32,
-        outcome: WriteOutcome,
+        _outcome: WriteOutcome,
     ) {
-        if field_id != FieldId::Width || !self.device.input_pair_linked(index / 2) {
+        if !self.device.input_pair_linked(index / 2) {
+            return;
+        }
+        if matches!(field_id, FieldId::Phase | FieldId::PreampGain) {
+            return;
+        }
+        // Inputs 5-8 share one reference code.  The group body already wrote
+        // all four leaves and the shared device register.
+        if field_id == FieldId::ReferenceLevel && (4..8).contains(&index) {
             return;
         }
         let partner = index ^ 1;
-        let actual = self.input_number(partner, field_id);
-        self.reconcile_width_partner(
-            Family::Input,
-            index,
-            requested,
-            outcome,
-            actual,
-        );
+        if partner >= self.device.inputs().len() {
+            return;
+        }
+        let partner_outcome = self.set_input_number_inner(partner, field_id, requested);
+        if partner_outcome != WriteOutcome::Acked {
+            log::warn!(
+                "linked input {partner} {field_id:?} mirror did not confirm: {partner_outcome:?}"
+            );
+        }
     }
 
     /// Set one model-owned input numeric field through the state and a write
@@ -3293,6 +3322,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // Width is a stereo-pair control.  A split pair has no width write.
         if field_id == FieldId::Width && !self.device.input_pair_linked(index / 2) {
             return WriteOutcome::Rejected;
+        }
+        // Inputs 5-8 share one reference code on the UCX.  The group
+        // transition writes the code to channels 4..7 and the shared device
+        // register; the addressed channel is not a separate control.
+        if field_id == FieldId::ReferenceLevel
+            && (4..8).contains(&index)
+            && profile.model == "Fireface UCX"
+        {
+            let code = requested.round().clamp(0.0, 2.0) as u16;
+            return self.apply_reference_group(Family::Input, index, code);
         }
         let Some(device_channel) = self.channel(0, index) else {
             return WriteOutcome::Rejected;
@@ -3439,34 +3478,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
-    }
-
-    /// Mirror a confirmed pair-width value to the other model channel.
-    ///
-    /// Width is a stereo-pair control.  The device applies one value to both
-    /// sides of a linked pair, so the model must carry the same value on both
-    /// channels even though only one side is displayed.
-    fn reconcile_width_partner(
-        &mut self,
-        family: Family,
-        index: usize,
-        requested: f32,
-        outcome: WriteOutcome,
-        actual: Option<f32>,
-    ) {
-        let profile = mixer_profile::for_device(&self.device);
-        let Some(partner) =
-            mixer_projection::family_id(profile, family, index ^ 1)
-        else {
-            return;
-        };
-        self.reconcile_channel_number(
-            partner,
-            FieldId::Width,
-            requested,
-            outcome,
-            actual,
-        );
     }
 
     /// Confirm the model's input numeric fields from the device read-back.
@@ -7208,6 +7219,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.seed_order = parsed.record_order;
         }
         self.refresh_state();
+        self.normalize_reference_groups();
         // Layout state is host presentation state.  The device projection
         // cannot rebuild it, so restore it after the refresh.
         for (id, channel) in &mixer.channels {
@@ -8135,9 +8147,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// understood.
     ///
     /// A strip field on a linked pair is a pair-wide value.  The host writes
-    /// the same field to the partner channel (`model_setter`, pair mirror
-    /// `FUN_140009d10`); the odd side keeps its own value only for the
-    /// per-channel fields: link, gain, phase and the group mask.
+    /// the same field to the partner channel (`model_setter` pair mirror).
+    /// The full load and reset add the even-to-odd pass (`FUN_140009d10`
+    /// with zero).  The odd side keeps its own value only for the per-channel
+    /// fields: link, gain, phase and the group mask.
     fn write(&mut self, key: crate::record::Key, value: crate::record::Value) -> bool {
         if self.batch_action {
             let handled = self.write_record(key, value);
@@ -8211,6 +8224,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         } else {
             raw
         };
+        // Reference levels are groups, not pair-wide leaves: inputs 5-8
+        // share one code, the three line output pairs share one code, and
+        // the Phones pair has its own.  The group transition writes every
+        // member and the group register, so it replaces the pair mirror.
+        if property == 0x0004 {
+            self.mirror_reference_group(block, channel, value);
+            return;
+        }
         let linked = match block {
             serialize::BLOCK_SOURCE_INPUT => self.device.input_pair_linked(channel / 2),
             serialize::BLOCK_SOURCE_PLAYBACK => self.device.playback_linked(channel / 2),
@@ -8230,6 +8251,166 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let partner_key =
             crate::state_map::channel_key(block, wire_partner, property, 0);
         let _ = self.write_record(partner_key, value);
+    }
+
+    /// Restore the UCX reference groups from the visible member after a
+    /// typed load.  The group value is the even member's leaf; every group
+    /// member and the group device register follow it.
+    fn normalize_reference_groups(&mut self) {
+        let profile = mixer_profile::for_device(&self.device);
+        if profile.model != "Fireface UCX" {
+            return;
+        }
+        let input_code = self
+            .device
+            .inputs()
+            .get(4)
+            .map(|input| input.ref_level)
+            .unwrap_or(self.device.settings().line_in_ref_58);
+        let line_code = self
+            .device
+            .outputs()
+            .get(2)
+            .map(|output| output.ref_level as u16)
+            .unwrap_or(self.device.settings().line_out_ref);
+        let phones_code = self
+            .device
+            .outputs()
+            .get(0)
+            .map(|output| output.ref_level as u16)
+            .unwrap_or(self.device.settings().phones_ref);
+        let _ = self.apply_reference_group(Family::Input, 4, input_code);
+        let _ = self.apply_reference_group(Family::Output, 2, line_code);
+        let _ = self.apply_reference_group(Family::Output, 0, phones_code);
+    }
+
+    /// The one reference-group transition.  A UCX group has one code; the
+    /// write updates the group device register and every member leaf and
+    /// served field.  Live actions and loads both use this body.
+    fn apply_reference_group(
+        &mut self,
+        family: Family,
+        index: usize,
+        code: u16,
+    ) -> WriteOutcome {
+        let profile = mixer_profile::for_device(&self.device);
+        if profile.model != "Fireface UCX" {
+            return WriteOutcome::Rejected;
+        }
+        let (targets, write): (std::ops::Range<usize>, Result<(), totalcontrol_core::Error>) =
+            match family {
+                Family::Input if (4..8).contains(&index) => {
+                    (4..8, self.device.set_line_in_ref_58(code))
+                }
+                Family::Output if index < 2 => {
+                    (0..2, self.device.set_phones_ref(code))
+                }
+                Family::Output if (2..8).contains(&index) => {
+                    (2..8, self.device.set_line_out_ref(code))
+                }
+                _ => return WriteOutcome::Rejected,
+            };
+        if let Err(error) = write {
+            log::warn!("reference group write failed: {error}");
+            return WriteOutcome::TimedOut;
+        }
+        self.store_reference_group(family, targets, code);
+        WriteOutcome::Acked
+    }
+
+    /// Write one reference group to the model leaves and the served state.
+    fn store_reference_group(
+        &mut self,
+        family: Family,
+        targets: std::ops::Range<usize>,
+        code: u16,
+    ) {
+        let profile = mixer_profile::for_device(&self.device);
+        for target in targets {
+            match family {
+                Family::Input => {
+                    if let Some(input) = self.device.inputs_mut().get_mut(target) {
+                        input.ref_level = code;
+                        input.level = InputLevel::from_code(code);
+                    }
+                    if let Some(id) =
+                        mixer_projection::family_id(profile, Family::Input, target)
+                    {
+                        self.state
+                            .channels
+                            .entry(id)
+                            .or_default()
+                            .fields
+                            .insert(
+                                FieldId::ReferenceLevel,
+                                FieldValue {
+                                    value: Value::Number(code as f32),
+                                    meta: ValueMeta::new(
+                                        Authority::Device,
+                                        Sync::InSync,
+                                        Storage::Primary,
+                                        Persistence::Snapshot,
+                                    ),
+                                },
+                            );
+                    }
+                }
+                Family::Output => {
+                    if let Some(output) = self.device.outputs_mut().get_mut(target) {
+                        output.ref_level = code as u8;
+                    }
+                    if let Some(id) =
+                        mixer_projection::output_id(&self.device, profile, target)
+                    {
+                        self.state
+                            .channels
+                            .entry(id)
+                            .or_default()
+                            .fields
+                            .insert(
+                                FieldId::ReferenceLevel,
+                                FieldValue {
+                                    value: Value::Number(code as f32),
+                                    meta: ValueMeta::new(
+                                        Authority::Device,
+                                        Sync::InSync,
+                                        Storage::Primary,
+                                        Persistence::Snapshot,
+                                    ),
+                                },
+                            );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Mirror one reference-level record to its whole device group.
+    ///
+    /// Decoded from `model_setter` for the UCX: a field `0x04` write to an
+    /// input at or above 4 rewrites inputs 4..7, and a write to an output
+    /// below 6 rewrites outputs 0..5.  The device registers are the shared
+    /// groups `0x0407..0x0707`, `0x1208..0x1708` and the Phones pair
+    /// `0x1808`/`0x1908`.
+    fn mirror_reference_group(
+        &mut self,
+        block: u8,
+        channel: usize,
+        value: crate::record::Value,
+    ) {
+        let code = value_f32(&value).round().clamp(0.0, 4.0) as u16;
+        let (family, index) = match block {
+            serialize::BLOCK_SOURCE_INPUT if (4..8).contains(&channel) => {
+                (Family::Input, channel)
+            }
+            serialize::BLOCK_SOURCE_OUTPUT if channel < 2 => (Family::Output, channel),
+            serialize::BLOCK_SOURCE_OUTPUT if (2..8).contains(&channel) => {
+                (Family::Output, channel)
+            }
+            _ => return,
+        };
+        let _ = self.apply_reference_group(family, index, code);
     }
 
     /// Whether a record addresses a channel that is present in the current
@@ -9447,6 +9628,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
             return WriteOutcome::Rejected;
         };
+        let linked = self.device.output_linked(index / 2);
+        let partner = index ^ 1;
+        let partner_id = if linked {
+            mixer_projection::output_id(&self.device, profile, partner)
+        } else {
+            None
+        };
         let side = index % 2;
         let Some(output) = self.device.outputs_mut().get_mut(index) else {
             return WriteOutcome::Rejected;
@@ -9455,6 +9643,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         self.sync_dsp(2, index);
+        // A linked output pair has one EQ and dynamics block.  The RME link
+        // law mirrors every pair-wide strip field; write the same property
+        // on the partner and refresh its DSP block.
+        let partner_written = if linked {
+            self.device
+                .outputs_mut()
+                .get_mut(partner)
+                .is_some_and(|partner_output| {
+                    reset_defaults::write_output(
+                        partner_output,
+                        property,
+                        value,
+                        partner % 2,
+                    )
+                })
+        } else {
+            false
+        };
+        if partner_written {
+            self.sync_dsp(2, partner);
+        }
         let actual = self
             .device
             .outputs()
@@ -9475,7 +9684,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.state.channels.entry(id).or_default().fields.insert(
             field_id,
             FieldValue {
-                value: stored,
+                value: stored.clone(),
                 meta: ValueMeta::new(
                     Authority::Device,
                     Sync::InSync,
@@ -9484,6 +9693,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 ),
             },
         );
+        if partner_written {
+            if let Some(partner_id) = partner_id {
+                self.state
+                    .channels
+                    .entry(partner_id)
+                    .or_default()
+                    .fields
+                    .insert(
+                        field_id,
+                        FieldValue {
+                            value: stored,
+                            meta: ValueMeta::new(
+                                Authority::Device,
+                                Sync::InSync,
+                                Storage::Primary,
+                                Persistence::Snapshot,
+                            ),
+                        },
+                    );
+            }
+        }
         WriteOutcome::Acked
     }
 
@@ -10258,8 +10488,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         .execute(&mut self.device);
         self.link_leaves.insert((block, source as u8), joined);
         if joined {
-            // `FUN_140009d10` copies the even member's fields to the odd
-            // member while the pair is linked.
+            // The link transition copies the written member's strip to the
+            // partner (`model_setter`).  The even-to-odd pass is the full
+            // load and reset normalisation (`FUN_140009d10` with zero).
             self.link_leaves.insert((block, (source & !1) as u8), joined);
             self.link_leaves.insert((block, (source | 1) as u8), joined);
         }
@@ -18819,6 +19050,138 @@ mod tests {
             mixer.channels[&id].fields.get(&FieldId::PreampGain).is_none(),
             "materialize invented a hazard default"
         );
+    }
+
+    #[test]
+    fn an_input_5_8_reference_write_sets_the_whole_group() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+
+        let outcome = backend.set_input_number(5, FieldId::ReferenceLevel, 2.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(backend.device().settings().line_in_ref_58, 2);
+        for idx in 4..8 {
+            assert_eq!(backend.device().inputs()[idx].ref_level, 2);
+            let profile = mixer_profile::for_device(backend.device());
+            let id = mixer_projection::family_id(profile, Family::Input, idx)
+                .expect("group input");
+            let field = backend.state.channels[&id]
+                .fields
+                .get(&FieldId::ReferenceLevel)
+                .expect("group model field");
+            assert_eq!(field.value, Value::Number(2.0));
+        }
+    }
+
+    #[test]
+    fn an_output_reference_write_sets_the_group_and_phones_pair() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.refresh_state();
+
+        let outcome = backend.set_output_number(3, FieldId::ReferenceLevel, 2.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(backend.device().settings().line_out_ref, 2);
+        for idx in 2..8 {
+            assert_eq!(backend.device().outputs()[idx].ref_level, 2);
+        }
+
+        let outcome = backend.set_output_number(1, FieldId::ReferenceLevel, 3.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(backend.device().settings().phones_ref, 3);
+        for idx in 0..2 {
+            assert_eq!(backend.device().outputs()[idx].ref_level, 3);
+        }
+    }
+
+    #[test]
+    fn a_typed_load_restores_the_reference_groups() {
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        assert_eq!(
+            source.set_input_number(4, FieldId::ReferenceLevel, 2.0),
+            WriteOutcome::Acked
+        );
+        assert_eq!(
+            source.set_output_number(2, FieldId::ReferenceLevel, 2.0),
+            WriteOutcome::Acked
+        );
+        assert_eq!(
+            source.set_output_number(0, FieldId::ReferenceLevel, 3.0),
+            WriteOutcome::Acked
+        );
+        let state = source.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&state).expect("load");
+        assert_eq!(restored.device().settings().line_in_ref_58, 2);
+        for idx in 4..8 {
+            assert_eq!(restored.device().inputs()[idx].ref_level, 2);
+        }
+        assert_eq!(restored.device().settings().line_out_ref, 2);
+        for idx in 2..8 {
+            assert_eq!(restored.device().outputs()[idx].ref_level, 2);
+        }
+        assert_eq!(restored.device().settings().phones_ref, 3);
+        for idx in 0..2 {
+            assert_eq!(restored.device().outputs()[idx].ref_level, 3);
+        }
+    }
+
+    #[test]
+    fn a_linked_input_pair_mirrors_eq_numbers() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        if backend.device().input_pair_linked(0) {
+            backend.device_mut().set_input_pair_linked(0, false).unwrap();
+        }
+        backend.device_mut().set_input_pair_linked(0, true).unwrap();
+        backend.refresh_state();
+
+        let outcome = backend.set_input_number(0, FieldId::EqBand1Gain, 6.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(
+            backend.device().inputs()[1]
+                .eq
+                .expect("partner EQ")
+                .bands[0]
+                .gain_db,
+            6.0
+        );
+        let profile = mixer_profile::for_device(backend.device());
+        let partner = mixer_projection::family_id(profile, Family::Input, 1)
+            .expect("input 1");
+        let field = backend.state.channels[&partner]
+            .fields
+            .get(&FieldId::EqBand1Gain)
+            .expect("partner model field");
+        assert_eq!(field.value, Value::Number(6.0));
+    }
+
+    #[test]
+    fn a_linked_output_pair_mirrors_eq_numbers() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        if backend.device().output_linked(1) {
+            backend.device_mut().set_output_linked(1, false).unwrap();
+        }
+        backend.device_mut().set_output_linked(1, true).unwrap();
+        backend.refresh_state();
+
+        let outcome =
+            backend.set_output_dsp(2, 0x001b, FieldId::EqBand1Gain, 6.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(
+            backend.device().outputs()[3]
+                .eq
+                .expect("partner EQ")
+                .bands[0]
+                .gain_db,
+            6.0
+        );
+        let profile = mixer_profile::for_device(backend.device());
+        let partner =
+            mixer_projection::output_id(backend.device(), profile, 3).expect("output 3");
+        let field = backend.state.channels[&partner]
+            .fields
+            .get(&FieldId::EqBand1Gain)
+            .expect("partner model field");
+        assert_eq!(field.value, Value::Number(6.0));
     }
 
     #[test]

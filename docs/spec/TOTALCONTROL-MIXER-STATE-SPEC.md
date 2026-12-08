@@ -611,10 +611,12 @@ refresh from the device: the queued plan has not run and the stored cells are
 authoritative. The stored cells remain authoritative for the rest of the
 load.
 
-Input reference level is model-owned on every input when the unit has software
-reference levels. The host keeps and serves the stored leaf on a channel with
-no physical level switch; only a channel with a switch writes the device. A
-unit whose reference levels are hardware-only refuses the leaf.
+Input reference level is model-owned. The UCX has two forms. Inputs 3 and 4
+carry one code per channel (`0x0208`, `0x0308`). Inputs 5-8 carry one code for
+the whole group (`0x0407`..`0x0707`), stored as `line_in_ref_58`. A write to
+any of the four writes every member and the group register. The four channel
+leaves are the projection of the group. A unit whose reference levels are
+hardware-only refuses the leaf.
 
 Playback mute is model-owned. It zeroes the channel's sends on the device and
 restores them on unmute; the action refreshes the working matrix from the
@@ -763,8 +765,30 @@ two channel volumes. A join derives the pair balance from the two volumes and
 uses the louder volume as the pair level; a split leaves the two volumes as
 the balance representation.
 
-Output reference level is host state. The unit has no output reference
-register; the served value comes from the stored model leaf.
+Output reference level is a group on the UCX. AN 1/2, AN 3/4 and AN 5/6 share
+one code (`0x1208`..`0x1708`), stored as `line_out_ref`. The Phones pair has
+its own code (`0x1808`, `0x1908`), stored as `phones_ref`. A write to any
+member writes the group register and every group leaf. The startup comparison
+reports one item per group.
+
+#### 6.6.1 Reference-level groups (UCX)
+
+| Group | Members | Device registers | Stored value |
+|---|---|---|---|
+| Input 5-8 | inputs 4..7 | `0x0407`..`0x0707` | `line_in_ref_58` |
+| Line outputs | AN 1/2, AN 3/4, AN 5/6 | `0x1208`..`0x1708` | `line_out_ref` |
+| Phones | Phones L/R | `0x1808`, `0x1908` | `phones_ref` |
+
+A write to any member writes every member and the group register. The group
+transition is shared by a live Set, a typed load and a scene apply. The group
+is one startup comparison item. Inputs 3 and 4 keep their per-channel
+registers (`0x0208`, `0x0308`).
+
+The group rewrite is decoded from `model_setter` (`strip_fields_ucx.c` §6):
+field `0x04` on an input at or above 4 rewrites inputs 4..7, and field `0x04`
+on an output below 6 rewrites outputs 0..5. Inputs 3/4 are the per-channel
+form. The device registers are the UCX reference group registers in
+`FIREFFACE-UCX-PROTOCOL-SPEC.md`.
 
 ### 6.7 Monitor and effects
 
@@ -1695,12 +1719,13 @@ destination serves the even row; a split destination serves both rows. The
 hidden odd cells and strip leaves remain in the model and feed the link
 normalisation.
 
-The hidden odd cells mirror the even side. The hidden odd strip leaves keep
-the host descriptor defaults until a served or written value replaces them. A
-split reveals those defaults; it does not reconstruct them from the even side.
-A sampled UCX served state confirms the revealed values: low-cut slope code 1
-(12 dB/octave), EQ Q 1.0, EQ band types 1/1, FX send `-300` and input
-reference level 1.
+The hidden odd cells mirror the even side. A join copies the written member's
+strip onto the partner; a full load or reset normalises the even member onto
+the odd. A split reveals the values the last join, load or pair-wide write
+left on the odd member. A pair that has never been joined keeps its own
+leaves; the sampled UCX state shows the descriptor defaults there (low-cut
+slope code 1, EQ Q 1.0, EQ band types 1/1, FX send `-300` and input
+reference level 1).
 
 The server drains the queued control writes before it captures the confirm
 dump. A load report is clean only after the device holds the queued state. On
@@ -1935,12 +1960,17 @@ same identities.
 | `InputMixAdopt` | Event | hardware-input cell levels and pans | the chosen device record is stored, both split sides are adopted, and the Main row is rebuilt | §12.7; adoption and hardware tests |
 | `OutputFaderColumn` | Event | output fader column level or balance | the served output fader is the matrix fader column | `get_cell.c`; output fader tests |
 | `OutputStripLeaf` | Event | output DSP strip leaf | the strip leaf follows its own write path | `cell_main_law_ucx.c` §6.4.7; DSP tests |
-| `OutputReference` | Event | output reference-level leaf | the host reference level is stored and served | output reference projection; settings tests |
+| `OutputReference` | Event | output reference-level group | one code writes AN 1/2, AN 3/4, AN 5/6 or the Phones pair and every member | `strip_fields_ucx.c` §6; group tests |
+| `ReferenceGroup` | Derivation | the other members of a reference group | every member and the group setting take the written code | `strip_fields_ucx.c` §6; group tests |
 | `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | `model_setter.c`; `solo_pfl_exclusive_law.c`; exclusive PFL and Solo tests |
 | `SetFieldStore` | Event | one channel field | the addressed field takes the requested value | §7.1; channel set tests |
-| `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal | linked-strip tests |
+| `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal, including every EQ and dynamics numeric field; reference levels use `ReferenceGroup` instead | linked-strip and linked-EQ tests |
 | `SetDerivedReconcile` | Derivation | derived cells or Main row | a dependent send or display is refreshed | §7.1 and `Cell` row |
 | `SetPostcondition` | Validation | none | the stored field and the device read-back agree | failure matrix |
+
+`ReferenceGroup` is the shared body of `SetFieldStore` for inputs 5-8 and of
+`OutputReference` for the line-output and Phones groups. It is a sub-law name,
+not a separate `LawId`.
 
 `SetDerivedReconcile` runs these monitor side-effect laws. Their names are
 working sub-law names, not `LawId` values.

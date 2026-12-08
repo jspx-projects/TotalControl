@@ -2412,14 +2412,20 @@ in TCS. The decision is stored per unit in TCS settings.
 
 The startup mismatch dialog lists the decoded differences as a bullet list. On
 the UCX it appears after the pre-connect read-back has been compared. The
-comparison covers the channel and FX settings. The hardware-input mixer-send
-group is decoded from the same dump as a typed cell comparison. It is offered
-after the channel choice establishes the link, trim and No-Trim predicates.
+comparison covers the channel and FX settings. It establishes the unit's pair
+link state first, normalises the saved state for that link state, and compares
+only the member the linked read projection serves. A linked pair therefore
+produces one item for each pair-wide difference, not one per side. The
+hardware-input mixer-send group is decoded from the same dump as a typed cell
+comparison. It is offered after the channel choice establishes the link, trim
+and No-Trim predicates.
 The Main Out and Speaker B assignments, the
 External Input and Talkback/Listenback sources, and the Mute FX flag are
 TCS-side and are not device differences. More than six differences are shown
 in a fixed-height scrollable list box instead of letting the dialog grow
-beyond the window.
+beyond the window. The card carries a **Copy details** action for the full
+report; a long error is shown in a bounded scrollable box with its own copy
+action.
 
 The tray presents the pending question as a card with the unit name, the
 decoded bullet list and the three choices. The chosen answer is applied before
