@@ -112,6 +112,18 @@ pub trait Backend: Send {
         Ok(self.load_state(&decode_records(data)))
     }
 
+    /// Load a typed document with a unit snapshot for fields introduced
+    /// after the document version.  A backend without that distinction
+    /// ignores the seed.
+    fn load_live_state_seeded(
+        &mut self,
+        data: &[u8],
+        seed: Option<&crate::mixer_model::MixerState>,
+    ) -> Result<Vec<Record>, String> {
+        let _ = seed;
+        self.load_live_state(data)
+    }
+
     /// The first record a load could not apply, if any.
     ///
     /// A caller checks this after `load_live_state` and must not save or serve

@@ -624,7 +624,7 @@ fn ucx_remaining(
         return None;
     }
     let document = backend.persist_live_state();
-    let mut comparison = UcxComparison::new(model, &document).ok()?.with_dump(fresh);
+    let mut comparison = UcxComparison::new_with_dump(model, &document, fresh).ok()?;
     let items = comparison.remaining();
     if items.is_empty() {
         None
@@ -749,16 +749,20 @@ fn open_core_unit(
     let mut sync_error = None;
     let changed = if unit_model == totalcontrol_core::fireface::device::Model::Ucx {
         loop {
-            let comparison = UcxComparison::new(unit_model, &blob);
+            let comparison = match pre_connect.clone() {
+                Some(words) => {
+                    UcxComparison::new_with_dump(unit_model, &blob, words)
+                }
+                None => UcxComparison::new(unit_model, &blob),
+            };
             match comparison {
                 Ok(mut comparison) => {
-                    if let Some(words) = pre_connect.clone() {
+                    if pre_connect.is_some() {
                         let policy = settings
                             .lock()
                             .ok()
                             .map(|settings| settings.policy(&unit_key))
                             .unwrap_or_default();
-                        comparison = comparison.with_dump(words);
                         let serial_text = presence
                             .as_ref()
                             .map(|presence| presence.identity.serial.clone())
@@ -1885,18 +1889,16 @@ mod presence_tests {
         let mut words = std::collections::HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-60));
         words.insert(0x12a1, 0);
-        let mut comparison = UcxComparison::new(Model::Ucx, &state)
-            .expect("comparison")
-            .with_dump(words.clone());
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words.clone())
+            .expect("comparison");
         assert!(
             !comparison.mixer_differences().is_empty(),
             "the fixture must contain a mixer difference"
         );
         comparison.apply_mixer_device();
         let document = comparison.document().expect("document");
-        let mut check = UcxComparison::new(Model::Ucx, &document)
-            .expect("reload")
-            .with_dump(words);
+        let mut check = UcxComparison::new_with_dump(Model::Ucx, &document, words)
+            .expect("reload");
         let remaining = check.mixer_differences();
         assert!(
             remaining.is_empty(),
@@ -1911,9 +1913,8 @@ mod presence_tests {
         let state = source.persist_live_state();
         let mut words = std::collections::HashMap::new();
         words.insert(0x0007, 0);
-        let mut comparison = UcxComparison::new(Model::Ucx, &state)
-            .expect("comparison")
-            .with_dump(words);
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+            .expect("comparison");
         let slot = MismatchSlot::new();
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
         let waiting = Arc::new(slot);

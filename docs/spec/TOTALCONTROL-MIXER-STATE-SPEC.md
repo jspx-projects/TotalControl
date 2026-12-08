@@ -368,6 +368,23 @@ group transition and updates every member leaf.
 One `default` does not mean all four. The reset action table references its
 own defaults.
 
+### 5.7.1 Typed-load baseline and version
+
+A typed document carries a `defaults_version`. A field introduced after that
+version, and absent from the document, takes its value from the unit's connect
+snapshot. The saved document advances to the current version. A field that
+existed at the document version and is absent keeps the model default.
+
+The connect snapshot is the full unit state at open. The comparison applies
+it to the offline unit before the saved document. A field the document carries
+always wins. A cell that is absent remains off; cells are the explicit mixer
+store, not a defaulted field.
+
+A typed load writes every field the document carries. The model cache is not a
+write precondition; a write may be skipped only when the device read-back
+confirms the value. This is the same rule for a cold start, a scene apply and
+a recovery.
+
 ### 5.8 Names and display order
 
 Factory channel names per family and channel, factory effect and preset names,

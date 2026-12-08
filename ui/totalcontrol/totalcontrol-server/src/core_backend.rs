@@ -110,6 +110,84 @@ fn setting_number(mixer: &MixerState, field: FieldId) -> Option<u16> {
     }
 }
 
+/// A field added after the typed store existed.
+///
+/// A document written before the field was typed has no value for it.  The
+/// unit's snapshot is the only baseline; a model default would invent a
+/// difference and then overwrite the unit.
+fn is_seeded_field(field: FieldId) -> bool {
+    matches!(
+        field,
+        FieldId::Record
+            | FieldId::LineInRef
+            | FieldId::LineInRef_58
+            | FieldId::LineOutRef
+            | FieldId::PhonesRef
+            | FieldId::ReverbEnabled
+            | FieldId::ReverbType
+            | FieldId::ReverbPreDelay
+            | FieldId::ReverbLowCut
+            | FieldId::ReverbHighCut
+            | FieldId::ReverbAttack
+            | FieldId::ReverbHold
+            | FieldId::ReverbRelease
+            | FieldId::ReverbRoomScale
+            | FieldId::ReverbTime
+            | FieldId::ReverbHighDamp
+            | FieldId::ReverbSmoothness
+            | FieldId::ReverbVolume
+            | FieldId::ReverbWidth
+            | FieldId::EchoEnabled
+            | FieldId::EchoType
+            | FieldId::EchoDelay
+            | FieldId::EchoFeedback
+            | FieldId::EchoHighCut
+            | FieldId::EchoVolume
+            | FieldId::EchoWidth
+    )
+}
+
+/// Fill seeded fields the document does not carry from the unit snapshot.
+///
+/// A field the document carries always wins.  The merge never invents a
+/// cell or a host store.
+fn merge_seed_fields(mixer: &mut MixerState, seed: &MixerState) {
+    for (id, channel) in &seed.channels {
+        // Do not create a channel the document omitted; presence is the
+        // document's decision and materialize handles the absent rows.
+        let Some(target) = mixer.channels.get_mut(id) else {
+            continue;
+        };
+        for (field, value) in &channel.fields {
+            if is_seeded_field(*field) {
+                target
+                    .fields
+                    .entry(*field)
+                    .or_insert_with(|| value.clone());
+            }
+        }
+    }
+    for (field, value) in &seed.settings.fields {
+        if is_seeded_field(*field) {
+            mixer
+                .settings
+                .fields
+                .entry(*field)
+                .or_insert_with(|| value.clone());
+        }
+    }
+    for (field, value) in &seed.monitor.global.fields {
+        if is_seeded_field(*field) {
+            mixer
+                .monitor
+                .global
+                .fields
+                .entry(*field)
+                .or_insert_with(|| value.clone());
+        }
+    }
+}
+
 /// One side of a split destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MixSide {
@@ -1454,7 +1532,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         // A write to the value the device already holds writes nothing.  The
         // read-back still confirms the model.
-        if self.input_bool(index, field_id) == Some(expected) {
+        if !self.loading && self.input_bool(index, field_id) == Some(expected) {
             self.reconcile_channel_bool_with(
                 id,
                 field_id,
@@ -2164,6 +2242,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if targets
             .iter()
             .all(|&target| self.playback_bool(target, field_id) == Some(expected))
+            && !self.loading
         {
             self.reconcile_channel_bool_with(
                 id,
@@ -2368,7 +2447,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             _ => return WriteOutcome::Rejected,
         };
-        if self.playback_number(index, field_id) == Some(requested) {
+        if !self.loading && self.playback_number(index, field_id) == Some(requested) {
             self.reconcile_channel_number(
                 id,
                 field_id,
@@ -2553,6 +2632,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if targets
             .iter()
             .all(|&target| self.output_bool(target, field_id) == Some(expected))
+            && !self.loading
         {
             self.reconcile_channel_bool_with(
                 id,
@@ -2869,6 +2949,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if targets
             .iter()
             .all(|&target| self.output_number(target, field_id) == Some(requested))
+            && !self.loading
         {
             self.reconcile_channel_number(
                 id,
@@ -3399,7 +3480,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 .or_else(|| self.clamp_dynamics_number(field_id, requested))
                 .unwrap_or(requested),
         };
-        if self.input_number(index, field_id) == Some(requested) {
+        if !self.loading && self.input_number(index, field_id) == Some(requested) {
             self.reconcile_channel_number(
                 id,
                 field_id,
@@ -6963,7 +7044,18 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn load_live_state(&mut self, data: &[u8]) -> Result<Vec<Record>, String> {
+        self.load_live_state_seeded(data, None)
+    }
+
+    /// Load a typed document, filling fields introduced after the document
+    /// version from the unit snapshot.
+    fn load_live_state_seeded(
+        &mut self,
+        data: &[u8],
+        seed: Option<&MixerState>,
+    ) -> Result<Vec<Record>, String> {
         let parsed = crate::live_state::parse(data)?;
+        let defaults_version = parsed.defaults_version;
         if !parsed.typed() {
             log::info!("state: loading the legacy record blob");
             let mut records = parsed.legacy_records;
@@ -6988,6 +7080,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let host = parsed
             .host
             .ok_or_else(|| "typed document has no host stores".to_string())?;
+        if defaults_version < crate::mixer_projection::DEFAULTS_VERSION {
+            if let Some(seed) = seed {
+                merge_seed_fields(&mut mixer, seed);
+            }
+        }
         let profile = mixer_profile::for_device(&self.device);
         // Reject a document that cannot describe this device before any
         // materialisation or device write.
@@ -7176,10 +7273,6 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         records.push((SEQUENCE_KEY, f32_value(host.sequence as f32)));
 
         let changed = self.load_state_with(&records, true);
-        // Record enable is a device register on the UCX and a host leaf on
-        // the UC.  The scene pass can leave a later strip word on the same
-        // address, so write the authoritative typed value last.
-        self.sync_input_records(&mixer);
         // The typed mixer carries the user labels and the host trim values
         // that have no wire record.  Restore both after the record pass so
         // the empty name records cannot clear a saved label.
@@ -8337,27 +8430,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let partner_key =
             crate::state_map::channel_key(block, wire_partner, property, 0);
         let _ = self.write_record(partner_key, value);
-    }
-
-    /// Write every input record-enable flag from the typed mixer state.
-    fn sync_input_records(&mut self, mixer: &MixerState) {
-        let profile = mixer_profile::for_device(&self.device);
-        if profile.model == "Fireface UC" {
-            return;
-        }
-        for index in 0..self.device.inputs().len() {
-            let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
-                continue;
-            };
-            let on = mixer
-                .channels
-                .get(&id)
-                .and_then(|channel| channel.fields.get(&FieldId::Record))
-                .is_some_and(|field| matches!(field.value, Value::Bool(true)));
-            if let Err(error) = self.device.set_input_record(index, on) {
-                log::warn!("input record {index} write failed: {error}");
-            }
-        }
     }
 
     /// Restore the reference groups from their persisted settings after a
@@ -17869,15 +17941,20 @@ mod tests {
 
     #[test]
     fn a_typed_live_state_round_trips_the_input_record() {
-        use crate::record::f32_value;
-        use crate::state_map::channel_key;
         use totalcontrol_core::RmeDevice as _;
-        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend.apply(&[(channel_key(0, 0, 0x000f, 0), f32_value(1.0))]);
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let typed = backend.persist_live_state();
+
+        // The unit still holds record enable on; the saved state has it off.
+        // A load must write the saved value instead of trusting the stale
+        // device model cache.
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored
+            .device_mut()
+            .set_input_record(0, true)
+            .expect("stale record");
         restored.load_live_state(&typed).expect("typed load");
-        assert!(restored.device().inputs()[0].record);
+        assert!(!restored.device().inputs()[0].record);
         assert_eq!(
             served_records(&backend.blob()),
             served_records(&restored.blob())
@@ -19891,7 +19968,7 @@ mod tests {
         let document: serde_json::Value =
             serde_json::from_slice(&typed).expect("typed live state");
         assert_eq!(document["schema_version"], 3);
-        assert_eq!(document["defaults_version"], 1);
+        assert_eq!(document["defaults_version"], 2);
         assert!(document["mixer"]["channels"].is_object());
         assert!(document["host"].is_object());
         assert!(!document["host"]["cells"]

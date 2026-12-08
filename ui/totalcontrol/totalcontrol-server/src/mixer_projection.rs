@@ -801,7 +801,7 @@ fn insert_cell(
 }
 
 /// The current version of the default baseline used by the sparse document.
-pub const DEFAULTS_VERSION: u32 = 1;
+pub const DEFAULTS_VERSION: u32 = 2;
 
 /// The default value of one projected channel field.
 ///

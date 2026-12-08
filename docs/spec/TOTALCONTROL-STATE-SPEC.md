@@ -65,6 +65,12 @@ The Reverb and Echo blocks are monitor fields in TCS-state. They are the
 UCX block-3 properties `0x2c..0x40` and the requested dump words
 `0x3c00..0x3c0d` and `0x3c20..0x3c26`. The UC has no effect block.
 
+A typed document carries a defaults version. When a field is introduced after
+that version, the first start takes the unit value from the connect snapshot
+and saves it. A field that existed at the document version and is absent keeps
+its model default. The snapshot is the baseline for absent new fields; it does
+not hide a difference in a field the document carries.
+
 TCS works with no GUI process attached. A GUI receives the current TCS-state
 when it connects. A GUI config stores no copy of TCS-state and no reference to
 a stored TCS-state.
