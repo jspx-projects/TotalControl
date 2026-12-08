@@ -265,7 +265,8 @@ names the served unit and its serial; under **Disconnected** it gives the
 reason: starting, no device detected, a pending startup mismatch, or the
 failure. A post-write difference still reported by TCS appears as a third
 line. The device list holds every present supported unit. With none it says
-**No device detected**. Up to three units are shown inline; four or more sit
+**No device detected**. Each row names the unit and its serial, as
+`Fireface UCX (serial)`. Up to three units are shown inline; four or more sit
 in a bordered, scrollable list. A unit whose driver does not match the
 installed build is listed with a warning and cannot be selected. The Remote
 line shows the endpoint TotalMix Remote connects to and the addresses of the

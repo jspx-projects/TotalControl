@@ -24,7 +24,6 @@ pub use totalcontrol_core::tray_config::Config as Selection;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unit {
     pub model: Model,
-    pub card: i32,
     pub serial: String,
     /// The driver ABI serves this build.
     pub compatible: bool,
@@ -35,9 +34,15 @@ impl Unit {
         self.model.name()
     }
 
-    /// `Fireface UCX (card 0)`, with the driver warning when unusable.
+    /// `Fireface UCX (serial)`, with the driver warning when unusable.  The
+    /// serial is the stable identity; the card index changes across
+    /// reconnects.
     pub fn label(&self) -> String {
-        let base = format!("{} (card {})", self.name(), self.card);
+        let base = if self.serial.is_empty() {
+            self.name().to_string()
+        } else {
+            format!("{} ({})", self.name(), self.serial)
+        };
         if self.compatible {
             base
         } else {
@@ -58,7 +63,6 @@ pub fn scan() -> Vec<Unit> {
             let compatible = info.abi_compatible();
             Unit {
                 model: info.model,
-                card: info.card,
                 serial: info.serial,
                 compatible,
             }
@@ -821,7 +825,6 @@ mod tests {
     fn unit(model: Model) -> Unit {
         Unit {
             model,
-            card: 0,
             serial: "test".into(),
             compatible: true,
         }
@@ -844,9 +847,9 @@ mod tests {
     #[test]
     fn a_unit_label_names_the_card_and_an_incompatible_driver() {
         let mut info = unit(Model::Uc);
-        assert_eq!(info.label(), "Fireface UC (card 0)");
+        assert_eq!(info.label(), "Fireface UC (test)");
         info.compatible = false;
-        assert_eq!(info.label(), "Fireface UC (card 0) — driver ABI mismatch");
+        assert_eq!(info.label(), "Fireface UC (test) — driver ABI mismatch");
     }
 
     #[test]

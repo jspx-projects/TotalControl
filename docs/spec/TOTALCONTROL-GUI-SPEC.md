@@ -2534,6 +2534,8 @@ reason. The tray tooltip carries the same two lines.
 The DEVICES section lists every present supported unit.
 
 - With no present unit the section shows `No device detected`.
+- Each row names the unit and its serial as `Fireface UCX (serial)`. The
+  serial is the stable identity; the card index is not shown.
 - One to three present units are radio rows inline in the card.
 - Four or more present units sit in a bordered, scrollable listbox of fixed
   height. The card keeps one height regardless of the count.
