@@ -525,6 +525,57 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_reference_level_choice_writes_both_members() {
+        use totalcontrol_core::channel::InputLevel;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        source.device_mut().set_input_pair_linked(2, true).unwrap();
+        source
+            .device_mut()
+            .set_input_level(2, InputLevel::Plus4dBu)
+            .unwrap();
+        source
+            .device_mut()
+            .set_input_level(3, InputLevel::Plus4dBu)
+            .unwrap();
+        let state = source.persist_live_state();
+
+        let mut words = HashMap::new();
+        // AN3/4 is linked and the unit reports LoGain on both sides.
+        words.insert(0x0202, 1);
+        words.insert(0x0302, 1);
+        words.insert(0x0208, InputLevel::LoGain.code());
+        words.insert(0x0308, InputLevel::LoGain.code());
+
+        let mut comparison = UcxComparison::new(Model::Ucx, &state)
+            .expect("comparison")
+            .with_dump(words);
+        let items = comparison.channel_differences();
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item.contains(" Level:"))
+                .count(),
+            1,
+            "a linked pair has one visible level control: {items:?}"
+        );
+        assert!(items.iter().any(|item| item.contains("AN3 Level")), "{items:?}");
+
+        // Keeping TCS-state writes the visible value to both device members.
+        let document = comparison.document().expect("document");
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        assert_eq!(
+            restored.device().inputs()[2].level,
+            Some(InputLevel::Plus4dBu)
+        );
+        assert_eq!(
+            restored.device().inputs()[3].level,
+            Some(InputLevel::Plus4dBu)
+        );
+    }
+
+    #[test]
     fn a_channel_choice_keeps_the_saved_mixer_cells() {
         use crate::record::{decode_records, f32_value, value_f32};
         use crate::state_map::cell_key;
