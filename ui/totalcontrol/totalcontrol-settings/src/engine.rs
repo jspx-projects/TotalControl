@@ -4,8 +4,10 @@
 //! window reads them directly so its Audio Config tab shows the engine that is
 //! running now, without opening the device.
 
-use totalcontrol_core::audio_path::{self, AudioPath, ExternalOwner, PcmOwner};
-use totalcontrol_core::pw_clock::{self, CardStream, Conductor, PcmStatus, PwClock};
+use totalcontrol_core::audio_path::{self, AudioPath, ExternalOwner, PcmOwner, RateCaps};
+use totalcontrol_core::pw_clock::{
+    self, CardStream, Conductor, PcmStatus, PwClock, DEVICE_SAMPLE_RATES,
+};
 
 /// One reading of the host audio path.
 #[derive(Debug, Clone)]
@@ -17,6 +19,8 @@ pub struct EngineSnapshot {
     pub stream: Option<CardStream>,
     pub conductor: Option<Conductor>,
     pub status: Option<PcmStatus>,
+    /// The driver's period floor and step per rate.
+    pub caps: RateCaps,
 }
 
 impl EngineSnapshot {
@@ -36,6 +40,25 @@ impl EngineSnapshot {
             .then(|| pw_clock::fireface_pro_node_ids().is_some());
         let path = audio_path::classify(owner, pro_nodes);
         let stream = card_id.and_then(pw_clock::card_stream);
+        let caps = card_id
+            .and_then(pw_clock::card_number)
+            .and_then(totalcontrol_core::fireface::hwdep::query_rate_envelope)
+            .map(|env| {
+                RateCaps::new(
+                    env.rate_list(),
+                    env.rates.iter().map(|r| (r.rate, r.period_floor)).collect(),
+                    env.urb_frames,
+                )
+                .with_iso(env.iso)
+                .with_iso_packets(env.iso_packets)
+            })
+            .unwrap_or_else(|| {
+                RateCaps::new(
+                    DEVICE_SAMPLE_RATES.to_vec(),
+                    Vec::new(),
+                    pw_clock::driver_period_floor().unwrap_or(16),
+                )
+            });
         let conductor = if clock.is_some() || path.is_pipewire() {
             let rate = clock
                 .as_ref()
@@ -60,7 +83,28 @@ impl EngineSnapshot {
             stream,
             conductor,
             status,
+            caps,
         }
+    }
+
+    /// The driver floor at `rate`.
+    pub fn period_floor(&self, rate: u32) -> u32 {
+        self.caps.period_floor(rate)
+    }
+
+    /// The listening stability minimum at `rate`.
+    pub fn stability_minimum(&self, rate: u32) -> u32 {
+        self.caps.stability_minimum(rate)
+    }
+
+    /// The selectable quantum/period values at `rate`.
+    pub fn quantum_values(
+        &self,
+        rate: u32,
+        policy_min: u32,
+        policy_max: u32,
+    ) -> Vec<u32> {
+        self.caps.quantum_values(rate, policy_min, policy_max)
     }
 
     /// The section heading, in the same form as the mixer GUI.
@@ -144,7 +188,7 @@ impl EngineSnapshot {
 #[cfg(test)]
 mod tests {
     use super::EngineSnapshot;
-    use totalcontrol_core::audio_path::{AudioPath, ExternalOwner, PcmOwner};
+    use totalcontrol_core::audio_path::{AudioPath, ExternalOwner, PcmOwner, RateCaps};
     use totalcontrol_core::pw_clock::{CardStream, PcmFormat, PwClock};
 
     fn snapshot() -> EngineSnapshot {
@@ -169,6 +213,7 @@ mod tests {
             }),
             conductor: None,
             status: None,
+            caps: RateCaps::default(),
         }
     }
 

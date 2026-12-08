@@ -37,6 +37,7 @@ use crate::backend::Backend;
 use crate::mismatch::{Answer, Slot as MismatchSlot};
 use crate::remote_session::RemoteSessions;
 use crate::tcs_settings::{Settings as TcsSettings, StartupSync};
+use totalcontrol_core::pw_clock;
 
 /// `$XDG_RUNTIME_DIR/totalcontrol/settings.sock`, next to the other
 /// per-session TotalControl files.
@@ -302,6 +303,37 @@ fn respond(
             }
             _ => json!({"ok": false, "error": "unknown operation"}),
         }
+    } else if op == Some("engine") {
+        let change = request.get("change").cloned().unwrap_or(Value::Null);
+        let mut state = match settings.lock() {
+            Ok(state) => state,
+            Err(_) => return json!({"ok": false, "error": "the settings lock is poisoned"}),
+        };
+        if let Some(rate) = change.get("desired_rate") {
+            let rate = rate.as_u64().map(|value| value as u32).filter(|value| *value > 0);
+            state.set_desired_rate(rate);
+            if let Some(rate) = rate {
+                if let Err(error) = pw_clock::set_default_rate(rate) {
+                    log::warn!("setting the graph default rate failed: {error}");
+                }
+            }
+        }
+        if let Some(quantum) = change.get("desired_quantum") {
+            let quantum = quantum
+                .as_u64()
+                .map(|value| value as u32)
+                .filter(|value| *value > 0);
+            state.set_desired_quantum(quantum);
+            if let Some(quantum) = quantum {
+                if let Err(error) = pw_clock::set_default_quantum(quantum) {
+                    log::warn!("setting the graph default quantum failed: {error}");
+                }
+            }
+        }
+        if let Err(error) = state.save() {
+            log::warn!("tcs settings write failed: {error}");
+        }
+        device_answer(backend, present, last_error)
     } else if op == Some("switch") {
         let model = request.get("model").and_then(Value::as_str).unwrap_or("");
         let serial = request.get("serial").and_then(Value::as_str);
@@ -341,6 +373,15 @@ fn respond(
         map.insert("remote".into(), remote_answer(endpoint, remote));
         if let Some(error) = sync_error.lock().ok().and_then(|error| error.clone()) {
             map.insert("sync_error".into(), json!(error));
+        }
+        if let Ok(state) = settings.lock() {
+            map.insert(
+                "engine".into(),
+                json!({
+                    "desired_rate": state.desired_rate(),
+                    "desired_quantum": state.desired_quantum(),
+                }),
+            );
         }
     }
     answer

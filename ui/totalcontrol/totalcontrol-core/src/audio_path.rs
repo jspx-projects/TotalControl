@@ -241,6 +241,68 @@ impl RateCaps {
             .unwrap_or(self.fallback_floor)
             .max(1)
     }
+
+    /// The increment the driver accepts above the floor. The interrupt
+    /// transport accepts whole multiples of the floor; the ISO transport
+    /// accepts every whole frame at or above the floor.
+    pub fn period_step(&self, rate: u32) -> u32 {
+        if self.iso {
+            1
+        } else {
+            self.period_floor(rate)
+        }
+    }
+
+    /// The listening stability minimum at `rate`: 1 ms, rounded up to the
+    /// driver's accepted step, and never below the driver floor.
+    pub fn stability_minimum(&self, rate: u32) -> u32 {
+        if rate == 0 {
+            return 1;
+        }
+        let one_ms = rate.div_ceil(1000);
+        let step = self.period_step(rate).max(1);
+        let rounded = one_ms.div_ceil(step) * step;
+        rounded.max(self.period_floor(rate)).max(1)
+    }
+
+    /// Whether a quantum is achievable at `rate`: at or above the driver
+    /// floor and on an accepted step.
+    pub fn quantum_allowed(&self, rate: u32, quantum: u32) -> bool {
+        if quantum < self.period_floor(rate) {
+            return false;
+        }
+        let step = self.period_step(rate).max(1);
+        step == 1 || quantum % step == 0
+    }
+
+    /// The picker values at `rate`: the standard listening steps that the
+    /// driver accepts, plus the exact floor and the 1 ms stability minimum.
+    /// `policy_min`/`policy_max` are the host policy bounds; zero means no
+    /// bound.
+    pub fn quantum_values(&self, rate: u32, policy_min: u32, policy_max: u32) -> Vec<u32> {
+        const STANDARD: [u32; 11] =
+            [16, 24, 32, 48, 64, 96, 128, 256, 512, 1024, 2048];
+        let floor = self.period_floor(rate);
+        let stability = self.stability_minimum(rate);
+        let in_policy = |q: u32| {
+            self.quantum_allowed(rate, q)
+                && q >= policy_min.max(1)
+                && (policy_max == 0 || q <= policy_max)
+        };
+        let mut values: Vec<u32> = STANDARD
+            .iter()
+            .copied()
+            .filter(|q| in_policy(*q))
+            .collect();
+        for q in [floor, stability] {
+            if in_policy(q) && !values.contains(&q) {
+                values.push(q);
+            }
+        }
+        values.sort_unstable();
+        values.dedup();
+        values
+    }
 }
 
 /// The immutable snapshot the pure clock decisions read: the kernel and graph
@@ -325,6 +387,32 @@ impl ClockFacts {
             .max()
             .unwrap_or(1)
             .max(1)
+    }
+
+    /// The listening stability minimum at `rate`: 1 ms, rounded up to the
+    /// driver's accepted step, and never below the driver floor.
+    pub fn stability_minimum(&self, rate: u32) -> u32 {
+        self.caps.stability_minimum(rate)
+    }
+
+    /// The value below which the listening warning is shown.
+    pub fn stability_warning_below(&self, rate: u32) -> u32 {
+        self.stability_minimum(rate)
+    }
+
+    /// Whether a quantum is achievable at `rate`.
+    pub fn quantum_allowed(&self, rate: u32, quantum: u32) -> bool {
+        self.caps.quantum_allowed(rate, quantum)
+    }
+
+    /// The picker values at `rate`.
+    pub fn quantum_values(
+        &self,
+        rate: u32,
+        policy_min: u32,
+        policy_max: u32,
+    ) -> Vec<u32> {
+        self.caps.quantum_values(rate, policy_min, policy_max)
     }
 
     /// The pitch envelope: the highest varispeed percent the transport carries
@@ -764,6 +852,54 @@ mod tests {
         }
         let max = f4.pitch_max_percent(192_000);
         assert!((max - 4.166667).abs() < 0.001, "192k max {max}");
+    }
+
+    #[test]
+    fn stability_minimum_is_one_ms_step_rounded() {
+        let mut f = facts();
+        f.caps = RateCaps::new(
+            DEVICE_SAMPLE_RATES.to_vec(),
+            vec![
+                (32_000, 16), (44_100, 16), (48_000, 16),
+                (64_000, 32), (88_200, 32), (96_000, 32),
+                (128_000, 64), (176_400, 64), (192_000, 64),
+            ],
+            16,
+        );
+        assert_eq!(f.stability_minimum(48_000), 48);
+        assert_eq!(f.stability_minimum(96_000), 96);
+        assert_eq!(f.stability_minimum(192_000), 192);
+        // 1 ms at 44.1k is 45 frames, rounded up to the 16-frame step.
+        assert_eq!(f.stability_minimum(44_100), 48);
+        // The UCX ISO floor is 48 at 48k, so the 1 ms value is the floor.
+        let iso = facts();
+        assert_eq!(iso.stability_minimum(48_000), 48);
+        assert_eq!(iso.stability_minimum(96_000), 96);
+        assert_eq!(iso.stability_minimum(192_000), 192);
+    }
+
+    #[test]
+    fn quantum_values_include_floor_and_stability_minimum() {
+        let mut f = facts();
+        f.caps = RateCaps::new(
+            DEVICE_SAMPLE_RATES.to_vec(),
+            vec![
+                (32_000, 16), (44_100, 16), (48_000, 16),
+                (64_000, 32), (88_200, 32), (96_000, 32),
+                (128_000, 64), (176_400, 64), (192_000, 64),
+            ],
+            16,
+        );
+        let at_96 = f.quantum_values(96_000, 0, 2048);
+        assert!(at_96.contains(&32), "the exact floor: {at_96:?}");
+        assert!(at_96.contains(&96), "the 1 ms minimum: {at_96:?}");
+        assert!(!at_96.contains(&48), "48 is not a 32-frame step: {at_96:?}");
+        assert!(at_96.iter().all(|q| q % 32 == 0));
+        let iso_48 = f.quantum_values(48_000, 0, 2048);
+        assert!(iso_48.contains(&48), "the ISO floor: {iso_48:?}");
+        assert!(!iso_48.contains(&45), "45 is below the ISO floor: {iso_48:?}");
+        assert!(f.quantum_allowed(96_000, 32));
+        assert!(!f.quantum_allowed(96_000, 48));
     }
 
     #[test]

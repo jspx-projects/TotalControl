@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use serde_json::Value;
+use totalcontrol_core::pw_clock;
 use totalcontrol_core::RmeDevice as _;
 
 use totalcontrol_server::backend::{Backend, BlobBackend};
@@ -1583,6 +1584,14 @@ fn main() {
     let requested = requested_identity(&config);
     let mismatch = Arc::new(MismatchSlot::new());
     let tcs_settings = Arc::new(Mutex::new(TcsSettings::load()));
+    if let Ok(settings) = tcs_settings.lock() {
+        if let Some(quantum) = settings.desired_quantum() {
+            let _ = pw_clock::set_default_quantum(quantum);
+        }
+        if let Some(rate) = settings.desired_rate() {
+            let _ = pw_clock::set_default_rate(rate);
+        }
+    }
     let sync_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let initial_error: Option<String> = None;
     let opened = if is_fireface {

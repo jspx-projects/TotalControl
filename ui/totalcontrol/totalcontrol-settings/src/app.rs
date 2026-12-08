@@ -16,7 +16,6 @@ use iced::widget::{
     text, text_input, Space,
 };
 use iced::{window, Color, Element, Length, Task};
-use totalcontrol_core::audio_path::{self, AudioPath};
 
 use crate::controllers::discover::MidiDevice;
 use crate::controllers::load::LoadedProtocol;
@@ -204,6 +203,7 @@ pub enum Message {
     AudioToggle(&'static str, bool),
     AudioClock(String),
     AudioRate(u32),
+    EngineQuantum(u32),
     AudioLineRef(&'static str, u16),
     PitchCommitted(f32),
     AudioApply(&'static str),
@@ -816,6 +816,12 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             let change = serde_json::json!({ "sample_rate": rate });
             apply_audio(state, change);
         }
+        Message::EngineQuantum(quantum) => {
+            return Task::perform(
+                async move { td::set_desired_quantum(quantum) },
+                Message::AudioLoaded,
+            );
+        }
         Message::AudioLineRef(key, code) => {
             let change = serde_json::json!({ key: code });
             apply_audio(state, change);
@@ -1306,8 +1312,6 @@ fn audio_page(state: &State) -> Element<'_, Message> {
     let scale = state.scale;
     let size = theme::TEXT_DIALOG * scale;
     let engine = state.engine.as_ref();
-    let path = engine.map(|engine| engine.path).unwrap_or(AudioPath::Idle);
-    let host_stream = engine.map(|engine| engine.host_stream()).unwrap_or(false);
     let audio_running = engine.map(|engine| engine.audio_running()).unwrap_or(false);
 
     let Some(audio) = state.audio.as_ref() else {
@@ -1355,54 +1359,16 @@ fn audio_page(state: &State) -> Element<'_, Message> {
         .align_y(iced::Alignment::Center),
     );
 
-    // The sample-rate row keeps one slot in every state: editable on the
-    // internal clock with no host stream, a grayed report while a stream or
-    // external owner sets the rate, and an invisible filler under an external
-    // clock.
-    match audio_path::rate_picker_state(path, !internal, host_stream) {
-        audio_path::PickerState::Active => {
-            let rates = audio.sample_rates.clone();
-            let options: Vec<String> = rates.iter().map(|rate| rate_label(*rate)).collect();
-            let selected = rate_label(audio.sample_rate);
-            let pick = pick_field_fill(
-                pick_list(options, Some(selected), move |label: String| {
-                    let rate = rates
-                        .iter()
-                        .find(|rate| rate_label(**rate) == label)
-                        .copied()
-                        .unwrap_or(48_000);
-                    Message::AudioRate(rate)
-                }),
-                scale,
-            );
-            device = device.push(
-                row![
-                    caption("Sample rate", true, LABEL_W, scale),
-                    pick,
-                ]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
-            );
-        }
-        audio_path::PickerState::Grayed => {
-            let actual = actual_rate(audio, engine);
-            device = device.push(
-                row![
-                    caption("Sample rate", false, LABEL_W, scale),
-                    readout(hz_label(actual), scale),
-                ]
-                .spacing(theme::SPACE_MD * scale)
-                .align_y(iced::Alignment::Center),
-            );
-        }
-        audio_path::PickerState::Filler => {
-            device = device.push(
-                Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(30.0 * scale)),
-            );
-        }
-    }
+    // The rate follows the graph or the device clock. TCS presents the
+    // actual value and never writes a rate to move a running graph.
+    device = device.push(
+        row![
+            caption("Sample rate", false, LABEL_W, scale),
+            readout(hz_label(actual_rate(audio, engine)), scale),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+    );
 
     device = device.push(
         row![
@@ -1656,7 +1622,10 @@ fn audio_page(state: &State) -> Element<'_, Message> {
         }
     }
 
-    let left = column![device, engine_panel(engine, scale)]
+    let left = column![
+        device,
+        engine_panel(engine, audio.desired_quantum, actual_rate(audio, engine), scale)
+    ]
         .spacing(theme::SPACE_XL * scale)
         .width(Length::Fixed(360.0 * scale));
 
@@ -1670,7 +1639,12 @@ fn audio_page(state: &State) -> Element<'_, Message> {
 
 /// The live host audio engine, in the same shape as the Audio Config
 /// inspector's AUDIO ENGINE group.
-fn engine_panel(engine: Option<&EngineSnapshot>, scale: f32) -> Element<'static, Message> {
+fn engine_panel(
+    engine: Option<&EngineSnapshot>,
+    desired_quantum: Option<u32>,
+    rate: u32,
+    scale: f32,
+) -> Element<'static, Message> {
     let size = theme::TEXT_DIALOG * scale;
     let heading = |label: String| {
         row![
@@ -1713,14 +1687,61 @@ fn engine_panel(engine: Option<&EngineSnapshot>, scale: f32) -> Element<'static,
 
     let graph_rate = engine.graph_rate();
     body = body.push(row_for("Graph", hz_label(graph_rate)));
-    body = body.push(row_for(
-        "Quantum",
-        if engine.graph_quantum() > 0 {
-            format!("{} samples", engine.graph_quantum())
-        } else {
-            "\u{2014}".into()
-        },
-    ));
+    let rate = rate.max(engine.graph_rate()).max(1);
+    let policy = engine
+        .clock
+        .map(|clock| (clock.min_quantum, clock.max_quantum))
+        .unwrap_or((0, 0));
+    let values = engine.quantum_values(rate, policy.0, policy.1);
+    let stability = engine.stability_minimum(rate);
+    let desired = desired_quantum
+        .filter(|q| *q > 0)
+        .unwrap_or_else(|| {
+            if engine.graph_quantum() > 0 {
+                engine.graph_quantum()
+            } else {
+                stability
+            }
+        });
+    if values.is_empty() {
+        body = body.push(row_for("Quantum", "\u{2014}".into()));
+    } else {
+        let selected = values
+            .iter()
+            .copied()
+            .find(|q| *q == desired)
+            .or_else(|| values.iter().copied().find(|q| *q >= desired))
+            .unwrap_or(values[0]);
+        let labels: Vec<String> = values.iter().map(|q| format!("{q} samples")).collect();
+        let choice_values = values.clone();
+        let selected_label = format!("{selected} samples");
+        let pick = pick_field_fill(
+            pick_list(labels, Some(selected_label), move |label: String| {
+                let q = choice_values
+                    .iter()
+                    .copied()
+                    .find(|q| format!("{q} samples") == label)
+                    .unwrap_or(selected);
+                Message::EngineQuantum(q)
+            }),
+            scale,
+        );
+        body = body.push(
+            row![caption("Quantum", true, LABEL_W, scale), pick]
+                .spacing(theme::SPACE_MD * scale)
+                .align_y(iced::Alignment::Center),
+        );
+        if selected < stability {
+            body = body.push(dialog::help(
+                format!("Audio stream can stutter below {stability} samples."),
+                scale,
+            ));
+        }
+        let running = engine.graph_quantum();
+        if running > 0 && running != selected {
+            body = body.push(row_for("Running", format!("{running} samples")));
+        }
+    }
     body = body.push(row_for(
         "Graph latency",
         if graph_rate > 0 {

@@ -84,6 +84,21 @@ pub struct AudioSnapshot {
     #[serde(default)]
     pub diagnostics: Option<serde_json::Value>,
     pub caps: Caps,
+    /// The TCS installation preference for the idle/default rate.
+    #[serde(default)]
+    pub desired_rate: Option<u32>,
+    /// The TCS installation preference for the quantum or period.
+    #[serde(default)]
+    pub desired_quantum: Option<u32>,
+}
+
+/// The engine preferences TCS reports with every device answer.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct EngineSettings {
+    #[serde(default)]
+    pub desired_rate: Option<u32>,
+    #[serde(default)]
+    pub desired_quantum: Option<u32>,
 }
 
 /// The Remote listener the daemon reports.
@@ -104,6 +119,8 @@ struct Response {
     error: Option<String>,
     #[serde(default)]
     remote: Option<RemoteInfo>,
+    #[serde(default)]
+    engine: Option<EngineSettings>,
 }
 
 fn request_response(line: &str) -> Result<Response, String> {
@@ -128,9 +145,30 @@ fn request(line: &str) -> Result<AudioSnapshot, String> {
             .error
             .unwrap_or_else(|| "the daemon refused the request".into()));
     }
-    response
+    let mut device = response
         .device
-        .ok_or_else(|| "the daemon returned no device".to_string())
+        .ok_or_else(|| "the daemon returned no device".to_string())?;
+    if let Some(engine) = response.engine {
+        device.desired_rate = engine.desired_rate;
+        device.desired_quantum = engine.desired_quantum;
+    }
+    Ok(device)
+}
+
+/// Set the TCS engine preference. TCS applies it as a non-forcing default.
+pub fn set_engine(change: Value) -> Result<AudioSnapshot, String> {
+    let line = serde_json::json!({"op": "engine", "change": change}).to_string();
+    request(&line)
+}
+
+/// Set the desired quantum or period.
+pub fn set_desired_quantum(quantum: u32) -> Result<AudioSnapshot, String> {
+    set_engine(serde_json::json!({"desired_quantum": quantum}))
+}
+
+/// Set the desired idle/default rate.
+pub fn set_desired_rate(rate: u32) -> Result<AudioSnapshot, String> {
+    set_engine(serde_json::json!({"desired_rate": rate}))
 }
 
 /// The Remote listener, also when the daemon has no device; `None` when no
