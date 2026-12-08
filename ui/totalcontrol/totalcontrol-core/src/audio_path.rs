@@ -2,12 +2,13 @@
 //! authority on it.
 //!
 //! Three paths share one device-centric model. PipeWire owns the PCM and
-//! TotalControl either forces the rate (the Device pro path) or lets the graph
-//! conduct (the convenience path). JACK (`jackd`) or a DAW opening `hw:`
-//! directly owns the PCM instead; TotalControl reads the rate and never writes
-//! it. With nobody holding the PCM the path is idle. The path is *detected*
-//! from kernel facts (the PCM owner, `hw_params`, the stream epoch), never
-//! configured: a setting expresses intent, reality is read back.
+//! TotalControl follows the graph: it reads the actual rate and quantum and
+//! writes only graph defaults or requests, never a force. JACK (`jackd`) or a
+//! DAW opening `hw:` directly owns the PCM instead; TotalControl reads the
+//! rate and never writes it. With nobody holding the PCM the path is idle.
+//! The path is *detected* from kernel facts (the PCM owner, `hw_params`, the
+//! stream epoch), never configured: a setting expresses intent, reality is
+//! read back.
 //!
 //! This module is the pure heart of that model. It holds the fact snapshot,
 //! the owner→path classification, the clock-authority decisions and the
