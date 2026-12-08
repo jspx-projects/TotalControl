@@ -582,10 +582,7 @@ fn header(state: &Model) -> Element<'_, Message> {
     if let Some(warning) = state.state.sync_warning() {
         labels = labels.push(
             row![
-                text(warning.to_string())
-                    .size(14)
-                    .color(AMBER)
-                    .width(Length::Fill),
+                error_box(warning.to_string(), AMBER),
                 copy_button("Copy", warning.to_string()),
             ]
             .spacing(6)
@@ -665,10 +662,7 @@ fn mismatch<'a>(
     if let Some(error) = pending.error.as_deref().or(error) {
         card = card.push(
             row![
-                text(error.to_string())
-                    .size(14)
-                    .color(RED)
-                    .width(Length::Fill),
+                error_box(error.to_string(), RED),
                 copy_button("Copy", error.to_string()),
             ]
             .spacing(6)
@@ -699,6 +693,17 @@ fn mismatch<'a>(
     container(card)
         .style(card_style)
         .padding(10)
+        .width(Length::Fill)
+        .into()
+}
+
+/// A bounded error box with a scrollbar, so a long diagnostic cannot grow
+/// the popup or the mismatch card.
+fn error_box(value: String, color: Color) -> Element<'static, Message> {
+    let body = text(value).size(13).color(color);
+    container(scrollable(body).height(Length::Fixed(72.0)))
+        .style(list_style)
+        .padding([4, 6])
         .width(Length::Fill)
         .into()
 }
