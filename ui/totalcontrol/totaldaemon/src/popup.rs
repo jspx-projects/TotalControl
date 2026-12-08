@@ -18,10 +18,13 @@ use std::time::Duration;
 
 use iced::keyboard;
 use iced::widget::{
-    button, checkbox, column, container, radio, row, scrollable, text, tooltip, Space,
+    button, checkbox, column, container, mouse_area, opaque, radio, row, scrollable, stack, text,
+    tooltip, Space,
 };
 use iced::window;
-use iced::{Alignment, Border, Color, Element, Length, Point, Size, Subscription, Task, Theme};
+use iced::{
+    Alignment, Background, Border, Color, Element, Length, Point, Size, Subscription, Task, Theme,
+};
 
 use crate::daemon::{self, RunState, Selection, Unit};
 use crate::events::{self, Event};
@@ -32,6 +35,9 @@ use crate::tray::{self, Snapshot};
 const WIDTH: f32 = 420.0;
 const HEIGHT: f32 = 600.0;
 const ICON: f32 = 20.0;
+
+/// Where the source and the releases live.  The About dialog links here.
+const REPO_URL: &str = "https://github.com/jspx-projects/TotalControl";
 
 const BG: Color = Color::from_rgb(0.086, 0.094, 0.110);
 const CARD: Color = Color::from_rgb(0.129, 0.141, 0.169);
@@ -48,6 +54,7 @@ pub struct Model {
     state: RunState,
     pinned: bool,
     menu_open: bool,
+    about_open: bool,
     mixer_running: bool,
     autostart: bool,
     window: Option<window::Id>,
@@ -64,8 +71,12 @@ pub enum Message {
     Closed(window::Id),
     Unfocused(window::Id),
     Escape,
+    CloseMenu,
+    CloseAbout,
     CopyEndpoint(String),
     MismatchChoice(&'static str),
+    /// Open the repository page in the session browser.
+    OpenRepoUrl,
     Noop,
 }
 
@@ -82,7 +93,7 @@ pub fn run(snapshot: Snapshot) -> iced::Result {
         update,
         view,
     )
-    .title(|_: &Model, _| "TotalDaemon".into())
+    .title(|_: &Model, _| "TotalControl Server".into())
     .theme(|_: &Model, _| Theme::Dark)
     .antialiasing(false)
     .subscription(subscription)
@@ -144,6 +155,7 @@ impl Model {
             state: snapshot.state.clone(),
             pinned: false,
             menu_open: false,
+            about_open: false,
             mixer_running: snapshot.mixer_running,
             autostart: snapshot.autostart,
             window: None,
@@ -245,55 +257,6 @@ impl Model {
         Task::none()
     }
 
-    fn start(&mut self) -> Task<Message> {
-        if self.state.busy() {
-            return Task::none();
-        }
-        if let Some(unit) = self.selected_unit() {
-            if !unit.compatible {
-                self.state = RunState::Failed(
-                    "the selected unit's driver ABI does not serve this build".into(),
-                );
-                return Task::none();
-            }
-            let model = unit.name().to_string();
-            let serial = unit.serial.clone();
-            return self.choose(model, serial);
-        }
-        if self.selection.model.is_some() {
-            self.state = RunState::Failed("the selected unit is not connected".into());
-            return Task::none();
-        }
-        match self.units.iter().find(|unit| unit.compatible) {
-            Some(unit) => {
-                let model = unit.name().to_string();
-                let serial = unit.serial.clone();
-                self.choose(model, serial)
-            }
-            None => {
-                self.state = RunState::Failed("no compatible Fireface found".into());
-                Task::none()
-            }
-        }
-    }
-
-    fn stop(&mut self) -> Task<Message> {
-        if self.state.busy() {
-            return Task::none();
-        }
-        let Some(pid) = self.state.pid() else {
-            return Task::none();
-        };
-        self.state = RunState::Stopping;
-        std::thread::spawn(move || {
-            let next = match daemon::stop(pid) {
-                Ok(()) => RunState::Stopped,
-                Err(error) => RunState::Failed(error),
-            };
-            events::send(Event::Finished(next));
-        });
-        Task::none()
-    }
 }
 
 pub fn update(state: &mut Model, message: Message) -> Task<Message> {
@@ -326,8 +289,32 @@ pub fn update(state: &mut Model, message: Message) -> Task<Message> {
                 Task::none()
             }
         }
-        Message::Escape => close_window(state),
+        // Escape dismisses one layer at a time: the menu, then the About
+        // dialog, then the popup itself.
+        Message::Escape => {
+            if state.menu_open {
+                state.menu_open = false;
+                Task::none()
+            } else if state.about_open {
+                state.about_open = false;
+                Task::none()
+            } else {
+                close_window(state)
+            }
+        }
+        Message::CloseMenu => {
+            state.menu_open = false;
+            Task::none()
+        }
+        Message::CloseAbout => {
+            state.about_open = false;
+            Task::none()
+        }
         Message::CopyEndpoint(endpoint) => iced::clipboard::write(endpoint),
+        Message::OpenRepoUrl => {
+            launcher::open_url(REPO_URL);
+            Task::none()
+        }
         Message::MismatchChoice(choice) => {
             state.mismatch_error = None;
             std::thread::spawn(move || {
@@ -374,8 +361,22 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             refresh();
             Task::none()
         }
+        // One popover at a time: opening either closes the other.
         Event::ToggleMenu => {
             state.menu_open = !state.menu_open;
+            state.about_open = false;
+            Task::none()
+        }
+        Event::About => {
+            if state.window.is_none() {
+                let task = open_window(state);
+                refresh();
+                state.about_open = true;
+                state.menu_open = false;
+                return task;
+            }
+            state.about_open = !state.about_open;
+            state.menu_open = false;
             Task::none()
         }
         Event::Snapshot(snapshot) => {
@@ -383,8 +384,6 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             Task::none()
         }
         Event::Choose { model, serial } => state.choose(model, serial),
-        Event::Start => state.start(),
-        Event::Stop => state.stop(),
         Event::Finished(next) => {
             state.state = next;
             refresh();
@@ -395,7 +394,13 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             Task::none()
         }
         Event::OpenSettings(page) => {
+            state.menu_open = false;
             launcher::open_settings(page.as_deref());
+            Task::none()
+        }
+        Event::ToggleSettings => {
+            state.menu_open = false;
+            launcher::toggle_settings();
             Task::none()
         }
         Event::OpenMixer => {
@@ -415,7 +420,15 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             state.autostart = on;
             Task::none()
         }
-        Event::Quit => std::process::exit(0),
+        Event::Quit => {
+            // Quit is the one place the tray owns the server lifecycle: stop
+            // TCS cleanly, then leave.  The watcher is told to stand down so
+            // it cannot start the server again while the stop is in flight.
+            if let Err(error) = daemon::shutdown() {
+                eprintln!("cannot stop TotalControl Server: {error}");
+            }
+            std::process::exit(0)
+        }
     }
 }
 
@@ -512,10 +525,6 @@ pub fn view(state: &Model, _window: window::Id) -> Element<'_, Message> {
         body = body.push(mismatch(pending, state.mismatch_error.as_deref()));
         body = body.push(Space::new().height(12));
     }
-    if state.menu_open {
-        body = body.push(menu(state));
-        body = body.push(Space::new().height(12));
-    }
     body = body.push(
         scrollable(
             column![
@@ -532,12 +541,21 @@ pub fn view(state: &Model, _window: window::Id) -> Element<'_, Message> {
         )
         .height(Length::Fill),
     );
-    container(body.height(Length::Fill))
+    let base: Element<'_, Message> = container(body.height(Length::Fill))
         .style(popup_style)
         .padding(14)
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .into();
+    // One popover at a time.  Each is an overlay with a scrim, so a click
+    // outside its card closes it and a click inside is captured by the card.
+    if state.menu_open {
+        stack(vec![base, menu_layer(state)]).into()
+    } else if state.about_open {
+        stack(vec![base, about_layer()]).into()
+    } else {
+        base
+    }
 }
 
 fn header(state: &Model) -> Element<'_, Message> {
@@ -548,10 +566,19 @@ fn header(state: &Model) -> Element<'_, Message> {
             border: Border::default().rounded(5),
             ..Default::default()
         });
-    let detail = state.state.detail();
+    // The state word is the first line.  The identity (model and serial) is
+    // the second line when a unit is served; otherwise the reason.
     let mut labels = column![text(state.state.title()).size(18).color(TEXT)];
-    if !detail.is_empty() {
-        labels = labels.push(text(detail).size(16).color(TEXT_SEC));
+    if let Some(identity) = state.state.identity() {
+        labels = labels.push(text(identity).size(16).color(TEXT_SEC));
+    } else {
+        let detail = state.state.detail();
+        if !detail.is_empty() {
+            labels = labels.push(text(detail).size(16).color(TEXT_SEC));
+        }
+    }
+    if let Some(warning) = state.state.sync_warning() {
+        labels = labels.push(text(warning.to_string()).size(14).color(AMBER));
     }
     let labels = labels.spacing(2);
     row![
@@ -562,7 +589,7 @@ fn header(state: &Model) -> Element<'_, Message> {
             Glyph::Settings,
             TEXT,
             "Settings",
-            Message::Event(Event::OpenSettings(None)),
+            Message::Event(Event::ToggleSettings),
         ),
         icon_button(
             Glyph::Pin(state.pinned),
@@ -646,41 +673,55 @@ fn mismatch<'a>(
 
 fn devices(state: &Model) -> Element<'_, Message> {
     if state.units.is_empty() {
-        return text("No Fireface connected").size(15).color(TEXT_SEC).into();
+        return text("No device detected").size(15).color(TEXT_SEC).into();
     }
     let served = state.served_index();
-    let mut list = column![].spacing(6);
+    let mut rows = column![].spacing(6);
     for (index, unit) in state.units.iter().enumerate() {
-        if unit.compatible {
-            let model = unit.name().to_string();
-            let serial = unit.serial.clone();
-            list = list.push(
-                radio(
-                    unit.label(),
-                    index,
-                    served.filter(|served| *served == index),
-                    move |_| {
-                        Message::Event(Event::Choose {
-                            model: model.clone(),
-                            serial: serial.clone(),
-                        })
-                    },
-                )
-                .text_size(13)
-                .width(Length::Fill),
-            );
-        } else {
-            list = list.push(
-                row![
-                    text("○").size(15).color(TEXT_SEC),
-                    text(unit.label()).size(15).color(TEXT_SEC),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
+        rows = rows.push(device_row(unit, index, served.filter(|s| *s == index)));
     }
-    list.into()
+    // Up to three present units sit inline.  Four or more go into a bordered,
+    // scrollable list so the card keeps one height no matter how many units
+    // a hub reports.
+    if state.units.len() <= 3 {
+        return rows.into();
+    }
+    container(scrollable(rows).height(Length::Fixed(150.0)))
+        .style(list_style)
+        .padding(8)
+        .width(Length::Fill)
+        .into()
+}
+
+fn device_row(unit: &Unit, index: usize, selected: Option<usize>) -> Element<'_, Message> {
+    if unit.compatible {
+        let model = unit.name().to_string();
+        let serial = unit.serial.clone();
+        radio(
+            unit.label(),
+            index,
+            selected,
+            move |_| {
+                Message::Event(Event::Choose {
+                    model: model.clone(),
+                    serial: serial.clone(),
+                })
+            },
+        )
+        .text_size(13)
+        .width(Length::Fill)
+        .into()
+    } else {
+        // A present unit with a driver this build cannot serve stays listed
+        // with its warning: it is never silently hidden.
+        row![
+            text("○").size(15).color(TEXT_SEC),
+            text(unit.label()).size(15).color(TEXT_SEC),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    }
 }
 
 fn remote(state: &Model) -> Element<'_, Message> {
@@ -730,46 +771,20 @@ fn mixer(state: &Model) -> Element<'_, Message> {
 }
 
 fn menu(state: &Model) -> Element<'_, Message> {
-    let busy = state.state.busy();
-    let running = state.state.pid().is_some();
     let mut items = column![].spacing(4);
-    if running {
-        items = items.push(menu_row(
-            "Stop TotalDaemon",
-            !busy,
-            Message::Event(Event::Stop),
-        ));
-    } else {
-        items = items.push(menu_row(
-            "Start TotalDaemon",
-            !busy,
-            Message::Event(Event::Start),
-        ));
-    }
-    items = items.push(menu_row(
-        "Rescan devices",
-        !busy,
-        Message::Event(Event::Refresh),
-    ));
     items = items.push(menu_row(
         if state.autostart {
-            "Start with session ✓"
+            "Autostart minimized ✓"
         } else {
-            "Start with session"
+            "Autostart minimized"
         },
         true,
         Message::Event(Event::ToggleAutostart),
     ));
     items = items.push(menu_row(
-        "Open TotalControl",
+        "About",
         true,
-        Message::Event(Event::OpenMixer),
-    ));
-    items = items.push(menu_row("Settings", true, Message::Event(Event::OpenSettings(None))));
-    items = items.push(menu_row(
-        concat!("About TotalDaemon ", env!("CARGO_PKG_VERSION")),
-        false,
-        Message::Noop,
+        Message::Event(Event::About),
     ));
     items = items.push(menu_row("Quit", true, Message::Event(Event::Quit)));
     container(items)
@@ -777,6 +792,79 @@ fn menu(state: &Model) -> Element<'_, Message> {
         .padding(6)
         .width(Length::Fill)
         .into()
+}
+
+/// The menu popover: a click-catching scrim under the card.  A click on the
+/// scrim closes the menu; a click inside the card is captured first.
+fn menu_layer(state: &Model) -> Element<'_, Message> {
+    let card: Element<'_, Message> = opaque(
+        container(menu(state))
+            .style(card_style)
+            .padding(6)
+            .width(Length::Fixed(240.0)),
+    );
+    opaque(
+        mouse_area(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start)
+                .padding([52.0, 12.0])
+                .style(scrim_style),
+        )
+        .on_press(Message::CloseMenu),
+    )
+}
+
+/// The About dialog: the product, its version and the repository, drawn above
+/// a scrim that closes it.
+fn about_layer() -> Element<'static, Message> {
+    let card: Element<'_, Message> = opaque(
+        container(about_card())
+            .style(card_style)
+            .padding(18)
+            .width(Length::Fixed(320.0)),
+    );
+    opaque(
+        mouse_area(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(scrim_style),
+        )
+        .on_press(Message::CloseAbout),
+    )
+}
+
+fn about_card() -> Element<'static, Message> {
+    column![
+        text("About").size(18).color(TEXT),
+        text("TotalControl Server").size(17).color(TEXT).width(Length::Fill),
+        text(format!("Version {}", version())).size(15).color(TEXT_SEC),
+        text("Fireface transport, mixer server and tray.").size(15).color(TEXT_SEC),
+        button(text(REPO_URL).size(15).color(GREEN))
+            .style(menu_button)
+            .padding([4, 0])
+            .on_press(Message::OpenRepoUrl),
+        Space::new().height(4),
+        button(text("Close").size(15).width(Length::Fill))
+            .style(menu_button)
+            .width(Length::Fill)
+            .padding([6, 10])
+            .on_press(Message::CloseAbout),
+    ]
+    .spacing(8)
+    .width(Length::Fill)
+    .into()
+}
+
+/// The shipped revision: `0.1.0` is shown as `0.1`.
+fn version() -> String {
+    let raw = env!("CARGO_PKG_VERSION");
+    raw.strip_suffix(".0").unwrap_or(raw).to_string()
 }
 
 fn menu_row(label: &str, enabled: bool, message: Message) -> Element<'_, Message> {
@@ -819,7 +907,7 @@ fn state_color(state: &RunState) -> Color {
         RunState::Running(_) => GREEN,
         RunState::Mismatch { .. } => AMBER,
         RunState::NoDevice { .. } => AMBER,
-        RunState::Starting(_) | RunState::Stopping => AMBER,
+        RunState::Starting(_) => AMBER,
         RunState::Failed(_) => RED,
         RunState::Stopped => TEXT_SEC,
     }
@@ -841,6 +929,31 @@ fn card_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(CARD.into()),
         border: Border::default().rounded(8),
+        ..Default::default()
+    }
+}
+
+/// The bordered, scrollable list that holds four or more present units.
+fn list_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color { a: 0.35, ..BG }.into()),
+        border: Border {
+            color: BORDER,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// The dimming scrim under a popover.  It catches the click that closes the
+/// popover and keeps the surface beneath from receiving it.
+fn scrim_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color {
+            a: 0.45,
+            ..Color::BLACK
+        })),
         ..Default::default()
     }
 }
@@ -899,3 +1012,11 @@ fn menu_button(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_about_revision_trims_a_trailing_zero() {
+        assert_eq!(super::version(), "0.1");
+    }
+}

@@ -349,14 +349,80 @@ fn enumerate_with(include_incompatible: bool) -> Vec<Discovered> {
         let Ok(hw) = opened else {
             continue;
         };
-        let Ok(info) = hw.info() else {
-            continue;
-        };
-        if is_uc(info.product) || is_ucx(info.product) {
-            out.push(Discovered { card, info });
+        match hw.info() {
+            Ok(info) if is_uc(info.product) || is_ucx(info.product) => {
+                out.push(Discovered { card, info });
+            }
+            Ok(_) => {}
+            // The hwdep node exists but does not answer the current INFO
+            // layout: an older driver.  The unit is still present, so list
+            // it from its sysfs identity instead of hiding it.
+            Err(_) if include_incompatible => {
+                if let Some(info) = sysfs_info(card) {
+                    out.push(Discovered { card, info });
+                }
+            }
+            Err(_) => {}
         }
     }
     out
+}
+
+/// Identity of a present card, read from sysfs rather than the hwdep INFO
+/// ioctl.  Used when an older driver does not answer the current INFO layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SysfsIdentity {
+    pub vendor: u32,
+    pub product: u32,
+    pub serial: String,
+}
+
+/// Read the USB vendor and product ids plus the serial for a sound card from
+/// sysfs.
+///
+/// `/sys/class/sound/cardN/device` is the USB interface; its parent is the
+/// USB device that carries the serial.  `uevent` carries `PRODUCT=idVendor/
+/// idProduct/bcdDevice` in hex.
+pub fn sysfs_identity(card: i32) -> Option<SysfsIdentity> {
+    let base = PathBuf::from(format!("/sys/class/sound/card{card}"));
+    let uevent = std::fs::read_to_string(base.join("device/uevent")).ok()?;
+    let product_line = uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("PRODUCT="))?;
+    let mut parts = product_line.split('/');
+    let vendor = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let product = u32::from_str_radix(parts.next()?, 16).ok()?;
+    let serial = std::fs::read_to_string(base.join("device/../serial"))
+        .map(|serial| serial.trim().to_string())
+        .unwrap_or_default();
+    Some(SysfsIdentity {
+        vendor,
+        product,
+        serial,
+    })
+}
+
+/// Synthesize the INFO record for a card identified through sysfs.  The ABI
+/// is unknown, so it is reported as zero: present but not served by this
+/// build, which is exactly the warning the selector shows.
+fn sysfs_info(card: i32) -> Option<HwdepInfo> {
+    let identity = sysfs_identity(card)?;
+    if !is_uc(identity.product) && !is_ucx(identity.product) {
+        return None;
+    }
+    let mut serial = [0u8; 32];
+    let bytes = identity.serial.as_bytes();
+    let len = bytes.len().min(serial.len() - 1);
+    serial[..len].copy_from_slice(&bytes[..len]);
+    Some(HwdepInfo {
+        abi: 0,
+        transport: XPORT_INTERRUPT,
+        vendor: identity.vendor,
+        product: identity.product,
+        serial,
+        card: card as u32,
+        ..HwdepInfo::default()
+    })
 }
 
 /// Cards listed as RME/Fireface in `/proc/asound/cards`, with a fallback to

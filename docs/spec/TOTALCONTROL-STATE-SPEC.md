@@ -417,11 +417,14 @@ The migration is performed when TCS-state, TCS settings or the GUI config does
 not yet exist:
 
 1. Read the old auto scene, GUI preferences, snapshot slots, layout slots,
-   `host-settings.json`, `totaldaemon.json` and `.tcws` workspace.
+   `host-settings.json`, the tray document (`tray.json`, with its legacy
+   `totaldaemon.json` name) and `.tcws` workspace.
 2. Build TCS-state, TCS settings, the tray config and the GUI config for the
    active unit.
 3. Write the new stores under their unit keys.
-4. Keep the old files untouched as a fallback for that release.
+4. Write the tray config to `tray.json`; once it is written, remove the legacy
+   `totaldaemon.json`.
+5. Keep the old stores untouched as a fallback for that release.
 
 After migration TCS reads and writes only TCS-state, TCS settings and the tray
 config. A GUI reads and writes only its GUI config and layout document. The
@@ -451,11 +454,12 @@ pitch are not scene state.
 
 | Item | Status |
 |---|---|
-| TODO: rename the product vocabulary and code comments from TD/TotalDaemon to TCS | not implemented |
+| Product vocabulary and visible names use TotalControl Server (TCS) and TotalControl GUI; compatibility identifiers keep their historical names | implemented |
 | TCS-state uses `state/state-<unit-key>.tcstate`; the legacy `remote/<name>.bin` file is a migration input | implemented |
 | Default TCS-state on first run and invalid-state recovery | implemented |
 | TODO: split `host-settings.json` into TCS settings, tray config and GUI config | not implemented |
-| TODO: confirm the proposed store names and UI labels (`tcs-settings.json`, `tray.json`, `gui/`, `SCENE` menu, `Startup` tab) during code migration | not implemented |
+| Store names `tcs-settings.json`, `tray.json` and `gui/` | implemented |
+| TODO: confirm the remaining UI labels (`SCENE` menu, `Startup` tab) during code migration | not implemented |
 | TODO: move OVR full-scale samples from the GUI preference to TCS settings | not implemented |
 | TODO: store snapshots, layouts and groups in TCS-state | in progress |
 | Per-unit startup policy in TCS settings | implemented |

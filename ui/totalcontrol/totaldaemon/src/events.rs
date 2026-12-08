@@ -27,17 +27,19 @@ pub enum Event {
     Refresh,
     /// A fresh view of the machine.
     Snapshot(Snapshot),
-    /// Serve a unit.  The popup starts or switches the daemon.
+    /// Serve a unit.  The popup switches the running server to it.
     Choose { model: String, serial: String },
-    Start,
-    Stop,
-    /// A blocking daemon operation finished.
+    /// A blocking server operation finished.
     Finished(RunState),
     /// A startup-mismatch answer was refused.
     MismatchFailed(String),
     /// Open the settings application, optionally on one page.
     OpenSettings(Option<String>),
+    /// Close the settings windows when they are open, otherwise open them.
+    ToggleSettings,
     OpenMixer,
+    /// Show the About dialog, opening the popup when it is hidden.
+    About,
     TogglePin,
     ToggleAutostart,
     Quit,

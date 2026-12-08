@@ -1272,11 +1272,15 @@ model, never the card index) on a periodic probe, independent of boot order.
   is **incompatible**: present but unusable. Enumeration still lists it
   (unchecked INFO) so the selector can show it prefixed with a red "!" and a
   hover tooltip "incompatible driver"; opening it for use is refused.
+- When an older driver's INFO ioctl does not answer the current layout, the
+  host reads the vendor id, product id and serial from sysfs and lists the
+  unit as present and incompatible. A present supported unit is never hidden
+  because the driver predates the host.
 - On loss of the active unit (unplug, VM claim) or on incompatibility, the
   TCS saves TCS-state and switches to the next usable unit in the list;
-  if none is usable it selects the default simulation. A compatible real unit
-  that (re)appears takes over from a simulation. An explicit user-chosen
-  simulation is never auto-overridden.
+  if none is usable it waits with no device. A compatible real unit that
+  (re)appears is adopted. A mock is command-line-only and is never a present
+  unit.
 - Reconnect re-applies the unit's scene per the sync direction; the UCX
   startup state dump is requested before the connect write.
 - A newer driver ABI is accepted (forward compatible); kernel rebuilds that

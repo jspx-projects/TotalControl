@@ -1,9 +1,9 @@
-//! The TotalDaemon StatusNotifierItem.
+//! The TotalControl Server StatusNotifierItem.
 //!
-//! The icon is the daemon's desktop entry point.  It shows the daemon state,
-//! lists every connected unit and sends every action to the popup through the
-//! event channel.  The standard DBusMenu stays for a host that opens a menu
-//! instead of calling `Activate`, and for right click.
+//! The icon is the TotalControl desktop entry point.  It shows the server
+//! state, lists every present unit and sends every action to the popup
+//! through the event channel.  The standard DBusMenu stays for a host that
+//! opens a menu instead of calling `Activate`, and for right click.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -91,29 +91,29 @@ pub fn start(snapshot: Snapshot) -> bool {
 
 impl TrayItem for Tray {
     fn id(&self) -> String {
-        "totaldaemon".into()
+        "totalcontrol-server".into()
     }
 
     fn title(&self) -> String {
-        "TotalDaemon".into()
+        "TotalControl Server".into()
     }
 
     fn icon_name(&self) -> String {
-        "totaldaemon".into()
+        "totalcontrol-server".into()
     }
 
     /// Plasma loads a named icon through `IconThemePath` before the system
-    /// theme, so the daemon mark resolves in development and installed
-    /// builds without a system icon-theme update.
+    /// theme, so the server mark resolves in development and installed builds
+    /// without a system icon-theme update.
     fn icon_theme_path(&self) -> String {
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("totaldaemon").join("tray-icons");
+        let dir = base.join("totalcontrol").join("tray-icons");
         if std::fs::create_dir_all(&dir).is_err() {
             return String::new();
         }
-        if std::fs::write(dir.join("totaldaemon.png"), ICON_PNGS[3]).is_err() {
+        if std::fs::write(dir.join("totalcontrol-server.png"), ICON_PNGS[3]).is_err() {
             return String::new();
         }
         dir.to_string_lossy().into_owned()
@@ -132,11 +132,17 @@ impl TrayItem for Tray {
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
+        let state = &self.snapshot.state;
+        // Two lines, as the popup header: the state word, then the identity
+        // or the reason.
+        let description = state
+            .identity()
+            .unwrap_or_else(|| state.detail());
         ksni::ToolTip {
             icon_name: String::new(),
             icon_pixmap: self.icon_pixmap(),
-            title: "TotalDaemon".into(),
-            description: self.snapshot.state.status_line(),
+            title: state.title(),
+            description,
         }
     }
 
@@ -159,7 +165,7 @@ impl TrayItem for Tray {
         if self.snapshot.units.is_empty() {
             devices.push(
                 StandardItem {
-                    label: "No Fireface found".into(),
+                    label: "No device detected".into(),
                     enabled: false,
                     ..Default::default()
                 }
@@ -185,31 +191,6 @@ impl TrayItem for Tray {
                 .into(),
             );
         }
-        devices.push(MenuItem::Separator);
-        devices.push(
-            StandardItem {
-                label: "Rescan".into(),
-                enabled: !self.snapshot.state.busy(),
-                activate: Box::new(|_| events::send(Event::Refresh)),
-                ..Default::default()
-            }
-            .into(),
-        );
-
-        let busy = self.snapshot.state.busy();
-        let running = self.snapshot.state.pid().is_some();
-        let start = StandardItem {
-            label: "Start TotalDaemon".into(),
-            enabled: !busy && !running,
-            activate: Box::new(|_| events::send(Event::Start)),
-            ..Default::default()
-        };
-        let stop = StandardItem {
-            label: "Stop TotalDaemon".into(),
-            enabled: !busy && running,
-            activate: Box::new(|_| events::send(Event::Stop)),
-            ..Default::default()
-        };
 
         let settings = vec![
             all_settings_item(),
@@ -235,15 +216,6 @@ impl TrayItem for Tray {
             }
             .into(),
             MenuItem::Separator,
-            start.into(),
-            stop.into(),
-            StandardItem {
-                label: "Open TotalControl".into(),
-                activate: Box::new(|_| events::send(Event::OpenMixer)),
-                ..Default::default()
-            }
-            .into(),
-            MenuItem::Separator,
             SubMenu {
                 label: "Settings".into(),
                 submenu: settings,
@@ -251,9 +223,15 @@ impl TrayItem for Tray {
             }
             .into(),
             CheckmarkItem {
-                label: "Start with session".into(),
+                label: "Autostart minimized".into(),
                 checked: self.snapshot.autostart,
                 activate: Box::new(|_| events::send(Event::ToggleAutostart)),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "About".into(),
+                activate: Box::new(|_| events::send(Event::About)),
                 ..Default::default()
             }
             .into(),

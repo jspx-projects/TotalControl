@@ -1,10 +1,9 @@
-//! The daemon's interim settings endpoint.
+//! TotalControl Server's settings endpoint.
 //!
-//! TotalDaemon owns the device, so the settings dialogs ask the daemon for
-//! the device facts and audio settings instead of opening the unit a second
-//! time.  This endpoint exposes the settings the daemon can already read and
-//! write; the shared TotalDaemon settings model replaces it.  It is a Unix
-//! socket carrying one JSON request and one JSON response per line:
+//! TCS owns the device, so the settings dialogs ask TCS for the device facts
+//! and audio settings instead of opening the unit a second time.  This
+//! endpoint exposes the settings TCS can already read and write.  It is a
+//! Unix socket carrying one JSON request and one JSON response per line:
 //!
 //! ```text
 //! {"op":"get"}                      -> {"ok":true,"device":{...}}
@@ -41,10 +40,23 @@ use crate::tcs_settings::{Settings as TcsSettings, StartupSync};
 
 /// `$XDG_RUNTIME_DIR/totalcontrol/settings.sock`, next to the other
 /// per-session TotalControl files.
-pub fn socket_path() -> Option<PathBuf> {
+///
+/// A mock run uses `settings-mock.sock`, so a development server never owns
+/// the hardware server's endpoint and never appears as the connected unit.
+pub fn socket_path(simulated: bool) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
-    Some(base.join("totalcontrol").join("settings.sock"))
+    let name = if simulated {
+        "settings-mock.sock"
+    } else {
+        "settings.sock"
+    };
+    Some(base.join("totalcontrol").join(name))
 }
+
+/// Whether this server process is a mock.  Set once when the settings
+/// endpoint starts; every response carries it so a client can tell a mock
+/// from a unit.
+static SIMULATED: AtomicBool = AtomicBool::new(false);
 
 /// Switch the served unit.  The callback opens the unit and swaps the
 /// backend, the served name and the state path; the listener sockets stay.
@@ -88,8 +100,10 @@ pub fn serve(
     mismatch: Arc<MismatchSlot>,
     settings: Arc<Mutex<TcsSettings>>,
     sync_error: Arc<Mutex<Option<String>>>,
+    simulated: bool,
 ) {
-    let Some(path) = socket_path() else {
+    SIMULATED.store(simulated, Ordering::SeqCst);
+    let Some(path) = socket_path(simulated) else {
         warn!("settings: no XDG_RUNTIME_DIR, settings dialogs cannot connect");
         return;
     };
@@ -111,7 +125,7 @@ pub fn serve(
     };
     info!("settings: listening on {}", path.display());
     std::thread::Builder::new()
-        .name("totaldaemon-settings".into())
+        .name("totalcontrol-settings".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
                 // A switch or a pending-mismatch answer blocks its own
@@ -127,7 +141,7 @@ pub fn serve(
                 let settings = Arc::clone(&settings);
                 let sync_error = Arc::clone(&sync_error);
                 std::thread::Builder::new()
-                    .name("totaldaemon-settings-request".into())
+                    .name("totalcontrol-settings-request".into())
                     .spawn(move || {
                         answer(
                             stream,
@@ -190,7 +204,7 @@ fn no_device_error(last_error: &Arc<Mutex<Option<String>>>) -> String {
         .lock()
         .ok()
         .and_then(|error| error.clone())
-        .unwrap_or_else(|| "this daemon has no device".to_string())
+        .unwrap_or_else(|| "this server has no device".to_string())
 }
 
 /// The current device, or why there is none.
@@ -320,6 +334,10 @@ fn respond(
     // The tray stops the daemon through the process that answers here.
     if let Value::Object(map) = &mut answer {
         map.insert("pid".into(), json!(std::process::id()));
+        map.insert(
+            "simulated".into(),
+            json!(SIMULATED.load(Ordering::SeqCst)),
+        );
         map.insert("remote".into(), remote_answer(endpoint, remote));
         if let Some(error) = sync_error.lock().ok().and_then(|error| error.clone()) {
             map.insert("sync_error".into(), json!(error));
@@ -363,6 +381,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("test runtime directory");
         dir.join("settings.sock")
+    }
+
+    #[test]
+    fn a_mock_owns_a_separate_settings_socket() {
+        let (Some(real), Some(mock)) = (
+            super::socket_path(false),
+            super::socket_path(true),
+        ) else {
+            return;
+        };
+        assert!(real.ends_with("totalcontrol/settings.sock"), "{real:?}");
+        assert!(
+            mock.ends_with("totalcontrol/settings-mock.sock"),
+            "{mock:?}"
+        );
     }
 
     #[test]
@@ -498,7 +531,7 @@ mod tests {
         assert_eq!(answer["ok"], serde_json::json!(false));
         assert_eq!(
             answer["error"],
-            serde_json::json!("this daemon has no device")
+            serde_json::json!("this server has no device")
         );
     }
 

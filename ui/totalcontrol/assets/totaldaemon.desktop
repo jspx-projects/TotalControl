@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=TotalDaemon
-GenericName=TotalDaemon Entry
-Comment=Fireface device and settings entry for TotalDaemon
+Name=TotalControl Server
+GenericName=TotalControl Server and Tray
+Comment=Serve the RME mixer model to TotalMix Remote and open the TotalControl front-ends
 Exec=totaldaemon
-Icon=totaldaemon
+Icon=totalcontrol-server
 Terminal=false
 StartupNotify=false
 Categories=AudioVideo;Audio;Mixer;
-Keywords=RME;TotalMix;Fireface;UCX;daemon;tray;settings;
+Keywords=RME;TotalMix;Fireface;UCX;server;tray;settings;
