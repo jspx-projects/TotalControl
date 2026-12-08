@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
+use totalcontrol_core::RmeDevice as _;
 
 use totalcontrol_server::backend::{Backend, BlobBackend};
 use totalcontrol_server::core_backend::Device as CoreDevice;
@@ -615,7 +616,13 @@ fn ucx_remaining(
     backend: &mut dyn Backend,
     model: totalcontrol_core::fireface::device::Model,
 ) -> Option<Vec<String>> {
-    let fresh = backend.capture_pre_connect().ok().flatten()?;
+    let (fresh, complete) = backend.capture_pre_connect().ok().flatten()?;
+    if !complete {
+        log::warn!(
+            "the confirmation state dump was incomplete; the post-write comparison is skipped"
+        );
+        return None;
+    }
     let document = backend.persist_live_state();
     let mut comparison = UcxComparison::new(model, &document).ok()?.with_dump(fresh);
     let items = comparison.remaining();
@@ -647,6 +654,16 @@ fn open_core_unit(
     // The pre-connect capture is the first thing after the open and before
     // any state write.  The UCX is asked for its stored state here.
     let pre_connect = device.capture_pre_connect()?;
+    let pre_connect = match pre_connect {
+        Some((words, true)) => Some(words),
+        Some((_, false)) => {
+            log::warn!(
+                "the startup state dump was incomplete; the startup comparison is skipped"
+            );
+            None
+        }
+        None => None,
+    };
     if let Some(words) = &pre_connect {
         let dump = totalcontrol_core::fireface::UcxDump::new(words.clone());
         info!(
@@ -787,12 +804,6 @@ fn open_core_unit(
                         "cannot load the default TCS-state for {opened_name}: {error}"
                     ));
                 }
-                Err(error) => {
-                    return Err(format!(
-                        "cannot load state {}: {error}",
-                        seed.expect("seed is present").display()
-                    ));
-                }
             }
         }
     } else if matches!(&source, StateSource::Default) {
@@ -826,13 +837,24 @@ fn open_core_unit(
         changed.len(),
         source.label()
     );
-    backend.write_full_mixer();
+    let write_outcome = backend.write_full_mixer();
+    if !matches!(
+        write_outcome,
+        totalcontrol_server::mixer_model::WriteOutcome::Acked
+            | totalcontrol_server::mixer_model::WriteOutcome::Confirmed
+    ) {
+        sync_error = Some(format!(
+            "the full mixer write was not acknowledged: {write_outcome:?}"
+        ));
+    }
     // The control-I/O writer is asynchronous.  Confirm the device holds the
     // queued state before comparing it or advertising it.
     if let Err(error) = backend.flush_writes() {
         let text = format!("control-I/O writes did not drain: {error}");
         log::warn!("{text}");
-        sync_error = Some(text);
+        if sync_error.is_none() {
+            sync_error = Some(text);
+        }
     }
     if unit_model == totalcontrol_core::fireface::device::Model::Ucx
         && sync_error.is_none()
@@ -846,7 +868,11 @@ fn open_core_unit(
             sync_error = Some(text);
         }
     }
-    if source.needs_write() || recovered || adopted {
+    if source.needs_write()
+        || recovered
+        || adopted
+        || unit_model == totalcontrol_core::fireface::device::Model::Ucx
+    {
         match write_state_atomic(&state_path, &backend.persist_live_state()) {
             Ok(()) => info!("state: wrote {}", state_path.display()),
             Err(error) => log::warn!("state write failed: {error}"),
@@ -1845,6 +1871,37 @@ mod presence_tests {
         let bytes = std::fs::read(&path).expect("read recovered state");
         assert!(bytes.starts_with(b"{"), "the invalid file was not replaced");
         assert_ne!(bytes, b"not a TCS-state");
+    }
+
+    /// Adopting the mixer group must survive `document()`: the applied scene
+    /// rebuilds the model from the device and would otherwise drop the
+    /// adopted hardware-input sends.
+    #[test]
+    fn the_adopted_mixer_sends_survive_the_document() {
+        use totalcontrol_core::fireface::protocol::ucx;
+
+        let state = CoreBackend::new(MockDevice::open_ucx().expect("mock"))
+            .persist_live_state();
+        let mut words = std::collections::HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-60));
+        words.insert(0x12a1, 0);
+        let mut comparison = UcxComparison::new(Model::Ucx, &state)
+            .expect("comparison")
+            .with_dump(words.clone());
+        assert!(
+            !comparison.mixer_differences().is_empty(),
+            "the fixture must contain a mixer difference"
+        );
+        comparison.apply_mixer_device();
+        let document = comparison.document().expect("document");
+        let mut check = UcxComparison::new(Model::Ucx, &document)
+            .expect("reload")
+            .with_dump(words);
+        let remaining = check.mixer_differences();
+        assert!(
+            remaining.is_empty(),
+            "the adopted sends are lost from the document: {remaining:?}"
+        );
     }
 
     #[test]

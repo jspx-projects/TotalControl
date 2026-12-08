@@ -611,7 +611,9 @@ impl Device {
     ///
     /// The UCX returns its requested full dump.  The UC has no full
     /// readback, so it returns `None` and the saved TCS-state is written.
-    pub fn capture_pre_connect(&mut self) -> Result<Option<HashMap<u16, u16>>, String> {
+    pub fn capture_pre_connect(
+        &mut self,
+    ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
         match self {
             Device::Mock(_) => Ok(None),
             #[cfg(feature = "alsa")]
@@ -630,7 +632,10 @@ impl Device {
                     }
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Ok(Some(device.connect_capture_words()))
+                let words = device.connect_capture_words();
+                let complete =
+                    words.len() > 1500 && words.contains_key(&0x3d46);
+                Ok(Some((words, complete)))
             }
         }
     }
@@ -5616,6 +5621,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Rebuild the served input-mix cells from the working cell store.
+    ///
+    /// `refresh_state` rebuilds the model from the device scene; the scene
+    /// does not carry the hardware-input sends the mixer mismatch adopted.
+    /// Copying the working cells back keeps the adopted values in the saved
+    /// document.
+    pub(crate) fn resync_input_mix_state(&mut self) {
+        let keys: Vec<(usize, usize)> = self
+            .cells
+            .keys()
+            .filter(|(block, _, _)| *block == serialize::BLOCK_SOURCE_INPUT)
+            .map(|(_, input, dest)| (*input as usize, *dest as usize))
+            .collect();
+        for (input, dest) in keys {
+            self.sync_cell(Family::Input, input, dest);
+        }
+        self.recompute_main_display();
+        self.sync_main_cells();
+    }
+
     /// Mark one written cell `Pending` before its device plan executes.
     fn mark_cell_pending(
         &mut self,
@@ -5786,6 +5811,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 joined,
             );
         }
+    }
+
+    /// Normalize monitor output pairs to linked.
+    ///
+    /// A Main/Phones pair is linked by definition.  A saved split is stale
+    /// host state; adopt the linked device pair and fold its two side cells
+    /// before a comparison or a save.
+    pub(crate) fn normalize_monitor_links(&mut self) {
+        let pairs: Vec<usize> = (0..self.device.output_pair_count())
+            .filter(|pair| self.is_monitor_output_pair(*pair))
+            .collect();
+        self.normalize_output_links(&pairs);
+    }
+
+    /// Force the given output pairs to the linked state.
+    pub(crate) fn normalize_output_links(&mut self, pairs: &[usize]) {
+        for &pair in pairs {
+            if self.device.output_linked(pair) {
+                continue;
+            }
+            let _ = self.device.set_output_linked(pair, true);
+            let source = pair * 2;
+            self.link_leaves
+                .insert((serialize::BLOCK_SOURCE_OUTPUT, source as u8), true);
+            self.link_leaves
+                .insert((serialize::BLOCK_SOURCE_OUTPUT, (source + 1) as u8), true);
+            self.sync_link(Family::Output, source, true);
+        }
+        self.repair_linked_output_cells();
     }
 
     /// Copy every link leaf from the device into the model.
@@ -6466,7 +6520,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.device.is_connected()
     }
 
-    fn capture_pre_connect(&mut self) -> Result<Option<HashMap<u16, u16>>, String> {
+    fn capture_pre_connect(
+        &mut self,
+    ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
         if !self
             .device
             .begin_connect_capture()
@@ -6484,7 +6540,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        Ok(Some(self.device.connect_capture_words()))
+        let words = self.device.connect_capture_words();
+        let complete = words.len() > 1500 && words.contains_key(&0x3d46);
+        Ok(Some((words, complete)))
     }
 
     fn audio_snapshot(&self) -> Option<serde_json::Value> {
@@ -6983,7 +7041,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // the device's current link, which the model cache may not hold after
         // a reconnect or a configuration change.  Rebuild the cache from the
         // device before the transition; a stale cache would skip a real join
-        // and leave the pair split.
+        // and leave the pair split.  `load_rank` settles the monitor
+        // assignments before this link pass, so a saved split is judged
+        // against the chosen Main/Phones assignment.
         self.refresh_link_leaves();
         let link_records = self.mixer_link_records(&mixer, profile);
         if !link_records.is_empty() {
@@ -7002,6 +7062,27 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     cell.destination as usize,
                 )
             {
+                // A hidden odd cell is not served, but it is still the
+                // stored send for its side of a split destination.  Keep it
+                // in the working store so the full-mixer replay writes both
+                // sides instead of leaving the old device value in place.
+                if cell.block == serialize::BLOCK_SOURCE_INPUT
+                    || cell.block == serialize::BLOCK_SOURCE_PLAYBACK
+                {
+                    self.cells.insert(
+                        (
+                            cell.block,
+                            cell.source as u8,
+                            cell.destination as u8,
+                        ),
+                        CellValue {
+                            level: cell.level,
+                            pan: cell.pan,
+                            flags: cell.flags,
+                            materialised: cell.materialised,
+                        },
+                    );
+                }
                 continue;
             }
             records.push((
@@ -7031,11 +7112,22 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             }
             records.push((key, f32_value(field.value)));
         }
-        records.extend(
-            host.opaque
-                .iter()
-                .map(|record| (record.key, record.value)),
-        );
+        // Opaque records are the migration fallback for fields the typed
+        // stores do not own.  A record whose field is now typed must not
+        // override the typed value: a stale link, cell or monitor record in
+        // an old document would otherwise split a linked pair or restore an
+        // old send after the typed store has settled it.
+        for record in &host.opaque {
+            let key = record.key;
+            if is_link_record(&key)
+                || is_monitor_assignment_record(&key)
+                || crate::state_map::cell_source_block(&key).is_some()
+                || serialize::block5_chunk(&self.device, &key).is_some()
+            {
+                continue;
+            }
+            records.push((key, record.value));
+        }
         records.push((SEQUENCE_KEY, f32_value(host.sequence as f32)));
 
         let changed = self.load_state_with(&records, true);
@@ -7302,7 +7394,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         changed
     }
 
-    fn write_full_mixer(&mut self) {
+    fn write_full_mixer(&mut self) -> WriteOutcome {
         // The server cell store is the authority.  Replay every primary
         // hardware cell through the same cell rows and write plan the live
         // action uses; the UCX path must not return early and the UC path must
@@ -7367,7 +7459,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
         self.loading = false;
         let outcome = self.finish_action(previous);
-        if outcome != WriteOutcome::Acked {
+        if !matches!(outcome, WriteOutcome::Acked | WriteOutcome::Confirmed) {
             log::warn!("full mixer write was not acknowledged: {outcome:?}");
         }
         self.recompute_main_display();
@@ -7375,6 +7467,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.apply_main_to_device();
         self.refresh_state();
         self.generation = self.generation.wrapping_add(1);
+        outcome
     }
 
     fn load_state(&mut self, records: &[Record]) -> Vec<Record> {
@@ -10107,12 +10200,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // split of a Monitor pair is a refused transition, not a silent
         // success.
         if block == serialize::BLOCK_SOURCE_OUTPUT && !joined && self.is_monitor_output_pair(pair) {
+            if self.loading {
+                // A Monitor pair is linked by definition.  A saved split is
+                // stale state, not a transition to refuse: adopt the linked
+                // pair and let the cell repair fold the saved sides.
+                log::warn!(
+                    "output pair {pair} is a Monitor path; adopting the linked pair"
+                );
+                let _ = self.device.set_output_linked(pair, true);
+                self.link_leaves.insert((block, source as u8), true);
+                self.link_leaves.insert((block, (source & !1) as u8), true);
+                self.link_leaves.insert((block, (source | 1) as u8), true);
+                self.sync_link(Family::Output, source, true);
+                return;
+            }
             log::warn!(
                 "output pair {pair} is a Monitor path; its split is refused"
             );
-            if self.loading {
-                self.last_load_failure = self.current_key;
-            }
             return;
         }
         // A Talk or Listen source pair is a Monitor input; TMFX refuses a
@@ -12877,6 +12981,62 @@ mod tests {
     }
 
     #[test]
+    fn loading_a_document_keeps_hidden_split_cells_for_the_full_write() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = wire_pair(backend.device(), 4);
+        backend
+            .device_mut()
+            .set_output_linked(pair, false)
+            .expect("split the destination pair");
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("link the source pair");
+        let dest = backend.input_mix_destination(pair);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, dest, -18.0, 0.0, 0.0);
+        let document = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&document).expect("load");
+        assert!(
+            restored
+                .cells
+                .contains_key(&(serialize::BLOCK_SOURCE_INPUT, 1, (dest + 1) as u8)),
+            "the hidden odd side must stay in the working store"
+        );
+    }
+
+    #[test]
+    fn a_stale_opaque_link_record_does_not_override_the_typed_link() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let state = source.persist_live_state();
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&state).expect("typed document");
+        // An old document can carry a link record in the opaque fallback.
+        // The typed link store is authoritative; the stale record must not
+        // split the pair.
+        document["host"]["opaque"]
+            .as_array_mut()
+            .expect("opaque array")
+            .push(serde_json::json!({
+                "key": crate::state_map::channel_key(2, 6, 0x0000, 0),
+                "value": crate::record::f32_value(0.0),
+            }));
+        let state = serde_json::to_vec(&document).expect("encode");
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&state).expect("load");
+        assert!(
+            restored.device().output_linked(0),
+            "the stale opaque link split the typed pair"
+        );
+    }
+
+    #[test]
     fn a_joined_source_into_a_split_destination_writes_one_source_per_side() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -14694,7 +14854,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_split_of_a_monitor_pair_is_reported_as_a_refusal() {
+    fn a_saved_split_of_a_monitor_pair_adopts_the_linked_pair() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         use totalcontrol_core::RmeDevice as _;
@@ -14715,8 +14875,8 @@ mod tests {
         backend.load_state(&[(split, f32_value(0.0))]);
         assert_eq!(
             backend.load_failure(),
-            Some(split),
-            "a refused Monitor pair split must stop a clean load"
+            None,
+            "a saved Monitor split must not fail the load"
         );
         assert!(backend.device().output_linked(pair));
     }

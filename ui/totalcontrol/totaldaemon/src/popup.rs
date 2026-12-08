@@ -653,7 +653,10 @@ fn mismatch<'a>(
     for (label, choice) in [
         ("Use TotalControl settings", "totalcontrol"),
         ("Use device settings", "device"),
-        ("Always use TotalControl settings", "always"),
+        (
+            "Always use TotalControl settings and do not ask again",
+            "always",
+        ),
     ] {
         let mut face = button(text(label).size(15).width(Length::Fill))
             .style(menu_button)

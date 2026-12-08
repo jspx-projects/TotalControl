@@ -164,7 +164,13 @@ pub trait Backend: Send {
 
     /// Write the model's complete mixer to the device after a saved state
     /// has been loaded.  A device with a readable state writes nothing.
-    fn write_full_mixer(&mut self) {}
+    /// Replay the whole primary cell store through the live write plan.
+    ///
+    /// A caller that adopts or writes a saved state checks the outcome; an
+    /// unacknowledged write must not be compared as if it had landed.
+    fn write_full_mixer(&mut self) -> crate::mixer_model::WriteOutcome {
+        crate::mixer_model::WriteOutcome::Acked
+    }
 
     /// Map a key the client sends onto the state key of the same parameter.
     ///
@@ -198,7 +204,14 @@ pub trait Backend: Send {
     /// Request and collect the unit's pre-connect state, before any write.
     ///
     /// A backend without a requested state readback returns `None`.
-    fn capture_pre_connect(&mut self) -> Result<Option<std::collections::HashMap<u16, u16>>, String> {
+    /// Capture the unit's pre-connect state.
+    ///
+    /// The pair is `(words, complete)`.  `complete` is false when the dump
+    /// ended on its timeout with a partial word set; a partial dump is never
+    /// a comparison source.
+    fn capture_pre_connect(
+        &mut self,
+    ) -> Result<Option<(std::collections::HashMap<u16, u16>, bool)>, String> {
         Ok(None)
     }
 
