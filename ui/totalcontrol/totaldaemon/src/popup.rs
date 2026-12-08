@@ -74,6 +74,7 @@ pub enum Message {
     CloseMenu,
     CloseAbout,
     CopyEndpoint(String),
+    Copy(String),
     MismatchChoice(&'static str),
     /// Open the repository page in the session browser.
     OpenRepoUrl,
@@ -311,6 +312,7 @@ pub fn update(state: &mut Model, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::CopyEndpoint(endpoint) => iced::clipboard::write(endpoint),
+        Message::Copy(value) => iced::clipboard::write(value),
         Message::OpenRepoUrl => {
             launcher::open_url(REPO_URL);
             Task::none()
@@ -578,7 +580,17 @@ fn header(state: &Model) -> Element<'_, Message> {
         }
     }
     if let Some(warning) = state.state.sync_warning() {
-        labels = labels.push(text(warning.to_string()).size(14).color(AMBER));
+        labels = labels.push(
+            row![
+                text(warning.to_string())
+                    .size(14)
+                    .color(AMBER)
+                    .width(Length::Fill),
+                copy_button("Copy", warning.to_string()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
     }
     let labels = labels.spacing(2);
     row![
@@ -633,10 +645,17 @@ fn mismatch<'a>(
     } else {
         list.into()
     };
+    let report = mismatch_report(pending, error);
     let mut card = column![
-        text(format!("Startup mismatch — {}", pending.model))
-            .size(18)
-            .color(TEXT),
+        row![
+            text(format!("Startup mismatch — {}", pending.model))
+                .size(18)
+                .color(TEXT)
+                .width(Length::Fill),
+            copy_button("Copy details", report),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
         text("The device and TCS-state differ. Choose which state to keep.")
             .size(14)
             .color(TEXT_SEC),
@@ -644,7 +663,17 @@ fn mismatch<'a>(
     ]
     .spacing(8);
     if let Some(error) = pending.error.as_deref().or(error) {
-        card = card.push(text(error.to_string()).size(14).color(RED));
+        card = card.push(
+            row![
+                text(error.to_string())
+                    .size(14)
+                    .color(RED)
+                    .width(Length::Fill),
+                copy_button("Copy", error.to_string()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
     }
     if pending.applying {
         card = card.push(text("Applying the chosen state…").size(14).color(AMBER));
@@ -672,6 +701,30 @@ fn mismatch<'a>(
         .padding(10)
         .width(Length::Fill)
         .into()
+}
+
+/// A compact clipboard action for a message the user needs to share.
+fn copy_button(label: &str, value: String) -> Element<'static, Message> {
+    button(text(label.to_string()).size(13))
+        .style(menu_button)
+        .padding([3, 7])
+        .on_press(Message::Copy(value))
+        .into()
+}
+
+/// The pending mismatch as plain text, for the clipboard.
+fn mismatch_report(pending: &daemon::Mismatch, error: Option<&str>) -> String {
+    let mut out = format!("Startup mismatch — {}\n", pending.model);
+    for group in &pending.groups {
+        out.push_str(&format!("{}:\n", group.label));
+        for item in &group.items {
+            out.push_str(&format!("  • {item}\n"));
+        }
+    }
+    if let Some(error) = pending.error.as_deref().or(error) {
+        out.push_str(&format!("Error: {error}\n"));
+    }
+    out
 }
 
 fn devices(state: &Model) -> Element<'_, Message> {
@@ -1018,6 +1071,27 @@ fn menu_button(_theme: &Theme, status: button::Status) -> button::Style {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mismatch_report_carries_the_items_and_the_error() {
+        let pending = crate::daemon::Mismatch {
+            model: "Fireface UCX".into(),
+            serial: None,
+            unit: "unit".into(),
+            groups: vec![crate::daemon::MismatchGroup {
+                id: "channel_fx".into(),
+                label: "Channel and FX settings".into(),
+                items: vec!["AN1 gain: device 12, TotalControl 0".into()],
+            }],
+            error: Some("write timed out".into()),
+            applying: false,
+        };
+        let report = super::mismatch_report(&pending, None);
+        assert!(report.contains("Fireface UCX"));
+        assert!(report.contains("Channel and FX settings"));
+        assert!(report.contains("AN1 gain"));
+        assert!(report.contains("write timed out"));
+    }
+
     #[test]
     fn the_about_revision_trims_a_trailing_zero() {
         assert_eq!(super::version(), "0.1");
