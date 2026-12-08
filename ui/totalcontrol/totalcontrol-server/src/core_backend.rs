@@ -2269,27 +2269,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         outcome
     }
 
-    /// `SetLinkedMirror` for a playback number.  Width is the pair-wide
-    /// playback number; the partner model leaf follows the same outcome.
+    /// `SetLinkedMirror` for a playback number.
+    ///
+    /// A linked playback pair has one value for width and FX send.  Run the
+    /// same store body for the partner so both leaves and both device blocks
+    /// take the value.
     fn set_playback_number_mirror(
         &mut self,
         index: usize,
         field_id: FieldId,
         requested: f32,
-        outcome: WriteOutcome,
+        _outcome: WriteOutcome,
     ) {
-        if field_id != FieldId::Width || !self.device.playback_linked(index / 2) {
+        if !self.device.playback_linked(index / 2) {
+            return;
+        }
+        if matches!(field_id, FieldId::Phase) {
             return;
         }
         let partner = index ^ 1;
-        let actual = self.playback_number(partner, field_id);
-        self.reconcile_width_partner(
-            Family::Playback,
-            index,
-            requested,
-            outcome,
-            actual,
-        );
+        if partner >= self.device.playbacks().len() {
+            return;
+        }
+        let partner_outcome = self.set_playback_number_inner(partner, field_id, requested);
+        if partner_outcome != WriteOutcome::Acked {
+            log::warn!(
+                "linked playback {partner} {field_id:?} mirror did not confirm: {partner_outcome:?}"
+            );
+        }
     }
 
     /// Set one playback numeric field through the state and a write plan.
@@ -3233,28 +3240,36 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         outcome
     }
 
-    /// `SetLinkedMirror` for an input number.  Width is the pair-wide input
-    /// number; the device write already reaches both sides, so the partner
-    /// model leaf follows the same outcome.
+    /// `SetLinkedMirror` for an input number.
+    ///
+    /// A linked pair has one value for every pair-wide field: the RME link
+    /// law mirrors every strip field except phase and preamp gain.  Run the
+    /// same store body for the partner so both model leaves and both device
+    /// channel blocks take the value.  Width already writes both sides in the
+    /// device setter; the partner body then only reconciles its leaf.
     fn set_input_number_mirror(
         &mut self,
         index: usize,
         field_id: FieldId,
         requested: f32,
-        outcome: WriteOutcome,
+        _outcome: WriteOutcome,
     ) {
-        if field_id != FieldId::Width || !self.device.input_pair_linked(index / 2) {
+        if !self.device.input_pair_linked(index / 2) {
+            return;
+        }
+        if matches!(field_id, FieldId::Phase | FieldId::PreampGain) {
             return;
         }
         let partner = index ^ 1;
-        let actual = self.input_number(partner, field_id);
-        self.reconcile_width_partner(
-            Family::Input,
-            index,
-            requested,
-            outcome,
-            actual,
-        );
+        if partner >= self.device.inputs().len() {
+            return;
+        }
+        let partner_outcome = self.set_input_number_inner(partner, field_id, requested);
+        if partner_outcome != WriteOutcome::Acked {
+            log::warn!(
+                "linked input {partner} {field_id:?} mirror did not confirm: {partner_outcome:?}"
+            );
+        }
     }
 
     /// Set one model-owned input numeric field through the state and a write
@@ -3439,34 +3454,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
         }
-    }
-
-    /// Mirror a confirmed pair-width value to the other model channel.
-    ///
-    /// Width is a stereo-pair control.  The device applies one value to both
-    /// sides of a linked pair, so the model must carry the same value on both
-    /// channels even though only one side is displayed.
-    fn reconcile_width_partner(
-        &mut self,
-        family: Family,
-        index: usize,
-        requested: f32,
-        outcome: WriteOutcome,
-        actual: Option<f32>,
-    ) {
-        let profile = mixer_profile::for_device(&self.device);
-        let Some(partner) =
-            mixer_projection::family_id(profile, family, index ^ 1)
-        else {
-            return;
-        };
-        self.reconcile_channel_number(
-            partner,
-            FieldId::Width,
-            requested,
-            outcome,
-            actual,
-        );
     }
 
     /// Confirm the model's input numeric fields from the device read-back.
@@ -8135,9 +8122,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// understood.
     ///
     /// A strip field on a linked pair is a pair-wide value.  The host writes
-    /// the same field to the partner channel (`model_setter`, pair mirror
-    /// `FUN_140009d10`); the odd side keeps its own value only for the
-    /// per-channel fields: link, gain, phase and the group mask.
+    /// the same field to the partner channel (`model_setter` pair mirror).
+    /// The full load and reset add the even-to-odd pass (`FUN_140009d10`
+    /// with zero).  The odd side keeps its own value only for the per-channel
+    /// fields: link, gain, phase and the group mask.
     fn write(&mut self, key: crate::record::Key, value: crate::record::Value) -> bool {
         if self.batch_action {
             let handled = self.write_record(key, value);
@@ -9447,6 +9435,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
             return WriteOutcome::Rejected;
         };
+        let linked = self.device.output_linked(index / 2);
+        let partner = index ^ 1;
+        let partner_id = if linked {
+            mixer_projection::output_id(&self.device, profile, partner)
+        } else {
+            None
+        };
         let side = index % 2;
         let Some(output) = self.device.outputs_mut().get_mut(index) else {
             return WriteOutcome::Rejected;
@@ -9455,6 +9450,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         self.sync_dsp(2, index);
+        // A linked output pair has one EQ and dynamics block.  The RME link
+        // law mirrors every pair-wide strip field; write the same property
+        // on the partner and refresh its DSP block.
+        let partner_written = if linked {
+            self.device
+                .outputs_mut()
+                .get_mut(partner)
+                .is_some_and(|partner_output| {
+                    reset_defaults::write_output(
+                        partner_output,
+                        property,
+                        value,
+                        partner % 2,
+                    )
+                })
+        } else {
+            false
+        };
+        if partner_written {
+            self.sync_dsp(2, partner);
+        }
         let actual = self
             .device
             .outputs()
@@ -9475,7 +9491,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.state.channels.entry(id).or_default().fields.insert(
             field_id,
             FieldValue {
-                value: stored,
+                value: stored.clone(),
                 meta: ValueMeta::new(
                     Authority::Device,
                     Sync::InSync,
@@ -9484,6 +9500,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 ),
             },
         );
+        if partner_written {
+            if let Some(partner_id) = partner_id {
+                self.state
+                    .channels
+                    .entry(partner_id)
+                    .or_default()
+                    .fields
+                    .insert(
+                        field_id,
+                        FieldValue {
+                            value: stored,
+                            meta: ValueMeta::new(
+                                Authority::Device,
+                                Sync::InSync,
+                                Storage::Primary,
+                                Persistence::Snapshot,
+                            ),
+                        },
+                    );
+            }
+        }
         WriteOutcome::Acked
     }
 
@@ -10258,8 +10295,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         .execute(&mut self.device);
         self.link_leaves.insert((block, source as u8), joined);
         if joined {
-            // `FUN_140009d10` copies the even member's fields to the odd
-            // member while the pair is linked.
+            // The link transition copies the written member's strip to the
+            // partner (`model_setter`).  The even-to-odd pass is the full
+            // load and reset normalisation (`FUN_140009d10` with zero).
             self.link_leaves.insert((block, (source & !1) as u8), joined);
             self.link_leaves.insert((block, (source | 1) as u8), joined);
         }
@@ -18819,6 +18857,65 @@ mod tests {
             mixer.channels[&id].fields.get(&FieldId::PreampGain).is_none(),
             "materialize invented a hazard default"
         );
+    }
+
+    #[test]
+    fn a_linked_input_pair_mirrors_eq_numbers() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        if backend.device().input_pair_linked(0) {
+            backend.device_mut().set_input_pair_linked(0, false).unwrap();
+        }
+        backend.device_mut().set_input_pair_linked(0, true).unwrap();
+        backend.refresh_state();
+
+        let outcome = backend.set_input_number(0, FieldId::EqBand1Gain, 6.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(
+            backend.device().inputs()[1]
+                .eq
+                .expect("partner EQ")
+                .bands[0]
+                .gain_db,
+            6.0
+        );
+        let profile = mixer_profile::for_device(backend.device());
+        let partner = mixer_projection::family_id(profile, Family::Input, 1)
+            .expect("input 1");
+        let field = backend.state.channels[&partner]
+            .fields
+            .get(&FieldId::EqBand1Gain)
+            .expect("partner model field");
+        assert_eq!(field.value, Value::Number(6.0));
+    }
+
+    #[test]
+    fn a_linked_output_pair_mirrors_eq_numbers() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        if backend.device().output_linked(1) {
+            backend.device_mut().set_output_linked(1, false).unwrap();
+        }
+        backend.device_mut().set_output_linked(1, true).unwrap();
+        backend.refresh_state();
+
+        let outcome =
+            backend.set_output_dsp(2, 0x001b, FieldId::EqBand1Gain, 6.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(
+            backend.device().outputs()[3]
+                .eq
+                .expect("partner EQ")
+                .bands[0]
+                .gain_db,
+            6.0
+        );
+        let profile = mixer_profile::for_device(backend.device());
+        let partner =
+            mixer_projection::output_id(backend.device(), profile, 3).expect("output 3");
+        let field = backend.state.channels[&partner]
+            .fields
+            .get(&FieldId::EqBand1Gain)
+            .expect("partner model field");
+        assert_eq!(field.value, Value::Number(6.0));
     }
 
     #[test]

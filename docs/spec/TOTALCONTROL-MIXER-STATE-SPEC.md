@@ -1695,12 +1695,13 @@ destination serves the even row; a split destination serves both rows. The
 hidden odd cells and strip leaves remain in the model and feed the link
 normalisation.
 
-The hidden odd cells mirror the even side. The hidden odd strip leaves keep
-the host descriptor defaults until a served or written value replaces them. A
-split reveals those defaults; it does not reconstruct them from the even side.
-A sampled UCX served state confirms the revealed values: low-cut slope code 1
-(12 dB/octave), EQ Q 1.0, EQ band types 1/1, FX send `-300` and input
-reference level 1.
+The hidden odd cells mirror the even side. A join copies the written member's
+strip onto the partner; a full load or reset normalises the even member onto
+the odd. A split reveals the values the last join, load or pair-wide write
+left on the odd member. A pair that has never been joined keeps its own
+leaves; the sampled UCX state shows the descriptor defaults there (low-cut
+slope code 1, EQ Q 1.0, EQ band types 1/1, FX send `-300` and input
+reference level 1).
 
 The server drains the queued control writes before it captures the confirm
 dump. A load report is clean only after the device holds the queued state. On
@@ -1938,7 +1939,7 @@ same identities.
 | `OutputReference` | Event | output reference-level leaf | the host reference level is stored and served | output reference projection; settings tests |
 | `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | `model_setter.c`; `solo_pfl_exclusive_law.c`; exclusive PFL and Solo tests |
 | `SetFieldStore` | Event | one channel field | the addressed field takes the requested value | §7.1; channel set tests |
-| `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal | linked-strip tests |
+| `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal, including every EQ and dynamics numeric field | linked-strip and linked-EQ tests |
 | `SetDerivedReconcile` | Derivation | derived cells or Main row | a dependent send or display is refreshed | §7.1 and `Cell` row |
 | `SetPostcondition` | Validation | none | the stored field and the device read-back agree | failure matrix |
 
