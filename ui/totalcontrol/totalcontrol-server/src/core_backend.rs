@@ -83,6 +83,33 @@ impl Default for CellValue {
     }
 }
 
+/// The persisted reference-group values used by a typed load.
+#[derive(Clone, Copy, Default)]
+struct ReferenceGroupValues {
+    line_in_ref: Option<u16>,
+    line_in_ref_58: Option<u16>,
+    line_out_ref: Option<u16>,
+    phones_ref: Option<u16>,
+}
+
+impl ReferenceGroupValues {
+    fn from_mixer(mixer: &MixerState) -> Self {
+        Self {
+            line_in_ref: setting_number(mixer, FieldId::LineInRef),
+            line_in_ref_58: setting_number(mixer, FieldId::LineInRef_58),
+            line_out_ref: setting_number(mixer, FieldId::LineOutRef),
+            phones_ref: setting_number(mixer, FieldId::PhonesRef),
+        }
+    }
+}
+
+fn setting_number(mixer: &MixerState, field: FieldId) -> Option<u16> {
+    match mixer.settings.fields.get(&field)?.value {
+        Value::Number(value) => Some(value.round().clamp(0.0, 255.0) as u16),
+        _ => None,
+    }
+}
+
 /// One side of a split destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MixSide {
@@ -2780,8 +2807,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id != FieldId::ReferenceLevel {
             return self.apply_output_number(index, field_id, requested);
         }
-        let profile = mixer_profile::for_device(&self.device);
-        if profile.model != "Fireface UCX" || index >= 8 {
+        if index >= 8 {
             return self.apply_output_number(index, field_id, requested);
         }
         let code = requested.round().clamp(0.0, 4.0) as u16;
@@ -3323,15 +3349,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::Width && !self.device.input_pair_linked(index / 2) {
             return WriteOutcome::Rejected;
         }
-        // Inputs 5-8 share one reference code on the UCX.  The group
-        // transition writes the code to channels 4..7 and the shared device
-        // register; the addressed channel is not a separate control.
-        if field_id == FieldId::ReferenceLevel
-            && (4..8).contains(&index)
-            && profile.model == "Fireface UCX"
-        {
-            let code = requested.round().clamp(0.0, 2.0) as u16;
-            return self.apply_reference_group(Family::Input, index, code);
+        // The reference level is one group above input 2 on the UCX and one
+        // group for the UC line inputs.  The group transition writes the
+        // code to every member and the shared device register; the addressed
+        // channel is not a separate control.
+        if field_id == FieldId::ReferenceLevel {
+            let grouped = if profile.model == "Fireface UCX" {
+                (4..8).contains(&index)
+            } else {
+                index < 8
+            };
+            if grouped {
+                let code = requested.round().clamp(0.0, 4.0) as u16;
+                return self.apply_reference_group(Family::Input, index, code);
+            }
         }
         let Some(device_channel) = self.channel(0, index) else {
             return WriteOutcome::Rejected;
@@ -6965,6 +6996,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // baseline.  Restore the full model before serializing it to the
         // device and the served state.
         mixer_projection::materialize(&self.device, profile, &mut mixer);
+        let reference_groups = ReferenceGroupValues::from_mixer(&mixer);
+        self.apply_mixer_settings(&mixer)?;
 
         // Stores that load_state does not own.  Block 5 is set before the
         // load so the block-5 chunk pass keeps the typed slots.
@@ -7133,6 +7166,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             if is_link_record(&key)
                 || is_monitor_assignment_record(&key)
                 || crate::state_map::cell_source_block(&key).is_some()
+                || serialize::effect_property(&key).is_some()
                 || serialize::block5_chunk(&self.device, &key).is_some()
             {
                 continue;
@@ -7219,7 +7253,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.seed_order = parsed.record_order;
         }
         self.refresh_state();
-        self.normalize_reference_groups();
+        self.normalize_reference_groups(reference_groups);
         // Layout state is host presentation state.  The device projection
         // cannot rebuild it, so restore it after the refresh.
         for (id, channel) in &mixer.channels {
@@ -7772,26 +7806,39 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return true;
         }
         if block == 2 && kind == 0 && property == 0x0004 {
-            // Output reference level is host state: the unit has no output
-            // reference register.  The projection reads the stored leaf.
             let display = ((element >> 4) & 0xff) as usize;
             let index = display_to_internal(&self.device, display);
-            let Some(id) = mixer_projection::output_id(
-                &self.device,
-                mixer_profile::for_device(&self.device),
-                index,
-            ) else {
+            let profile = mixer_profile::for_device(&self.device);
+            let code = value_f32(value).round().clamp(0.0, 4.0) as u16;
+            if profile.model == "Fireface UCX" && index < 8 {
+                // The output reference is one group for Phones and one for
+                // the three line-output pairs.  A record write runs the same
+                // group transition as a live write.
+                let outcome = self.set_output_number(
+                    index,
+                    FieldId::ReferenceLevel,
+                    code as f32,
+                );
+                if outcome != WriteOutcome::Acked {
+                    log::warn!(
+                        "output reference {display} write not acknowledged: {outcome:?}"
+                    );
+                }
+                return true;
+            }
+            // The UC reference is a device setting, not a per-channel
+            // register.  The projection reads the stored leaf.
+            let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
                 return false;
             };
             let Some(output) = self.device.outputs_mut().get_mut(index) else {
                 return false;
             };
-            let value = value_f32(value).round().clamp(0.0, 255.0) as u8;
-            output.ref_level = value;
+            output.ref_level = code as u8;
             self.state.channels.entry(id).or_default().fields.insert(
                 FieldId::ReferenceLevel,
                 FieldValue {
-                    value: Value::Number(value as f32),
+                    value: Value::Number(code as f32),
                     meta: ValueMeta::new(
                         Authority::Host,
                         Sync::InSync,
@@ -8288,40 +8335,81 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let _ = self.write_record(partner_key, value);
     }
 
-    /// Restore the UCX reference groups from the visible member after a
-    /// typed load.  The group value is the even member's leaf; every group
-    /// member and the group device register follow it.
-    fn normalize_reference_groups(&mut self) {
+    /// Restore the reference groups from their persisted settings after a
+    /// typed load.  Every group member and the group device register follow
+    /// the group value.
+    fn normalize_reference_groups(&mut self, groups: ReferenceGroupValues) {
         let profile = mixer_profile::for_device(&self.device);
+        if profile.model == "Fireface UC" {
+            if let Some(code) = groups.line_in_ref {
+                let _ = self.apply_reference_group(Family::Input, 0, code);
+            }
+            if let Some(code) = groups.line_out_ref {
+                let _ = self.apply_reference_group(Family::Output, 2, code);
+            }
+            if let Some(code) = groups.phones_ref {
+                let _ = self.apply_reference_group(Family::Output, 0, code);
+            }
+            return;
+        }
         if profile.model != "Fireface UCX" {
             return;
         }
-        let input_code = self
-            .device
-            .inputs()
-            .get(4)
-            .map(|input| input.ref_level)
-            .unwrap_or(self.device.settings().line_in_ref_58);
-        let line_code = self
-            .device
-            .outputs()
-            .get(2)
-            .map(|output| output.ref_level as u16)
-            .unwrap_or(self.device.settings().line_out_ref);
-        let phones_code = self
-            .device
-            .outputs()
-            .get(0)
-            .map(|output| output.ref_level as u16)
-            .unwrap_or(self.device.settings().phones_ref);
+        let input_code = groups.line_in_ref_58.unwrap_or_else(|| {
+            self.device
+                .inputs()
+                .get(4)
+                .map(|input| input.ref_level)
+                .unwrap_or(self.device.settings().line_in_ref_58)
+        });
+        let line_code = groups.line_out_ref.unwrap_or_else(|| {
+            self.device
+                .outputs()
+                .get(2)
+                .map(|output| output.ref_level as u16)
+                .unwrap_or(self.device.settings().line_out_ref)
+        });
+        let phones_code = groups.phones_ref.unwrap_or_else(|| {
+            self.device
+                .outputs()
+                .get(0)
+                .map(|output| output.ref_level as u16)
+                .unwrap_or(self.device.settings().phones_ref)
+        });
         let _ = self.apply_reference_group(Family::Input, 4, input_code);
         let _ = self.apply_reference_group(Family::Output, 2, line_code);
         let _ = self.apply_reference_group(Family::Output, 0, phones_code);
     }
 
-    /// The one reference-group transition.  A UCX group has one code; the
-    /// write updates the group device register and every member leaf and
-    /// served field.  Live actions and loads both use this body.
+    /// Apply the persisted reference-group settings to the device before a
+    /// typed load.  The fields are settings, not channel leaves; they are
+    /// written through the same device operations the settings app uses.
+    fn apply_mixer_settings(&mut self, mixer: &MixerState) -> Result<(), String> {
+        let mut change = serde_json::Map::new();
+        let profile = mixer_profile::for_device(&self.device);
+        if profile.model == "Fireface UC" {
+            if let Some(value) = setting_number(mixer, FieldId::LineInRef) {
+                change.insert("line_in_ref".into(), serde_json::json!(value));
+            }
+        } else if let Some(value) = setting_number(mixer, FieldId::LineInRef_58) {
+            change.insert("line_in_ref_58".into(), serde_json::json!(value));
+        }
+        if let Some(value) = setting_number(mixer, FieldId::LineOutRef) {
+            change.insert("line_out_ref".into(), serde_json::json!(value));
+        }
+        if let Some(value) = setting_number(mixer, FieldId::PhonesRef) {
+            change.insert("phones_ref".into(), serde_json::json!(value));
+        }
+        if change.is_empty() {
+            return Ok(());
+        }
+        self.apply_audio(&serde_json::Value::Object(change))
+            .map(|_| ())
+    }
+
+    /// The one reference-group transition.  A group has one code; the write
+    /// updates the group device register and every member leaf and served
+    /// field.  Live actions and loads both use this body.
     fn apply_reference_group(
         &mut self,
         family: Family,
@@ -8329,18 +8417,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         code: u16,
     ) -> WriteOutcome {
         let profile = mixer_profile::for_device(&self.device);
-        if profile.model != "Fireface UCX" {
-            return WriteOutcome::Rejected;
-        }
         let (targets, write): (std::ops::Range<usize>, Result<(), totalcontrol_core::Error>) =
-            match family {
-                Family::Input if (4..8).contains(&index) => {
+            match (profile.model, family) {
+                ("Fireface UCX", Family::Input) if (4..8).contains(&index) => {
                     (4..8, self.device.set_line_in_ref_58(code))
                 }
-                Family::Output if index < 2 => {
+                ("Fireface UC", Family::Input) if index < 8 => {
+                    (0..8, self.device.set_line_in_ref(code))
+                }
+                ("Fireface UCX", Family::Output) | ("Fireface UC", Family::Output)
+                    if index < 2 =>
+                {
                     (0..2, self.device.set_phones_ref(code))
                 }
-                Family::Output if (2..8).contains(&index) => {
+                ("Fireface UCX", Family::Output) | ("Fireface UC", Family::Output)
+                    if (2..8).contains(&index) =>
+                {
                     (2..8, self.device.set_line_out_ref(code))
                 }
                 _ => return WriteOutcome::Rejected,
@@ -11119,7 +11211,23 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn write_monitor(&mut self, property: u16, value: f32) -> bool {
         let on = value >= 0.5;
         if (0x2c..=0x40).contains(&property) {
-            return self.write_monitor_inner(property, value);
+            // The effect block is model data: a unit without FX has no
+            // Reverb or Echo struct and refuses the property.
+            let supported = if property <= 0x39 {
+                self.device.settings().reverb.is_some()
+            } else {
+                self.device.settings().echo.is_some()
+            };
+            if !supported {
+                return false;
+            }
+            let handled = self.write_monitor_inner(property, value);
+            if handled {
+                if let Some(field) = crate::serialize::monitor_field(property) {
+                    self.store_monitor_field(field, value);
+                }
+            }
+            return handled;
         }
         if let Some((kind, group)) = crate::groups::GroupKind::from_flag_property(property) {
             return self.set_group_flag(kind, group, on);
@@ -11532,9 +11640,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     false
                 }
             };
-            if updated {
-                self.remember_extra(serialize::block3_key(property), f32_value(value));
-            }
             return updated;
         }
         if let Some((kind, group)) = crate::groups::GroupKind::from_flag_property(property) {
@@ -11934,6 +12039,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// One block-3 value in state units: the stored value first, then the
     /// descriptor default.
     fn block3_value(&self, property: u16) -> f32 {
+        if let Some(field) = serialize::monitor_field(property) {
+            if let Some(value) = self
+                .state
+                .monitor
+                .global
+                .fields
+                .get(&field)
+                .and_then(|entry| match entry.value {
+                    crate::mixer_model::Value::Bool(on) => Some(if on { 1.0 } else { 0.0 }),
+                    crate::mixer_model::Value::Number(number) => Some(number),
+                    _ => None,
+                })
+            {
+                return value;
+            }
+        }
         let key = serialize::block3_key(property);
         if let Some((_, value)) = self.extra.iter().rev().find(|(stored, _)| *stored == key) {
             return value_f32(value);
@@ -17708,6 +17829,37 @@ mod tests {
     }
 
     #[test]
+    fn a_record_enable_record_reaches_the_ucx_device() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = channel_key(0, 0, 0x000f, 0);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert_eq!(changed, vec![(key, f32_value(1.0))]);
+        assert!(backend.device().inputs()[0].record);
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(served.get(&key).copied(), Some(f32_value(1.0)));
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_input_record() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(channel_key(0, 0, 0x000f, 0), f32_value(1.0))]);
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(restored.device().inputs()[0].record);
+        assert_eq!(
+            served_records(&backend.blob()),
+            served_records(&restored.blob())
+        );
+    }
+
+    #[test]
     fn the_input_mute_state_and_served_record_agree() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
@@ -19197,6 +19349,33 @@ mod tests {
     }
 
     #[test]
+    fn a_uc_reference_write_sets_the_whole_group() {
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.refresh_state();
+
+        let outcome = backend.set_input_number(5, FieldId::ReferenceLevel, 3.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(backend.device().settings().line_in_ref, 3);
+        for idx in 0..8 {
+            assert_eq!(backend.device().inputs()[idx].ref_level, 3);
+        }
+
+        let outcome = backend.set_output_number(3, FieldId::ReferenceLevel, 2.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(backend.device().settings().line_out_ref, 2);
+        for idx in 2..8 {
+            assert_eq!(backend.device().outputs()[idx].ref_level, 2);
+        }
+
+        let outcome = backend.set_output_number(1, FieldId::ReferenceLevel, 3.0);
+        assert_eq!(outcome, WriteOutcome::Acked);
+        assert_eq!(backend.device().settings().phones_ref, 3);
+        for idx in 0..2 {
+            assert_eq!(backend.device().outputs()[idx].ref_level, 3);
+        }
+    }
+
+    #[test]
     fn a_typed_load_restores_the_reference_groups() {
         let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         assert_eq!(
@@ -19226,6 +19405,39 @@ mod tests {
         for idx in 0..2 {
             assert_eq!(restored.device().outputs()[idx].ref_level, 3);
         }
+    }
+
+    #[test]
+    fn a_uc_typed_load_restores_the_reference_settings() {
+        use totalcontrol_core::RmeDevice as _;
+        let mut source = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        source.device_mut().set_line_in_ref(1).expect("line in ref");
+        source.device_mut().set_line_out_ref(3).expect("line out ref");
+        source.device_mut().set_phones_ref(2).expect("phones ref");
+        source.refresh_state();
+        // The UC has one input group and no 5-8 group.
+        assert!(!source
+            .state
+            .settings
+            .fields
+            .contains_key(&FieldId::LineInRef_58));
+        assert!(source
+            .state
+            .settings
+            .fields
+            .contains_key(&FieldId::LineInRef));
+
+        let state = source.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        restored.load_live_state(&state).expect("load");
+        assert_eq!(restored.device().settings().line_in_ref, 1);
+        assert_eq!(restored.device().settings().line_out_ref, 3);
+        assert_eq!(restored.device().settings().phones_ref, 2);
+        assert!(!restored
+            .state
+            .settings
+            .fields
+            .contains_key(&FieldId::LineInRef_58));
     }
 
     #[test]
@@ -19980,6 +20192,68 @@ mod tests {
     }
 
     #[test]
+    fn a_reverb_block3_write_updates_the_typed_monitor_field() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[(block3_key(0x002e), f32_value(300.0))]);
+        let field = backend
+            .state
+            .monitor
+            .global
+            .fields
+            .get(&FieldId::ReverbPreDelay)
+            .expect("typed reverb pre-delay");
+        assert_eq!(field.value, Value::Number(300.0));
+    }
+
+    #[test]
+    fn a_typed_live_state_round_trips_the_effect_block() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[
+            (block3_key(0x002e), f32_value(300.0)),
+            (block3_key(0x0039), f32_value(0.7)),
+            (block3_key(0x003c), f32_value(0.25)),
+            (block3_key(0x0040), f32_value(0.4)),
+        ]);
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        let reverb = restored.device().settings().reverb.expect("reverb block");
+        assert_eq!(reverb.pre_delay_ms, 300);
+        assert!((reverb.width - 70.0).abs() < 0.01);
+        let echo = restored.device().settings().echo.expect("echo block");
+        assert_eq!(echo.delay_ms, 250);
+        assert!((echo.width - 40.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_uc_refuses_the_effect_block() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use totalcontrol_core::RmeDevice as _;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        backend.apply(&[(block3_key(0x002e), f32_value(300.0))]);
+        assert!(backend.device().settings().reverb.is_none());
+        assert!(!backend
+            .state
+            .monitor
+            .global
+            .fields
+            .contains_key(&FieldId::ReverbPreDelay));
+        let projected = mixer_projection::project(
+            backend.device(),
+            mixer_profile::for_device(backend.device()),
+        );
+        assert!(!projected.monitor.global.fields.contains_key(&FieldId::ReverbPreDelay));
+        assert!(!projected.monitor.global.fields.contains_key(&FieldId::EchoDelay));
+    }
+
+    #[test]
     fn a_preset_store_and_recall_round_trips_the_eq() {
         use crate::record::f32_value;
         use crate::serialize::block5_key;
@@ -20261,11 +20535,20 @@ mod tests {
     fn block3_factory_defaults_are_served_and_can_be_changed() {
         use crate::record::f32_value;
         use crate::serialize::block3_key;
+        use totalcontrol_core::channel::Reverb;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        assert_eq!(blob[&block3_key(0x0030)], f32_value(18000.0));
-        assert_eq!(blob[&block3_key(0x002d)], f32_value(2.0));
+        // The typed effect fields carry the device's current values; the
+        // table is the fallback for properties the model does not hold.
+        assert_eq!(
+            blob[&block3_key(0x0030)],
+            f32_value(Reverb::default().high_cut_hz as f32)
+        );
+        assert_eq!(
+            blob[&block3_key(0x002d)],
+            f32_value(Reverb::default().kind as f32)
+        );
         assert_eq!(blob[&block3_key(0x001b)], f32_value(-20.0));
         assert_eq!(blob[&block3_key(0x001f)], f32_value(-10.0));
         // The wire table excludes the three internal recall values.

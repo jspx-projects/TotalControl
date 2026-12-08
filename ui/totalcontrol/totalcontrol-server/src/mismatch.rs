@@ -501,6 +501,28 @@ mod tests {
     }
 
     #[test]
+    fn the_startup_comparison_includes_the_effect_block() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        source.apply(&[(block3_key(0x002e), f32_value(300.0))]);
+        let state = source.persist_live_state();
+
+        let mut words = HashMap::new();
+        words.insert(0x3c02, 200);
+        let mut comparison = UcxComparison::new(Model::Ucx, &state)
+            .expect("comparison")
+            .with_dump(words);
+        let items = comparison.channel_differences();
+        assert!(
+            items.iter().any(|item| item.contains("Reverb pre-delay")),
+            "{items:?}"
+        );
+    }
+
+    #[test]
     fn a_saved_gain_is_compared_with_the_decoded_dump() {
         let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
         source.device_mut().set_gain(0, 12).expect("set gain");

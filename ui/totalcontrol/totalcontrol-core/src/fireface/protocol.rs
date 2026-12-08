@@ -733,6 +733,8 @@ pub mod ucx {
         pub const FX_SEND_OR_BALANCE: u8 = 0x01;
         /// Input block: stereo/mono mode.  Output block: mute.
         pub const INPUT_STEREO: u8 = 0x02;
+        /// Input block: record enable.
+        pub const INPUT_RECORD: u8 = 0x03;
         pub const OUTPUT_MUTE: u8 = 0x02;
         pub const FX_RETURN: u8 = 0x03;
         /// Output block: stereo/mono mode.

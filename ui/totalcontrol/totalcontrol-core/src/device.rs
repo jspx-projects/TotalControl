@@ -1226,6 +1226,14 @@ pub trait RmeDevice {
         ))
     }
 
+    /// Toggle record enable on one hardware input.
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let _ = (idx, on);
+        Err(Error::InvalidChannel(
+            "Input record enable is not supported on this backend".into(),
+        ))
+    }
+
     /// Toggle M/S processing on a linked input pair.
     fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         let _ = (idx, on);

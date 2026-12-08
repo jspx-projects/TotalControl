@@ -272,7 +272,7 @@ pub fn set_echo_property(echo: &mut Echo, property: u16, value: f32) -> bool {
     match property {
         0x3a => echo.on = value >= 0.5,
         0x3b => echo.kind = value.round().clamp(0.0, 2.0) as u8,
-        0x3c => echo.delay_ms = (value * 1000.0).round().clamp(0.1, 2.0) as u16,
+        0x3c => echo.delay_ms = (value * 1000.0).round().clamp(100.0, 2000.0) as u16,
         0x3d => echo.feedback = value.round().clamp(0.0, 100.0) as u8,
         0x3e => echo.high_cut = value.round().clamp(0.0, 5.0) as u8,
         0x3f => echo.volume_db = value.clamp(-65.0, 6.0),

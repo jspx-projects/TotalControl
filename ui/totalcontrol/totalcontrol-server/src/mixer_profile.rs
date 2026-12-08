@@ -190,6 +190,14 @@ const fn absent(field: FieldId, family: Option<Family>) -> StateSpec {
     }
 }
 
+const fn host(field: FieldId, family: Option<Family>) -> StateSpec {
+    StateSpec {
+        field,
+        family,
+        facts: StateFacts::host(),
+    }
+}
+
 const fn write_only(field: FieldId, family: Option<Family>) -> StateSpec {
     StateSpec {
         field,
@@ -805,7 +813,7 @@ static UCX_STATE: &[StateSpec] = &[
     dump(FieldId::CompRatio, Some(Family::Input)),
     dump(FieldId::ExpThreshold, Some(Family::Input)),
     dump(FieldId::ExpRatio, Some(Family::Input)),
-    absent(FieldId::Record, Some(Family::Input)),
+    dump(FieldId::Record, Some(Family::Input)),
     // Output channel and DSP, all reported by the requested dump.
     dump(FieldId::Mute, Some(Family::Output)),
     dump(FieldId::Link, Some(Family::Output)),
@@ -863,6 +871,31 @@ static UCX_STATE: &[StateSpec] = &[
     vendor(FieldId::ClockSource, None, 0x10),
     vendor(FieldId::SampleRate, None, 0x11),
     write_only(FieldId::Pitch, None),
+    absent(FieldId::LineInRef, None),
+    host(FieldId::LineInRef_58, None),
+    host(FieldId::LineOutRef, None),
+    host(FieldId::PhonesRef, None),
+    dump(FieldId::ReverbEnabled, None),
+    dump(FieldId::ReverbType, None),
+    dump(FieldId::ReverbPreDelay, None),
+    dump(FieldId::ReverbLowCut, None),
+    dump(FieldId::ReverbHighCut, None),
+    dump(FieldId::ReverbAttack, None),
+    dump(FieldId::ReverbHold, None),
+    dump(FieldId::ReverbRelease, None),
+    dump(FieldId::ReverbRoomScale, None),
+    dump(FieldId::ReverbTime, None),
+    dump(FieldId::ReverbHighDamp, None),
+    dump(FieldId::ReverbSmoothness, None),
+    dump(FieldId::ReverbVolume, None),
+    dump(FieldId::ReverbWidth, None),
+    dump(FieldId::EchoEnabled, None),
+    dump(FieldId::EchoType, None),
+    dump(FieldId::EchoDelay, None),
+    dump(FieldId::EchoFeedback, None),
+    dump(FieldId::EchoHighCut, None),
+    dump(FieldId::EchoVolume, None),
+    dump(FieldId::EchoWidth, None),
 ];
 
 static UC_STATE: &[StateSpec] = &[
@@ -904,6 +937,31 @@ static UC_STATE: &[StateSpec] = &[
     vendor(FieldId::ClockSource, None, 0x10),
     vendor(FieldId::SampleRate, None, 0x11),
     write_only(FieldId::Pitch, None),
+    host(FieldId::LineInRef, None),
+    absent(FieldId::LineInRef_58, None),
+    host(FieldId::LineOutRef, None),
+    host(FieldId::PhonesRef, None),
+    absent(FieldId::ReverbEnabled, None),
+    absent(FieldId::ReverbType, None),
+    absent(FieldId::ReverbPreDelay, None),
+    absent(FieldId::ReverbLowCut, None),
+    absent(FieldId::ReverbHighCut, None),
+    absent(FieldId::ReverbAttack, None),
+    absent(FieldId::ReverbHold, None),
+    absent(FieldId::ReverbRelease, None),
+    absent(FieldId::ReverbRoomScale, None),
+    absent(FieldId::ReverbTime, None),
+    absent(FieldId::ReverbHighDamp, None),
+    absent(FieldId::ReverbSmoothness, None),
+    absent(FieldId::ReverbVolume, None),
+    absent(FieldId::ReverbWidth, None),
+    absent(FieldId::EchoEnabled, None),
+    absent(FieldId::EchoType, None),
+    absent(FieldId::EchoDelay, None),
+    absent(FieldId::EchoFeedback, None),
+    absent(FieldId::EchoHighCut, None),
+    absent(FieldId::EchoVolume, None),
+    absent(FieldId::EchoWidth, None),
 ];
 
 /// The Fireface UCX as a device profile.
@@ -1008,8 +1066,9 @@ mod tests {
         assert_eq!(playback.readable, Readable::No);
 
         let record = UCX.state(FieldId::Record, Family::Input);
-        assert!(!record.writable);
-        assert!(!record.comparable());
+        assert!(record.writable);
+        assert_eq!(record.read_path, ReadPath::Dump);
+        assert!(record.comparable());
 
         let mono = UCX.state(FieldId::Mono, Family::Input);
         assert_eq!(mono.readable, Readable::Live);
@@ -1028,6 +1087,15 @@ mod tests {
         let playback_cell = UCX.state(FieldId::CellLevel, Family::Playback);
         assert_eq!(playback_cell.readable, Readable::No);
         assert!(!playback_cell.comparable());
+
+        let reverb = UCX.state(FieldId::ReverbPreDelay, Family::Input);
+        assert_eq!(reverb.read_path, ReadPath::Dump);
+        assert!(reverb.comparable());
+
+        // The UC has one input reference group; the 5-8 group exists only on
+        // the UCX.
+        assert!(UCX.state(FieldId::LineInRef_58, Family::Input).writable);
+        assert!(!UCX.state(FieldId::LineInRef, Family::Input).writable);
     }
 
     #[test]
@@ -1058,6 +1126,11 @@ mod tests {
         let eq = UC.state(FieldId::EqEnabled, Family::Input);
         assert!(!eq.writable);
         assert!(!eq.comparable());
+
+        // The UC has one input reference group and no effect block.
+        assert!(UC.state(FieldId::LineInRef, Family::Input).writable);
+        assert!(!UC.state(FieldId::LineInRef_58, Family::Input).writable);
+        assert!(!UC.state(FieldId::ReverbPreDelay, Family::Input).comparable());
     }
 
     #[test]

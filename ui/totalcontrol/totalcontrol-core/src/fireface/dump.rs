@@ -74,16 +74,15 @@ impl UcxDump {
         self.differences_with(scene, CompareOptions::default())
     }
 
-    /// Compare only the values the TCS-state store carries.
+    /// Compare the values the startup dialogs own.
     ///
-    /// The effect settings (reverb/echo) are not in the typed TCS-state
-    /// document yet, so a startup comparison must not offer a choice the
-    /// store cannot keep.
+    /// The effect block is part of the same upload and the typed TCS-state
+    /// carries it as monitor fields.
     pub fn startup_differences_into(&self, scene: &mut Scene) -> Vec<String> {
         self.differences_with(
             scene,
             CompareOptions {
-                effects: false,
+                effects: true,
                 output_reference: true,
             },
         )
@@ -275,6 +274,17 @@ impl UcxDump {
                             input.mute
                         ));
                         input.mute = mute;
+                    }
+                }
+                if let Some(word) = self.input(idx, 0x03) {
+                    let on = word != 0;
+                    if input.record != on {
+                        out.push(format!(
+                            "AN{} record: device {on}, TotalControl {}",
+                            idx + 1,
+                            input.record
+                        ));
+                        input.record = on;
                     }
                 }
                 if let Some(word) = self.input(idx, 0x01) {
@@ -1101,6 +1111,17 @@ mod tests {
         let diff = UcxDump::new(words).differences_into(&mut scene);
         assert!(diff.is_empty(), "{diff:?}");
         assert_eq!(scene.inputs[0].fx_send_db, -300.0);
+    }
+
+    #[test]
+    fn input_record_enable_is_compared_and_applied() {
+        let mut scene = scene();
+        scene.inputs[0].record = false;
+        let mut words = HashMap::new();
+        words.insert(0x0003, 1);
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert!(diff.iter().any(|s| s.contains("AN1 record")), "{diff:?}");
+        assert!(scene.inputs[0].record);
     }
 
     #[test]

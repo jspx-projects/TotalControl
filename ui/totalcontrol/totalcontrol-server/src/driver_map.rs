@@ -117,7 +117,8 @@ static CHANNEL_WRITES: &[ChannelWrite] = &[
     ChannelWrite { field: FieldId::Status0d, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
     ChannelWrite { field: FieldId::Instrument, families: INPUT_FAMILY, ucx: ucx(0x09), uc: UC_LEVELS, readback: Readback::Device, note: "UC switch bit" },
     ChannelWrite { field: FieldId::Status0e, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
-    ChannelWrite { field: FieldId::Record, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "host state" },
+    ChannelWrite { field: FieldId::Record, families: INPUT_FAMILY, ucx: ucx(0x03), uc: HOST, readback: Readback::Device, note: "UCX input record enable; UC records the flag host-side" },
+    ChannelWrite { field: FieldId::Record, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "host record flag" },
     ChannelWrite { field: FieldId::AutoSet, families: INPUT_FAMILY, ucx: ucx(0x0a), uc: NO, readback: Readback::Device, note: "UC has no AutoSet" },
     ChannelWrite { field: FieldId::Status10, families: PLAYBACK_OUTPUT, ucx: HOST, uc: HOST, readback: Readback::None, note: "status leaf" },
     ChannelWrite { field: FieldId::TalkbackSelect, families: ALL_FAMILIES, ucx: HOST, uc: HOST, readback: Readback::None, note: "talkback route state" },
@@ -240,6 +241,21 @@ impl DriverRow {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
                         log::warn!("input instrument write failed: {error}");
+                        WriteOutcome::TimedOut
+                    }
+                }
+            }
+            (Family::Input, FieldId::Record) => {
+                let Value::Bool(on) = value else {
+                    return WriteOutcome::Rejected;
+                };
+                let ChannelId::Input(index) = channel else {
+                    return WriteOutcome::Rejected;
+                };
+                match device.set_input_record(index, on) {
+                    Ok(()) => WriteOutcome::Acked,
+                    Err(error) => {
+                        log::warn!("input record write failed: {error}");
                         WriteOutcome::TimedOut
                     }
                 }
@@ -763,6 +779,10 @@ pub static OTHER_ROWS: &[(FieldId, DeviceWrite, DeviceWrite, Readback, &str)] = 
     (FieldId::SampleRate, UC_SETTINGS, HOST, Readback::Unknown, "UC rate follows the host stream"),
     (FieldId::ClockSource, UC_SETTINGS, UC_SETTINGS, Readback::Device, "options word clock field"),
     (FieldId::Pitch, UC_DDS, UC_DDS, Readback::None, "DDS clock word"),
+    (FieldId::LineInRef, DeviceWrite::Unsupported, HOST, Readback::None, "UC Gain-tab line input reference"),
+    (FieldId::LineInRef_58, HOST, DeviceWrite::Unsupported, Readback::None, "UCX line input 5-8 reference group"),
+    (FieldId::LineOutRef, HOST, HOST, Readback::Device, "line output reference group"),
+    (FieldId::PhonesRef, HOST, HOST, Readback::Device, "Phones reference"),
 ];
 
 impl DriverMap {

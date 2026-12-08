@@ -4291,6 +4291,23 @@ impl Fireface {
 
     /// Toggle M/S processing on a linked input pair.  The UC writes the
     /// matrix only; the UCX also writes `NN05` on both channels.
+    /// Toggle record enable on one hardware input (`0xNN03`).
+    pub fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if idx >= self.inputs.len() {
+            return Err(Error::InvalidChannel(format!("input {idx}")));
+        }
+        if let Some(input) = self.inputs.get_mut(idx) {
+            input.record = on;
+        }
+        if self.is_uc() {
+            return Ok(());
+        }
+        self.write_word(
+            ucx::channel_reg(ucx::input_channel(idx), ucx::offset::INPUT_RECORD),
+            on as u16,
+        )
+    }
+
     pub fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if idx >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("input {idx}")));
@@ -6997,6 +7014,10 @@ impl RmeDevice for Fireface {
     fn set_ms_proc(&mut self, on: bool) -> Result<(), Error> {
         self.settings.ms_proc = on;
         Ok(())
+    }
+
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <Fireface>::set_input_record(self, idx, on)
     }
 
     fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {

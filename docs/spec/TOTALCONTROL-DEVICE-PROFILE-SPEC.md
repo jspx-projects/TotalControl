@@ -251,6 +251,8 @@ A switch with read policy `host` is host-written from the scene, and the GUI
 shows it as host-held.
 
 Reference levels for line inputs, line outputs and phones are profile data.
+The group setting is TCS-state. The profile supplies the group membership,
+codes and labels; the protocol supplies the read and write path.
 
 ## 9. Meters
 
