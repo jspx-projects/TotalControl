@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::channel::{InputChannel, OutputChannel, PlaybackChannel};
+use crate::channel::{InputChannel, InputLevel, OutputChannel, PlaybackChannel};
 use crate::device::DeviceSettings;
 use crate::error::Error;
 
@@ -282,6 +282,28 @@ impl Scene {
             target.fx_return_db = saved.fx_return_db;
             target.mute = saved.mute;
             target.solo = saved.solo;
+        }
+
+        // The UCX reference groups.  Inputs 5-8 share one code, the three
+        // line output pairs share one code, and the Phones pair has its own.
+        // The stored group setting is authoritative; the channel leaves are
+        // its projection.
+        if self.inputs.len() >= 8 {
+            let code = self.settings.line_in_ref_58;
+            for input in self.inputs.iter_mut().take(8).skip(4) {
+                input.ref_level = code;
+                input.level = InputLevel::from_code(code);
+            }
+        }
+        if self.outputs.len() >= 8 {
+            let line = self.settings.line_out_ref;
+            for output in self.outputs.iter_mut().take(8).skip(2) {
+                output.ref_level = line as u8;
+            }
+            let phones = self.settings.phones_ref;
+            for output in self.outputs.iter_mut().take(2) {
+                output.ref_level = phones as u8;
+            }
         }
     }
 

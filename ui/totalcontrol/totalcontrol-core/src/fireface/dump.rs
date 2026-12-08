@@ -84,7 +84,7 @@ impl UcxDump {
             scene,
             CompareOptions {
                 effects: false,
-                output_reference: false,
+                output_reference: true,
             },
         )
     }
@@ -229,16 +229,18 @@ impl UcxDump {
                             ));
                             input.phantom = phantom;
                         }
-                    } else if let Some(level) = InputLevel::from_code(word) {
-                        if input.level != Some(level) {
-                            out.push(format!(
-                                "AN{} Level: device {:?}, TotalControl {:?}",
-                                idx + 1,
-                                level,
-                                input.level
-                            ));
-                            input.level = Some(level);
-                            input.ref_level = level.code();
+                    } else if (2..4).contains(&idx) {
+                        if let Some(level) = InputLevel::from_code(word) {
+                            if input.level != Some(level) {
+                                out.push(format!(
+                                    "AN{} Level: device {:?}, TotalControl {:?}",
+                                    idx + 1,
+                                    level,
+                                    input.level
+                                ));
+                                input.level = Some(level);
+                                input.ref_level = level.code();
+                            }
                         }
                     }
                 }
@@ -323,6 +325,25 @@ impl UcxDump {
             }
         }
 
+        // Input reference group 5-8 (`0x0407`..`0x0707`).  One code drives
+        // inputs 4..7; the per-channel leaves are its projection.
+        if let Some(word) = self.words.get(&0x0407).copied() {
+            if word != scene.settings.line_in_ref_58 {
+                out.push(format!(
+                    "AN5-8 reference: device {}, TotalControl {}",
+                    input_reference_label(word),
+                    input_reference_label(scene.settings.line_in_ref_58)
+                ));
+                scene.settings.line_in_ref_58 = word;
+                for idx in 4..8 {
+                    if let Some(input) = scene.inputs.get_mut(idx) {
+                        input.ref_level = word;
+                        input.level = InputLevel::from_code(word);
+                    }
+                }
+            }
+        }
+
         // Output reference (`0xNN08`).  The Phones pair has its own code;
         // the three line-output pairs share one group code, so they produce
         // one difference item and one applied value.
@@ -334,8 +355,9 @@ impl UcxDump {
         {
             if word != scene.settings.phones_ref {
                 out.push(format!(
-                    "Phones reference: device {word}, TotalControl {}",
-                    scene.settings.phones_ref
+                    "Phones reference: device {}, TotalControl {}",
+                    output_reference_label(word),
+                    output_reference_label(scene.settings.phones_ref)
                 ));
                 scene.settings.phones_ref = word;
                 for idx in 0..2 {
@@ -359,8 +381,9 @@ impl UcxDump {
         }
         if let Some(word) = line_reference {
             out.push(format!(
-                "Line outputs reference: device {word}, TotalControl {}",
-                scene.settings.line_out_ref
+                "Line outputs reference: device {}, TotalControl {}",
+                output_reference_label(word),
+                output_reference_label(scene.settings.line_out_ref)
             ));
             scene.settings.line_out_ref = word;
             // One group code drives AN 1/2, AN 3/4 and AN 5/6 together.
@@ -619,6 +642,25 @@ impl UcxDump {
 
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         self.differences_into(scene)
+    }
+}
+
+/// The label of one UCX input reference code.  Inputs 5-8 share the same
+/// three codes as inputs 3/4.
+fn input_reference_label(code: u16) -> String {
+    InputLevel::from_code(code)
+        .map(|level| level.label().to_string())
+        .unwrap_or_else(|| format!("code {code}"))
+}
+
+/// The label of one UCX output reference code.  Line outputs and Phones use
+/// the same three codes: 0 -10 dBV, 1 +4 dBu, 2 Hi Gain.
+fn output_reference_label(code: u16) -> String {
+    match code {
+        0 => "-10 dBV".into(),
+        1 => "+4 dBu".into(),
+        2 => "Hi Gain".into(),
+        _ => format!("code {code}"),
     }
 }
 
@@ -1248,6 +1290,71 @@ mod tests {
             "the hidden odd member was compared as a second control: {diff:?}"
         );
         assert_eq!(scene.inputs[2].level, Some(InputLevel::LoGain));
+    }
+
+    #[test]
+    fn the_input_5_8_reference_is_one_group() {
+        let mut scene = scene();
+        scene.settings.line_in_ref_58 = InputLevel::Plus4dBu.code();
+        for idx in 4..8 {
+            scene.inputs[idx].ref_level = InputLevel::Plus4dBu.code();
+            scene.inputs[idx].level = Some(InputLevel::Plus4dBu);
+        }
+        let mut words = HashMap::new();
+        // The unit reports LoGain for the whole 5-8 group.  The per-channel
+        // 0x08 word is not a reference control on these channels.
+        words.insert(0x0407, InputLevel::LoGain.code());
+        words.insert(0x0408, 0);
+
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert_eq!(
+            diff.iter()
+                .filter(|item| item.contains("AN5-8 reference"))
+                .count(),
+            1,
+            "{diff:?}"
+        );
+        assert!(!diff.iter().any(|item| item.contains("AN5 Level")), "{diff:?}");
+        assert_eq!(scene.settings.line_in_ref_58, InputLevel::LoGain.code());
+        for idx in 4..8 {
+            assert_eq!(scene.inputs[idx].ref_level, InputLevel::LoGain.code());
+            assert_eq!(scene.inputs[idx].level, Some(InputLevel::LoGain));
+        }
+    }
+
+    #[test]
+    fn the_output_reference_groups_are_one_item_each() {
+        let mut scene = scene();
+        scene.settings.line_out_ref = 1;
+        scene.settings.phones_ref = 1;
+        let mut words = HashMap::new();
+        for addr in [0x1208, 0x1408, 0x1608, 0x1808] {
+            words.insert(addr, 0);
+        }
+
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert_eq!(
+            diff.iter()
+                .filter(|item| item.contains("Line outputs reference"))
+                .count(),
+            1,
+            "{diff:?}"
+        );
+        assert_eq!(
+            diff.iter()
+                .filter(|item| item.contains("Phones reference"))
+                .count(),
+            1,
+            "{diff:?}"
+        );
+        assert_eq!(scene.settings.line_out_ref, 0);
+        assert_eq!(scene.settings.phones_ref, 0);
+        for idx in 2..8 {
+            assert_eq!(scene.outputs[idx].ref_level, 0);
+        }
+        for idx in 0..2 {
+            assert_eq!(scene.outputs[idx].ref_level, 0);
+        }
     }
 
     #[test]

@@ -1214,7 +1214,10 @@ Notes:
 - The **send FX** knob and the strip's thin FX fader are the same control;
   the **return FX** knob on outputs is the return level of the FX bus.
 - The **reference dropdown** sets the input or output reference level. For
-  inputs 5–8 the four channels move together; inputs 3/4 can be linked.
+  inputs 5–8 the four channels move together; inputs 3/4 can be linked. The
+  three line-output pairs (AN 1/2, AN 3/4 and AN 5/6) share one output
+  reference, so changing any one changes all six channels. The Phones pair
+  has its own reference.
 - `loopback` makes this output's signal available on its input channel, so
   recording software can capture what the output plays. The input meter keeps
   showing the physical input; the loopback signal is only in the record path.
@@ -2225,7 +2228,9 @@ chosen state` and the choices are disabled.
 On the UCX TCS captures the pre-connect state before any write and compares
 it with TCS-state. It establishes the unit's pair-link state first, then
 compares a linked pair as one control: only the member the unit serves is
-listed, so one pair-wide difference produces one line. The comparison covers
+listed, so one pair-wide difference produces one line. A reference group is
+also one line: inputs 5–8 are one item, the three line-output pairs are one
+item, and the Phones pair is one item. The comparison covers
 the channel and FX settings: preamp gain, 48 V, Level, Inst, AutoSet, input
 mute, FX send, phase, M/S and input link; input EQ/low cut and dynamics;
 output volume, balance, mute, FX return, phase, EQ and dynamics; output link;
