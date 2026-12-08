@@ -352,6 +352,10 @@ mixer scene, labels, groups, snapshots, layouts or window layout.
 
 ### 7.1 Global
 
+The audio-path authority and the semantics of the desired rate and desired
+block size are in
+[`TOTALCONTROL-AUDIO-PATH-SPEC.md`](TOTALCONTROL-AUDIO-PATH-SPEC.md).
+
 | Setting | Contents |
 |---|---|
 | Selected unit | The unit key TCS serves, or a request to select the only present unit |

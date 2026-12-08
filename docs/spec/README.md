@@ -15,6 +15,7 @@ protocol specs for the wire detail. See the layering rule in
 | [DRIVER-DESIGN.md](DRIVER-DESIGN.md) | kernel transport contract, URB engines, hwdep ABI, quirks, recovery and driver extension |
 | [TOTALCONTROL-GUI-SPEC.md](TOTALCONTROL-GUI-SPEC.md) | layout, strip controls, panels, gestures, motion and Control Room |
 | [TOTALCONTROL-SERVER-SPEC.md](TOTALCONTROL-SERVER-SPEC.md) | TCS lifecycle, unit ownership, serving states, startup mismatch, candidate selection, advertising and release |
+| [TOTALCONTROL-AUDIO-PATH-SPEC.md](TOTALCONTROL-AUDIO-PATH-SPEC.md) | audio-path authority, rate and quantum ownership, desired values, stability minimum and the TCS engine service |
 | [TOTALCONTROL-STATE-SPEC.md](TOTALCONTROL-STATE-SPEC.md) | TCS-state, TCS settings, GUI config ownership, autosave, restore and layout files |
 | [TOTALCONTROL-DEVICE-PROFILE-SPEC.md](TOTALCONTROL-DEVICE-PROFILE-SPEC.md) | profile table, selection, TCS operations, capabilities and scene compatibility |
 | [TOTALCONTROL-CHANNEL-TEMPLATE-SPEC.md](TOTALCONTROL-CHANNEL-TEMPLATE-SPEC.md) | channel-template schema, layout document, per-device overrides, invariants and preview |

@@ -1225,6 +1225,11 @@ range.
 
 ### 3.3 Audio Configuration panel
 
+The rate, quantum and period authority model is in
+[`TOTALCONTROL-AUDIO-PATH-SPEC.md`](TOTALCONTROL-AUDIO-PATH-SPEC.md). This
+panel presents that model; where the two differ, the audio-path specification
+wins.
+
 The device card at the top of the sidebar (or the gear on the folded rail)
 opens the Audio Configuration panel, anchored immediately left of the CONTROLS sidebar.
 Its title is `Audio Config`, matching the Options menu item. The device card's

@@ -339,6 +339,10 @@ quantum envelope. It computes them with the same functions that refine
 attach and presents exactly what the driver reports. It does not recompute
 the geometry.
 
+The envelope is the hard limit. The userspace stability minimum above the
+period floor is a host policy, defined in
+[`TOTALCONTROL-AUDIO-PATH-SPEC.md`](TOTALCONTROL-AUDIO-PATH-SPEC.md).
+
 | Term | Layer | Definition |
 |---|---|---|
 | URB | USB | one USB transfer; carries `urb_frames` frames at 1x, scaled by rate |
