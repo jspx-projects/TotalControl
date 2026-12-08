@@ -2215,17 +2215,22 @@ card lists the decoded differences and offers:
 - **Always use TotalControl settings and do not ask again** — write TCS-state
   and stop asking for this unit.
 
-The choice is stored per unit in TCS settings. TotalMix Remote never displays
-this card; the tray presents it, and a connected TotalControl GUI may present
-the same question on TCS's behalf. While the chosen state is written the card
-reads `Applying the chosen state` and the choices are disabled.
+The choice is stored per unit in TCS settings. The card carries a **Copy
+details** action for the full report; the list and a long error box scroll
+inside a fixed height. TotalMix Remote never displays this card; the tray
+presents it, and a connected TotalControl GUI may present the same question on
+TCS's behalf. While the chosen state is written the card reads `Applying the
+chosen state` and the choices are disabled.
 
 On the UCX TCS captures the pre-connect state before any write and compares
-it with TCS-state. The comparison covers the channel and FX settings: preamp
-gain, 48 V, Level, Inst, AutoSet, input mute, FX send, phase, M/S and input
-link; input EQ/low cut and dynamics; output volume, balance, mute, FX return,
-phase, EQ and dynamics; output link; and the device-backed Control Room
-effects (Speaker B, the monitor mutes, Mono and Dim). The stored input-mix
+it with TCS-state. It establishes the unit's pair-link state first, then
+compares a linked pair as one control: only the member the unit serves is
+listed, so one pair-wide difference produces one line. The comparison covers
+the channel and FX settings: preamp gain, 48 V, Level, Inst, AutoSet, input
+mute, FX send, phase, M/S and input link; input EQ/low cut and dynamics;
+output volume, balance, mute, FX return, phase, EQ and dynamics; output link;
+and the device-backed Control Room effects (Speaker B, the monitor mutes, Mono
+and Dim). The stored input-mix
 sends are compared from the same dump as a second group of mixer differences.
 The comparison covers the hardware-input sends; software-playback sends and
 the output fader are not part of it.

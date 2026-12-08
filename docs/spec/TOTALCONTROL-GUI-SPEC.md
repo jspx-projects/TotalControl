@@ -2423,7 +2423,9 @@ The Main Out and Speaker B assignments, the
 External Input and Talkback/Listenback sources, and the Mute FX flag are
 TCS-side and are not device differences. More than six differences are shown
 in a fixed-height scrollable list box instead of letting the dialog grow
-beyond the window.
+beyond the window. The card carries a **Copy details** action for the full
+report; a long error is shown in a bounded scrollable box with its own copy
+action.
 
 The tray presents the pending question as a card with the unit name, the
 decoded bullet list and the three choices. The chosen answer is applied before
