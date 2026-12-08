@@ -248,6 +248,9 @@ pub struct UcxComparison {
     base: Scene,
     backend: CoreBackend<MockDevice>,
     channel_device: Option<Scene>,
+    /// The state document carries the effect block.  An older document has
+    /// no effect value, so the device block is the baseline.
+    effects_in_state: bool,
     /// The user chose the device for the hardware-input mixer group.
     mixer_adopted: bool,
 }
@@ -271,11 +274,23 @@ impl UcxComparison {
         // stale host state; normalize it before comparing or saving.
         backend.normalize_monitor_links();
         let base = backend.device().capture_scene();
+        let effects_in_state = crate::live_state::parse(state)
+            .ok()
+            .and_then(|parsed| parsed.mixer)
+            .is_some_and(|mixer| {
+                mixer
+                    .monitor
+                    .global
+                    .fields
+                    .keys()
+                    .any(|field| is_effect_field(*field))
+            });
         Ok(Self {
             dump: UcxDump::default(),
             base,
             backend,
             channel_device: None,
+            effects_in_state,
             mixer_adopted: false,
         })
     }
@@ -283,6 +298,12 @@ impl UcxComparison {
     /// Use a captured pre-connect dump.
     pub fn with_dump(mut self, words: HashMap<u16, u16>) -> Self {
         self.dump = UcxDump::new(words);
+        if !self.effects_in_state {
+            // A document from before the effect fields existed has no TCS
+            // effect value.  Adopt the unit block into the comparison base so
+            // the first start does not invent a difference.
+            self.dump.apply_effects(&mut self.base);
+        }
         self
     }
 
@@ -373,6 +394,35 @@ impl UcxComparison {
         items.extend(self.mixer_differences());
         items
     }
+}
+
+/// Whether a monitor field belongs to the Reverb/Echo block.
+fn is_effect_field(field: crate::mixer_model::FieldId) -> bool {
+    use crate::mixer_model::FieldId;
+    matches!(
+        field,
+        FieldId::ReverbEnabled
+            | FieldId::ReverbType
+            | FieldId::ReverbPreDelay
+            | FieldId::ReverbLowCut
+            | FieldId::ReverbHighCut
+            | FieldId::ReverbAttack
+            | FieldId::ReverbHold
+            | FieldId::ReverbRelease
+            | FieldId::ReverbRoomScale
+            | FieldId::ReverbTime
+            | FieldId::ReverbHighDamp
+            | FieldId::ReverbSmoothness
+            | FieldId::ReverbVolume
+            | FieldId::ReverbWidth
+            | FieldId::EchoEnabled
+            | FieldId::EchoType
+            | FieldId::EchoDelay
+            | FieldId::EchoFeedback
+            | FieldId::EchoHighCut
+            | FieldId::EchoVolume
+            | FieldId::EchoWidth
+    )
 }
 
 /// Merge the channel/FX group.  The input sends belong to the mixer group
@@ -519,6 +569,33 @@ mod tests {
         assert!(
             items.iter().any(|item| item.contains("Reverb pre-delay")),
             "{items:?}"
+        );
+    }
+
+    #[test]
+    fn an_older_state_uses_the_device_effect_block_as_baseline() {
+        let source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&source.persist_live_state()).expect("document");
+        let fields = document["mixer"]["monitor"]["global"]["fields"]
+            .as_object_mut()
+            .expect("monitor fields");
+        fields.retain(|key, _| {
+            !key.starts_with("reverb_") && !key.starts_with("echo_")
+        });
+        let state = serde_json::to_vec(&document).expect("encode");
+
+        let mut words = HashMap::new();
+        words.insert(0x3c02, 200);
+        words.insert(0x3c22, 25);
+        let mut comparison = UcxComparison::new(Model::Ucx, &state)
+            .expect("comparison")
+            .with_dump(words);
+        let items = comparison.channel_differences();
+        assert!(
+            !items.iter().any(|item| item.contains("Reverb")
+                || item.contains("Echo")),
+            "an older state invented an effect difference: {items:?}"
         );
     }
 

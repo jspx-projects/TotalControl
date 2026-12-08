@@ -8698,6 +8698,17 @@ impl RmeDevice for Fireface {
                 }
             }
         }
+        if !self.is_uc() {
+            // Record enable is a device register on the UCX.  Write it after
+            // the strip and DSP batches so no later word in the scene pass
+            // can overwrite it.
+            for idx in 0..self.inputs.len() {
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(idx), ucx::offset::INPUT_RECORD),
+                    self.inputs[idx].record as u16,
+                )?;
+            }
+        }
         for idx in 0..self.playbacks.len() {
             if !self.is_uc() {
                 for p in 0..PAIRS {
@@ -14034,6 +14045,20 @@ mod tests {
         assert!(!dev.outputs()[1].phase_r);
         assert!(!dev.solo(ChannelId::Input(0)).unwrap());
         assert!(!dev.inputs()[0].solo);
+    }
+
+    #[test]
+    fn ucx_scene_writes_input_record_enable() {
+        let (mut dev, writes) = open(Model::Ucx);
+        let mut scene = dev.capture_scene();
+        scene.inputs[0].record = true;
+        scene.inputs[1].record = true;
+
+        dev.apply_scene(&scene).unwrap();
+
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x0003, 1)), "input 1 record register");
+        assert!(words.contains(&(0x0103, 1)), "input 2 record register");
     }
 
     #[test]

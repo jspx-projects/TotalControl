@@ -650,6 +650,22 @@ impl UcxDump {
         Some((*level, *pan))
     }
 
+    /// Apply only the effect block to `scene`, without reporting a
+    /// difference.
+    ///
+    /// A state document written before the effect fields existed has no TCS
+    /// value for them.  The unit's effect block is then the baseline, not a
+    /// difference.
+    pub fn apply_effects(&self, scene: &mut Scene) {
+        let mut ignored = Vec::new();
+        if let Some(reverb) = scene.settings.reverb.as_mut() {
+            apply_reverb(&self.words, reverb, &mut ignored);
+        }
+        if let Some(echo) = scene.settings.echo.as_mut() {
+            apply_echo(&self.words, echo, &mut ignored);
+        }
+    }
+
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
         self.differences_into(scene)
     }

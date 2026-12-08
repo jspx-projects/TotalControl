@@ -7176,6 +7176,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         records.push((SEQUENCE_KEY, f32_value(host.sequence as f32)));
 
         let changed = self.load_state_with(&records, true);
+        // Record enable is a device register on the UCX and a host leaf on
+        // the UC.  The scene pass can leave a later strip word on the same
+        // address, so write the authoritative typed value last.
+        self.sync_input_records(&mixer);
         // The typed mixer carries the user labels and the host trim values
         // that have no wire record.  Restore both after the record pass so
         // the empty name records cannot clear a saved label.
@@ -8333,6 +8337,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let partner_key =
             crate::state_map::channel_key(block, wire_partner, property, 0);
         let _ = self.write_record(partner_key, value);
+    }
+
+    /// Write every input record-enable flag from the typed mixer state.
+    fn sync_input_records(&mut self, mixer: &MixerState) {
+        let profile = mixer_profile::for_device(&self.device);
+        if profile.model == "Fireface UC" {
+            return;
+        }
+        for index in 0..self.device.inputs().len() {
+            let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
+                continue;
+            };
+            let on = mixer
+                .channels
+                .get(&id)
+                .and_then(|channel| channel.fields.get(&FieldId::Record))
+                .is_some_and(|field| matches!(field.value, Value::Bool(true)));
+            if let Err(error) = self.device.set_input_record(index, on) {
+                log::warn!("input record {index} write failed: {error}");
+            }
+        }
     }
 
     /// Restore the reference groups from their persisted settings after a
@@ -19438,6 +19463,25 @@ mod tests {
             .settings
             .fields
             .contains_key(&FieldId::LineInRef_58));
+    }
+
+    #[test]
+    fn a_linked_input_pair_mirrors_eq_enable() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("join pair");
+        backend.refresh_state();
+        let changed = backend.apply(&[(channel_key(0, 0, 0x0016, 0), f32_value(1.0))]);
+        assert!(changed.contains(&(channel_key(0, 0, 0x0016, 0), f32_value(1.0))));
+        assert!(backend.device().inputs()[0].eq.expect("eq 0").enabled);
+        assert!(
+            backend.device().inputs()[1].eq.expect("eq 1").enabled,
+            "the linked partner EQ did not mirror"
+        );
     }
 
     #[test]

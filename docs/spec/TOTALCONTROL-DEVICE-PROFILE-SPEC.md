@@ -104,7 +104,7 @@ model's protocol specification owns the read path and the evidence.
 
 | Group | UCX | UC |
 |---|---|---|
-| Input preamp | Requested dump; stored | `0x17` for 48 V, PAD, Inst and references; gain is live-only |
+| Input preamp | Requested dump; stored; record enable at `0xNN03` | `0x17` for 48 V, PAD, Inst and references; gain is live-only; record enable is host-side |
 | Input channel DSP | Requested dump; stored | Not readable; the mixer is host-written |
 | Output channel | Requested dump; stored; loopback hidden | Output fader is live-only; the other mixer fields are hidden; references are read with `0x17` |
 | Playback | Hidden | Hidden; EQ, dynamics and FX are absent |
