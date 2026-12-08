@@ -782,7 +782,8 @@ reports one item per group.
 A write to any member writes every member and the group register. The group
 transition is shared by a live Set, a typed load and a scene apply. The group
 is one startup comparison item. Inputs 3 and 4 keep their per-channel
-registers (`0x0208`, `0x0308`).
+registers (`0x0208`, `0x0308`); a typed load mirrors the even member to the
+odd through the pair mirror.
 
 The group rewrite is decoded from `model_setter` (`strip_fields_ucx.c` §6):
 field `0x04` on an input at or above 4 rewrites inputs 4..7, and field `0x04`
@@ -1744,10 +1745,17 @@ A refused Monitor-pair split and a refused Talk/Listen input-pair join are
 reported as load failures. They are not silent successes.
 
 The server cell store is the authority for `write_full_mixer`. The action
-replays every primary hardware cell through the same cell rows and write plan.
-A linked destination has one pair fader: the even side is replayed and the odd
-side is not replayed over it. The UCX path does not return early. The UC path
-does not write the device model instead of the server store.
+replays the complete source × destination matrix through the same cell rows
+and write plan. An absent cell is off and is replayed with the off sentinel;
+replaying only the stored cells leaves an old device send in place. A linked
+destination has one pair fader: the even side is replayed and the odd side is
+not replayed over it. The UCX path does not return early. The UC path does not
+write the device model instead of the server store.
+
+The live matrix coefficient and the stored input-mix record are separate
+spaces. The full write covers every primary hardware cell in both spaces. A
+fresh `0x3f99 = 0x0812` upload is the postcondition and the field-by-field
+comparison is the confirmation.
 
 ### 12.7 Startup input-mix law
 

@@ -7411,63 +7411,52 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // hardware cell through the same cell rows and write plan the live
         // action uses; the UCX path must not return early and the UC path must
         // not rewrite the device model instead of the server store.
-        let cells: Vec<(u8, usize, usize, f32, f32)> = self
-            .cells
-            .iter()
-            .filter(|((block, source, dest), _)| {
-                let dest = *dest as usize;
-                if dest < HARDWARE_DESTINATION_BASE {
-                    return false;
-                }
-                let offset = dest - HARDWARE_DESTINATION_BASE;
-                if offset >= self.device.outputs().len() {
-                    return false;
-                }
-                let source_count = if *block == serialize::BLOCK_SOURCE_INPUT {
-                    self.device.inputs().len()
-                } else {
-                    self.device.playbacks().len()
-                };
-                if *source as usize >= source_count {
-                    return false;
-                }
-                let internal = display_to_internal(&self.device, offset & !1);
-                let split_destination = !self.device.output_linked(internal / 2);
-                let side = offset % 2;
-                // A linked destination has one pair fader.  The odd side
-                // maps to the same device write, so replaying it with a stale
-                // leaf would overwrite the even side.
-                if !split_destination && side == 1 {
-                    return false;
-                }
-                // A linked source pair writes the even source to the left
-                // side and the odd source to the right side.  The other
-                // source cell at that side is not an authoritative device
-                // value and must not overwrite the side.
-                let linked_source = if *block == serialize::BLOCK_SOURCE_INPUT {
-                    self.device.input_pair_linked(*source as usize / 2)
-                } else {
-                    self.device.playback_linked(*source as usize / 2)
-                };
-                if linked_source {
-                    if split_destination && (*source as usize % 2) != side {
-                        return false;
+        let mut cells: Vec<(u8, usize, usize, f32, f32, bool)> = Vec::new();
+        for (block, source_count) in [
+            (
+                serialize::BLOCK_SOURCE_INPUT,
+                self.device.inputs().len(),
+            ),
+            (
+                serialize::BLOCK_SOURCE_PLAYBACK,
+                self.device.playbacks().len(),
+            ),
+        ] {
+            for source in 0..source_count {
+                for dest in HARDWARE_DESTINATION_BASE
+                    ..HARDWARE_DESTINATION_BASE + self.device.outputs().len()
+                {
+                    if !self.full_mixer_cell_is_primary(block, source, dest) {
+                        continue;
                     }
-                    if !split_destination && *source as usize % 2 == 1 {
-                        return false;
-                    }
+                    let stored = self
+                        .cells
+                        .get(&(block, source as u8, dest as u8))
+                        .copied();
+                    let cell = stored.unwrap_or(CellValue {
+                        level: serialize::CELL_OFF_DB,
+                        pan: 0.0,
+                        flags: 0.0,
+                        materialised: false,
+                    });
+                    cells.push((
+                        block,
+                        source,
+                        dest,
+                        cell.level,
+                        cell.pan,
+                        stored.is_some(),
+                    ));
                 }
-                true
-            })
-            .map(|((block, source, dest), cell)| {
-                (*block, *source as usize, *dest as usize, cell.level, cell.pan)
-            })
-            .collect();
+            }
+        }
         let previous = self.begin_action();
         self.loading = true;
-        for (block, source, dest, level, pan) in cells {
+        for (block, source, dest, level, pan, stored) in cells {
             self.run_cell_laws(block, source, dest, 0, level);
-            self.run_cell_laws(block, source, dest, 1, pan);
+            if stored {
+                self.run_cell_laws(block, source, dest, 1, pan);
+            }
         }
         self.loading = false;
         let outcome = self.finish_action(previous);
@@ -7575,6 +7564,48 @@ fn fill_output_meters(words: &mut [u32; meter::SLOTS], outputs: &[MeterReading])
 }
 
 impl<D: RmeDevice + Send> CoreBackend<D> {
+    /// Whether one source and one hardware destination is a primary device
+    /// write in the complete matrix.  A linked destination has one pair
+    /// fader; a linked source has one representative per side on a split
+    /// destination.
+    fn full_mixer_cell_is_primary(&self, block: u8, source: usize, dest: usize) -> bool {
+        if dest < HARDWARE_DESTINATION_BASE {
+            return false;
+        }
+        let offset = dest - HARDWARE_DESTINATION_BASE;
+        if offset >= self.device.outputs().len() {
+            return false;
+        }
+        let source_count = match block {
+            serialize::BLOCK_SOURCE_INPUT => self.device.inputs().len(),
+            serialize::BLOCK_SOURCE_PLAYBACK => self.device.playbacks().len(),
+            _ => return false,
+        };
+        if source >= source_count {
+            return false;
+        }
+        let internal = display_to_internal(&self.device, offset & !1);
+        let split_destination = !self.device.output_linked(internal / 2);
+        let side = offset % 2;
+        if !split_destination && side == 1 {
+            return false;
+        }
+        let linked_source = if block == serialize::BLOCK_SOURCE_INPUT {
+            self.device.input_pair_linked(source / 2)
+        } else {
+            self.device.playback_linked(source / 2)
+        };
+        if linked_source {
+            if split_destination && source % 2 != side {
+                return false;
+            }
+            if !split_destination && source % 2 == 1 {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Apply one record through the semantic channel actions.
     ///
     /// Returns `true` when the record was handled by a typed action.
@@ -8228,7 +8259,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // share one code, the three line output pairs share one code, and
         // the Phones pair has its own.  The group transition writes every
         // member and the group register, so it replaces the pair mirror.
-        if property == 0x0004 {
+        if property == 0x0004
+            && (block == serialize::BLOCK_SOURCE_OUTPUT
+                || (block == serialize::BLOCK_SOURCE_INPUT
+                    && (4..8).contains(&channel)))
+        {
             self.mirror_reference_group(block, channel, value);
             return;
         }
@@ -14942,6 +14977,74 @@ mod tests {
         assert!(
             backend.device().matrix_cell(ChannelId::Input(0), 2).is_none(),
             "a muted source writes no device send"
+        );
+    }
+
+    #[test]
+    fn a_full_mixer_write_clears_an_absent_phones_cell() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let dest = backend.input_mix_destination(0);
+        let internal = display_to_internal(&backend.device, (dest - HARDWARE_DESTINATION_BASE) & !1);
+        let pair = internal / 2;
+        assert_eq!(pair, 0, "display pair 0 is Phones on the UCX");
+        backend
+            .device_mut()
+            .set_output_linked(pair, true)
+            .expect("join Phones");
+        backend
+            .device_mut()
+            .set_volume(ChannelId::Input(4), pair, 0.5)
+            .expect("write a Phones send");
+        assert!(
+            backend
+                .device()
+                .volume(ChannelId::Input(4), pair)
+                .expect("device send")
+                > 0.1
+        );
+
+        backend.write_full_mixer();
+
+        let actual = backend
+            .device()
+            .volume(ChannelId::Input(4), pair)
+            .expect("device send");
+        assert!(
+            actual < 0.001,
+            "an absent Phones cell is off and must be written off, got {actual}"
+        );
+    }
+
+    #[test]
+    fn a_full_mixer_write_clears_an_absent_cell() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let internal = display_to_internal(&backend.device, 0);
+        let pair = internal / 2;
+        backend
+            .device_mut()
+            .set_output_linked(pair, true)
+            .expect("join the destination pair");
+        backend
+            .device_mut()
+            .set_volume(ChannelId::Input(0), pair, 0.5)
+            .expect("write a device send");
+        assert!(
+            backend
+                .device()
+                .volume(ChannelId::Input(0), pair)
+                .expect("device send")
+                > 0.1
+        );
+
+        backend.write_full_mixer();
+
+        let actual = backend
+            .device()
+            .volume(ChannelId::Input(0), pair)
+            .expect("device send");
+        assert!(
+            actual < 0.001,
+            "an absent cell is off and must be written off, got {actual}"
         );
     }
 

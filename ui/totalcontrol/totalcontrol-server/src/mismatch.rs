@@ -562,8 +562,19 @@ mod tests {
         assert!(items.iter().any(|item| item.contains("AN3 Level")), "{items:?}");
 
         // Keeping TCS-state writes the visible value to both device members.
+        // The target starts with the unit's LoGain on both sides, so the
+        // load must overwrite the hidden odd member as well as the even one.
         let document = comparison.document().expect("document");
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        restored.device_mut().set_input_pair_linked(2, true).unwrap();
+        restored
+            .device_mut()
+            .set_input_level(2, InputLevel::LoGain)
+            .unwrap();
+        restored
+            .device_mut()
+            .set_input_level(3, InputLevel::LoGain)
+            .unwrap();
         restored.load_live_state(&document).expect("load");
         assert_eq!(
             restored.device().inputs()[2].level,
