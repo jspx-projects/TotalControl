@@ -131,3 +131,60 @@ changed.
 7. Capture the options word in normal mode and in Class Compliant mode, and
    capture MIDI port 2 SysEx while TotalMix FX for iPad changes the mixer.
    This decides whether bit 11 is CC-specific or the general MIDI enable.
+
+## 8. Driver write inventory and RME comparison
+
+| Write | Linux driver now | macOS kext | Windows driver | Owner |
+|---|---|---|---|---|
+| `0x16` channel init | yes | yes, 18 pairs | yes, 60/30 slots | driver, stream format |
+| `0x1b` DDS quad | yes at connect | one active DDS word at rate/start | quad at connect | driver, stream clock |
+| `0x10/0x0030` rate family | yes | yes | combined with options | driver, stream clock |
+| `0x10/0x0800` MIDI on | yes in the init group | not in the rate/init analysis | yes | driver, transport |
+| `0x10/0x3000` interface mode | yes | no | yes | driver, transport |
+| `0x10/0x8000` large buffer | yes at stream start, unconditionally | not found in the kext analysis | yes, sized by the buffer | driver, transport; needs the size condition |
+| `0x1d` stream start | yes | stream start/stop | yes | driver |
+| `0x13` / `0x14` mute | yes | yes | yes | driver |
+| `0x20` global enable | UC yes | not the UCX path | UC/Windows | driver, transport |
+| `0x10/0xb800` UC init | UC yes | no (AP) | UC PC yes | driver, UC Windows personality |
+| `0x10/0x05ff` options | removed | no | yes | host app |
+| `0x17/0x0fc0` level | removed | no | yes | host app |
+| options commit on rate change | removed | no | yes | host app; UC needs a test |
+| mixer, loopback, dump | no | TotalMix | TotalMix | host app |
+
+Nothing user-settable remains in the driver after the options and level
+removal. The remaining writes are transport and stream clock.
+
+## 9. Rate-change behavior
+
+- **Windows driver 1.277:** the rate apply builds the combined family and
+  cached options word and writes it under mask `0x5ff`. The UCX
+  settings-dialog capture at 34.06 shows `0x10/1487 = 0x0008` plus the DDS
+  quad and the level word `0x17/0x0fc0`. The options are re-emitted from
+  cache; they are not a user change.
+- **macOS kext `hwSetSampleRate`:** writes one active DDS word and the family
+  word under `0x30`. It does not write the options or the level.
+- **Linux driver now:** `ff_set_rate_int` writes DDS + family; the UCX IF5
+  path writes family only. No options, no level. This matches the macOS
+  kext, not the Windows combined write.
+- The host app writes the options and level when the setting changes. If a
+  Windows-style combined commit is required, the app can re-emit them on a
+  rate apply; the driver stays transport-only.
+- **Risk:** the UC interrupt path used the Windows options commit. It was
+  removed in the settings-ownership change. A UC rate-change hardware test
+  is required. If the UC needs the commit, restore a narrow read-modify-write
+  as a transport step, not a settings write.
+
+## 10. Candidates for the next driver simplification
+
+1. Replace the four-word DDS quad with the active DDS word at connect/start,
+   matching the macOS kext. Test every rate family.
+2. Test removing the `0x10/0x3000`/`0x10/0x0800` init group. The macOS kext
+   does not use it; the Windows interrupt transport may need it.
+3. Compare the 60/30-slot channel init with the macOS 18-pair init. Keep only
+   what the Windows personality needs.
+4. Test the UC `0x10/0xb800` init against the macOS AP behaviour.
+5. Make the large-buffer bit conditional on the actual ALSA buffer size
+   instead of setting it unconditionally at stream start.
+
+Each is a transport change with a hardware test; none moves a user setting
+into or out of the driver.
