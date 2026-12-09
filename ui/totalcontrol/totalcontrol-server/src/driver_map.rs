@@ -429,7 +429,7 @@ impl DriverRow {
                 }
             }
             (Family::Input, field) if is_input_eq_field(field) => {
-                execute_input_eq(device, channel, field, value)
+                execute_input_eq(self, device, channel, field, value)
             }
             (Family::Input, field) if is_input_dynamics_field(field) => {
                 execute_input_dynamics(device, channel, field, value)
@@ -600,6 +600,7 @@ fn is_input_eq_field(field: FieldId) -> bool {
 
 /// Execute one input EQ write through the decoded granular setters.
 fn execute_input_eq<D: RmeDevice>(
+    row: &DriverRow,
     device: &mut D,
     channel: ChannelId,
     field: FieldId,
@@ -608,6 +609,34 @@ fn execute_input_eq<D: RmeDevice>(
     let ChannelId::Input(index) = channel else {
         return WriteOutcome::Rejected;
     };
+    // Binding first: scalar conversion mirrors the setter arms below.
+    let scalar = match field {
+        FieldId::EqEnabled | FieldId::LowCutEnabled => match value {
+            Value::Bool(on) => Some(Scalar::Bool(on)),
+            _ => None,
+        },
+        FieldId::LowCutSlope => match value {
+            Value::Number(code) => {
+                Some(Scalar::Index(reset_defaults::low_cut_slope_db(code) as u32))
+            }
+            _ => None,
+        },
+        FieldId::EqBand1Type | FieldId::EqBand3Type => match value {
+            Value::Number(code) => {
+                Some(Scalar::Index(code.round().clamp(0.0, 3.0) as u32))
+            }
+            _ => None,
+        },
+        _ => match value {
+            Value::Number(number) => Some(Scalar::Number(number)),
+            _ => None,
+        },
+    };
+    if let Some(scalar) = scalar {
+        if let Some(outcome) = row.execute_binding(device, channel, scalar) {
+            return outcome;
+        }
+    }
     let result = match field {
         FieldId::LowCutEnabled => {
             let Value::Bool(on) = value else {

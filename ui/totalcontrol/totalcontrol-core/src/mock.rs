@@ -438,6 +438,16 @@ impl MockDevice {
     }
 }
 
+/// Mirror of the server's band-type code map for the mock machine.
+fn mock_band_type(band: usize, code: u32) -> EqBandType {
+    match (band, code.min(3)) {
+        (0, 1) => EqBandType::LowShelf,
+        (2, 1) => EqBandType::HighShelf,
+        (2, 2) => EqBandType::LowPass,
+        _ => EqBandType::Bell,
+    }
+}
+
 impl RmeDevice for MockDevice {
     fn model_name(&self) -> &str {
         &self.model_name
@@ -1401,6 +1411,43 @@ impl RmeDevice for MockDevice {
             (FieldId::PreampGain, Scalar::Index(gain)) => self.set_input_gain(input, gain),
             (FieldId::FxSend, Scalar::Number(db)) => {
                 self.set_channel_fx_send(ChannelId::Input(input), db)
+            }
+            (FieldId::EqEnabled, Scalar::Bool(on)) => self.set_eq_enabled(input, on),
+            (FieldId::LowCutEnabled, Scalar::Bool(on)) => {
+                self.set_eq_low_cut_enabled(input, on)
+            }
+            (FieldId::LowCutFreq, Scalar::Number(hz)) => {
+                self.set_eq_low_cut_freq(input, hz.round().clamp(20.0, 500.0) as u16)
+            }
+            (FieldId::LowCutSlope, Scalar::Index(slope)) => {
+                self.set_eq_low_cut_slope(input, slope.min(255) as u8)
+            }
+            (FieldId::EqBand1Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 0, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand2Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 1, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand3Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 2, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand1Q, Scalar::Number(q)) => self.set_eq_band_q(input, 0, q),
+            (FieldId::EqBand2Q, Scalar::Number(q)) => self.set_eq_band_q(input, 1, q),
+            (FieldId::EqBand3Q, Scalar::Number(q)) => self.set_eq_band_q(input, 2, q),
+            (FieldId::EqBand1Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 0, db)
+            }
+            (FieldId::EqBand2Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 1, db)
+            }
+            (FieldId::EqBand3Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 2, db)
+            }
+            (FieldId::EqBand1Type, Scalar::Index(code)) => {
+                self.set_eq_band_type(input, 0, mock_band_type(0, code))
+            }
+            (FieldId::EqBand3Type, Scalar::Index(code)) => {
+                self.set_eq_band_type(input, 2, mock_band_type(2, code))
             }
             (other, _) => Err(Error::InvalidChannel(format!(
                 "no mock machine update for field {other:?}"
