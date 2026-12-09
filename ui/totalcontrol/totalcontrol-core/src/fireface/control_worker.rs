@@ -434,6 +434,27 @@ impl WorkerQueue {
     }
 }
 
+/// One executed unit of the device write stream, in execution order.
+///
+/// A word run is recorded as one frame holding the run's expanded words;
+/// the pacing layer may split the run into smaller bursts on the wire.
+/// Recording happens on the worker paths only; the synchronous fallback
+/// (`exec_batch_inline`) is not recorded. The log is a test and
+/// differential oracle: it shows what the sink received, after the
+/// journal's coalescing, which setter-level records cannot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WireFrame {
+    Words(Vec<(u16, u16)>),
+    Vendor {
+        request: u8,
+        direction: Direction,
+        value: u16,
+        index: u16,
+        data: Vec<u8>,
+    },
+    Flush,
+}
+
 /// Control-I/O worker handle. The calling thread queues words and vendor
 /// requests and returns; the worker executes them in submission order
 /// and owns the burst cadence.
@@ -442,13 +463,37 @@ pub(crate) struct AsyncWriter {
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
+type FrameLog = Arc<Mutex<Vec<WireFrame>>>;
+
+fn record(log: &Option<FrameLog>, frame: WireFrame) {
+    if let Some(log) = log {
+        log.lock().unwrap().push(frame);
+    }
+}
+
 impl AsyncWriter {
     pub(crate) fn new(sink: Arc<Mutex<Box<dyn ControlSink>>>) -> Option<Self> {
+        Self::with_frame_log(sink, None)
+    }
+
+    /// Start a worker that appends every executed frame to `log`.
+    /// Production backends use [`AsyncWriter::new`] and record nothing.
+    pub(crate) fn new_with_frame_log(
+        sink: Arc<Mutex<Box<dyn ControlSink>>>,
+        log: FrameLog,
+    ) -> Option<Self> {
+        Self::with_frame_log(sink, Some(log))
+    }
+
+    fn with_frame_log(
+        sink: Arc<Mutex<Box<dyn ControlSink>>>,
+        frame_log: Option<FrameLog>,
+    ) -> Option<Self> {
         let queue = Arc::new(WorkerQueue::new());
         let worker_queue = Arc::clone(&queue);
         match thread::Builder::new()
             .name("totalcontrol-control-io".into())
-            .spawn(move || writer_loop(worker_queue, sink))
+            .spawn(move || writer_loop(worker_queue, sink, frame_log))
         {
             Ok(join) => Some(Self {
                 queue,
@@ -561,24 +606,53 @@ fn writer_stopped() -> Error {
     Error::Io(std::io::Error::other("control-I/O worker stopped"))
 }
 
-fn writer_loop(queue: Arc<WorkerQueue>, sink: Arc<Mutex<Box<dyn ControlSink>>>) {
+fn writer_loop(
+    queue: Arc<WorkerQueue>,
+    sink: Arc<Mutex<Box<dyn ControlSink>>>,
+    frame_log: Option<FrameLog>,
+) {
     while let Some(segment) = queue.recv() {
         match segment {
-            Segment::Words(run) => execute_words(&sink, &run),
-            Segment::Vendors(run) => execute_vendors(&sink, &run.writes),
-            Segment::Barrier(command) => execute_barrier(&sink, command),
+            Segment::Words(run) => execute_words(&sink, &run, &frame_log),
+            Segment::Vendors(run) => execute_vendors(&sink, &run.writes, &frame_log),
+            Segment::Barrier(command) => execute_barrier(&sink, command, &frame_log),
         }
     }
 }
 
 /// Send one coalesced value run with the device pacing.
-fn execute_words(sink: &Arc<Mutex<Box<dyn ControlSink>>>, run: &WordSegment) {
+fn execute_words(
+    sink: &Arc<Mutex<Box<dyn ControlSink>>>,
+    run: &WordSegment,
+    frame_log: &Option<FrameLog>,
+) {
+    if frame_log.is_some() {
+        let mut words = Vec::new();
+        for entry in &run.entries {
+            entry.append(&mut words);
+        }
+        record(frame_log, WireFrame::Words(words));
+    }
     let _ = paced_entries(sink, &run.entries);
 }
 
 /// Send one coalesced vendor state run in order.
-fn execute_vendors(sink: &Arc<Mutex<Box<dyn ControlSink>>>, writes: &[(u8, u16, u16)]) {
+fn execute_vendors(
+    sink: &Arc<Mutex<Box<dyn ControlSink>>>,
+    writes: &[(u8, u16, u16)],
+    frame_log: &Option<FrameLog>,
+) {
     for &(request, value, index) in writes {
+        record(
+            frame_log,
+            WireFrame::Vendor {
+                request,
+                direction: Direction::Out,
+                value,
+                index,
+                data: Vec::new(),
+            },
+        );
         if let Err(e) = sink
             .lock()
             .unwrap()
@@ -591,7 +665,11 @@ fn execute_vendors(sink: &Arc<Mutex<Box<dyn ControlSink>>>, writes: &[(u8, u16, 
 
 /// Execute one barrier in submission order. The state sealed before it has
 /// already been sent, so a read or flush observes every earlier write.
-fn execute_barrier(sink: &Arc<Mutex<Box<dyn ControlSink>>>, cmd: WriterCommand) {
+fn execute_barrier(
+    sink: &Arc<Mutex<Box<dyn ControlSink>>>,
+    cmd: WriterCommand,
+    frame_log: &Option<FrameLog>,
+) {
     match cmd {
         WriterCommand::Vendor {
             request,
@@ -601,6 +679,16 @@ fn execute_barrier(sink: &Arc<Mutex<Box<dyn ControlSink>>>, cmd: WriterCommand) 
             data,
             reply,
         } => {
+            record(
+                frame_log,
+                WireFrame::Vendor {
+                    request,
+                    direction,
+                    value,
+                    index,
+                    data: data.clone(),
+                },
+            );
             let result = sink
                 .lock()
                 .unwrap()
@@ -618,6 +706,7 @@ fn execute_barrier(sink: &Arc<Mutex<Box<dyn ControlSink>>>, cmd: WriterCommand) 
             }
         }
         WriterCommand::Flush(reply) => {
+            record(frame_log, WireFrame::Flush);
             let _ = reply.send(Ok(()));
         }
     }
@@ -1126,6 +1215,41 @@ mod tests {
         assert_eq!(
             *log.lock().unwrap(),
             vec![Observed::Words(vec![(0x1000, 2), (0x1004, 4)])]
+        );
+    }
+
+    #[test]
+    fn the_frame_log_records_executed_frames_in_order() {
+        let sink_log = Arc::new(Mutex::new(Vec::new()));
+        let frames: FrameLog = Arc::new(Mutex::new(Vec::new()));
+        let writer = AsyncWriter::new_with_frame_log(
+            Arc::new(Mutex::new(Box::new(RecordingSink {
+                log: Arc::clone(&sink_log),
+                gate: None,
+            }))),
+            Arc::clone(&frames),
+        )
+        .expect("worker starts");
+
+        writer.send_words(vec![(0x1000, 7)]).expect("words");
+        writer
+            .send_vendor(0x12, Direction::Out, 0x4000, 3, &[])
+            .expect("vendor state");
+        writer.flush().expect("flush");
+
+        assert_eq!(
+            *frames.lock().unwrap(),
+            vec![
+                WireFrame::Words(vec![(0x1000, 7)]),
+                WireFrame::Vendor {
+                    request: 0x12,
+                    direction: Direction::Out,
+                    value: 0x4000,
+                    index: 3,
+                    data: Vec::new(),
+                },
+                WireFrame::Flush,
+            ]
         );
     }
 }
