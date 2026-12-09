@@ -298,19 +298,23 @@ source = 18..35  software playback channels
 block  = 0..17   hardware output blocks
 ```
 
-The Mac TMFX host class packs a write as `wValue = level >> 2` (arithmetic
-shift) and `wIndex` bits 14:15 = `level & 3`, for cells and masters alike
-(`CCardIOUC::SetGain`).  The effective level is the 12-bit `wValue`;
-`0x2000` is 0 dB.  Whether cell callers pass `level & 3` as zero, and
-whether bits 14:15 select submix banks at the device, is open.
+The TMFX host classes pack a write as `wValue = level >> 2` and
+`wIndex` bits 14:15 = `level & 3`, for cells and masters alike
+(`CCardIOUC::SetGain` on the Mac; the Windows host passes
+`level = round(linear × 32768)` unmasked and its driver applies the
+same packing).  The effective level is the 12-bit `wValue`;
+`0x2000` is 0 dB.  What the device does with `wIndex` bits 14:15 on a
+cell write is open: the bits may carry the level's low two bits, or
+select submix banks, or both by write kind.  An output-balance change
+writes the left and right masters in each bank (capture-verified);
+whether the bank bits or the level low bits govern that write is part
+of the same open question.
 
 For a stereo pair, source `N` writes the left cell in block `2p` and source
 `N + 1` writes the right cell in block `2p + 1`; `p` is the output pair.
 
 The output masters use `wIndex = 992 + block`.  The block order is the
-reference mixer's display order: AN1/2 is `0`, and Phones 7/8 is `6`.  The four submix
-banks occupy `wIndex` bits 14:15; an output-balance change writes the left and
-right masters in each bank.
+reference mixer's display order: AN1/2 is `0`, and Phones 7/8 is `6`.
 
 Input phase uses request `0x18`:
 
