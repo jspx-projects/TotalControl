@@ -188,7 +188,7 @@ impl DriverRow {
         &self,
         device: &mut D,
         channel: ChannelId,
-        on: bool,
+        scalar: Scalar,
     ) -> Option<WriteOutcome> {
         let DeviceWrite::UcxChannel { offset } = self.write else {
             return None;
@@ -204,7 +204,7 @@ impl DriverRow {
         let ChannelId::Input(index) = channel else {
             return None;
         };
-        Some(match device.apply_binding(binding, index, Scalar::Bool(on)) {
+        Some(match device.apply_binding(binding, index, scalar) {
             Ok(()) => WriteOutcome::Acked,
             Err(error) => {
                 log::warn!("binding write failed for {:?}: {error}", self.field);
@@ -242,7 +242,7 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
                     return outcome;
                 }
                 match device.set_phase(index, on) {
@@ -260,6 +260,9 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
+                    return outcome;
+                }
                 match device.set_input_phantom(index, on) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
@@ -290,7 +293,7 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
                     return outcome;
                 }
                 match device.set_input_record(index, on) {
@@ -308,7 +311,7 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
                     return outcome;
                 }
                 match device.set_autoset(index, on) {
@@ -371,7 +374,13 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                match device.set_ref_level(index, code.round().clamp(0.0, 255.0) as u16) {
+                let raw = code.round().clamp(0.0, 255.0) as u16;
+                if let Some(outcome) =
+                    self.execute_binding(device, channel, Scalar::Index(raw as u32))
+                {
+                    return outcome;
+                }
+                match device.set_ref_level(index, raw) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
                         log::warn!("input {index} reference level write failed: {error}");

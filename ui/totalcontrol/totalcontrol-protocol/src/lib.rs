@@ -198,6 +198,10 @@ pub enum WireWrite {
 pub enum Codec {
     /// Encode a bool as the wire word 0 or 1.
     BoolWord,
+    /// Encode an index scalar as an `InputLevel` code word. An index
+    /// with no level mapping encodes as the +4 dBu code, mirroring the
+    /// input level setter's fallback.
+    LevelCodeWord,
 }
 
 /// The UCX-class atomic input bool bindings: one channel word per
@@ -218,6 +222,24 @@ pub static UCX_INPUT_BINDINGS: &[FieldBinding] = &[
         field: FieldId::AutoSet,
         wire: WireWrite::UcxChannelWord { offset: 0x0a },
         codec: Codec::BoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UCX"],
+        spec: "FIREFFACE-UCX-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::Phantom,
+        wire: WireWrite::UcxChannelWord { offset: 0x08 },
+        codec: Codec::BoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UCX"],
+        spec: "FIREFFACE-UCX-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::ReferenceLevel,
+        wire: WireWrite::UcxChannelWord { offset: 0x08 },
+        codec: Codec::LevelCodeWord,
         readback: Readback::Device,
         verified_for: &["Fireface UCX"],
         spec: "FIREFFACE-UCX-PROTOCOL-SPEC",

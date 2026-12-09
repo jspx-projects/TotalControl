@@ -3332,16 +3332,18 @@ impl Fireface {
                 binding.wire
             )));
         };
-        if binding.codec != Codec::BoolWord {
-            return Err(Error::InvalidChannel(format!(
-                "unsupported codec for binding execution: {:?}",
-                binding.codec
-            )));
-        }
-        let Scalar::Bool(on) = scalar else {
-            return Err(Error::InvalidChannel(
-                "BoolWord binding requires a bool scalar".into(),
-            ));
+        let on = match (binding.codec, scalar) {
+            (Codec::BoolWord, Scalar::Bool(on)) => Some(on),
+            (Codec::LevelCodeWord, Scalar::Index(raw)) => {
+                let _ = raw;
+                None
+            }
+            _ => {
+                return Err(Error::InvalidChannel(format!(
+                    "codec {:?} does not accept scalar {:?}",
+                    binding.codec, scalar
+                )))
+            }
         };
         if self.is_uc() {
             return Err(Error::InvalidChannel(
@@ -3354,6 +3356,7 @@ impl Fireface {
         // Field guards and model order mirror the setters.
         match binding.field {
             FieldId::Phase => {
+                let on = on.expect("bool scalar checked above");
                 self.write_word(
                     ucx::channel_reg(ucx::input_channel(input), offset),
                     on as u16,
@@ -3361,6 +3364,7 @@ impl Fireface {
                 self.inputs[input].phase = on;
             }
             FieldId::AutoSet => {
+                let on = on.expect("bool scalar checked above");
                 if input >= 2 {
                     return Err(Error::InvalidChannel(format!(
                         "input {input} has no AutoSet on the UCX"
@@ -3373,11 +3377,51 @@ impl Fireface {
                 self.inputs[input].autoset = on;
             }
             FieldId::Record => {
+                let on = on.expect("bool scalar checked above");
                 self.inputs[input].record = on;
                 self.write_word(
                     ucx::channel_reg(ucx::input_channel(input), offset),
                     on as u16,
                 )?;
+            }
+            FieldId::Phantom => {
+                let on = on.expect("bool scalar checked above");
+                if input >= 2 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no phantom switch on the UCX"
+                    )));
+                }
+                // Mirror the trait pair wrapper: a linked pair writes
+                // both members, addressed channel first.
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(target), offset),
+                        on as u16,
+                    )?;
+                    self.inputs[target].phantom = on;
+                }
+            }
+            FieldId::ReferenceLevel => {
+                let Scalar::Index(raw) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "LevelCodeWord binding requires an index scalar".into(),
+                    ));
+                };
+                let raw = raw.min(u16::MAX as u32) as u16;
+                if (2..4).contains(&input) {
+                    let level =
+                        InputLevel::from_code(raw).unwrap_or(InputLevel::Plus4dBu);
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(input), offset),
+                        level.code(),
+                    )?;
+                }
+                self.inputs[input].ref_level = raw;
+                self.inputs[input].level = InputLevel::from_code(raw);
             }
             other => {
                 return Err(Error::InvalidChannel(format!(
@@ -13425,6 +13469,47 @@ mod tests {
                 .unwrap();
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[2].record, machine.inputs()[2].record);
+        }
+    }
+
+    #[test]
+    fn machine_phantom_and_reference_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // Phantom on inputs 0/1 (pair-aware), error path on input 2.
+        for (idx, on) in [(0usize, true), (1, false), (2, true)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_phantom(idx, on);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Phantom).expect("phantom binding");
+            let machine_result = machine.apply_binding(binding, idx, Scalar::Bool(on));
+            assert_eq!(
+                setter_result.is_err(),
+                machine_result.is_err(),
+                "phantom idx {idx} error parity"
+            );
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].phantom, machine.inputs()[idx].phantom);
+        }
+        // ReferenceLevel: writes NN08 only on inputs 2/3; model-only
+        // elsewhere; unmapped codes fall back to the +4 dBu word.
+        for (idx, raw) in [(2usize, 1u32), (3, 99), (0, 1)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_ref_level(idx, raw as u16).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding =
+                ucx_input_binding(FieldId::ReferenceLevel).expect("reference binding");
+            machine
+                .apply_binding(binding, idx, Scalar::Index(raw))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].ref_level, machine.inputs()[idx].ref_level);
+            assert_eq!(dev.inputs()[idx].level, machine.inputs()[idx].level);
         }
     }
 

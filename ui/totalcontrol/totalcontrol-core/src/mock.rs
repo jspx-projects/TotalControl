@@ -1390,16 +1390,15 @@ impl RmeDevice for MockDevice {
         scalar: totalcontrol_protocol::Scalar,
     ) -> Result<(), Error> {
         use totalcontrol_protocol::{FieldId, Scalar};
-        let Scalar::Bool(on) = scalar else {
-            return Err(Error::InvalidChannel(
-                "binding machine requires a bool scalar".into(),
-            ));
-        };
-        match binding.field {
-            FieldId::Phase => self.set_phase(input, on),
-            FieldId::AutoSet => self.set_autoset(input, on),
-            FieldId::Record => self.set_input_record(input, on),
-            other => Err(Error::InvalidChannel(format!(
+        match (binding.field, scalar) {
+            (FieldId::Phase, Scalar::Bool(on)) => self.set_phase(input, on),
+            (FieldId::AutoSet, Scalar::Bool(on)) => self.set_autoset(input, on),
+            (FieldId::Record, Scalar::Bool(on)) => self.set_input_record(input, on),
+            (FieldId::Phantom, Scalar::Bool(on)) => self.set_input_phantom(input, on),
+            (FieldId::ReferenceLevel, Scalar::Index(raw)) => {
+                self.set_ref_level(input, raw.min(u16::MAX as u32) as u16)
+            }
+            (other, _) => Err(Error::InvalidChannel(format!(
                 "no mock machine update for field {other:?}"
             ))),
         }
