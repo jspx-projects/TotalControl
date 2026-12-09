@@ -190,16 +190,30 @@ impl MockDevice {
         // The descriptor defaults of the host-owned strip leaves.  A served
         // state overrides every displayed channel; the hidden leaves keep
         // these values and become served when a pair splits.
-        for ch in inputs.iter_mut() {
-            ch.ref_level = 1;
+        for (index, ch) in inputs.iter_mut().enumerate() {
+            // The line reference is one group on the UC and one group for
+            // inputs 5-8 on the UCX.  Reference leaves follow the group.
+            ch.ref_level = if index >= 4 {
+                0
+            } else if !capabilities.input_level {
+                0
+            } else {
+                1
+            };
             ch.fx_send_db = -300.0;
         }
         let mut playbacks = profile.build_playbacks();
         for ch in playbacks.iter_mut() {
             ch.fx_send_db = -300.0;
         }
-        for ch in outputs.iter_mut() {
-            ch.ref_level = 1;
+        for (index, ch) in outputs.iter_mut().enumerate() {
+            // Phones uses its pair reference; the three line-output pairs
+            // share the line-output reference.
+            ch.ref_level = match index {
+                0 | 1 => 1,
+                2..=7 => 2,
+                _ => 1,
+            };
         }
 
         let fx = capabilities.fx;
@@ -543,6 +557,14 @@ impl RmeDevice for MockDevice {
 
     fn matrix_uses_display_order(&self) -> bool {
         self.is_uc()
+    }
+
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        let Some(input) = self.inputs.get_mut(idx) else {
+            return Err(Error::InvalidChannel(format!("input {idx}")));
+        };
+        input.record = on;
+        Ok(())
     }
 
     fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {

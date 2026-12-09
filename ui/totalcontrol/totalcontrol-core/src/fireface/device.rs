@@ -4291,6 +4291,23 @@ impl Fireface {
 
     /// Toggle M/S processing on a linked input pair.  The UC writes the
     /// matrix only; the UCX also writes `NN05` on both channels.
+    /// Toggle record enable on one hardware input (`0xNN03`).
+    pub fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if idx >= self.inputs.len() {
+            return Err(Error::InvalidChannel(format!("input {idx}")));
+        }
+        if let Some(input) = self.inputs.get_mut(idx) {
+            input.record = on;
+        }
+        if self.is_uc() {
+            return Ok(());
+        }
+        self.write_word(
+            ucx::channel_reg(ucx::input_channel(idx), ucx::offset::INPUT_RECORD),
+            on as u16,
+        )
+    }
+
     pub fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         if idx >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("input {idx}")));
@@ -6999,6 +7016,10 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        <Fireface>::set_input_record(self, idx, on)
+    }
+
     fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
         <Fireface>::set_input_ms_proc(self, idx, on)
     }
@@ -8675,6 +8696,17 @@ impl RmeDevice for Fireface {
                 } else if let Some(dynamics) = self.inputs[idx].dynamics {
                     self.ucx_write_dynamics(ChannelId::Input(idx), &dynamics)?;
                 }
+            }
+        }
+        if !self.is_uc() {
+            // Record enable is a device register on the UCX.  Write it after
+            // the strip and DSP batches so no later word in the scene pass
+            // can overwrite it.
+            for idx in 0..self.inputs.len() {
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(idx), ucx::offset::INPUT_RECORD),
+                    self.inputs[idx].record as u16,
+                )?;
             }
         }
         for idx in 0..self.playbacks.len() {
@@ -14013,6 +14045,20 @@ mod tests {
         assert!(!dev.outputs()[1].phase_r);
         assert!(!dev.solo(ChannelId::Input(0)).unwrap());
         assert!(!dev.inputs()[0].solo);
+    }
+
+    #[test]
+    fn ucx_scene_writes_input_record_enable() {
+        let (mut dev, writes) = open(Model::Ucx);
+        let mut scene = dev.capture_scene();
+        scene.inputs[0].record = true;
+        scene.inputs[1].record = true;
+
+        dev.apply_scene(&scene).unwrap();
+
+        let words = written_words(&writes);
+        assert!(words.contains(&(0x0003, 1)), "input 1 record register");
+        assert!(words.contains(&(0x0103, 1)), "input 2 record register");
     }
 
     #[test]

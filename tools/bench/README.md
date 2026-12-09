@@ -69,6 +69,8 @@ another card.
 | `fireface-rtl-measure.sh` | multi-device RTL measurement: stop the stack, save the scene, route, measure, restore. |
 | `fireface-rtl-analyze.py` | correlate the captured stream against the chirp; derive the device span. |
 | `fireface-scene-ctl/` | multi-device scene control (list / save / route / restore) used by the RTL measurement. |
+| `ucx-state-prepare/` | load a typed TCS-state into a UCX and apply links, cells, mute, record, reference or effect changes for a startup mismatch trial. |
+| `ucx-mismatch-matrix/` | prepared source/destination startup matrix; answers TotalControl for every group and checks the clean final state. |
 | `loopback-measure.sh` | reproducible UCX loopback measurement using `fireface-hwdep` + `alsa-latency-probe` (in `tools/`). |
 
 Read `RTL-MEASUREMENT.md` (method, operating point, pitfalls) and

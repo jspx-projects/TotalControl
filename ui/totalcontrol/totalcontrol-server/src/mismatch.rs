@@ -258,32 +258,60 @@ impl UcxComparison {
     /// `state` may be a typed document or a legacy record blob.  An empty
     /// state starts from the factory model of the same unit.
     pub fn new(model: Model, state: &[u8]) -> Result<Self, String> {
+        Self::build(model, state, None)
+    }
+
+    /// Build the comparison with the captured pre-connect dump.
+    ///
+    /// The dump is applied to the offline unit before the saved document.
+    /// A field the document does not carry therefore keeps the unit value;
+    /// a field the document carries keeps the saved value.
+    pub fn new_with_dump(
+        model: Model,
+        state: &[u8],
+        words: HashMap<u16, u16>,
+    ) -> Result<Self, String> {
+        Self::build(model, state, Some(words))
+    }
+
+    fn build(
+        model: Model,
+        state: &[u8],
+        words: Option<HashMap<u16, u16>>,
+    ) -> Result<Self, String> {
         let mock = match model {
             Model::Ucx => MockDevice::open_ucx(),
             Model::Uc => MockDevice::open_uc(),
         }
         .map_err(|error| error.to_string())?;
+        let dump = words.map(UcxDump::new).unwrap_or_default();
         let mut backend = CoreBackend::new(mock);
+        let seed = if dump.words.is_empty() || state.is_empty() {
+            None
+        } else {
+            Some(seed_mixer(model, &dump)?)
+        };
         if !state.is_empty() {
-            backend.load_live_state(state)?;
+            backend.load_live_state_seeded(state, seed.as_ref())?;
+        } else if !dump.words.is_empty() {
+            let mut scene = backend.device().capture_scene();
+            dump.apply_to_scene(&mut scene);
+            backend
+                .device_mut()
+                .apply_scene(&scene)
+                .map_err(|error| error.to_string())?;
         }
         // A Main/Phones pair is linked by definition.  A saved split is
         // stale host state; normalize it before comparing or saving.
         backend.normalize_monitor_links();
         let base = backend.device().capture_scene();
         Ok(Self {
-            dump: UcxDump::default(),
+            dump,
             base,
             backend,
             channel_device: None,
             mixer_adopted: false,
         })
-    }
-
-    /// Use a captured pre-connect dump.
-    pub fn with_dump(mut self, words: HashMap<u16, u16>) -> Self {
-        self.dump = UcxDump::new(words);
-        self
     }
 
     /// Whether a dump is available.
@@ -373,6 +401,27 @@ impl UcxComparison {
         items.extend(self.mixer_differences());
         items
     }
+}
+
+/// Project the unit state described by the dump into the mixer model.
+fn seed_mixer(
+    model: Model,
+    dump: &UcxDump,
+) -> Result<crate::mixer_model::MixerState, String> {
+    let mock = match model {
+        Model::Ucx => MockDevice::open_ucx(),
+        Model::Uc => MockDevice::open_uc(),
+    }
+    .map_err(|error| error.to_string())?;
+    let mut backend = CoreBackend::new(mock);
+    let mut scene = backend.device().capture_scene();
+    dump.apply_to_scene(&mut scene);
+    backend
+        .device_mut()
+        .apply_scene(&scene)
+        .map_err(|error| error.to_string())?;
+    let profile = crate::mixer_profile::for_device(backend.device());
+    Ok(crate::mixer_projection::project(backend.device(), profile))
 }
 
 /// Merge the channel/FX group.  The input sends belong to the mixer group
@@ -490,13 +539,86 @@ mod tests {
         let mut words = HashMap::new();
         // The unit reports the Phones 7/8 pair linked.
         words.insert(0x1804, 1);
-        let mut comparison = UcxComparison::new(Model::Ucx, &state)
-            .expect("comparison")
-            .with_dump(words);
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+            .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
             !items.iter().any(|item| item.contains("Phones 7/8 link")),
             "a stale opaque link produced a false startup difference: {items:?}"
+        );
+    }
+
+    #[test]
+    fn the_startup_comparison_includes_the_effect_block() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        source.apply(&[(block3_key(0x002e), f32_value(300.0))]);
+        let state = source.persist_live_state();
+
+        let mut words = HashMap::new();
+        words.insert(0x3c02, 200);
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+            .expect("comparison");
+        let items = comparison.channel_differences();
+        assert!(
+            items.iter().any(|item| item.contains("Reverb pre-delay")),
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn an_older_state_uses_the_device_effect_block_as_baseline() {
+        let source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&source.persist_live_state()).expect("document");
+        let fields = document["mixer"]["monitor"]["global"]["fields"]
+            .as_object_mut()
+            .expect("monitor fields");
+        fields.retain(|key, _| {
+            !key.starts_with("reverb_") && !key.starts_with("echo_")
+        });
+        // A document from before the effect fields were typed.
+        document["defaults_version"] = serde_json::json!(1);
+        let state = serde_json::to_vec(&document).expect("encode");
+
+        let mut words = HashMap::new();
+        words.insert(0x3c02, 200);
+        words.insert(0x3c22, 25);
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+            .expect("comparison");
+        let items = comparison.channel_differences();
+        assert!(
+            !items.iter().any(|item| item.contains("Reverb")
+                || item.contains("Echo")),
+            "an older state invented an effect difference: {items:?}"
+        );
+    }
+
+    #[test]
+    fn a_current_version_state_keeps_its_effect_default() {
+        let source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&source.persist_live_state()).expect("document");
+        let fields = document["mixer"]["monitor"]["global"]["fields"]
+            .as_object_mut()
+            .expect("monitor fields");
+        fields.retain(|key, _| {
+            !key.starts_with("reverb_") && !key.starts_with("echo_")
+        });
+        let state = serde_json::to_vec(&document).expect("encode");
+
+        let mut words = HashMap::new();
+        words.insert(0x3c02, 200);
+        let mut comparison =
+            UcxComparison::new_with_dump(Model::Ucx, &state, words)
+                .expect("comparison");
+        let items = comparison.channel_differences();
+        assert!(
+            items.iter().any(|item| item.contains("Reverb pre-delay")),
+            "a current document's absent field is its default: {items:?}"
         );
     }
 
@@ -508,9 +630,8 @@ mod tests {
         let mut words = HashMap::new();
         // Device AN1 gain reads 0 dB; the saved state has 12 dB.
         words.insert(0x0007, 0);
-        let mut comparison = UcxComparison::new(Model::Ucx, &state)
-            .expect("comparison")
-            .with_dump(words);
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+            .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
             items.iter().any(|item| item.contains("AN1 gain")),
@@ -547,9 +668,8 @@ mod tests {
         words.insert(0x0208, InputLevel::LoGain.code());
         words.insert(0x0308, InputLevel::LoGain.code());
 
-        let mut comparison = UcxComparison::new(Model::Ucx, &state)
-            .expect("comparison")
-            .with_dump(words);
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+            .expect("comparison");
         let items = comparison.channel_differences();
         assert_eq!(
             items
@@ -562,8 +682,19 @@ mod tests {
         assert!(items.iter().any(|item| item.contains("AN3 Level")), "{items:?}");
 
         // Keeping TCS-state writes the visible value to both device members.
+        // The target starts with the unit's LoGain on both sides, so the
+        // load must overwrite the hidden odd member as well as the even one.
         let document = comparison.document().expect("document");
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        restored.device_mut().set_input_pair_linked(2, true).unwrap();
+        restored
+            .device_mut()
+            .set_input_level(2, InputLevel::LoGain)
+            .unwrap();
+        restored
+            .device_mut()
+            .set_input_level(3, InputLevel::LoGain)
+            .unwrap();
         restored.load_live_state(&document).expect("load");
         assert_eq!(
             restored.device().inputs()[2].level,
@@ -586,9 +717,8 @@ mod tests {
         let state = source.persist_live_state();
         let mut words = HashMap::new();
         words.insert(0x0007, 0);
-        let mut comparison = UcxComparison::new(Model::Ucx, &state)
-            .expect("comparison")
-            .with_dump(words);
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &state, words)
+            .expect("comparison");
         assert!(!comparison.channel_differences().is_empty());
         comparison.apply_channel_device();
         let document = comparison.document().expect("document");
@@ -625,9 +755,8 @@ mod tests {
         let mut words = HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-180));
         words.insert(0x12a1, 0);
-        let mut comparison = UcxComparison::new(Model::Ucx, &saved)
-            .expect("comparison")
-            .with_dump(words);
+        let mut comparison = UcxComparison::new_with_dump(Model::Ucx, &saved, words)
+            .expect("comparison");
         let items = comparison.mixer_differences();
         assert!(
             items.iter().any(|item| item.contains("AN1 -> AN 1/2 send")),

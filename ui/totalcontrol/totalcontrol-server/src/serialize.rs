@@ -177,7 +177,41 @@ const MONITOR_FIELDS: &[(u16, FieldId)] = &[
     (0x002b, FieldId::ListenbackDim),
     (0x0020, FieldId::MuteFx),
     (0x0022, FieldId::Mono),
+    (0x2c, FieldId::ReverbEnabled),
+    (0x2d, FieldId::ReverbType),
+    (0x2e, FieldId::ReverbPreDelay),
+    (0x2f, FieldId::ReverbLowCut),
+    (0x30, FieldId::ReverbHighCut),
+    (0x31, FieldId::ReverbAttack),
+    (0x32, FieldId::ReverbHold),
+    (0x33, FieldId::ReverbRelease),
+    (0x34, FieldId::ReverbRoomScale),
+    (0x35, FieldId::ReverbTime),
+    (0x36, FieldId::ReverbHighDamp),
+    (0x37, FieldId::ReverbSmoothness),
+    (0x38, FieldId::ReverbVolume),
+    (0x39, FieldId::ReverbWidth),
+    (0x3a, FieldId::EchoEnabled),
+    (0x3b, FieldId::EchoType),
+    (0x3c, FieldId::EchoDelay),
+    (0x3d, FieldId::EchoFeedback),
+    (0x3e, FieldId::EchoHighCut),
+    (0x3f, FieldId::EchoVolume),
+    (0x40, FieldId::EchoWidth),
 ];
+
+/// The block-3 property of an effect record key.
+///
+/// Reverb and Echo are monitor fields; an old document may still carry them
+/// as opaque records.  A typed store owns them now.
+pub(crate) fn effect_property(key: &[u8; 4]) -> Option<u16> {
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    if ((element >> 12) & 0x7) != 3 {
+        return None;
+    }
+    let property = key[0] as u16 | (key[1] as u16) << 8;
+    (0x2c..=0x40).contains(&property).then_some(property)
+}
 
 /// The model field of one block-3 global monitor property.
 pub(crate) fn monitor_field(property: u16) -> Option<FieldId> {

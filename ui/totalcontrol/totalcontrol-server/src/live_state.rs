@@ -339,7 +339,7 @@ pub fn parse(data: &[u8]) -> Result<Parsed, String> {
         .map_err(|error| format!("typed live state is not valid JSON: {error}"))?;
     let record_order = document.record_order.iter().copied().collect();
     let defaults_version = document.defaults_version;
-    if defaults_version != 0 && defaults_version != crate::mixer_projection::DEFAULTS_VERSION {
+    if defaults_version > crate::mixer_projection::DEFAULTS_VERSION {
         return Err(format!(
             "unsupported defaults version {defaults_version} (current {})",
             crate::mixer_projection::DEFAULTS_VERSION
@@ -827,7 +827,7 @@ mod tests {
             "configuration": { "sample_rate": 48000, "clock_source": "Internal", "pitch_percent": 0.0 },
             "mixer": {},
             "host": {},
-            "defaults_version": 2,
+            "defaults_version": 3,
             "record_order": [],
             "device_observation": null
         });

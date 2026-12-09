@@ -1,0 +1,12 @@
+[package]
+name = "ucx-state-prepare"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+totalcontrol-core = { path = "../../../ui/totalcontrol/totalcontrol-core", features = ["alsa"] }
+totalcontrol-server = { path = "../../../ui/totalcontrol/totalcontrol-server", features = ["alsa"] }
+serde_json = "1"
+
+[workspace]

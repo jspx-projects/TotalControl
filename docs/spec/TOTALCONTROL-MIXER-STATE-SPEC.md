@@ -315,6 +315,47 @@ The model has no separate processor scope. Factory presets are profile data;
 user presets are library data; device presets are device-store data. A preset
 recall writes the effect fields in their address spaces.
 
+The effect fields and their wire words:
+
+| Block-3 property | Field | Dump word |
+|---|---|---|
+| `0x2c` | `ReverbEnabled` | `0x3c00` |
+| `0x2d` | `ReverbType` | `0x3c01` |
+| `0x2e` | `ReverbPreDelay` | `0x3c02` |
+| `0x2f` | `ReverbLowCut` | `0x3c03` |
+| `0x30` | `ReverbHighCut` | `0x3c08` |
+| `0x31` | `ReverbAttack` | `0x3c05` |
+| `0x32` | `ReverbHold` | `0x3c06` |
+| `0x33` | `ReverbRelease` | `0x3c07` |
+| `0x34` | `ReverbRoomScale` | `0x3c04` |
+| `0x35` | `ReverbTime` | `0x3c09` |
+| `0x36` | `ReverbHighDamp` | `0x3c0a` |
+| `0x37` | `ReverbSmoothness` | `0x3c0b` |
+| `0x38` | `ReverbVolume` | `0x3c0c` |
+| `0x39` | `ReverbWidth` | `0x3c0d` |
+| `0x3a` | `EchoEnabled` | `0x3c20` |
+| `0x3b` | `EchoType` | `0x3c21` |
+| `0x3c` | `EchoDelay` | `0x3c22` |
+| `0x3d` | `EchoFeedback` | `0x3c23` |
+| `0x3e` | `EchoHighCut` | `0x3c24` |
+| `0x3f` | `EchoVolume` | `0x3c25` |
+| `0x40` | `EchoWidth` | `0x3c26` |
+
+The block-3 value and the dump word use different units for reverb time,
+reverb width, echo delay and echo width. The field stores the block-3 unit.
+The dump decoder converts the dump unit before the comparison.
+
+The UC has no effect block and no field in this table.
+
+### 5.6.1 Reference group projection
+
+A reference group is one device setting. The UCX has two output groups and
+one input group above input 4. The UC has the same two output groups and one
+input group over its eight analog inputs. The group setting is the authority;
+every member channel's `ReferenceLevel` leaf projects the group value. On the
+UCX, inputs 3 and 4 keep one leaf per channel. A write to a member runs the
+group transition and updates every member leaf.
+
 ### 5.7 Defaults and provenance
 
 | Provenance | Meaning |
@@ -326,6 +367,23 @@ recall writes the effect fields in their address spaces.
 
 One `default` does not mean all four. The reset action table references its
 own defaults.
+
+### 5.7.1 Typed-load baseline and version
+
+A typed document carries a `defaults_version`. A field introduced after that
+version, and absent from the document, takes its value from the unit's connect
+snapshot. The saved document advances to the current version. A field that
+existed at the document version and is absent keeps the model default.
+
+The connect snapshot is the full unit state at open. The comparison applies
+it to the offline unit before the saved document. A field the document carries
+always wins. A cell that is absent remains off; cells are the explicit mixer
+store, not a defaulted field.
+
+A typed load writes every field the document carries. The model cache is not a
+write precondition; a write may be skipped only when the device read-back
+confirms the value. This is the same rule for a cold start, a scene apply and
+a recovery.
 
 ### 5.8 Names and display order
 
@@ -782,7 +840,8 @@ reports one item per group.
 A write to any member writes every member and the group register. The group
 transition is shared by a live Set, a typed load and a scene apply. The group
 is one startup comparison item. Inputs 3 and 4 keep their per-channel
-registers (`0x0208`, `0x0308`).
+registers (`0x0208`, `0x0308`); a typed load mirrors the even member to the
+odd through the pair mirror.
 
 The group rewrite is decoded from `model_setter` (`strip_fields_ucx.c` §6):
 field `0x04` on an input at or above 4 rewrites inputs 4..7, and field `0x04`
@@ -1744,10 +1803,17 @@ A refused Monitor-pair split and a refused Talk/Listen input-pair join are
 reported as load failures. They are not silent successes.
 
 The server cell store is the authority for `write_full_mixer`. The action
-replays every primary hardware cell through the same cell rows and write plan.
-A linked destination has one pair fader: the even side is replayed and the odd
-side is not replayed over it. The UCX path does not return early. The UC path
-does not write the device model instead of the server store.
+replays the complete source × destination matrix through the same cell rows
+and write plan. An absent cell is off and is replayed with the off sentinel;
+replaying only the stored cells leaves an old device send in place. A linked
+destination has one pair fader: the even side is replayed and the odd side is
+not replayed over it. The UCX path does not return early. The UC path does not
+write the device model instead of the server store.
+
+The live matrix coefficient and the stored input-mix record are separate
+spaces. The full write covers every primary hardware cell in both spaces. A
+fresh `0x3f99 = 0x0812` upload is the postcondition and the field-by-field
+comparison is the confirmation.
 
 ### 12.7 Startup input-mix law
 

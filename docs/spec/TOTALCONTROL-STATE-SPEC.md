@@ -52,12 +52,24 @@ device state. None of these is TCS-state.
 No field is persisted by both TCS-state and a GUI config. No field is
 persisted by both TCS-state and TCS settings.
 
-The UCX reference groups are device settings in TCS-state: `line_in_ref_58`
-for inputs 5-8, `line_out_ref` for AN 1/2, AN 3/4 and AN 5/6, and
-`phones_ref` for the Phones pair. The per-channel `ReferenceLevel` leaves are
-their projection. A write to any member updates the whole group. The startup
-mismatch reports each group once. Inputs 3 and 4 keep one reference leaf per
-channel.
+The reference groups are device settings in TCS-state. On the UCX they are
+`line_in_ref_58` for inputs 5-8, `line_out_ref` for AN 1/2, AN 3/4 and
+AN 5/6, and `phones_ref` for the Phones pair. Their per-channel
+`ReferenceLevel` leaves are the group projection. A write to any member
+updates the whole group. The startup mismatch reports each group once. Inputs
+3 and 4 keep one reference leaf per channel. On the UC they are
+`line_in_ref` for the line inputs, `line_out_ref` for the line outputs and
+`phones_ref` for the Phones pair.
+
+The Reverb and Echo blocks are monitor fields in TCS-state. They are the
+UCX block-3 properties `0x2c..0x40` and the requested dump words
+`0x3c00..0x3c0d` and `0x3c20..0x3c26`. The UC has no effect block.
+
+A typed document carries a defaults version. When a field is introduced after
+that version, the first start takes the unit value from the connect snapshot
+and saves it. A field that existed at the document version and is absent keeps
+its model default. The snapshot is the baseline for absent new fields; it does
+not hide a difference in a field the document carries.
 
 TCS works with no GUI process attached. A GUI receives the current TCS-state
 when it connects. A GUI config stores no copy of TCS-state and no reference to
@@ -472,3 +484,4 @@ pitch are not scene state.
 | Per-unit startup policy in TCS settings | implemented |
 | Startup mismatch: channel/FX group and pending tray question | implemented |
 | Startup mismatch: hardware-input mixer-send group | implemented |
+| Defaults-version migration and seeded startup baseline | implemented |

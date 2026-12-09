@@ -108,14 +108,29 @@ fn project_input<D: RmeDevice>(
         if matches!(authority, Authority::None) {
             continue;
         }
-        let value = channel_value(
-            Family::Input,
-            spec,
-            &label,
-            device.input_pair_linked(index / 2),
-            Some(channel.trim),
-            |property| reset_defaults::read_input(channel, property),
-        );
+        let value = if spec.id == FieldId::ReferenceLevel
+            && profile.model == driver_map::UCX.model
+            && (4..8).contains(&index)
+        {
+            // Inputs 5-8 are one reference group.  The group setting is the
+            // authority; the per-channel leaves are its projection.
+            Some(Value::Number(device.settings().line_in_ref_58 as f32))
+        } else if spec.id == FieldId::ReferenceLevel
+            && profile.model == driver_map::UC.model
+            && index < 8
+        {
+            // The UC line inputs share one Gain-tab reference group.
+            Some(Value::Number(device.settings().line_in_ref as f32))
+        } else {
+            channel_value(
+                Family::Input,
+                spec,
+                &label,
+                device.input_pair_linked(index / 2),
+                Some(channel.trim),
+                |property| reset_defaults::read_input(channel, property),
+            )
+        };
         if let Some(value) = value {
             fields.insert(
                 spec.id,
@@ -194,6 +209,25 @@ fn project_output<D: RmeDevice>(
             FieldId::OutputFaderBalance => Some(Value::Number(channel.balance as f32 / 100.0)),
             FieldId::OutputFaderProperty => Some(Value::Number(0.0)),
             FieldId::NoTrim => Some(Value::Bool(channel.no_trim)),
+            // The output references are one group for Phones and one for
+            // the line-output pairs.  Project the group setting so the
+            // channel leaves and the group never disagree.
+            FieldId::ReferenceLevel => {
+                if index < 2 {
+                    Some(Value::Number(device.settings().phones_ref as f32))
+                } else if index < 8 {
+                    Some(Value::Number(device.settings().line_out_ref as f32))
+                } else {
+                    channel_value(
+                        Family::Output,
+                        spec,
+                        &label,
+                        device.output_linked(index / 2),
+                        None,
+                        |property| reset_defaults::read_output(channel, property, side),
+                    )
+                }
+            }
             FieldId::OutputStripLevel | FieldId::OutputStripBalance => None,
             _ => channel_value(
                 Family::Output,
@@ -767,7 +801,7 @@ fn insert_cell(
 }
 
 /// The current version of the default baseline used by the sparse document.
-pub const DEFAULTS_VERSION: u32 = 1;
+pub const DEFAULTS_VERSION: u32 = 2;
 
 /// The default value of one projected channel field.
 ///
@@ -1098,6 +1132,35 @@ pub(crate) fn project_monitor<D: RmeDevice>(
     if let Some(on) = device.talkback_active() {
         insert(FieldId::TalkbackEnabled, Value::Bool(on));
     }
+    // The unit effects are block-3 monitor globals.  A model without FX has
+    // no effect block and projects no fields.
+    let mut insert_effect = |property: u16, value: f32| {
+        let Some(field) = crate::serialize::monitor_field(property) else {
+            return;
+        };
+        let value = if matches!(field, FieldId::ReverbEnabled | FieldId::EchoEnabled) {
+            Value::Bool(value >= 0.5)
+        } else {
+            Value::Number(value)
+        };
+        insert(field, value);
+    };
+    if let Some(reverb) = settings.reverb {
+        for property in 0x2c..=0x39 {
+            if let Some(value) =
+                totalcontrol_core::presets::reverb_property(&reverb, property)
+            {
+                insert_effect(property, value);
+            }
+        }
+    }
+    if let Some(echo) = settings.echo {
+        for property in 0x3a..=0x40 {
+            if let Some(value) = totalcontrol_core::presets::echo_property(&echo, property) {
+                insert_effect(property, value);
+            }
+        }
+    }
 }
 
 fn project_settings<D: RmeDevice>(
@@ -1145,6 +1208,30 @@ fn project_settings<D: RmeDevice>(
             meta: meta(FieldId::Pitch),
         },
     );
+    // The input reference is one group on the UC and two groups on the UCX.
+    // The other two output references exist on both models.
+    let references: &[(FieldId, u16)] = if profile.model == driver_map::UC.model {
+        &[
+            (FieldId::LineInRef, settings.line_in_ref),
+            (FieldId::LineOutRef, settings.line_out_ref),
+            (FieldId::PhonesRef, settings.phones_ref),
+        ]
+    } else {
+        &[
+            (FieldId::LineInRef_58, settings.line_in_ref_58),
+            (FieldId::LineOutRef, settings.line_out_ref),
+            (FieldId::PhonesRef, settings.phones_ref),
+        ]
+    };
+    for &(field, value) in references {
+        state.settings.fields.insert(
+            field,
+            FieldValue {
+                value: Value::Number(value as f32),
+                meta: meta(field),
+            },
+        );
+    }
 }
 
 pub(crate) fn family_id(
@@ -1875,7 +1962,7 @@ mod tests {
         );
         assert_eq!(
             ucx.channels[&input].fields[&FieldId::Record].meta.authority,
-            Authority::Host
+            Authority::Device
         );
         assert_eq!(
             ucx.channels[&input].fields[&FieldId::FxReturn].meta.authority,
