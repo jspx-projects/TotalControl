@@ -633,6 +633,11 @@ pub enum Step {
     ReleaseExternalFlags,
     /// Cue release: write the idle monitor mask.
     WriteIdleMask,
+    /// Recall: move the Main Out pair to the recall level (through the
+    /// dim saved levels when dimmed).
+    RecallMainPair,
+    /// Recall: follow the linked Speaker B by the same dB delta.
+    RecallLinkedB,
     /// Write both members' stereo words for a link transition.
     WriteStereoWords { family: Family },
     /// Store the link leaf in the settings model.
@@ -686,6 +691,7 @@ pub enum SequenceId {
     DimOn,
     DimOff,
     DimAdjust,
+    Recall,
 }
 
 /// One named write sequence for one protocol class.
@@ -878,4 +884,12 @@ pub static DIM_ADJUST: Sequence = Sequence {
     id: SequenceId::DimAdjust,
     class: ProtocolClass::UcxUfx,
     steps: &[Step::ScaleSavedVolumes],
+};
+
+/// The Main Out recall sequence. Speaker-B coupling suppression is
+/// scoped by the wrapper, not a step, so it resets on error paths.
+pub static RECALL: Sequence = Sequence {
+    id: SequenceId::Recall,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::RecallMainPair, Step::RecallLinkedB],
 };

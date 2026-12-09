@@ -5965,6 +5965,95 @@ impl Fireface {
         Ok(())
     }
 
+    /// Execute the recall sequence's steps. The Main step records the
+    /// delta and branch for the Speaker B step.
+    fn execute_recall_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pair: usize,
+        db: f32,
+        level: f32,
+        linked_b: Option<usize>,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        let mut delta_db = 0.0f32;
+        let mut from_zero = false;
+        let mut dim_branch = false;
+        for step in steps {
+            match step {
+                Step::RecallMainPair => {
+                    if self.settings.dim {
+                        if let Some(entry) =
+                            self.dim_saved.iter_mut().find(|(p, _, _)| *p == pair)
+                        {
+                            let main_pre = entry.1.max(entry.2);
+                            delta_db = db - linear_db(main_pre);
+                            from_zero = main_pre <= 0.0;
+                            entry.1 = level;
+                            entry.2 = level;
+                            let dimmed =
+                                db_to_linear(linear_db(level) + self.dim_amount_db);
+                            self.set_volume(ChannelId::Output(left), 0, dimmed)?;
+                            self.set_volume(ChannelId::Output(right), 0, dimmed)?;
+                            dim_branch = true;
+                        }
+                    }
+                    if !dim_branch {
+                        let main_cur =
+                            self.outputs[left].volume.max(self.outputs[right].volume);
+                        delta_db = db - linear_db(main_cur);
+                        from_zero = main_cur <= 0.0;
+                        self.set_volume(ChannelId::Output(left), 0, level)?;
+                        self.set_volume(ChannelId::Output(right), 0, level)?;
+                    }
+                }
+                Step::RecallLinkedB => {
+                    if let Some(b) = linked_b {
+                        if dim_branch {
+                            if let Some(bentry) =
+                                self.dim_saved.iter_mut().find(|(p, _, _)| *p == b)
+                            {
+                                let shift = |src: f32| -> f32 {
+                                    if from_zero || src <= 0.0 {
+                                        level
+                                    } else {
+                                        db_to_linear(linear_db(src) + delta_db)
+                                            .clamp(0.0, 2.0)
+                                    }
+                                };
+                                bentry.1 = shift(bentry.1);
+                                bentry.2 = shift(bentry.2);
+                                let bl =
+                                    db_to_linear(linear_db(bentry.1) + self.dim_amount_db);
+                                let br =
+                                    db_to_linear(linear_db(bentry.2) + self.dim_amount_db);
+                                self.set_volume(ChannelId::Output(b * 2), 0, bl)?;
+                                self.set_volume(ChannelId::Output(b * 2 + 1), 0, br)?;
+                            }
+                        } else {
+                            for side in [b * 2, b * 2 + 1] {
+                                let src = self.outputs[side].volume;
+                                let target = if from_zero || src <= 0.0 {
+                                    level
+                                } else {
+                                    db_to_linear(linear_db(src) + delta_db).clamp(0.0, 2.0)
+                                };
+                                self.set_volume(ChannelId::Output(side), 0, target)?;
+                            }
+                        }
+                    }
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in the recall sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_cue(&mut self, source: usize, target: usize) -> Result<(), Error> {
         let source_pair = source / 2;
         let source_side = source % 2;
@@ -7891,55 +7980,13 @@ impl RmeDevice for Fireface {
         // by the same dB delta so its relative offset is preserved. The pair
         // levels are written explicitly, so the fader coupling is suppressed.
         self.speaker_b_coupling_suppressed = true;
-        let result = (|| -> Result<(), Error> {
-            if self.settings.dim {
-                if let Some(entry) = self.dim_saved.iter_mut().find(|(p, _, _)| *p == pair) {
-                    let main_pre = entry.1.max(entry.2);
-                    let delta_db = db - linear_db(main_pre);
-                    let from_zero = main_pre <= 0.0;
-                    entry.1 = level;
-                    entry.2 = level;
-                    let dimmed = db_to_linear(linear_db(level) + self.dim_amount_db);
-                    self.set_volume(ChannelId::Output(left), 0, dimmed)?;
-                    self.set_volume(ChannelId::Output(right), 0, dimmed)?;
-                    if let Some(b) = linked_b {
-                        if let Some(bentry) = self.dim_saved.iter_mut().find(|(p, _, _)| *p == b) {
-                            let shift = |src: f32| -> f32 {
-                                if from_zero || src <= 0.0 {
-                                    level
-                                } else {
-                                    db_to_linear(linear_db(src) + delta_db).clamp(0.0, 2.0)
-                                }
-                            };
-                            bentry.1 = shift(bentry.1);
-                            bentry.2 = shift(bentry.2);
-                            let bl = db_to_linear(linear_db(bentry.1) + self.dim_amount_db);
-                            let br = db_to_linear(linear_db(bentry.2) + self.dim_amount_db);
-                            self.set_volume(ChannelId::Output(b * 2), 0, bl)?;
-                            self.set_volume(ChannelId::Output(b * 2 + 1), 0, br)?;
-                        }
-                    }
-                    return Ok(());
-                }
-            }
-            let main_cur = self.outputs[left].volume.max(self.outputs[right].volume);
-            let delta_db = db - linear_db(main_cur);
-            let from_zero = main_cur <= 0.0;
-            self.set_volume(ChannelId::Output(left), 0, level)?;
-            self.set_volume(ChannelId::Output(right), 0, level)?;
-            if let Some(b) = linked_b {
-                for side in [b * 2, b * 2 + 1] {
-                    let src = self.outputs[side].volume;
-                    let target = if from_zero || src <= 0.0 {
-                        level
-                    } else {
-                        db_to_linear(linear_db(src) + delta_db).clamp(0.0, 2.0)
-                    };
-                    self.set_volume(ChannelId::Output(side), 0, target)?;
-                }
-            }
-            Ok(())
-        })();
+        let result = self.execute_recall_steps(
+            &totalcontrol_protocol::RECALL.steps,
+            pair,
+            db,
+            level,
+            linked_b,
+        );
         self.speaker_b_coupling_suppressed = false;
         result
     }
