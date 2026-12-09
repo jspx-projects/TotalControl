@@ -484,3 +484,4 @@ pitch are not scene state.
 | Per-unit startup policy in TCS settings | implemented |
 | Startup mismatch: channel/FX group and pending tray question | implemented |
 | Startup mismatch: hardware-input mixer-send group | implemented |
+| Defaults-version migration and seeded startup baseline | implemented |

@@ -383,6 +383,27 @@ for the tool list, build flags and runtime dependencies, and
 method. Measurement data is not committed; the tools write to a directory you
 choose.
 
+### UCX startup mismatch matrix
+
+`tools/bench/ucx-state-prepare` loads a typed TCS-state into the UCX and then
+applies one prepared difference through the real server action path. It keeps
+the unit in that state so the startup card can be reproduced from a clean TCS
+start. `prepare_state` loads the state; `prepare_spec` loads it and applies a
+JSON list of link, cell and mute steps; `restore_state` writes the typed state
+back with no prepared difference.
+
+`tools/bench/ucx-mismatch-matrix/run.sh <state.tcstate> [card] [filter]` runs
+the prepared specs. Each trial stops TCS, prepares the unit, starts TCS,
+answers TotalControl for every pending group, and checks the final state. It
+leaves TCS running on the user state after a clean final start.
+
+Both tools write the unit deliberately. Capture the user scene and the
+TCS-state first, run one Fireface at a time, and leave the unit on the user
+state. The state passed to the matrix is the state TCS uses for the trial.
+Specs are synthetic examples under
+`tools/bench/ucx-mismatch-matrix/specs/`; measurement data and backups stay
+outside the repository.
+
 ### Matrix differential (`tm-diff`)
 
 `ui/totalcontrol/totalcontrol-server/examples/tm-diff.rs` applies one action
