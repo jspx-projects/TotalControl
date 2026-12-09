@@ -93,6 +93,12 @@ if ! visudo -c >/dev/null; then
 fi
 rm -f "$backup"
 
+for old in /etc/sudoers.d/ff-lab /etc/sudoers.d/ff-lab-helpers; do
+	if [ -f "$old" ]; then
+		echo "note: $old is superseded by $TARGET; remove it" >&2
+	fi
+done
+
 echo "installed /etc/sudoers.d/ff-bench for $user"
 echo "checkout: $ROOT"
 echo "reinstall the module with: sudo -n /usr/local/sbin/install-fireface-module"

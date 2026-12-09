@@ -31,7 +31,7 @@ checkout module, and the helper copy commands. It grants no general root. The
 itself is trusted because the bench user can already load a module built
 there. Do not commit personal paths or device serials.
 
-An older `/etc/sudoers.d/ff-lab-helpers` file is superseded by
+An older helper file such as `/etc/sudoers.d/ff-lab` is superseded by
 `/etc/sudoers.d/ff-bench`; remove it after the first run.
 
 A stable copy in `/usr/local/lib/ff-lab/` is checked against

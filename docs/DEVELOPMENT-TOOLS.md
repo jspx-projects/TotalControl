@@ -730,8 +730,8 @@ After the bootstrap, a module reinstall needs no password:
 sudo -n install-fireface-module
 ```
 
-An older `/etc/sudoers.d/ff-lab-helpers` file is superseded by the generated
-`/etc/sudoers.d/ff-bench`; remove it after the first run.
+An older helper file such as `/etc/sudoers.d/ff-lab` is superseded by the
+generated `/etc/sudoers.d/ff-bench`; remove it after the first run.
 
 `scripts/run-totalcontrol.sh` builds the current GUI sources in the release
 profile, stops a running instance of any profile and starts the freshly built
