@@ -5691,6 +5691,89 @@ impl Fireface {
     /// submix, so its left and right cells go to the target's left and right
     /// sides.  A split pair carries one mono submix on the selected side, so
     /// that side's cells feed both target sides.
+    /// Execute an output link sequence's steps (UCX class). The UC
+    /// branch of `set_output_linked` keeps its inline body.
+    fn execute_output_link_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pair: usize,
+        linked: bool,
+        pair_volume: f32,
+        balance: i8,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{Family, Step};
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        for step in steps {
+            match step {
+                Step::WriteStereoWords { family: Family::Output } => {
+                    self.ucx_write_output_stereo(left, linked)?;
+                    self.ucx_write_output_stereo(right, linked)?;
+                }
+                Step::StoreLinkLeaf { family: Family::Output } => {
+                    let v = &mut self.settings.output_link;
+                    if v.len() <= pair {
+                        v.resize(pair + 1, true);
+                    }
+                    v[pair] = linked;
+                }
+                Step::FoldPairSources { family: Family::Output } => {
+                    self.fold_pair_sources(pair)?;
+                }
+                Step::CopyOutputPairControls => {
+                    let saved_output = self.outputs.get(left).cloned();
+                    let saved_mute = saved_output.as_ref().map(|o| o.mute);
+                    // Loopback, Talkback receive and No Trim are pair
+                    // controls in the linked view.  TotalMix copies the
+                    // left side over the right when the pair is linked.
+                    let loopback = self.outputs[left].loopback;
+                    let talkback = self.outputs[left].talkback;
+                    let no_trim = self.outputs[left].no_trim;
+                    if self.outputs[right].loopback != loopback {
+                        self.set_loopback(pair, loopback)?;
+                    }
+                    if self.outputs[right].talkback != talkback {
+                        self.set_talkback_receive(right, talkback)?;
+                    }
+                    if self.outputs[right].no_trim != no_trim {
+                        self.set_no_trim(right, no_trim)?;
+                    }
+                    if let Some(mute) = saved_mute {
+                        self.set_mute(ChannelId::Output(right), mute)?;
+                    }
+                    if let Some(saved) = saved_output {
+                        if let Some(eq) = saved.eq {
+                            self.set_output_eq(right, &eq)?;
+                        }
+                        if let Some(dynamics) = saved.dynamics {
+                            self.set_dynamics(ChannelId::Output(right), &dynamics)?;
+                        }
+                        // Copying the left side's FX return onto the right
+                        // is a within-pair stereo link, not a
+                        // Main/Speaker B move.
+                        self.speaker_b_coupling_suppressed = true;
+                        let _ = self.set_fx_return(right, saved.fx_return_db);
+                        self.speaker_b_coupling_suppressed = false;
+                    }
+                }
+                Step::SetOutputPairLevels => {
+                    if !linked {
+                        self.reset_pair_block_balances(pair);
+                    }
+                    self.set_volume(ChannelId::Output(left), 0, pair_volume)?;
+                    self.set_volume(ChannelId::Output(right), 0, pair_volume)?;
+                    self.set_pan(ChannelId::Output(left), 0, balance)?;
+                    self.set_pan(ChannelId::Output(right), 0, balance)?;
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an output link sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_cue(&mut self, source: usize, target: usize) -> Result<(), Error> {
         let source_pair = source / 2;
         let source_side = source % 2;
@@ -6883,6 +6966,21 @@ impl RmeDevice for Fireface {
         let (left, right) = (pair * 2, pair * 2 + 1);
         let left_volume = self.outputs[left].volume;
         let right_volume = self.outputs[right].volume;
+        if !self.is_uc() {
+            // UCX link transitions run as protocol-table sequences.
+            let steps = if linked {
+                totalcontrol_protocol::UCX_LINK_ON.steps
+            } else {
+                totalcontrol_protocol::UCX_LINK_OFF.steps
+            };
+            return self.execute_output_link_steps(
+                steps,
+                pair,
+                linked,
+                left_volume,
+                self.outputs[left].balance,
+            );
+        }
         // TotalMix keeps the even member of a split pair authoritative.  A
         // join makes the linked pair the even fader volume and balance; a
         // split reveals those same two values on both mono members.

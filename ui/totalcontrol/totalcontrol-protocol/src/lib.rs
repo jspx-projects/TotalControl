@@ -633,6 +633,27 @@ pub enum Step {
     ReleaseExternalFlags,
     /// Cue release: write the idle monitor mask.
     WriteIdleMask,
+    /// Write both members' stereo words for a link transition.
+    WriteStereoWords { family: Family },
+    /// Store the link leaf in the settings model.
+    StoreLinkLeaf { family: Family },
+    /// Fold a pair's sources for the join.
+    FoldPairSources { family: Family },
+    /// Copy the even output's pair controls onto the odd member.
+    CopyOutputPairControls,
+    /// Write the pair volume and balance on both members (split also
+    /// resets per-block balances first).
+    SetOutputPairLevels,
+    /// Copy the even input's saved strip onto the odd member.
+    CopyInputStripToPartner,
+    /// Mirror the even input strip over the odd member (join only).
+    MirrorInputStrip,
+    /// Refresh derived source pans after a link transition.
+    RefreshSourcePans { family: Family },
+    /// Write the UC full loopback bank (30 vendor writes).
+    WriteLoopbackBank,
+    /// Write the UC full matrix (all sources, reverse pair order).
+    WriteFullMatrixUc,
 }
 
 /// Identity of a named write sequence.
@@ -644,6 +665,9 @@ pub enum SequenceId {
     CueOff,
     ExternalOn,
     ExternalOff,
+    LinkOn,
+    LinkOff,
+    FullMixerUc,
 }
 
 /// One named write sequence for one protocol class.
@@ -729,4 +753,45 @@ pub static UCX_EXTERNAL_OFF: Sequence = Sequence {
         Step::RestoreFxReturns,
         Step::ReleaseExternalFlags,
     ],
+};
+
+/// The UCX output-pair join sequence.
+pub static UCX_LINK_ON: Sequence = Sequence {
+    id: SequenceId::LinkOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::WriteStereoWords {
+            family: Family::Output,
+        },
+        Step::StoreLinkLeaf {
+            family: Family::Output,
+        },
+        Step::FoldPairSources {
+            family: Family::Output,
+        },
+        Step::CopyOutputPairControls,
+        Step::SetOutputPairLevels,
+    ],
+};
+
+/// The UCX output-pair split sequence.
+pub static UCX_LINK_OFF: Sequence = Sequence {
+    id: SequenceId::LinkOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::WriteStereoWords {
+            family: Family::Output,
+        },
+        Step::StoreLinkLeaf {
+            family: Family::Output,
+        },
+        Step::SetOutputPairLevels,
+    ],
+};
+
+/// The UC full-mixer write sequence.
+pub static UC_FULL_MIXER: Sequence = Sequence {
+    id: SequenceId::FullMixerUc,
+    class: ProtocolClass::Uc,
+    steps: &[Step::WriteLoopbackBank, Step::WriteFullMatrixUc],
 };
