@@ -469,6 +469,12 @@ pub trait RmeDevice {
         None
     }
 
+    /// The transport/personality short label (`IF0`, `IF5`, `PC`, `AP`),
+    /// when the backend knows it. The latency tables select on this label.
+    fn personality_label(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The rate the unit reports it is running at, when it can be read.
     fn device_rate(&self) -> Option<u32> {
         None

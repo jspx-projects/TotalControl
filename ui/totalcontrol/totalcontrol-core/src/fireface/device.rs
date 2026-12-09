@@ -5645,6 +5645,10 @@ impl RmeDevice for Fireface {
         Some(self.card_id())
     }
 
+    fn personality_label(&self) -> Option<&'static str> {
+        Some(self.personality().short_label())
+    }
+
     fn device_rate(&self) -> Option<u32> {
         Fireface::device_rate(self)
     }

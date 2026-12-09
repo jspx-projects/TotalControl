@@ -154,7 +154,8 @@ the OVR full-scale sample count. It carries no copy of, and no reference to, a
 stored TCS-state.
 
 The sample rate is read from the device and is not part of any host store.
-The host graph quantum is a TCS setting, not TCS-state or GUI config.
+The host graph quantum and the source-rate lock are TCS settings, not
+TCS-state or GUI config.
 
 TCS-state does not store active Talkback or Listenback, audio meters, fader
 animations, pointer hover/drag state, modal dialogs, notices, undo/redo
@@ -352,8 +353,8 @@ mixer scene, labels, groups, snapshots, layouts or window layout.
 
 ### 7.1 Global
 
-The audio-path authority and the semantics of the desired rate and desired
-block size are in
+The audio-path authority and the semantics of the desired rate, the desired
+quantum or period and the source-rate lock are in
 [`TOTALCONTROL-AUDIO-PATH-SPEC.md`](TOTALCONTROL-AUDIO-PATH-SPEC.md).
 
 | Setting | Contents |
@@ -362,7 +363,7 @@ block size are in
 | Remote | Listener host and port |
 | OSC | Enabled, dialect, ports and feedback destination address |
 | MIDI controllers | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol |
-| Engine | Current rate, rate mode, audio-performance preference and host graph quantum. These are installation settings for the host engine. While a host stream runs, its running graph rate and quantum win and are used for the period pin and the cushion. The legacy playback-mode key is read, ignored and written back unchanged. |
+| Engine | `desired_rate`, `desired_quantum` and `source_rate_lock`. The desired values are the idle/default rate and the quantum or period; the desired quantum is at or above the pitch-safe minimum. The source-rate lock follows the active playback source's rate and applies a fallback force only while a running PCM stays elsewhere; it is off by default. These are installation settings for the host engine. While a host stream or conductor sets the rate or quantum, its running value wins and is used for the period pin and the cushion; a desired change is stored as the pending default. The legacy playback-mode key is read, ignored and written back unchanged. |
 | Meters | OVR full-scale sample count (global, 1–15, default 3). TCS owns it because every client must observe the same OVR rule. |
 
 The OSC receive port defaults to 7001 and the send port to 9001. A MIDI

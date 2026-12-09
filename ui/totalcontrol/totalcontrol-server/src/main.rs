@@ -12,13 +12,14 @@
 use std::env;
 use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
 use serde_json::Value;
+use totalcontrol_core::audio_path;
 use totalcontrol_core::pw_clock;
 use totalcontrol_core::RmeDevice as _;
 
@@ -33,6 +34,9 @@ use totalcontrol_server::mismatch::{
 use totalcontrol_server::record::{parse_key, Key};
 use totalcontrol_server::remote_client::{Client, ProbeStep};
 use totalcontrol_server::remote_session::{self, RemoteSessions};
+use totalcontrol_server::settings::{
+    adopt_running_rate, apply_quantum_transfer, served_card_id,
+};
 use totalcontrol_server::tcs_settings::{Settings as TcsSettings, StartupSync};
 use totalcontrol_server::udp;
 
@@ -1178,6 +1182,280 @@ fn switch_callback(
     })
 }
 
+/// The rate the source-rate lock last forced, so shutdown can release it.
+static SOURCE_LOCK_APPLIED: AtomicU32 = AtomicU32::new(0);
+
+/// The TCS audio-path service.
+///
+/// It follows the active playback source while the source-rate lock is on,
+/// applies the fallback rate force, and keeps the desired quantum at or above
+/// the pitch-safe minimum when the graph rate changes. It never fights a node
+/// conductor and never clears a global force another client wrote.
+fn spawn_engine_service(
+    settings: Arc<Mutex<TcsSettings>>,
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+) {
+    let _ = thread::Builder::new()
+        .name("totalcontrol-engine".into())
+        .spawn(move || {
+            let mut own_force: Option<u32> = None;
+            let mut waiting: Option<(u32, Instant)> = None;
+            let mut was_enabled = false;
+            let mut last_card_rate: Option<u32> = None;
+            let mut last_rate_change_at: Option<Instant> = None;
+            let mut was_running = false;
+            let mut applied_policy: Option<(u32, u32, Instant)> = None;
+            loop {
+                if SHUTDOWN.load(Ordering::SeqCst) {
+                    release_own_force(own_force);
+                    return;
+                }
+                let clock = pw_clock::read();
+                let source = pw_clock::playback_sources()
+                    .and_then(|list| pw_clock::select_playback_source(&list));
+                let conductors = pw_clock::conductors().unwrap_or_default();
+                let card = served_card_id(&backend);
+                let card_rate = card
+                    .as_deref()
+                    .and_then(pw_clock::card_stream)
+                    .map(|stream| stream.rate);
+                let enabled = settings
+                    .lock()
+                    .map(|settings| settings.source_rate_lock())
+                    .unwrap_or(false);
+                // Another client's global force is a rate conductor. TCS
+                // releases only its own force and never overwrites this one.
+                let other_global_force = clock.as_ref().is_some_and(|clock| {
+                    clock.force_rate > 0 && own_force != Some(clock.force_rate)
+                });
+                let node_rate_conducted = conductors
+                    .iter()
+                    .any(|conductor| conductor.forces_rate() || conductor.lock_rate);
+                let rate_conducted = node_rate_conducted || other_global_force;
+
+                if enabled != was_enabled {
+                    if !enabled {
+                        release_own_force(own_force);
+                        own_force = None;
+                    }
+                    waiting = None;
+                    was_enabled = enabled;
+                }
+
+                // Rate changes are adopted, never bumped (Option 1): the
+                // running rate and a pitch-safe stored quantum become the
+                // defaults for the next start. The running graph is not
+                // re-prepared mid-playback; PipeWire's lightweight rate
+                // switch handles it, as the legacy GUI relied on.
+                let running_now = card_rate.is_some();
+                let rate_changed =
+                    matches!((last_card_rate, card_rate), (Some(prev), Some(now)) if prev != now);
+                if rate_changed {
+                    last_rate_change_at = Some(Instant::now());
+                    if let Some(rate) = card_rate {
+                        if let Ok(mut guard) = settings.lock() {
+                            let _ = adopt_running_rate(&backend, &mut guard, rate);
+                        }
+                    }
+                }
+                if card_rate.is_some() {
+                    last_card_rate = card_rate;
+                }
+                // Owner release: write the stored defaults so the next start
+                // opens at them.
+                if was_running && !running_now {
+                    if let Ok(guard) = settings.lock() {
+                        if let Some(rate) = guard.desired_rate() {
+                            let _ = pw_clock::set_default_rate(rate);
+                        }
+                        if let Some(quantum) = guard.desired_quantum() {
+                            let _ = pw_clock::set_default_quantum(quantum);
+                        }
+                    }
+                }
+                was_running = running_now;
+                let _ = last_rate_change_at;
+                let quantum_rate = card_rate
+                    .or_else(|| source.as_ref().map(|source| source.rate))
+                    .or_else(|| clock.as_ref().map(|clock| clock.effective_rate()))
+                    .unwrap_or(0);
+
+                // The scheduling policy is the host's, not the graph's. Pin
+                // the period to the desired quantum on the served unit's
+                // nodes, size the cushion from it and keep both nodes on
+                // interrupt scheduling. Re-assert on a rate, quantum or node
+                // change, and periodically: the props land at the bounded
+                // transfer or the next re-prepare, and a failed write is
+                // retried rather than marked applied.
+                let policy_period = settings
+                    .lock()
+                    .ok()
+                    .and_then(|settings| settings.desired_quantum())
+                    .unwrap_or(0);
+                let policy_stale = applied_policy.is_none_or(|(rate, period, at)| {
+                    rate != quantum_rate
+                        || period != policy_period
+                        || at.elapsed() >= Duration::from_secs(5)
+                });
+                if policy_stale && policy_period > 0 && quantum_rate > 0 {
+                    if let Some(card_id) = card.as_deref() {
+                        if apply_engine_policy(card_id, policy_period) {
+                            applied_policy =
+                                Some((quantum_rate, policy_period, Instant::now()));
+                        }
+                    }
+                }
+
+                let desired = audio_path::source_lock_rate(enabled, source.as_ref(), &conductors)
+                    .filter(|rate| !rate_conducted);
+                let Some(rate) = desired else {
+                    release_own_force(own_force);
+                    own_force = None;
+                    waiting = None;
+                    thread::sleep(Duration::from_millis(250));
+                    continue;
+                };
+
+                // The source rate is the graph default. A source that is the
+                // only active stream may make PipeWire renegotiate the device
+                // on its own; a source that is resampled behind another
+                // running stream needs the fallback force.
+                if clock.as_ref().map(|clock| clock.rate) != Some(rate) {
+                    if let Err(error) = pw_clock::set_default_rate(rate) {
+                        warn!(
+                            "source-rate lock: cannot set the graph default {rate} Hz: {error}"
+                        );
+                    }
+                }
+                if own_force.is_some_and(|applied| applied != rate) {
+                    // A new source rate: release the old force so the player's
+                    // re-link can request its own file rate before we decide.
+                    release_own_force(own_force);
+                    own_force = None;
+                    waiting = Some((rate, Instant::now()));
+                }
+                if own_force == Some(rate) {
+                    // TCS is holding the source at its rate.
+                    waiting = None;
+                } else if audio_path::source_force_needed(rate, card_rate, own_force) {
+                    match waiting {
+                        Some((pending, since)) if pending == rate => {
+                            if since.elapsed() >= Duration::from_millis(300) {
+                                if let Err(error) = pw_clock::force_rate(rate) {
+                                    warn!("source-rate lock: cannot force {rate} Hz: {error}");
+                                } else {
+                                    own_force = Some(rate);
+                                    SOURCE_LOCK_APPLIED.store(rate, Ordering::SeqCst);
+                                    waiting = None;
+                                    confirm_source_force(card.as_deref(), rate);
+                                }
+                            }
+                        }
+                        _ => waiting = Some((rate, Instant::now())),
+                    }
+                } else {
+                    waiting = None;
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
+        });
+}
+
+/// Apply the one host scheduling policy to the served unit's Pro Audio
+/// nodes. The period is the desired graph quantum; the cushion is two
+/// periods. Returns false when a write fails, so the caller retries instead
+/// of marking the policy applied. The props reach a running PCM at its next
+/// re-prepare.
+fn apply_engine_policy(card_id: &str, period: u32) -> bool {
+    if period == 0 {
+        return false;
+    }
+    let Some((output, input)) = pw_clock::fireface_pro_node_ids_for_card(card_id) else {
+        warn!("engine policy: no Pro Audio nodes for card {card_id}");
+        return false;
+    };
+    let policy = pw_clock::SchedPolicy {
+        disable_tsched: true,
+        headroom: period.saturating_mul(2),
+        start_delay: 0,
+        period_num: 32,
+        period_size: period,
+    };
+    let mut ok = true;
+    for node in [output, input] {
+        if let Err(error) = pw_clock::set_sched_policy(node, &policy) {
+            warn!("engine policy: node {node}: {error}");
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// Confirm that the running PCM reached the forced rate. The metadata write is
+/// the action; `hw_params` is the postcondition.
+fn confirm_source_force(card_id: Option<&str>, rate: u32) {
+    let Some(card_id) = card_id else { return };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        if pw_clock::card_stream(card_id).map(|stream| stream.rate) == Some(rate) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    warn!("source-rate lock: the card did not confirm {rate} Hz");
+}
+
+/// Release the global rate force only when TCS applied it and it is still
+/// TCS's value. Never clear another client's force.
+fn release_own_force(own_force: Option<u32>) {
+    let Some(rate) = own_force else { return };
+    let applied = SOURCE_LOCK_APPLIED.swap(0, Ordering::SeqCst);
+    if applied != rate {
+        return;
+    }
+    if pw_clock::read().map(|clock| clock.force_rate) != Some(rate) {
+        return;
+    }
+    if let Err(error) = pw_clock::force_rate(0) {
+        warn!("source-rate lock: release failed: {error}");
+    }
+}
+
+/// Release the force at process shutdown only when it is still TCS's value.
+fn release_static_force() {
+    let rate = SOURCE_LOCK_APPLIED.swap(0, Ordering::SeqCst);
+    if rate == 0 {
+        return;
+    }
+    if pw_clock::read().map(|clock| clock.force_rate) != Some(rate) {
+        return;
+    }
+    if let Err(error) = pw_clock::force_rate(0) {
+        log::warn!("source-rate lock release at shutdown failed: {error}");
+    }
+}
+
+/// Drain the driver event FIFO even when no Remote client is connected.
+///
+/// The driver holds meter, state and status events in a 64 KiB FIFO. Without a
+/// reader it drops them (`events_dropped`) and the front panel stops updating.
+/// `meters` calls the device's `poll_events`, so it is the cheapest drain the
+/// backend interface exposes. It does not consume the change log; a later
+/// `poll_changes` still sees every model change.
+fn spawn_event_drain(backend: Arc<Mutex<Box<dyn Backend>>>) {
+    let _ = thread::Builder::new()
+        .name("totalcontrol-event-drain".into())
+        .spawn(move || loop {
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Ok(mut backend) = backend.try_lock() {
+                let _ = backend.meters();
+            }
+            thread::sleep(Duration::from_millis(100));
+        });
+}
+
 fn spawn_state_saver(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     served: Arc<RwLock<Device>>,
@@ -1234,6 +1512,9 @@ fn spawn_state_saver(
                         }
                     }
                 }
+                // Release the graph rate force TCS applied, so the next host
+                // engine start is not pinned to the last source.
+                release_static_force();
                 std::process::exit(0);
             }
             // The served unit can change under the saver; the current path
@@ -1592,6 +1873,8 @@ fn main() {
             let _ = pw_clock::set_default_rate(rate);
         }
     }
+    // The source-rate lock follows the active playback source. It runs for a
+    // served device; a captured-state server never touches the host graph.
     let sync_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let initial_error: Option<String> = None;
     let opened = if is_fireface {
@@ -1656,6 +1939,10 @@ fn main() {
         }
     };
     let backend = Arc::new(Mutex::new(opened.backend));
+    if config.core.is_some() {
+        spawn_engine_service(Arc::clone(&tcs_settings), Arc::clone(&backend));
+        spawn_event_drain(Arc::clone(&backend));
+    }
     let served = Arc::new(RwLock::new(Device {
         name: opened.served_name,
         id: config.id,

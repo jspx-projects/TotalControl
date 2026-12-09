@@ -157,10 +157,12 @@ scale 1.0; long Reset Mix labels wrap inside the item.  Settings use standard
 controls: independent switches are checkboxes, mutually exclusive choices are
 radio buttons, and buttons are reserved for actions.
 
-An unchecked checkbox is drawn with a 1.5 px outline in the secondary text
-colour, distinct from the dialog surface. The checkbox fill stays the surface
-colour and the dialog background is unchanged. A checked box uses the accent
-mark.
+A checkbox has one outline rule. An unchecked box draws a 1.5 px outline in
+the disabled text colour, the same outline a grayed-out checkbox uses. A
+checked box that is active draws the outline in the primary white. A checked
+box that is disabled keeps the gray outline. The checkbox fill stays the
+surface colour and the dialog background is unchanged. A checked box uses the
+accent mark. The box is drawn before its label.
 
 **Display truthfulness.** Displayed information is always correct, or a
 transitory state is marked (orange). A state that is known not to be
@@ -1385,29 +1387,32 @@ The group also shows the Fireface sink's host volume in percent and dB, with a
 lowers the playback meters by the same amount; the interface's own faders
 remain the monitoring level.
 
-The engine group always shows `Graph`, the rate the card is currently running
-at. A host stream sets the rate; when no stream runs the rate picker sets the
-graph default and the server-free idle write sets the device rate. When
+The engine group always shows `Graph`, the graph rate: the running PCM rate
+while a stream plays, else the graph default. A host stream sets the rate; when
+no stream runs the rate picker sets the graph default and the server-free idle
+write sets the device rate. When
 another process owns the PCM — `jackd` or a DAW opening the card directly —
 the heading names the owner and the pickers are grayed read-only reports. The
-quantum picker is active while no stream runs; a running stream makes it a
-grayed report of the running value. The clock-source picker is
-active only while audio is stopped (no PCM owner and no stream); while audio
-runs it reports the actual source read-only.
+quantum picker is active whenever the path is not an external owner. A
+running stream without a quantum conductor still allows a value change: TCS
+writes the default and asks the graph to re-prepare. Under a conductor or a
+source with its own quantum the picker stores a pending default and reports
+the running value. The clock-source picker is active only while audio is
+stopped (no PCM owner and no stream); while audio runs it reports the actual
+source read-only.
 
-The quantum picker offers every quantum at or above the running rate's period
-floor (one URB), plus the exact floor; on the interrupt transport it offers
-only whole multiples of the floor. On ISO the floor is the driver's
-`iso_packets` URB: a shorter URB lowers the floor and the buffer minimum, and
-the picker follows the reported envelope. The safe default — the highest period floor
-across the device's supported rates — applies when no quantum is stored; a
-chosen quantum may be lower, down to the rate floor. A selected
-quantum below twice the rate floor shows the warning line "Audio stream can
-stutter below N samples.", where N is twice the rate floor; applying pitch in
-that zone raises a notice to double the quantum. A rate change raises a
-quantum below the new rate's floor to that floor and reports it. While a host
-stream runs, the quantum picker reports the host's value with the owner named
-in the tooltip (`Controlled by <owner>`).
+The quantum picker offers only driver-valid values at or above the pitch-safe
+minimum. On the interrupt transport it offers only whole multiples of the
+period floor. On ISO the floor is the driver's `iso_packets` URB: a shorter
+URB lowers the floor and the buffer minimum, and the picker follows the
+reported envelope. The pitch-safe minimum (96/192/384 frames at 48/96/192 kHz)
+is the default when no quantum is stored. A selected value below the
+pitch-safe minimum while pitch is active shows "Pitch needs N+ samples at this
+rate; raise the quantum." A value below the stability minimum shows "Audio
+stream can stutter below N samples." and is not offered. A rate change raises a
+quantum below the new pitch-safe minimum and reports it. While a conductor or a
+source quantum owns the value, the picker keeps the pending default and the
+running `Period` row carries the owner's value; a notice names the owner.
 
 On the JACK / direct-ALSA path the owner adopts a rate and the device follows
 it; TotalControl reports the device truth and reapplies the scene on a rate
@@ -2270,9 +2275,10 @@ applied to the running device as they change.
 
 ## 13. Latency display
 
-The Audio Configuration panel has a `Latency in` row and a `Latency out`
-field. `Latency out` carries the tooltip "Latency out (host to analog
-output)"; `Latency in` carries "Latency in (analog input to host)". Both are
+The Audio Configuration panel and the Audio Config tab's AUDIO ENGINE group
+have a `Latency in` row and a `Latency out` row. `Latency out` carries the
+tooltip "Latency out (host to analog output)"; `Latency in` carries "Latency
+in (analog input to host)". Both are
 fixed blocks in the value column, aligned with the pickers: the caption
 column carries the label, the first line the total (`x.x ms`, one decimal,
 secondary grey), and the contributions in milliseconds below. The formulas
@@ -2355,7 +2361,10 @@ and the horizon A for `Latency out`.
 The queue split uses the live playback fill from the driver `SNAPSHOT`: the
 USB term is `snd_pcm_delay - ring fill`. The split changes only the labels;
 the total is `snd_pcm_delay + A`. The capture host term is the live capture
-`snd_pcm_delay`; the device-in term is B. The values are frames.
+`snd_pcm_delay`; the device-in term is B. The values are frames. The TCS
+settings dialog averages the last four one-second delay samples at the same
+rate and period for each host term: a single sample swings by a whole period
+with the fill cycle and inverts the ordering between buffer settings.
 
 The UCX **IF5** (interrupt) transport has its own device span. Its short URB
 keeps the host queue small, and the live `snd_pcm_delay` counts it. D is the
@@ -2649,26 +2658,50 @@ settings from the MIDI and OSC dialog, the MIDI tab carries that dialog's
 controller part, and the Startup tab carries the TCS startup rows.
 
 The Audio Config tab keeps the Audio Configuration inspector's shape. The left
-column is 360 px at scale 1 and holds DEVICE SETTINGS and AUDIO ENGINE. A
-vertical rule separates it from DEVICE INFO and DIAGNOSTICS. DEVICE INFO is at
-the top of the right column and reports the model, serial, firmware and the
-digital-input lock state. DIAGNOSTICS follows it and reports the card stream
-state, format and channel count, the delay and the ring fill. When TCS
-publishes driver diagnostics, it also shows the transport counters in
-Scheduling, This stream and Session groups: underrun/overrun; max stall, USB,
-bad packets and feedback; and recover, gaps, rate mismatch, pointer and events
-dropped. Max stall is red when it exceeds the playable ring cushion. Reset
-rebaselines the counters to the current reading. AUDIO ENGINE reports the
-detected path (PipeWire, JACK or ALSA), the graph rate and quantum, the graph
-latency, the card stream's rate, period, buffer, format and channels, and the
-owning process. The current rate sits directly under the sample-rate row. The
-device rows follow the inspector's dynamics: the clock source is read-only
-while audio runs; the sample-rate row is an editable picker with no host
-stream, a grayed report while a stream or external owner sets the rate, and an
-empty slot under an external clock; the pitch row is a white slider on the
-internal clock and a gray 0 % report under an external clock. The UC adds the
+column is 360 px at scale 1 and holds DEVICE SETTINGS, GLOBAL and AUDIO ENGINE.
+A vertical rule separates it from DEVICE INFO and DIAGNOSTICS. DEVICE INFO is
+at the top of the right column and reports the model, serial, firmware, the
+digital-input lock state, and the playback `State`, `Format` and `Channels`.
+DIAGNOSTICS follows it and reports the delay, the ring fill and, when TCS
+publishes them, the transport counters in Scheduling, This stream and Session
+groups: underrun/overrun; max stall, USB, bad packets and feedback; and recover,
+gaps, rate mismatch, pointer and events dropped. Max stall is red when it
+exceeds the playable ring cushion. Reset rebaselines the counters to the
+current reading. AUDIO ENGINE reports the detected path (PipeWire, JACK or
+ALSA), the graph rate, the `Buffer` picker, `Latency out` and `Latency in`
+(§13), period and ring buffer, the playing `Source`, its `Source rate`, and
+the owning process. While a stream plays, `Graph rate` is the running PCM
+rate. `Rate` is the desired/default rate; `Actual rate` is the rate the unit
+is actually clocking (the PCM rate while a stream runs, else the device
+readback). The
+`Force graph to source rate` checkbox sits under the `Source` row, with the
+tooltip `Only use this when the source is not a DAW.` It is editable while
+PipeWire is present and no node conducts the rate. It is off by default. When
+a conductor makes it inoperable it stays visible, keeps its checked state and
+is grayed. It follows the source: it writes the source rate as the graph
+default and applies a fallback force only while a running PCM stays at another
+rate for 300 ms. The force is released on the next source-rate change, when the
+source stops, when the checkbox is cleared, or when a conductor appears. The
+`Buffer` picker is editable only while idle (no external owner and no running
+stream). It lists driver-valid values from the stability minimum upward, with
+512 frames as the default when nothing is stored. While idle a change lands
+through the bounded transfer. While a stream runs the picker reports the
+running buffer and a stored change applies at the next stream start. A
+conductor's value or a source's own quantum overrules the TCS default while it
+runs; under an external owner it is a read-only report. The actual rate sits
+directly under the rate row. The device rows
+follow the inspector's dynamics: the clock source is read-only while audio
+runs; the rate row is an editable picker with no host stream and no rate
+conductor, a grayed report while a stream or external owner sets the rate, and
+a read-only report of the device rate under an external clock; the pitch row
+is a white slider on the internal clock, inert while the running period has
+not adopted the selected buffer, and a gray 0 % report under an external clock.
+The UC adds the
 Line In, Line Out and Phones reference pickers at the bottom of DEVICE
-SETTINGS.
+SETTINGS. Below it, GLOBAL carries the Width slider and the host-side flags:
+`AN 1>2` and `Input Link` are toggle buttons, and `EQ + D for record` is a
+checkbox followed by its label. The `Optical` picker in DEVICE SETTINGS owns
+the ADAT/S/PDIF choice; GLOBAL has no separate S/PDIF opt-out control.
 
 The Remote tab shows the endpoint, the port and the connected client count.
 The port is editable while no TCS process answers and read-only while TCS is
@@ -2709,6 +2742,10 @@ windows and the mixer GUI.
 
 - A checkbox draws its box before its label. A radio button draws its mark
   before its label.
+- A checkbox outline is the disabled-text gray when it is unchecked or
+  disabled, and the primary white only when it is checked and active. An
+  unchecked active box and a grayed box look the same; the label still carries
+  the enabled text colour when the box is active.
 - A control is enabled only when its action has an effect. A row that cannot
   act is either absent or a report row in the secondary text colour; a menu
   never carries an inert action row.

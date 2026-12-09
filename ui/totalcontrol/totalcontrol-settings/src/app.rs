@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::widget::{
     button, checkbox, column, container, pick_list, radio, row, rule, scrollable, slider,
@@ -26,6 +26,7 @@ use crate::instance;
 use crate::model::{ControllerValue, OscDialect, Settings, SyncDirection};
 use crate::td::{self, AudioSnapshot};
 use crate::theme;
+use totalcontrol_core::latency::{self, Personality};
 
 /// Which settings page a surface shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -183,6 +184,21 @@ pub struct State {
     diagnostics_run_seq: Option<u64>,
     engine_loading: bool,
     scale: f32,
+    /// The last pitch value sent to the device during a slider drag.
+    pitch_sent: Option<f32>,
+    pitch_sent_at: Option<Instant>,
+    /// The latest dragged pitch value not yet sent (coalesced; Tick flushes).
+    pitch_pending: Option<f32>,
+    /// Recent `(rate, period, delay)` samples for the averaged latency
+    /// display. The live queue delay cycles between one and two periods, so
+    /// a single instantaneous sample swings by a whole period and inverts
+    /// the ordering between buffer settings; the mean of the last four
+    /// samples at the same rate and period does not.
+    latency_playback_samples: Vec<(u32, u32, u32)>,
+    latency_capture_samples: Vec<(u32, u32, u32)>,
+    /// The pending startup mismatch question, when TCS is waiting for an
+    /// answer before it serves the device.
+    mismatch: Option<td::MismatchPending>,
 }
 
 #[derive(Debug, Clone)]
@@ -196,6 +212,9 @@ pub enum Message {
     Tick,
     EngineLoaded(EngineSnapshot),
     DiagnosticsLoaded(Result<AudioSnapshot, String>),
+    MismatchLoaded(Result<Option<td::MismatchPending>, String>),
+    MismatchAnswer(&'static str),
+    MismatchAnswered(Result<(), String>),
     ResetDiagnostics,
     AudioRetry,
     AudioLoaded(Result<AudioSnapshot, String>),
@@ -204,6 +223,7 @@ pub enum Message {
     AudioClock(String),
     AudioRate(u32),
     EngineQuantum(u32),
+    EngineSourceLock(bool),
     AudioLineRef(&'static str, u16),
     PitchCommitted(f32),
     AudioApply(&'static str),
@@ -258,6 +278,12 @@ impl State {
             diagnostics_run_seq: None,
             engine_loading: false,
             scale: 1.0,
+            pitch_sent: None,
+            pitch_sent_at: None,
+            pitch_pending: None,
+            latency_playback_samples: Vec::new(),
+            latency_capture_samples: Vec::new(),
+            mismatch: None,
         }
     }
 
@@ -368,9 +394,11 @@ fn show(state: &mut State, surface: Surface) -> Task<Message> {
 }
 
 fn window_settings(surface: Surface) -> window::Settings {
+    // The Audio surfaces open three lines taller than the panel needs at
+    // scale 1, so the full panel is visible without a scrollbar.
     let (width, height, min_width) = match surface {
-        Surface::All { .. } => (820.0, 820.0, 640.0),
-        Surface::Single(Page::Audio) => (780.0, 680.0, 700.0),
+        Surface::All { .. } => (820.0, 1024.0, 640.0),
+        Surface::Single(Page::Audio) => (780.0, 1024.0, 700.0),
         Surface::Single(page) => {
             let (width, height) = page.size();
             (width, height, 340.0)
@@ -538,15 +566,14 @@ fn device_check_control(
     editable: bool,
     scale: f32,
 ) -> Element<'static, Message> {
-    let mut check = button(
-        text(if on { "\u{2713}" } else { "" }).size(theme::TEXT_DIALOG * scale),
-    )
-    .padding(0)
-    .width(Length::Fixed(24.0 * scale))
-    .height(Length::Fixed(24.0 * scale))
-    .style(theme::toggle_button(on, theme::ACCENT));
+    // Device rows use the same checkbox primitive as every other dialog row:
+    // gray outline when unchecked or disabled, white outline when checked and
+    // active (GUI spec §1.1 and §17.1).
+    let mut check = checkbox(on)
+        .text_size(theme::TEXT_DIALOG * scale)
+        .style(theme::checkbox);
     if editable {
-        check = check.on_press(message);
+        check = check.on_toggle(move |_| message.clone());
     }
     check.into()
 }
@@ -585,17 +612,17 @@ fn check_row(
     .into()
 }
 
-/// The device's actual clock: the reported rate when one is available, the
-/// open stream's rate, else the nominal rate with pitch applied on the
-/// internal clock.
+/// The device's actual clock: the open PCM's rate when a stream runs (the
+/// running truth), the reported device rate when idle, else the nominal rate
+/// with pitch applied on the internal clock.
 fn actual_rate(audio: &AudioSnapshot, engine: Option<&EngineSnapshot>) -> u32 {
-    if let Some(rate) = audio.current_rate.filter(|rate| *rate > 0) {
-        return rate;
-    }
     if let Some(rate) = engine
         .and_then(|engine| engine.stream.map(|stream| stream.rate))
         .filter(|rate| *rate > 0)
     {
+        return rate;
+    }
+    if let Some(rate) = audio.current_rate.filter(|rate| *rate > 0) {
         return rate;
     }
     let base = audio.sample_rate;
@@ -691,6 +718,22 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                 async { td::get() },
                 Message::DiagnosticsLoaded,
             )];
+            if state.audio.is_none() {
+                tasks.push(Task::perform(
+                    async { td::mismatch() },
+                    Message::MismatchLoaded,
+                ));
+            }
+            if let Some(pending) = state.pitch_pending.take() {
+                if state.pitch_sent != Some(pending) {
+                    state.pitch_sent = Some(pending);
+                    state.pitch_sent_at = Some(Instant::now());
+                    tasks.push(Task::perform(
+                        async move { td::set_pitch(pending) },
+                        Message::AudioLoaded,
+                    ));
+                }
+            }
             if !state.engine_loading {
                 state.engine_loading = true;
                 let card_id = state.audio.as_ref().and_then(|audio| audio.card_id.clone());
@@ -703,12 +746,63 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::EngineLoaded(engine) => {
             state.engine_loading = false;
+            if let Some(stream) = engine.stream {
+                if let Some(delay) = engine
+                    .playback_delay()
+                    .or_else(|| engine.status.as_ref().and_then(|status| status.fill))
+                {
+                    push_latency_sample(
+                        &mut state.latency_playback_samples,
+                        stream.rate,
+                        stream.period,
+                        delay,
+                    );
+                }
+            }
+            if let Some(delay) = engine.capture_delay() {
+                let (rate, period) = engine
+                    .stream
+                    .map(|stream| (stream.rate, stream.period))
+                    .unwrap_or_else(|| (engine.graph_rate(), engine.graph_quantum()));
+                if rate > 0 {
+                    push_latency_sample(
+                        &mut state.latency_capture_samples,
+                        rate,
+                        period,
+                        delay,
+                    );
+                }
+            }
             state.engine = Some(engine);
             return Task::none();
         }
         Message::DiagnosticsLoaded(result) => {
             if let Ok(audio) = result {
                 state.apply_diagnostics(audio.diagnostics);
+            }
+            return Task::none();
+        }
+        Message::MismatchLoaded(result) => {
+            if let Ok(pending) = result {
+                state.mismatch = pending;
+            }
+            return Task::none();
+        }
+        Message::MismatchAnswer(choice) => {
+            return Task::perform(
+                async move { td::answer_mismatch(choice) },
+                Message::MismatchAnswered,
+            );
+        }
+        Message::MismatchAnswered(result) => {
+            match result {
+                Ok(()) => {
+                    state.mismatch = None;
+                    return Task::perform(async { td::get() }, Message::AudioLoaded);
+                }
+                Err(error) => {
+                    state.audio_error = Some(error);
+                }
             }
             return Task::none();
         }
@@ -765,6 +859,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     state.apply_diagnostics(audio.diagnostics.clone());
                     state.audio = Some(audio);
                     state.audio_error = None;
+                    state.mismatch = None;
                 }
                 Err(error) => {
                     state.apply_diagnostics(None);
@@ -803,6 +898,28 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
                     _ => {}
                 }
             }
+            if key == "pitch" {
+                // Apply pitch live while dragging, throttled: a change made
+                // in a dialog applies as it is made. Drag events arrive far
+                // faster than the device write, so sends are coalesced to
+                // one per 100 ms and the latest value is flushed by Tick;
+                // the release commit sends the final value.
+                let value = value as f32;
+                let due = state.pitch_sent != Some(value)
+                    && state
+                        .pitch_sent_at
+                        .is_none_or(|at| at.elapsed() >= Duration::from_millis(100));
+                if due {
+                    state.pitch_sent = Some(value);
+                    state.pitch_sent_at = Some(Instant::now());
+                    state.pitch_pending = None;
+                    return Task::perform(
+                        async move { td::set_pitch(value) },
+                        Message::AudioLoaded,
+                    );
+                }
+                state.pitch_pending = Some(value);
+            }
         }
         Message::AudioToggle(key, value) => {
             let change = serde_json::json!({ key: value });
@@ -813,12 +930,20 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             apply_audio(state, change);
         }
         Message::AudioRate(rate) => {
-            let change = serde_json::json!({ "sample_rate": rate });
-            apply_audio(state, change);
+            return Task::perform(
+                async move { td::set_desired_rate(rate) },
+                Message::AudioLoaded,
+            );
         }
         Message::EngineQuantum(quantum) => {
             return Task::perform(
                 async move { td::set_desired_quantum(quantum) },
+                Message::AudioLoaded,
+            );
+        }
+        Message::EngineSourceLock(enabled) => {
+            return Task::perform(
+                async move { td::set_source_rate_lock(enabled) },
                 Message::AudioLoaded,
             );
         }
@@ -830,6 +955,9 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             if let Some(audio) = state.audio.as_mut() {
                 audio.pitch_percent = value;
             }
+            state.pitch_pending = None;
+            state.pitch_sent = Some(value);
+            state.pitch_sent_at = Some(Instant::now());
             let change = serde_json::json!({ "pitch_percent": value });
             apply_audio(state, change);
         }
@@ -1315,6 +1443,54 @@ fn audio_page(state: &State) -> Element<'_, Message> {
     let audio_running = engine.map(|engine| engine.audio_running()).unwrap_or(false);
 
     let Some(audio) = state.audio.as_ref() else {
+        if let Some(mismatch) = state.mismatch.as_ref() {
+            let mut panel = column![
+                dialog::section("STARTUP MISMATCH", scale),
+                dialog::help(
+                    format!("{} differs from TotalControl.", mismatch.model),
+                    scale,
+                ),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .width(Length::Fill);
+            for group in &mismatch.groups {
+                panel = panel.push(dialog::help(group.label.clone(), scale));
+                for item in &group.items {
+                    panel = panel.push(dialog::help(item.clone(), scale));
+                }
+            }
+            if let Some(error) = &mismatch.error {
+                panel = panel.push(dialog::help(error.clone(), scale));
+            }
+            if mismatch.applying {
+                panel = panel.push(dialog::help("Applying\u{2026}", scale));
+            } else {
+                panel = panel.push(
+                    row![
+                        dialog::action_button(
+                            "Use device",
+                            Message::MismatchAnswer("device"),
+                            scale,
+                        ),
+                        dialog::action_button(
+                            "Use TotalControl",
+                            Message::MismatchAnswer("totalcontrol"),
+                            scale,
+                        ),
+                        dialog::action_button(
+                            "Always TotalControl",
+                            Message::MismatchAnswer("always"),
+                            scale,
+                        ),
+                    ]
+                    .spacing(theme::SPACE_MD * scale),
+                );
+            }
+            if let Some(error) = state.audio_error.as_ref() {
+                panel = panel.push(dialog::help(error.clone(), scale));
+            }
+            return panel.into();
+        }
         return column![
             dialog::section("DEVICE SETTINGS", scale),
             dialog::help(
@@ -1359,12 +1535,39 @@ fn audio_page(state: &State) -> Element<'_, Message> {
         .align_y(iced::Alignment::Center),
     );
 
-    // The rate follows the graph or the device clock. TCS presents the
-    // actual value and never writes a rate to move a running graph.
+    // The sample-rate row is the desired/default rate. It is editable while
+    // TCS can apply an idle default; a running source or an external owner
+    // makes it a read-only report of the actual rate.
+    let rate_editable = engine
+        .map(|engine| engine.rate_editable(!internal))
+        .unwrap_or(false);
+    let selected_rate = audio
+        .desired_rate
+        .or_else(|| engine.map(|engine| engine.graph_rate()).filter(|rate| *rate > 0))
+        .or(Some(audio.sample_rate).filter(|rate| *rate > 0))
+        .unwrap_or(0);
+    let rate_control: Element<'_, Message> = if rate_editable {
+        let values = audio.sample_rates.clone();
+        let labels: Vec<String> = values.iter().map(|rate| hz_label(*rate)).collect();
+        let selected_label = hz_label(selected_rate);
+        pick_field_fill(
+            pick_list(labels, Some(selected_label), move |label: String| {
+                let rate = values
+                    .iter()
+                    .copied()
+                    .find(|rate| hz_label(*rate) == label)
+                    .unwrap_or(selected_rate);
+                Message::AudioRate(rate)
+            }),
+            scale,
+        )
+    } else {
+        readout(hz_label(actual_rate(audio, engine)), scale)
+    };
     device = device.push(
         row![
-            caption("Sample rate", false, LABEL_W, scale),
-            readout(hz_label(actual_rate(audio, engine)), scale),
+            caption("Rate", rate_editable, LABEL_W, scale),
+            rate_control,
         ]
         .spacing(theme::SPACE_MD * scale)
         .align_y(iced::Alignment::Center),
@@ -1372,7 +1575,7 @@ fn audio_page(state: &State) -> Element<'_, Message> {
 
     device = device.push(
         row![
-            caption("Current rate", false, LABEL_W, scale),
+            caption("Actual rate", false, LABEL_W, scale),
             readout(hz_label(actual_rate(audio, engine)), scale),
         ]
         .spacing(theme::SPACE_MD * scale)
@@ -1468,17 +1671,30 @@ fn audio_page(state: &State) -> Element<'_, Message> {
 
     if audio.caps.pitch {
         if internal {
+            // Gate the pitch write on a pitch-safe running period, as the
+            // legacy GUI gates it on its re-prepare: a pitched clock landing
+            // on a zero-slack period drains the ring with positive pitch.
+            // While the running period is below the pitch-safe minimum for
+            // its rate, the slider is inert.
+            let buffer_pending = engine.and_then(|engine| engine.stream).is_some_and(
+                |stream| {
+                    stream.period
+                        < engine
+                            .map(|engine| engine.caps.pitch_safe_quantum(stream.rate))
+                            .unwrap_or(0)
+                },
+            );
             let slider = crate::pitch_slider::pitch_slider(
                 audio.pitch_percent,
                 scale,
                 (-5.0, 5.0),
-                true,
+                !buffer_pending,
                 |value| Message::AudioField("pitch", value as f64),
                 Message::PitchCommitted,
             );
             device = device.push(
                 row![
-                    caption("Pitch", true, LABEL_W, scale),
+                    caption("Pitch", !buffer_pending, LABEL_W, scale),
                     slider,
                     text(format!("{:+.1} %", audio.pitch_percent))
                         .color(theme::text_sec())
@@ -1590,16 +1806,6 @@ fn audio_page(state: &State) -> Element<'_, Message> {
         if audio.caps.input_link {
             flags.push(("Input Link", audio.input_link, "input_link"));
         }
-        if audio.caps.eq_for_record {
-            flags.push(("EQ + D for record", audio.eq_for_record, "eq_for_record"));
-        }
-        if audio.caps.optical_out {
-            flags.push((
-                "Opt Out: SPDIF",
-                audio.optical_out_spdif,
-                "optical_out_spdif",
-            ));
-        }
         for pair in flags.chunks(2) {
             let mut line = row![].spacing(theme::SPACE_SM * scale);
             for &(label, active, key) in pair {
@@ -1617,14 +1823,39 @@ fn audio_page(state: &State) -> Element<'_, Message> {
             global = global.push(line);
             rows += 1;
         }
+        if audio.caps.eq_for_record {
+            global = global.push(dialog::check(
+                "EQ + D for record",
+                audio.eq_for_record,
+                Message::AudioToggle("eq_for_record", !audio.eq_for_record),
+                true,
+                scale,
+            ));
+            rows += 1;
+        }
         if rows > 0 {
             device = device.push(global);
         }
     }
 
+    let personality = Personality::from_model(
+        &audio.model,
+        audio.personality.as_deref(),
+        engine.map(|engine| engine.caps.is_iso()).unwrap_or(false),
+    );
     let left = column![
         device,
-        engine_panel(engine, audio.desired_quantum, actual_rate(audio, engine), scale)
+        engine_panel(
+            engine,
+            audio.desired_quantum,
+            audio.source_rate_lock,
+            audio.pitch_percent,
+            actual_rate(audio, engine),
+            personality,
+            mean_latency_delay(&state.latency_playback_samples),
+            mean_latency_delay(&state.latency_capture_samples),
+            scale
+        )
     ]
         .spacing(theme::SPACE_XL * scale)
         .width(Length::Fixed(360.0 * scale));
@@ -1642,7 +1873,12 @@ fn audio_page(state: &State) -> Element<'_, Message> {
 fn engine_panel(
     engine: Option<&EngineSnapshot>,
     desired_quantum: Option<u32>,
+    source_rate_lock: bool,
+    pitch_percent: f32,
     rate: u32,
+    personality: Option<Personality>,
+    averaged_playback_delay: Option<u32>,
+    averaged_capture_delay: Option<u32>,
     scale: f32,
 ) -> Element<'static, Message> {
     let size = theme::TEXT_DIALOG * scale;
@@ -1686,7 +1922,7 @@ fn engine_panel(
     }
 
     let graph_rate = engine.graph_rate();
-    body = body.push(row_for("Graph", hz_label(graph_rate)));
+    body = body.push(row_for("Graph rate", hz_label(graph_rate)));
     let rate = rate.max(engine.graph_rate()).max(1);
     let policy = engine
         .clock
@@ -1694,17 +1930,30 @@ fn engine_panel(
         .unwrap_or((0, 0));
     let values = engine.quantum_values(rate, policy.0, policy.1);
     let stability = engine.stability_minimum(rate);
-    let desired = desired_quantum
-        .filter(|q| *q > 0)
-        .unwrap_or_else(|| {
-            if engine.graph_quantum() > 0 {
-                engine.graph_quantum()
+    let pitch_safe = engine.caps.pitch_safe_quantum(rate);
+    let desired = desired_quantum.filter(|q| *q > 0).unwrap_or_else(|| {
+        // Nothing stored: the 512-frame default when the picker offers it,
+        // else the pitch-safe minimum.
+        if values.contains(&512) {
+            512
+        } else if engine.graph_quantum() > 0 {
+            engine.graph_quantum()
+        } else {
+            pitch_safe
+        }
+    });
+    if values.is_empty() || !engine.quantum_editable() {
+        let running = engine
+            .graph_quantum()
+            .max(engine.stream.map(|stream| stream.period).unwrap_or(0));
+        body = body.push(row_for(
+            "Buffer",
+            if running > 0 {
+                format!("{running} samples")
             } else {
-                stability
-            }
-        });
-    if values.is_empty() {
-        body = body.push(row_for("Quantum", "\u{2014}".into()));
+                "\u{2014}".into()
+            },
+        ));
     } else {
         let selected = values
             .iter()
@@ -1727,48 +1976,173 @@ fn engine_panel(
             scale,
         );
         body = body.push(
-            row![caption("Quantum", true, LABEL_W, scale), pick]
+            row![caption("Buffer", true, LABEL_W, scale), pick]
                 .spacing(theme::SPACE_MD * scale)
                 .align_y(iced::Alignment::Center),
         );
-        if selected < stability {
+        if pitch_percent != 0.0 && selected < pitch_safe {
+            body = body.push(dialog::help(
+                format!(
+                    "Pitch needs {pitch_safe}+ samples at this rate; raise the buffer."
+                ),
+                scale,
+            ));
+        } else if selected < stability {
             body = body.push(dialog::help(
                 format!("Audio stream can stutter below {stability} samples."),
                 scale,
             ));
         }
-        let running = engine.graph_quantum();
-        if running > 0 && running != selected {
-            body = body.push(row_for("Running", format!("{running} samples")));
+        if let Some(stream) = engine.stream {
+            if stream.period != selected {
+                body = body.push(dialog::help(
+                    format!(
+                        "The card runs {}-frame periods; the buffer is pending.",
+                        stream.period
+                    ),
+                    scale,
+                ));
+            }
         }
     }
     body = body.push(row_for(
-        "Graph latency",
-        if graph_rate > 0 {
-            format!("{:.2} ms", engine.graph_latency_ms())
-        } else {
-            "\u{2014}".into()
-        },
+        "Latency out",
+        latency_out_value(engine, personality, graph_rate, averaged_playback_delay),
+    ));
+    body = body.push(row_for(
+        "Latency in",
+        latency_in_value(engine, personality, graph_rate, averaged_capture_delay),
     ));
     if let Some(stream) = engine.stream {
-        body = body.push(row_for("Card rate", hz_label(stream.rate)));
         body = body.push(row_for("Period", format!("{} frames", stream.period)));
-        body = body.push(row_for("Buffer", format!("{} frames", stream.buffer)));
-        body = body.push(row_for("Format", stream.format.label().to_string()));
-        body = body.push(row_for(
-            "Channels",
-            if stream.channels > 0 {
-                stream.channels.to_string()
-            } else {
-                "\u{2014}".into()
-            },
-        ));
+        body = body.push(row_for("Ring buffer", format!("{} frames", stream.buffer)));
     }
-    body = body.push(row_for("Owner", engine.owner_label()));
+    body = body.push(row_for("Source", engine.source_label()));
+    if engine.source_rate() > 0 {
+        body = body.push(row_for("Source rate", hz_label(engine.source_rate())));
+    }
+    body = body.push(source_lock_row(
+        source_rate_lock,
+        engine.source_lock_editable(),
+        scale,
+    ));
     if let Some(status) = &engine.status {
         body = body.push(row_for("State", status.state.clone()));
     }
     body.into()
+}
+
+/// Record one delay sample, resetting the window when rate or period
+/// changes. At most four samples are kept.
+fn push_latency_sample(samples: &mut Vec<(u32, u32, u32)>, rate: u32, period: u32, delay: u32) {
+    if samples
+        .last()
+        .is_some_and(|(last_rate, last_period, _)| *last_rate != rate || *last_period != period)
+    {
+        samples.clear();
+    }
+    samples.push((rate, period, delay));
+    if samples.len() > 4 {
+        samples.remove(0);
+    }
+}
+
+/// The mean of the recent delay samples, in frames.
+fn mean_latency_delay(samples: &[(u32, u32, u32)]) -> Option<u32> {
+    if samples.is_empty() {
+        return None;
+    }
+    let sum: u32 = samples.iter().map(|(_, _, delay)| *delay).sum();
+    Some(sum / samples.len() as u32)
+}
+
+/// Latency out: the live playback host queue plus the device output half.
+/// While idle the graph quantum is the host term, as the GUI spec defines.
+/// The host term is the mean of the recent delay samples: a single sample
+/// swings by a whole period with the fill cycle.
+fn latency_out_value(
+    engine: &EngineSnapshot,
+    personality: Option<Personality>,
+    rate: u32,
+    averaged_delay: Option<u32>,
+) -> String {
+    if rate == 0 {
+        return "\u{2014}".into();
+    }
+    let device = personality
+        .and_then(|personality| latency::device_out(personality, rate))
+        .unwrap_or_else(|| latency::horizon_out(rate));
+    let host = if engine.stream.is_some() {
+        let Some(host) = averaged_delay
+            .or_else(|| engine.playback_delay())
+            .or_else(|| engine.status.as_ref().and_then(|status| status.fill))
+        else {
+            return "\u{2014}".into();
+        };
+        host
+    } else {
+        let quantum = engine.graph_quantum();
+        if quantum == 0 {
+            return "\u{2014}".into();
+        }
+        quantum
+    };
+    format!(
+        "{:.1} ms",
+        host.saturating_add(device) as f32 * 1000.0 / rate as f32
+    )
+}
+
+/// Latency in: the live capture host queue plus the device input half. A rate
+/// without a measured span, or a closed capture stream, is an em dash. The
+/// host term is averaged like Latency out.
+fn latency_in_value(
+    engine: &EngineSnapshot,
+    personality: Option<Personality>,
+    rate: u32,
+    averaged_delay: Option<u32>,
+) -> String {
+    if rate == 0 {
+        return "\u{2014}".into();
+    }
+    let Some(device) = personality.and_then(|personality| latency::device_in(personality, rate))
+    else {
+        return "\u{2014}".into();
+    };
+    let Some(capture) = averaged_delay.or_else(|| engine.capture_delay()) else {
+        return "\u{2014}".into();
+    };
+    format!(
+        "{:.1} ms",
+        capture.saturating_add(device) as f32 * 1000.0 / rate as f32
+    )
+}
+
+/// The source-rate lock: a checkbox in front of the action, with the
+/// DAW-exclusion tooltip.
+fn source_lock_row(
+    on: bool,
+    editable: bool,
+    scale: f32,
+) -> Element<'static, Message> {
+    let mut check = checkbox(on)
+        .label("Force graph to source rate")
+        .text_size(theme::TEXT_DIALOG * scale)
+        .style(theme::checkbox);
+    if editable {
+        check = check.on_toggle(Message::EngineSourceLock);
+    }
+    iced::widget::tooltip(
+        check,
+        container(
+            text("Only use this when the source is not a DAW.")
+                .size(theme::TEXT_DIALOG * scale),
+        )
+        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+        .style(theme::chip),
+        iced::widget::tooltip::Position::Right,
+    )
+    .into()
 }
 
 /// The read-only device and stream facts beside the device controls.
@@ -1823,6 +2197,34 @@ fn diagnostics_panel(
         info = info.push(right_read_row(label, value, LABEL_W, scale));
     }
 
+    let stream = engine.and_then(|engine| engine.stream);
+    let status = engine.and_then(|engine| engine.status.as_ref());
+    info = info.push(right_read_row(
+        "State",
+        status
+            .map(|status| status.state.clone())
+            .unwrap_or_else(|| "No playback stream".into()),
+        LABEL_W,
+        scale,
+    ));
+    info = info.push(right_read_row(
+        "Format",
+        stream
+            .map(|stream| stream.format.label().to_string())
+            .unwrap_or_else(|| "\u{2014}".into()),
+        LABEL_W,
+        scale,
+    ));
+    info = info.push(right_read_row(
+        "Channels",
+        stream
+            .filter(|stream| stream.channels > 0)
+            .map(|stream| stream.channels.to_string())
+            .unwrap_or_else(|| "\u{2014}".into()),
+        LABEL_W,
+        scale,
+    ));
+
     let mut diagnostics = column![
         row![
             text("DIAGNOSTICS").color(theme::text_sec()).size(size),
@@ -1838,33 +2240,6 @@ fn diagnostics_panel(
     .spacing(theme::SPACE_MD * scale)
     .width(Length::Fill);
 
-    let stream = engine.and_then(|engine| engine.stream);
-    let status = engine.and_then(|engine| engine.status.as_ref());
-    diagnostics = diagnostics.push(right_read_row(
-        "Card state",
-        status
-            .map(|status| status.state.clone())
-            .unwrap_or_else(|| "No playback stream".into()),
-        LABEL_W,
-        scale,
-    ));
-    diagnostics = diagnostics.push(right_read_row(
-        "Format",
-        stream
-            .map(|stream| stream.format.label().to_string())
-            .unwrap_or_else(|| "\u{2014}".into()),
-        LABEL_W,
-        scale,
-    ));
-    diagnostics = diagnostics.push(right_read_row(
-        "Channels",
-        stream
-            .filter(|stream| stream.channels > 0)
-            .map(|stream| stream.channels.to_string())
-            .unwrap_or_else(|| "\u{2014}".into()),
-        LABEL_W,
-        scale,
-    ));
     diagnostics = diagnostics.push(right_read_row(
         "Delay",
         status

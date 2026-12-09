@@ -446,7 +446,8 @@ Interrupt envelope at the defaults (`uc_pc_frames`/`ucx_if5_frames = 16`,
 
 The interrupt period must be a whole multiple of the period floor; the
 envelope reports the floor, and the step is the same value. The GUI offers
-only those multiples.
+only those multiples that are also at or above the host's pitch-safe minimum
+(96/192/384 frames at 48/96/192 kHz).
 
 The ALSA host is rejected with `-EINVAL` for a period below the rate's
 floor, a period that is not a whole multiple of the interrupt URB, a buffer
@@ -544,9 +545,9 @@ is unchanged.
 
 The period floor bounds the quantum from below. On ISO the driver accepts any
 period at or above the floor; on the interrupt transport the period is a whole
-number of URBs. The GUI offers the standard quantum steps filtered to the
-driver's period floor, plus the exact floor, so the lowest achievable latency
-is selectable. A larger quantum is a larger period: more latency, more
+number of URBs. The host picker offers the driver-valid values from the
+pitch-safe minimum upward; the exact floor remains available to JACK or a
+direct-ALSA owner. A larger quantum is a larger period: more latency, more
 scheduling margin.
 
 The PCM buffer covers the URBs already in flight plus margin. Ring pressure

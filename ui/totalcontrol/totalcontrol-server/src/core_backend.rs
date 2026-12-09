@@ -12358,6 +12358,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
         "model": device.model_name(),
         "serial": device.serial_number(),
         "firmware": device.firmware_version(),
+        "personality": device.personality_label(),
         "card_id": device.card_id(),
         "clock_source": settings.clock_source,
         "clock_sources": settings.clock_sources,

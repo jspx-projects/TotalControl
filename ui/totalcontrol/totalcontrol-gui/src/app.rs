@@ -17283,10 +17283,10 @@ fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Mess
         .card_stream
         .map(|stream| stream.rate)
         .unwrap_or_else(|| clock.effective_rate());
-    let personality = latency_personality(&state.device);
+    let personality = latency_personality(state);
     let device_a = personality
-        .and_then(|p| latency_device_a(p, rate))
-        .unwrap_or_else(|| latency_a(rate));
+        .and_then(|p| latency::device_out(p, rate))
+        .unwrap_or_else(|| latency::horizon_out(rate));
     // The measured splits use the vendor DA delay; the horizon fallback keeps
     // its converter half.
     let converter = match personality {
@@ -17349,7 +17349,7 @@ fn latency_in_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Messa
         .card_stream
         .map(|stream| stream.rate)
         .unwrap_or_else(|| clock.effective_rate());
-    let b = latency_personality(&state.device).and_then(|p| latency_b(p, rate));
+    let b = latency_personality(state).and_then(|p| latency::device_in(p, rate));
     match (b, state.pcm_capture_delay) {
         (Some(device_in), Some(capture)) => {
             let rtl = LatencyIn {
@@ -17418,180 +17418,16 @@ impl LatencyIn {
     }
 }
 
-/// The measured device span is split per transport. On ISO and UC, A is the
-/// playback bus delivery plus the output converter and B is the remainder.
-/// On UCX IF5 the measured unit span is split symmetrically. Only the span is
-/// measured; the split is the model. The host `snd_pcm_delay` terms are added
-/// separately.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LatencyPersonality {
-    UcxIf0,
-    UcxIf5,
-    UcPc,
-    UcAp,
-}
+/// The measured device span and its split live in core so the mixer GUI and
+/// the TCS settings dialog use one model.
+use totalcontrol_core::latency::{self, Personality as LatencyPersonality};
 
-fn latency_personality(device: &DeviceHandle) -> Option<LatencyPersonality> {
-    if device.is_uc_model() {
-        match device.personality_label() {
-            Some("PC") => Some(LatencyPersonality::UcPc),
-            Some("AP") => Some(LatencyPersonality::UcAp),
-            _ => None,
-        }
-    } else if device.is_ucx_model() {
-        match device.personality_label() {
-            Some("IF5") => Some(LatencyPersonality::UcxIf5),
-            _ => Some(LatencyPersonality::UcxIf0),
-        }
-    } else {
-        None
-    }
-}
-
-/// Measured ring-to-ring round trip D = C - P after the capture
-/// start-alignment correction, per personality and rate. The UCX IF0 and UC
-/// entries are the probe's raw round trip; the UCX IF0 device split is in
-/// `latency_ucx_if0_ab`. UCX IF5 uses `latency_ucx_if5_ab`; its short-URB
-/// queue is counted live.
-fn latency_d(personality: LatencyPersonality, rate: u32) -> Option<u32> {
-    use LatencyPersonality::*;
-    match (personality, rate) {
-        (UcxIf0, 32_000) => Some(98),
-        (UcxIf0, 44_100) => Some(117),
-        (UcxIf0, 48_000) => Some(124),
-        (UcxIf0, 64_000) => Some(160),
-        (UcxIf0, 88_200) => Some(199),
-        (UcxIf0, 96_000) => Some(212),
-        (UcxIf0, 128_000) => Some(287),
-        (UcxIf0, 176_400) => Some(347),
-        (UcxIf0, 192_000) => Some(391),
-        (UcPc, 32_000 | 44_100 | 48_000) => Some(151),
-        (UcPc, 64_000 | 88_200 | 96_000) => Some(223),
-        (UcPc, 128_000 | 176_400 | 192_000) => Some(361),
-        (UcAp, 32_000) => Some(143),
-        (UcAp, 44_100) => Some(162),
-        (UcAp, 48_000) => Some(169),
-        (UcAp, 88_200) => Some(246),
-        (UcAp, 96_000) => Some(259),
-        (UcAp, 176_400) => Some(400),
-        (UcAp, 192_000) => Some(433),
-        _ => None,
-    }
-}
-
-/// A: the playback horizon (12.5 microframes of bus delivery) plus the
-/// output converter half. This remains the UC split; the UCX IF0 split uses
-/// the measured device span and the vendor converter delays.
-fn latency_a(rate: u32) -> u32 {
-    let bus = ((25u64 * rate as u64) + 8_000) / 16_000;
-    bus as u32 + converter_frames(rate)
-}
-
-/// UCX IF0 device span after the live two-URB queue, in frames. Measured by
-/// the output-5 to input-5 analog loopback at the nine ISO rates with the
-/// default four-packet URB.
-fn latency_ucx_if0_d(rate: u32) -> Option<u32> {
-    match rate {
-        32_000 => Some(66),
-        44_100 => Some(73),
-        48_000 => Some(76),
-        64_000 => Some(96),
-        88_200 => Some(111),
-        96_000 => Some(116),
-        128_000 => Some(159),
-        176_400 => Some(171),
-        192_000 => Some(199),
-        _ => None,
-    }
-}
-
-/// Split a measured device span with the vendor converter delays: DA is 7
-/// samples; AD is 14 at 1x/2x and 11 at 4x. The digital remainder is
-/// symmetric. The odd frame goes to the input half.
-fn latency_split(d_span: u32, rate: u32) -> (u32, u32) {
-    let ad = if rate > 96_000 { 11 } else { 14 };
-    let da = 7;
-    let digital = d_span.saturating_sub(ad + da);
-    let a = da + digital / 2;
-    (a, d_span - a)
-}
-
-/// The UCX IF0 output and input halves.
-fn latency_ucx_if0_ab(rate: u32) -> Option<(u32, u32)> {
-    latency_ucx_if0_d(rate).map(|d| latency_split(d, rate))
-}
-
-/// UCX IF5 unit span: the unit's converters and FIFOs at the rate family.
-/// The two-URB host queue is not part of it; the live `snd_pcm_delay` counts
-/// it. Measured 74/112/192 frames at 1x/2x/4x.
-fn latency_if5_unit(rate: u32) -> Option<u32> {
-    match rate {
-        32_000 | 44_100 | 48_000 => Some(74),
-        64_000 | 88_200 | 96_000 => Some(112),
-        128_000 | 176_400 | 192_000 => Some(192),
-        _ => None,
-    }
-}
-
-/// The UCX IF5 output and input halves, using the same converter split.
-fn latency_ucx_if5_ab(rate: u32) -> Option<(u32, u32)> {
-    latency_if5_unit(rate).map(|d| latency_split(d, rate))
-}
-
-/// UC device spans after the queue. The PC transport carries two URBs; the
-/// 4x path has two endpoint pairs, and the span uses one pair's queue. The
-/// AP transport uses the default four-packet ISO URB. The PC values are per
-/// rate family; the AP values are measured at all supported rates.
-fn latency_uc_d(personality: LatencyPersonality, rate: u32) -> Option<u32> {
-    match (personality, rate) {
-        (LatencyPersonality::UcPc, 32_000 | 44_100 | 48_000) => Some(119),
-        (LatencyPersonality::UcPc, 64_000 | 88_200 | 96_000) => Some(159),
-        (LatencyPersonality::UcPc, 128_000 | 176_400 | 192_000) => Some(233),
-        (LatencyPersonality::UcAp, 32_000) => Some(111),
-        (LatencyPersonality::UcAp, 44_100) => Some(118),
-        (LatencyPersonality::UcAp, 48_000) => Some(121),
-        (LatencyPersonality::UcAp, 88_200) => Some(157),
-        (LatencyPersonality::UcAp, 96_000) => Some(163),
-        (LatencyPersonality::UcAp, 176_400) => Some(223),
-        (LatencyPersonality::UcAp, 192_000) => Some(241),
-        _ => None,
-    }
-}
-
-/// The UC output and input halves. The vendor converters are DA 28 and AD
-/// 43.2 at 1x/2x, 38.2 at 4x; the digital remainder is symmetric.
-fn latency_uc_ab(personality: LatencyPersonality, rate: u32) -> Option<(u32, u32)> {
-    let d = latency_uc_d(personality, rate)?;
-    let ad = if rate > 96_000 { 38.2 } else { 43.2 };
-    let da = 28.0;
-    let digital = d as f32 - (ad + da);
-    let a = (da + digital / 2.0).round() as u32;
-    Some((a, d - a))
-}
-
-/// The device output term A for a personality: the measured converter-aware
-/// split on UCX IF0, UCX IF5 and UC; the horizon split is the fallback for a
-/// rate without a measured span.
-fn latency_device_a(personality: LatencyPersonality, rate: u32) -> Option<u32> {
-    match personality {
-        LatencyPersonality::UcxIf0 => latency_ucx_if0_ab(rate).map(|(a, _)| a),
-        LatencyPersonality::UcxIf5 => latency_ucx_if5_ab(rate).map(|(a, _)| a),
-        LatencyPersonality::UcPc | LatencyPersonality::UcAp => {
-            latency_uc_ab(personality, rate).map(|(a, _)| a)
-        }
-    }
-}
-
-/// B: the capture delivery. Every measured personality uses its converter-
-/// aware split; an unmeasured rate returns `None`.
-fn latency_b(personality: LatencyPersonality, rate: u32) -> Option<u32> {
-    match personality {
-        LatencyPersonality::UcxIf0 => latency_ucx_if0_ab(rate).map(|(_, b)| b),
-        LatencyPersonality::UcxIf5 => latency_ucx_if5_ab(rate).map(|(_, b)| b),
-        LatencyPersonality::UcPc | LatencyPersonality::UcAp => {
-            latency_uc_ab(personality, rate).map(|(_, b)| b)
-        }
-    }
+fn latency_personality(state: &TotalControl) -> Option<LatencyPersonality> {
+    LatencyPersonality::from_model(
+        state.device.model_name(),
+        state.device.personality_label(),
+        rate_caps(state).is_iso(),
+    )
 }
 
 /// The ALSA ring as time and frames, with the period composition that
@@ -23431,9 +23267,7 @@ mod tests {
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
         ucx_urb_frames, update, zoom, AssignMenu, ChannelId, DeviceHandle,
         DeviceKind, DeviceTarget, EditField, EngineRateMode, Message, MeterAnim, OptionsMenu,
-        LatencyIn, LatencyOut, LatencyPersonality, latency_a, latency_b, latency_d,
-        latency_device_a, latency_if5_unit, latency_uc_ab, latency_ucx_if5_ab,
-        latency_ucx_if0_ab, dac_frames, uc_dac_frames,
+        LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
         PwClock, ResetMix, RoutingMode, RowMode, StartupMismatch,
         TotalControl, View, WorkspaceMenu, CONTROL_ROOM_W, CUE_DEST, FX_ECHO_CONTROLS_H,
         FX_FADER_W, FX_HEADER_H, FX_KNOBS_W, FX_REV_CONTROLS_H, FX_REV_TAIL_H, FX_ROW_H, FX_TYPE_H,
@@ -24063,68 +23897,70 @@ mod tests {
 
     #[test]
     fn latency_tables_split_the_device_span() {
+        use totalcontrol_core::latency::{self, Personality as P};
         // The horizon helper remains the fallback for unmeasured rates.
-        assert_eq!(latency_a(32_000), 63);
-        assert_eq!(latency_a(44_100), 82);
-        assert_eq!(latency_a(48_000), 88);
-        assert_eq!(latency_a(88_200), 151);
-        assert_eq!(latency_a(96_000), 163);
-        assert_eq!(latency_a(176_400), 288);
-        assert_eq!(latency_a(192_000), 312);
+        assert_eq!(latency::horizon_out(32_000), 63);
+        assert_eq!(latency::horizon_out(44_100), 82);
+        assert_eq!(latency::horizon_out(48_000), 88);
+        assert_eq!(latency::horizon_out(88_200), 151);
+        assert_eq!(latency::horizon_out(96_000), 163);
+        assert_eq!(latency::horizon_out(176_400), 288);
+        assert_eq!(latency::horizon_out(192_000), 312);
         // UCX IF0 uses the measured device span and the vendor converters:
         // DA 7, AD 14 at 1x/2x, 11 at 4x; the digital remainder is symmetric.
-        assert_eq!(latency_ucx_if0_ab(44_100), Some((33, 40)));
-        assert_eq!(latency_ucx_if0_ab(48_000), Some((34, 42)));
-        assert_eq!(latency_ucx_if0_ab(64_000), Some((44, 52)));
-        assert_eq!(latency_ucx_if0_ab(88_200), Some((52, 59)));
-        assert_eq!(latency_ucx_if0_ab(96_000), Some((54, 62)));
-        assert_eq!(latency_ucx_if0_ab(128_000), Some((77, 82)));
-        assert_eq!(latency_ucx_if0_ab(176_400), Some((83, 88)));
-        assert_eq!(latency_ucx_if0_ab(192_000), Some((97, 102)));
-        assert_eq!(latency_d(LatencyPersonality::UcxIf0, 48_000), Some(124));
-        assert_eq!(latency_b(LatencyPersonality::UcxIf0, 48_000), Some(42));
-        assert_eq!(latency_device_a(LatencyPersonality::UcxIf0, 48_000), Some(34));
-        assert_eq!(latency_b(LatencyPersonality::UcPc, 48_000), Some(67));
-        assert_eq!(latency_b(LatencyPersonality::UcAp, 48_000), Some(68));
-        assert_eq!(latency_d(LatencyPersonality::UcxIf0, 64_000), Some(160));
-        assert_eq!(latency_b(LatencyPersonality::UcxIf0, 64_000), Some(52));
+        assert_eq!(latency::split(P::UcxIf0, 44_100), Some((33, 40)));
+        assert_eq!(latency::split(P::UcxIf0, 48_000), Some((34, 42)));
+        assert_eq!(latency::split(P::UcxIf0, 64_000), Some((44, 52)));
+        assert_eq!(latency::split(P::UcxIf0, 88_200), Some((52, 59)));
+        assert_eq!(latency::split(P::UcxIf0, 96_000), Some((54, 62)));
+        assert_eq!(latency::split(P::UcxIf0, 128_000), Some((77, 82)));
+        assert_eq!(latency::split(P::UcxIf0, 176_400), Some((83, 88)));
+        assert_eq!(latency::split(P::UcxIf0, 192_000), Some((97, 102)));
+        assert_eq!(latency::span(P::UcxIf0, 48_000), Some(76));
+        assert_eq!(latency::device_in(P::UcxIf0, 48_000), Some(42));
+        assert_eq!(latency::device_out(P::UcxIf0, 48_000), Some(34));
+        assert_eq!(latency::device_in(P::UcPc, 48_000), Some(67));
+        assert_eq!(latency::device_in(P::UcAp, 48_000), Some(68));
+        assert_eq!(latency::span(P::UcxIf0, 64_000), Some(96));
+        assert_eq!(latency::device_in(P::UcxIf0, 64_000), Some(52));
         // IF5 uses the same converter split on its unit span.
-        assert_eq!(latency_if5_unit(48_000), Some(74));
-        assert_eq!(latency_if5_unit(64_000), Some(112));
-        assert_eq!(latency_if5_unit(128_000), Some(192));
-        assert_eq!(latency_ucx_if5_ab(48_000), Some((33, 41)));
-        assert_eq!(latency_ucx_if5_ab(96_000), Some((52, 60)));
-        assert_eq!(latency_ucx_if5_ab(192_000), Some((94, 98)));
-        assert_eq!(latency_device_a(LatencyPersonality::UcxIf5, 48_000), Some(33));
-        assert_eq!(latency_b(LatencyPersonality::UcxIf5, 48_000), Some(41));
-        assert_eq!(latency_b(LatencyPersonality::UcxIf5, 96_000), Some(60));
-        assert_eq!(latency_b(LatencyPersonality::UcxIf5, 192_000), Some(98));
-        assert_eq!(latency_b(LatencyPersonality::UcxIf5, 22_050), None);
+        assert_eq!(latency::span(P::UcxIf5, 48_000), Some(74));
+        assert_eq!(latency::span(P::UcxIf5, 64_000), Some(112));
+        assert_eq!(latency::span(P::UcxIf5, 128_000), Some(192));
+        assert_eq!(latency::split(P::UcxIf5, 48_000), Some((33, 41)));
+        assert_eq!(latency::split(P::UcxIf5, 96_000), Some((52, 60)));
+        assert_eq!(latency::split(P::UcxIf5, 192_000), Some((94, 98)));
+        assert_eq!(latency::device_out(P::UcxIf5, 48_000), Some(33));
+        assert_eq!(latency::device_in(P::UcxIf5, 48_000), Some(41));
+        assert_eq!(latency::device_in(P::UcxIf5, 96_000), Some(60));
+        assert_eq!(latency::device_in(P::UcxIf5, 192_000), Some(98));
+        assert_eq!(latency::device_in(P::UcxIf5, 22_050), None);
     }
 
     #[test]
     fn uc_latency_tables_use_the_loopback_span() {
-        assert_eq!(latency_d(LatencyPersonality::UcPc, 44_100), Some(151));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcPc, 48_000), Some((52, 67)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcPc, 64_000), Some((72, 87)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcPc, 88_200), Some((72, 87)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcPc, 96_000), Some((72, 87)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcPc, 128_000), Some((111, 122)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcPc, 176_400), Some((111, 122)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcPc, 192_000), Some((111, 122)));
-        assert_eq!(latency_b(LatencyPersonality::UcPc, 44_100), Some(67));
-        assert_eq!(latency_d(LatencyPersonality::UcAp, 44_100), Some(162));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcAp, 32_000), Some((48, 63)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcAp, 44_100), Some((51, 67)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcAp, 48_000), Some((53, 68)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcAp, 88_200), Some((71, 86)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcAp, 96_000), Some((74, 89)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcAp, 176_400), Some((106, 117)));
-        assert_eq!(latency_uc_ab(LatencyPersonality::UcAp, 192_000), Some((115, 126)));
-        assert_eq!(latency_d(LatencyPersonality::UcAp, 192_000), Some(433));
-        assert_eq!(latency_b(LatencyPersonality::UcAp, 192_000), Some(126));
-        assert_eq!(latency_d(LatencyPersonality::UcPc, 64_000), Some(223));
-        assert_eq!(latency_b(LatencyPersonality::UcPc, 64_000), Some(87));
+        use totalcontrol_core::latency::{self, Personality as P};
+        assert_eq!(latency::span(P::UcPc, 44_100), Some(119));
+        assert_eq!(latency::split(P::UcPc, 48_000), Some((52, 67)));
+        assert_eq!(latency::split(P::UcPc, 64_000), Some((72, 87)));
+        assert_eq!(latency::split(P::UcPc, 88_200), Some((72, 87)));
+        assert_eq!(latency::split(P::UcPc, 96_000), Some((72, 87)));
+        assert_eq!(latency::split(P::UcPc, 128_000), Some((111, 122)));
+        assert_eq!(latency::split(P::UcPc, 176_400), Some((111, 122)));
+        assert_eq!(latency::split(P::UcPc, 192_000), Some((111, 122)));
+        assert_eq!(latency::device_in(P::UcPc, 44_100), Some(67));
+        assert_eq!(latency::span(P::UcAp, 44_100), Some(118));
+        assert_eq!(latency::split(P::UcAp, 32_000), Some((48, 63)));
+        assert_eq!(latency::split(P::UcAp, 44_100), Some((51, 67)));
+        assert_eq!(latency::split(P::UcAp, 48_000), Some((53, 68)));
+        assert_eq!(latency::split(P::UcAp, 88_200), Some((71, 86)));
+        assert_eq!(latency::split(P::UcAp, 96_000), Some((74, 89)));
+        assert_eq!(latency::split(P::UcAp, 176_400), Some((106, 117)));
+        assert_eq!(latency::split(P::UcAp, 192_000), Some((115, 126)));
+        assert_eq!(latency::span(P::UcAp, 192_000), Some(241));
+        assert_eq!(latency::device_in(P::UcAp, 192_000), Some(126));
+        assert_eq!(latency::span(P::UcPc, 64_000), Some(159));
+        assert_eq!(latency::device_in(P::UcPc, 64_000), Some(87));
     }
 
     #[test]
@@ -28545,7 +28381,7 @@ mod tests {
         // Under a PCM owner the host term is the live snd_pcm_delay, which
         // already covers the in-flight URBs. The live form adds the device A
         // on top; the queue is not added again. UC PC at 48 kHz uses A = 52.
-        let a = latency_device_a(LatencyPersonality::UcPc, 48_000).unwrap();
+        let a = totalcontrol_core::latency::device_out(LatencyPersonality::UcPc, 48_000).unwrap();
         assert_eq!(a, 52);
         assert_eq!(465 + a, 517);
         assert!((frames_ms(517, 48_000) - 10.771).abs() < 0.05);
