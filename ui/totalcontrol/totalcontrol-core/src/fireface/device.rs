@@ -5635,6 +5635,24 @@ impl Fireface {
             | ((self.settings.external_input as u16) << 5)
     }
 
+    /// Write the monitor mask word (`0x3f98`) alone.
+    fn write_monitor_mask(&mut self, mask: u16) -> Result<(), Error> {
+        self.write_word(0x3f98, mask)
+    }
+
+    /// Write the current monitor flags word (`0x3f9e`) alone.
+    fn write_monitor_flags(&mut self) -> Result<(), Error> {
+        self.write_word(0x3f9e, self.monitor_flags())
+    }
+
+    /// Write flags then mask as one burst, the order the mono switch
+    /// uses. Burst-assembly sites (talkback, external-input engage)
+    /// keep building their own word lists because the flags word must
+    /// land inside their atomic burst.
+    fn write_monitor_words(&mut self, flags: u16, mask: u16) -> Result<(), Error> {
+        self.write_words(&[(0x3f9e, flags), (0x3f98, mask)])
+    }
+
     /// Write the model's normal sends back into one output pair.
     fn restore_pair_from_model(&mut self, pair: usize) -> Result<(), Error> {
         for idx in 0..self.inputs.len() {
@@ -5756,7 +5774,7 @@ impl Fireface {
         for output in &mut self.outputs {
             output.cue = false;
         }
-        self.write_word(0x3f98, self.idle_monitor_mask())?;
+        self.write_monitor_mask(self.idle_monitor_mask())?;
         Ok(())
     }
 
@@ -5779,7 +5797,7 @@ impl Fireface {
             self.ucx_write_fx_return(idx, db)?;
         }
         self.settings.external_input = false;
-        self.write_word(0x3f9e, self.monitor_flags())?;
+        self.write_monitor_flags()?;
         Ok(())
     }
 
@@ -6841,7 +6859,7 @@ impl RmeDevice for Fireface {
                 }
                 self.outputs[idx].mute = mute;
                 if !self.is_uc() && self.settings.main_out == Some(idx / 2) {
-                    self.write_word(0x3f9e, self.monitor_flags())?;
+                    self.write_monitor_flags()?;
                 }
             }
             ChannelId::Input(idx) => {
@@ -7603,7 +7621,7 @@ impl RmeDevice for Fireface {
         // Assigning Main is host-side monitor bookkeeping on the UCX.  The
         // physical output keeps its normal submix; writing the output mode
         // word here would set bit 1 and mute the newly selected pair.
-        self.write_word(0x3f9e, self.monitor_flags())?;
+        self.write_monitor_flags()?;
         self.reconcile_control_room();
         Ok(())
     }
@@ -7949,7 +7967,7 @@ impl RmeDevice for Fireface {
         self.settings.mono = on;
         let flags = self.monitor_flags() & !2 | ((on as u16) << 1);
         let mask = if on { 0x83ff } else { self.idle_monitor_mask() };
-        self.write_words(&[(0x3f9e, flags), (0x3f98, mask)])?;
+        self.write_monitor_words(flags, mask)?;
         Ok(())
     }
 
@@ -8059,7 +8077,7 @@ impl RmeDevice for Fireface {
         } else if let Some(output) = self.outputs.get_mut(channel) {
             output.cue = true;
         }
-        self.write_word(0x3f98, self.cue_monitor_mask(channel, target))?;
+        self.write_monitor_mask(self.cue_monitor_mask(channel, target))?;
         Ok(())
     }
 
@@ -9128,7 +9146,7 @@ impl RmeDevice for Fireface {
             self.write_word(ucx::global::MUTE_ENABLE, 1)?;
             // Refresh the monitor flags too; this clears a stale Main Out
             // mute bit left by an earlier session.
-            self.write_word(0x3f9e, self.monitor_flags())?;
+            self.write_monitor_flags()?;
             // Balance and stereo mode are separate registers from volume.
             for pair in 0..PAIRS {
                 let linked = self.output_linked(pair);
