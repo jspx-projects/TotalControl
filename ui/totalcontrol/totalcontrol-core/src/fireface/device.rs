@@ -3406,6 +3406,26 @@ impl Fireface {
                     self.inputs[target].phantom = on;
                 }
             }
+            FieldId::Instrument => {
+                let on = on.expect("bool scalar checked above");
+                if !(2..4).contains(&input) {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no instrument switch"
+                    )));
+                }
+                // Mirror the trait pair wrapper: linked pair writes both.
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(target), offset),
+                        on as u16,
+                    )?;
+                    self.inputs[target].instrument = on;
+                }
+            }
             FieldId::ReferenceLevel => {
                 let Scalar::Index(raw) = scalar else {
                     return Err(Error::InvalidChannel(
@@ -13875,6 +13895,24 @@ mod tests {
             .unwrap();
         assert_eq!(setter_writes, *machine_writes.lock().unwrap());
         assert_eq!(dev.inputs()[1].dynamics, machine.inputs()[1].dynamics);
+    }
+
+    #[test]
+    fn machine_instrument_matches_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        for (idx, on) in [(2usize, true), (3, false), (0, true)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_instrument(idx, on);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Instrument).expect("instrument binding");
+            let machine_result = machine.apply_binding(binding, idx, Scalar::Bool(on));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].instrument, machine.inputs()[idx].instrument);
+        }
     }
 
     #[test]

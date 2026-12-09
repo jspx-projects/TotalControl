@@ -520,6 +520,15 @@ pub static UCX_INPUT_BINDINGS: &[FieldBinding] = &[
     },
     FieldBinding {
         family: Family::Input,
+        field: FieldId::Instrument,
+        wire: WireWrite::UcxChannelWord { offset: 0x09 },
+        codec: Codec::BoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UCX"],
+        spec: "FIREFFACE-UCX-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
         field: FieldId::Record,
         wire: WireWrite::UcxChannelWord { offset: 0x03 },
         codec: Codec::BoolWord,

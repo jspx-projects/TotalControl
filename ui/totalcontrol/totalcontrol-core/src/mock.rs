@@ -1423,6 +1423,9 @@ impl RmeDevice for MockDevice {
             (FieldId::AutoSet, Scalar::Bool(on)) => self.set_autoset(input, on),
             (FieldId::Record, Scalar::Bool(on)) => self.set_input_record(input, on),
             (FieldId::Phantom, Scalar::Bool(on)) => self.set_input_phantom(input, on),
+            (FieldId::Instrument, Scalar::Bool(on)) => {
+                self.set_input_instrument(input, on)
+            }
             (FieldId::ReferenceLevel, Scalar::Index(raw)) => {
                 self.set_ref_level(input, raw.min(u16::MAX as u32) as u16)
             }

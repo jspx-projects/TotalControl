@@ -278,6 +278,9 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
+                    return outcome;
+                }
                 match device.set_input_instrument(index, on) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
