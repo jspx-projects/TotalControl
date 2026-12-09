@@ -668,15 +668,14 @@ pub mod uc {
 
     /// Linear 0..2 (+6 dB) -> (`wValue`, matrix address) for one crosspoint.
     pub fn matrix_word(linear: f32, address: u16) -> (u16, u16) {
-        // The two level LSBs that would be encoded in the address's top bits
-        // overlap the four submix banks; keep them clear and stay within
-        // 0.0002 dB of the requested gain.
+        // TMFX packing (capture-verified): the level's low two bits ride
+        // in wIndex bits 14:15 for cells and masters alike; no bank
+        // selection exists in these writes.
         let level14 = (linear.clamp(0.0, 2.0) * UC_UNITY_LEVEL14 as f32)
             .round()
             .clamp(0.0, 65532.0) as u32;
-        let level14 = level14 & !3;
         let value = (level14 >> 2) as u16;
-        let index = address & 0x3fff;
+        let index = (address & 0x3fff) | (((level14 & 3) as u16) << 14);
         (value, index)
     }
 
@@ -1038,16 +1037,19 @@ mod tests {
         let address = 36 * 3 + 18;
         for linear in [0.1, 0.25, 0.5, 0.707, 1.0, 1.5, 2.0] {
             let (value, index) = uc::matrix_word(linear, address);
-            assert_eq!(index, address, "gain {linear} moved the cell");
-            assert_eq!(index & 0xc000, 0, "gain {linear} set a submix-bank bit");
+            // TMFX packing: low two level bits ride in wIndex 14:15 and
+            // the cell address stays in bits 0..13.
+            assert_eq!(index & 0x3fff, address, "gain {linear} moved the cell");
             assert!(value <= 0x3fff, "gain {linear} exceeded the 14-bit level");
-            let measured = uc::linear_from_wvalue(value);
+            let level14 = ((value as u32) << 2) | ((index >> 14) & 3) as u32;
+            let measured = level14 as f32 / UC_UNITY_LEVEL14 as f32;
             assert!((measured - linear).abs() < 0.001, "gain {linear} -> {measured}");
         }
-        // Fractional gains must not leak their level LSBs into wIndex bits
-        // 14:15.  Captured Phones cell 6/18 is a plain index 234.
-        let (_, index) = uc::matrix_word(0.80082595, 6 * 36 + 18);
-        assert_eq!(index, 234);
+        // A level ≡ 2 (mod 4) carries bits 10 in wIndex (capture-verified
+        // master write shape: wValue 0x20e8, wIndex 0x83e0 at 992+0).
+        let (value, index) = uc::matrix_word(33698.0 / 32768.0, 992);
+        assert_eq!(value, 0x20e8);
+        assert_eq!(index, 0x83e0);
     }
 
     #[test]

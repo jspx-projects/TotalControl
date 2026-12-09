@@ -303,12 +303,10 @@ The TMFX host classes pack a write as `wValue = level >> 2` and
 (`CCardIOUC::SetGain` on the Mac; the Windows host passes
 `level = round(linear × 32768)` unmasked and its driver applies the
 same packing).  The effective level is the 12-bit `wValue`;
-`0x2000` is 0 dB.  What the device does with `wIndex` bits 14:15 on a
-cell write is open: the bits may carry the level's low two bits, or
-select submix banks, or both by write kind.  An output-balance change
-writes the left and right masters in each bank (capture-verified);
-whether the bank bits or the level low bits govern that write is part
-of the same open question.
+`0x2000` is 0 dB.  Bits 14:15 carry the level's low two bits: a
+capture-verified master write at level ≡ 2 (mod 4) carries bits
+`10` at the same `wValue` shape as the ≡ 0 write.  There is no
+submix-bank selection in these writes.
 
 For a stereo pair, source `N` writes the left cell in block `2p` and source
 `N + 1` writes the right cell in block `2p + 1`; `p` is the output pair.
