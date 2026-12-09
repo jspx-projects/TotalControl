@@ -566,8 +566,6 @@ static int ff_set_rate_iso(struct ff *chip, unsigned int rate)
 
 static int ff_set_rate_int(struct ff *chip, unsigned int rate)
 {
-	__le32 cur;
-	u16 opts;
 	u32 dds;
 	int ret;
 
@@ -587,17 +585,10 @@ static int ff_set_rate_int(struct ff *chip, unsigned int rate)
 	if (ret < 0)
 		return ret;
 	atomic_inc(&chip->family_writes);
-	ret = ff_vendor_recv(chip, FF_REQ_SETTINGS, 0, 0, &cur,
-			       sizeof(cur));
-	if (ret < 0)
-		return ret;
-	opts = le32_to_cpu(cur) & FF_OPTIONS_MASK;
-	ret = ff_vendor_send(chip, FF_REQ_SETTINGS, opts,
-			       FF_OPTIONS_MASK, NULL, 0);
 	dev_dbg(&chip->dev->dev,
-		"rate %u Hz (int): dds 0x%04x/0x%04x family 0x%02x commit 0x%04x ret=%d\n",
+		"rate %u Hz (int): dds 0x%04x/0x%04x family 0x%02x ret=%d\n",
 		rate, dds >> 16, (dds & 0xff00) | ff_rate_family(rate),
-		ff_rate_family(rate) << 4, opts, ret);
+		ff_rate_family(rate) << 4, ret);
 	return ret;
 }
 
@@ -757,12 +748,13 @@ static const struct ff_ops ff_ucx_ops = {
 	.hw_mute = ff_ucx_hw_mute,
 };
 
-/* UCX interrupt (IF5) connect init, captured from the Windows driver
- * (E2b replug, win-20261027-ucx-transport): the 60-slot channel init,
- * the DDS/clock quad, the gain-ref word and the settings group.  The
- * quad is written once at connect; a rate change writes the family word
- * only.  The settings group carries a ~100 ms settle between the 0x3000
- * writes, measured in the capture. */
+/* UCX interrupt (IF5) connect init: the 60-slot channel init, the
+ * DDS/clock quad and the interrupt-transport settings group.  The
+ * options word and the level word are device settings, owned by the
+ * host application (TCS), not by the driver.  The quad is written once
+ * at connect; a rate change writes the family word only.  The settings
+ * group carries a ~100 ms settle between the 0x3000 writes, measured in
+ * the capture. */
 static int ff_ucx_if5_init(struct ff *chip)
 {
 	static const u16 dds[4][2] = {
@@ -791,14 +783,6 @@ static int ff_ucx_if5_init(struct ff *chip)
 		if (ret < 0)
 			return ret;
 	}
-	ret = ff_vendor_send(chip, FF_REQ_SETTINGS, 0x0028, 0x05ff,
-			       NULL, 0);
-	if (ret < 0)
-		return ret;
-	ret = ff_vendor_send(chip, FF_REQ_LEVELS, 0x3c00, 0x0fc0,
-			       NULL, 0);
-	if (ret < 0)
-		return ret;
 	for (i = 0; i < 5; i++) {
 		ret = ff_vendor_send(chip, FF_REQ_SETTINGS, grp_pre[i][0],
 				       grp_pre[i][1], NULL, 0);

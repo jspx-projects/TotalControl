@@ -2258,6 +2258,11 @@ channel names, trims, loopback and the playback sends stay with TCS-state. On
 the UCX the `48 V`, Inst, Level and reference settings are in the dump and are
 compared.
 
+TCS writes the options word and the UC reference levels; the kernel driver
+does not write device settings. The values therefore survive a driver reload
+or a USB reset. The unit's stored settings remain the source, and TCS
+re-applies them after the driver connects.
+
 If a decoded difference remains after the chosen state is written, TCS serves
 the unit and shows the remaining fields as a synchronization warning on the
 tray. It does not claim a silent sync.

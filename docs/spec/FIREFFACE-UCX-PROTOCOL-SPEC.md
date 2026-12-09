@@ -1034,7 +1034,8 @@ mask  = 0x0006
 | 2 | Optical |
 | 3 | Word Clock |
 
-The unit has no LTC source; the clock field is two bits.
+The unit has no LTC source. The clock field is bits 0–2, encoded as the
+source index shifted left one: 0, 2, 4 and 6.
 
 ### 11.3 Connect initialisation
 
@@ -1042,8 +1043,12 @@ The unit has no LTC source; the clock field is two bits.
 2. `SET_INTERFACE(5, 1)`
 3. 60 × `0x16`, value 0 (indices 0..29 and 32..61)
 4. 4 × `0x1b` clock quad (the IF5 connect preload)
-5. `0x10/0x05ff = 0x0028` (`0x0018` in a later capture; §12.4)
-6. `0x17/0x0fc0 = 0x3c00`
+5. `0x10/0x05ff = 0x0028` (`0x0018` in a later capture; §12.4).
+   The value is rate family plus termination. The Windows host writes it;
+   the Linux driver leaves this device setting to the host application.
+6. `0x17/0x0fc0 = 0x3c00`. The Windows/UC gain-reference word; the UCX
+   ignores its level fields. The Linux driver leaves it to the host
+   application.
 7. the `0x10/0x3000` and `0x10/0x0800` group (sequence below)
 8. 30 × `0x15` loopback bank
 9. `0x3f99 = 0x0812`
@@ -1106,48 +1111,66 @@ monitor words.
 
 ### 11.5 Options word
 
-Request `0x10`, index 1487, carries the unit's options as one full word:
+Request `0x10`, index 1487, carries the unit's options as one word. A write
+carries the bits in `wValue` and the mask in `wIndex`.
 
-| Bit | Mask | Meaning |
-|---|---|---|
-| 3 | `0x0008` | word-clock input termination |
-| 6 | `0x0040` | word-clock output single speed |
-| 7 | `0x0080` | SPDIF professional |
-| 8 | `0x0100` | EQ + D for record disabled (active low) |
-| 10 | `0x0400` | optical output ADAT (0 = SPDIF) |
+| Bits | Mask | Meaning | Values |
+|---|---|---|---|
+| 0–2 | `0x0007` | clock source | 0 Internal, 2 SPDIF coaxial, 4 Optical, 6 Word Clock |
+| 3 | `0x0008` | word-clock input termination | 0 off, 1 75 Ω on |
+| 4–5 | `0x0030` | base rate family | 0 32k, 1 44.1k, 2 48k, 3 50k |
+| 6 | `0x0040` | word-clock output single speed | 0 off, 1 on |
+| 7 | `0x0080` | SPDIF professional | 0 consumer, 1 professional |
+| 8 | `0x0100` | record dry | 0 EQ + D in the record path, 1 dry (raw capture) |
+| 9 | `0x0200` | always 1 in captured words | purpose not decoded |
+| 10 | `0x0400` | optical output | 0 ADAT, 1 SPDIF |
+| 11 | `0x0800` | MIDI on | 0 off, 1 on |
+| 12–13 | `0x3000` | always 0 in captured words | — |
+| 14 | `0x4000` | always 1 in captured words | purpose not decoded |
+| 15 | `0x8000` | large buffer (more than 32 blocks) | 0 ISO, 1 interrupt |
 
-Every option change writes the word under mask `0x05cf` (index 1487),
-including the current clock source in bits 1–2; the mask preserves the bits
-above it. Bit 10 is not an index of its own.
+The options mask is `0x05cf` (bits 0–3, 6, 7, 8 and 10). The combined
+options and rate-family mask is `0x05ff` (`0x05cf | 0x0030`). Bits 9 and
+11–15 are outside both masks and are preserved by every host write.
 
-The settings dialog applies each option as a full-word write. A USBPcap
-capture records individual toggles of bits 3, 6, 7, 8 and 10, and clock
-source changes in bits 0–2 consistent with §11.2 (Optical = `0x0004`,
-Coaxial = `0x0002`, bit 0 clear on an external source). The same capture
-records the level word `0x17/0x0fc0` toggling between `0x3c00` and
-`0x3d00` alongside a bit-8 change; the level-word bit layout is an open
-item (§12.4).
+Bit 8 is record dry. Set means the capture is the raw input without the
+input EQ and dynamics. Clear means EQ + D for Record is in the capture path.
+The manual's "EQ + D for Record" checkbox is therefore the inverse of the
+bit: checked writes bit 8 clear.
 
-The read form (request `0x10` in) returns the options plus further bits above
-`0x05cf` (measured on firmware 46). A full-word write changes them, so they
-are register-writable; TotalMix's cold init writes bits 11 / 12–13 with their
-own masks, while a tray-only init (TotalMix closed) writes no options word at
-all:
+Bit 10 set means optical SPDIF; clear means optical ADAT.
 
-| Bit | Mask | Meaning |
-|---|---|---|
-| 4–5 | `0x0030` | base-rate family: 0 = 32k, 1 = 44.1k, 2 = 48k (multiples share the code) |
-| 11 | `0x0800` | option written by TotalMix at init under mask `0x0800`; setting undecoded |
-| 12–13 | `0x3000` | option field written by TotalMix at init under mask `0x3000`; setting undecoded |
-| 9, 14, 15 | `0xc200` | input status (word-clock / optical / SPDIF-coax), constant with no external lock; matches the tray's "no lock" report |
+The clock source is bits 0–2, encoded as the §11.2 index multiplied by two:
+0 Internal, 2 SPDIF coaxial, 4 Optical, 6 Word Clock. The `0x3d20` mirror
+reads that value divided by two (0–3). The clock field is three bits.
 
-TotalMix writes the main options under mask `0x05ff` (which includes the
-rate-family bits 4–5) and bits 11 / 12–13 under their own masks; the tray
-settings applet writes no options word on a cold init. The host
-(TotalControl) writes under `0x05cf`, preserving the bits above it; the raw
-readback is never written back. The host reads the options at open and keeps
-the live values over a stale scene, as on the UC. The reference levels have
-no readback and are written from the scene at connect.
+The macOS Fireface USB Settings app writes an alias at index `0x47cf`
+(`0x46cf` on the UC). The alias encodes internal clock as 1 instead of 0 and
+always sets bits 9 and 14 (`0x4200`). The device/Windows word at `0x05cf`
+uses 0 for internal and does not set `0x4200`. The option bits are otherwise
+the same. The `0x4000` index bit is a write alias/strobe.
+
+The connect word `0x10/0x05ff = 0x0028` is rate family 2 (48 kHz) plus
+termination. The later `0x0018` is rate family 1 (44.1 kHz) plus termination.
+It is not a buffer or latency value. Its mask includes the options, so the
+constant value clears them; the Windows host writes the user's settings
+afterwards. The Linux driver leaves the options to the host application.
+
+The level word `0x17/0x0fc0` is the Windows/UC gain-reference word. The UCX
+ignores its level fields; the UCX reference levels are the per-channel
+`0x1208`, `0x1308`, `0x1408`, `0x1508`, `0x1608`, `0x1708` and `0x1808`
+registers. The host application writes those levels; the Linux driver does
+not write the level word.
+
+The settings dialog applies each option as a full-word write under
+`0x05cf`. A USBPcap capture records individual toggles of bits 3, 6, 7, 8
+and 10, and clock source changes in bits 0–2. The read form returns the
+options plus the bits above `0x05cf` (measured on firmware 46). The raw
+readback is never written back; only the masked bits are written.
+
+The host reads the options at open and keeps the live values over a stale
+scene. The reference levels have no readback and are written from the device
+settings at connect.
 
 ### 11.6 Rate status word
 

@@ -2979,9 +2979,11 @@ impl Fireface {
                 self.settings.word_clock_termination = v & 0x0008 != 0;
                 self.settings.word_clock_single_speed = v & 0x0040 != 0;
                 self.settings.spdif_professional = v & 0x0080 != 0;
-                // EQ + D for record is active low; optical bit set means ADAT.
+                // Bit 8 is record dry: set means the capture is the raw input
+                // without EQ and dynamics, so EQ + D for record is off.
                 self.settings.eq_for_record = v & 0x0100 == 0;
-                self.settings.optical_out_spdif = v & 0x0400 == 0;
+                // Bit 10 set means optical SPDIF; clear means ADAT.
+                self.settings.optical_out_spdif = v & 0x0400 != 0;
             }
         }
     }
@@ -3703,14 +3705,12 @@ impl Fireface {
                 log::info!("UCX word-clock termination 0x3d40 = {value}");
             }
             0x3d41 => {
-                // The mirror follows options-word bit 10: 0 = SPDIF,
-                // 1 = ADAT.  Confirmed by an EP0 read of the options word
-                // (bit 10 clear) while the mirror read 0 and the unit ran
-                // Optical S/PDIF.
-                self.settings.optical_out_spdif = value == 0;
+                // The mirror follows options-word bit 10: 0 = ADAT,
+                // 1 = SPDIF.
+                self.settings.optical_out_spdif = value != 0;
                 log::info!(
                     "UCX optical-format mirror 0x3d41 = {value} -> spdif={}",
-                    value == 0
+                    value != 0
                 );
             }
             0x3d42 => {
@@ -3963,7 +3963,7 @@ impl Fireface {
         if !self.settings.eq_for_record {
             word |= 0x0100;
         }
-        if !self.settings.optical_out_spdif {
+        if self.settings.optical_out_spdif {
             word |= 0x0400;
         }
         word
@@ -7640,10 +7640,17 @@ impl RmeDevice for Fireface {
         self.settings.optical_out_spdif = spdif;
         if self.is_uc() {
             self.uc_write_options()?;
+            self.read_uc_settings();
         } else {
-            // Optical format is bit 10 of the settings word, not an index
-            // (H101): `0x0400` is ADAT, 0 is SPDIF.
+            // Optical format is bit 10 of the settings word, not an index:
+            // set means SPDIF, clear means ADAT.
             self.ucx_write_options()?;
+            self.read_ucx_settings();
+        }
+        if self.settings.optical_out_spdif != spdif {
+            return Err(Error::Io(std::io::Error::other(
+                "optical output format did not read back",
+            )));
         }
         Ok(())
     }
@@ -13699,7 +13706,7 @@ mod tests {
         dev.apply_ucx_state_word(0x3d21, 5); // 96 kHz
         dev.apply_ucx_state_word(0x3d22, 1); // single speed
         dev.apply_ucx_state_word(0x3d40, 1); // termination
-        dev.apply_ucx_state_word(0x3d41, 0); // optical S/PDIF (0 = S/PDIF)
+        dev.apply_ucx_state_word(0x3d41, 1); // optical S/PDIF (1 = S/PDIF)
         dev.apply_ucx_state_word(0x3d42, 1); // professional
 
         let settings = dev.settings();
@@ -13710,8 +13717,8 @@ mod tests {
         assert!(settings.optical_out_spdif);
         assert!(settings.spdif_professional);
 
-        // The mirror is options-word bit 10: 1 = ADAT.
-        dev.apply_ucx_state_word(0x3d41, 1);
+        // The mirror is options-word bit 10: 0 = ADAT.
+        dev.apply_ucx_state_word(0x3d41, 0);
         assert!(!dev.settings().optical_out_spdif);
     }
 
@@ -13825,10 +13832,10 @@ mod tests {
         dev.set_word_clock_single_speed(true).unwrap();
         dev.set_eq_for_record(true).unwrap();
         dev.set_optical_out_format(true).unwrap();
-        // EQ + D on clears bit 8; SPDIF optical clears bit 10.
+        // EQ + D on clears bit 8; SPDIF optical sets bit 10.
         assert!(writes.lock().unwrap().contains(&Write::Vendor(
             protocol::req::SETTINGS,
-            0x00C8,
+            0x04C8,
             1487
         )));
         dev.set_eq_for_record(false).unwrap();
@@ -13836,7 +13843,7 @@ mod tests {
         dev.set_word_clock_termination(false).unwrap();
         assert!(writes.lock().unwrap().contains(&Write::Vendor(
             protocol::req::SETTINGS,
-            0x05C0,
+            0x01C0,
             1487
         )));
     }
@@ -13851,8 +13858,8 @@ mod tests {
         // Word Clock = index 3 (bits 1–2), EQ + D off, SPDIF optical,
         // termination on.
         let w = writes.lock().unwrap();
-        assert!(w.contains(&Write::Vendor(protocol::req::SETTINGS, 0x0106, 1487)));
-        assert!(w.contains(&Write::Vendor(protocol::req::SETTINGS, 0x010E, 1487)));
+        assert!(w.contains(&Write::Vendor(protocol::req::SETTINGS, 0x0506, 1487)));
+        assert!(w.contains(&Write::Vendor(protocol::req::SETTINGS, 0x050E, 1487)));
     }
 
     #[test]
@@ -13910,10 +13917,10 @@ mod tests {
         // 0x05cf (measured on firmware 46), so the device-owned options are
         // read at open and win over a scene that may predate a change made
         // elsewhere, as on the UC. Record dry is bit 8 of the same word.
-        // Device word 0x00CE: Word Clock clock, optical SPDIF, SPDIF
+        // Device word 0x04CE: Word Clock clock, optical SPDIF, SPDIF
         // professional, single speed, termination on, EQ + D for Record
         // enabled.
-        let (mut dev, writes) = open_ucx_with_settings(0x00CE);
+        let (mut dev, writes) = open_ucx_with_settings(0x04CE);
         let mut scene = dev.capture_scene();
         scene.settings.clock_source = "Internal".into();
         scene.settings.optical_out_spdif = false;
@@ -13953,7 +13960,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .any(|w| matches!(w, Write::Vendor(protocol::req::SETTINGS, 0x00CE, 1487))));
+            .any(|w| matches!(w, Write::Vendor(protocol::req::SETTINGS, 0x04CE, 1487))));
     }
 
     #[test]

@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
+use serde_json::Value;
 use totalcontrol_core::RmeDevice as _;
 
 use totalcontrol_server::backend::{Backend, BlobBackend};
@@ -492,6 +493,63 @@ fn default_state_blob(
     Ok(backend.persist_live_state())
 }
 
+/// Re-apply the device-owned audio settings after the driver has connected.
+///
+/// The kernel driver is transport-only: it no longer writes the options word
+/// or the reference-level word at connect.  The TCS device section owns those
+/// values.  The device is read at open, so this writes the same values back
+/// and keeps the app the single writer of the settings.
+fn apply_device_settings(backend: &mut dyn Backend) -> Result<(), String> {
+    let snapshot = backend
+        .audio_snapshot()
+        .ok_or_else(|| "the device has no audio snapshot".to_string())?;
+    let model = snapshot
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let is_uc = model.contains("Fireface UC") && !model.contains("Fireface UCX");
+    let mut change = serde_json::Map::new();
+    for key in [
+        "clock_source",
+        "word_clock_termination",
+        "word_clock_single_speed",
+        "spdif_professional",
+        "optical_out_spdif",
+    ] {
+        if let Some(value) = snapshot.get(key) {
+            if !value.is_null() {
+                change.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    if !is_uc {
+        if let Some(value) = snapshot.get("eq_for_record") {
+            if !value.is_null() {
+                change.insert("eq_for_record".to_string(), value.clone());
+            }
+        }
+    }
+    let line_in = if is_uc {
+        "line_in_ref"
+    } else {
+        "line_in_ref_58"
+    };
+    for key in [line_in, "line_out_ref", "phones_ref"] {
+        if let Some(value) = snapshot.get(key) {
+            if !value.is_null() {
+                change.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    if change.is_empty() {
+        return Ok(());
+    }
+    backend
+        .apply_audio(&Value::Object(change))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 /// Reject a load whose device plan did not complete.
 fn load_clean(backend: &dyn Backend) -> Result<(), String> {
     match backend.load_failure() {
@@ -856,6 +914,22 @@ fn open_core_unit(
     if let Err(error) = backend.flush_writes() {
         let text = format!("control-I/O writes did not drain: {error}");
         log::warn!("{text}");
+        if sync_error.is_none() {
+            sync_error = Some(text);
+        }
+    }
+    // The driver no longer writes the device-owned options or reference
+    // levels.  Re-apply the TCS device section after the driver has connected.
+    if let Err(error) = apply_device_settings(&mut *backend) {
+        let text = format!("device settings re-apply failed: {error}");
+        warn!("{text}");
+        if sync_error.is_none() {
+            sync_error = Some(text);
+        }
+    }
+    if let Err(error) = backend.flush_writes() {
+        let text = format!("device settings writes did not drain: {error}");
+        warn!("{text}");
         if sync_error.is_none() {
             sync_error = Some(text);
         }
