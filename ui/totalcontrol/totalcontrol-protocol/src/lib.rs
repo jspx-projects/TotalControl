@@ -200,6 +200,46 @@ pub enum Codec {
     BoolWord,
 }
 
+/// The UCX-class atomic input bool bindings: one channel word per
+/// field, exercised by the core writing machine. Offsets are the
+/// channel-block offsets of `FIREFFACE-UCX-PROTOCOL-SPEC.md`.
+pub static UCX_INPUT_BINDINGS: &[FieldBinding] = &[
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::Phase,
+        wire: WireWrite::UcxChannelWord { offset: 0x06 },
+        codec: Codec::BoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UCX"],
+        spec: "FIREFFACE-UCX-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::AutoSet,
+        wire: WireWrite::UcxChannelWord { offset: 0x0a },
+        codec: Codec::BoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UCX"],
+        spec: "FIREFFACE-UCX-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::Record,
+        wire: WireWrite::UcxChannelWord { offset: 0x03 },
+        codec: Codec::BoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UCX"],
+        spec: "FIREFFACE-UCX-PROTOCOL-SPEC",
+    },
+];
+
+/// The UCX-class binding for one input field, if the field is atomic.
+pub fn ucx_input_binding(field: FieldId) -> Option<&'static FieldBinding> {
+    UCX_INPUT_BINDINGS
+        .iter()
+        .find(|binding| binding.family == Family::Input && binding.field == field)
+}
+
 /// One field's wire rule for one protocol class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldBinding {

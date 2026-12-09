@@ -3311,6 +3311,83 @@ impl Fireface {
         )
     }
 
+    /// Execute one protocol binding against this backend: the generic
+    /// writing machine for atomic UCX-class input bool words.
+    ///
+    /// Only `UcxChannelWord` + `BoolWord` bindings execute here; every
+    /// other wire form or codec is rejected. The per-field guards and
+    /// the write/model order mirror the corresponding setters exactly
+    /// (`set_phase`, `set_autoset`, `set_input_record`): Phase and
+    /// AutoSet write first, Record updates the model first.
+    pub fn apply_binding(
+        &mut self,
+        binding: &totalcontrol_protocol::FieldBinding,
+        input: usize,
+        scalar: totalcontrol_protocol::Scalar,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{Codec, FieldId, Scalar, WireWrite};
+        let totalcontrol_protocol::WireWrite::UcxChannelWord { offset } = binding.wire else {
+            return Err(Error::InvalidChannel(format!(
+                "binding wire form is not a UCX channel word: {:?}",
+                binding.wire
+            )));
+        };
+        if binding.codec != Codec::BoolWord {
+            return Err(Error::InvalidChannel(format!(
+                "unsupported codec for binding execution: {:?}",
+                binding.codec
+            )));
+        }
+        let Scalar::Bool(on) = scalar else {
+            return Err(Error::InvalidChannel(
+                "BoolWord binding requires a bool scalar".into(),
+            ));
+        };
+        if self.is_uc() {
+            return Err(Error::InvalidChannel(
+                "UCX-class binding executed on a UC backend".into(),
+            ));
+        }
+        if input >= self.inputs.len() {
+            return Err(Error::InvalidChannel(format!("input {input}")));
+        }
+        // Field guards and model order mirror the setters.
+        match binding.field {
+            FieldId::Phase => {
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    on as u16,
+                )?;
+                self.inputs[input].phase = on;
+            }
+            FieldId::AutoSet => {
+                if input >= 2 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no AutoSet on the UCX"
+                    )));
+                }
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    on as u16,
+                )?;
+                self.inputs[input].autoset = on;
+            }
+            FieldId::Record => {
+                self.inputs[input].record = on;
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    on as u16,
+                )?;
+            }
+            other => {
+                return Err(Error::InvalidChannel(format!(
+                    "no machine model update for field {other:?}"
+                )))
+            }
+        }
+        Ok(())
+    }
+
     /// Fold a channel's dynamics / Auto Level values into the cached
     /// `ChannelSettings` without writing them.  `ucx_write_channel_settings`
     /// writes the same 12 registers, so a scene apply can update the cache
@@ -13292,6 +13369,54 @@ mod tests {
         *t.settings.lock().unwrap() = Some(word);
         let info = t.info.clone();
         (Fireface::from_transport(Box::new(t), info).unwrap(), writes)
+    }
+
+    #[test]
+    fn machine_bindings_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // Phase, AutoSet and Record are atomic UCX input bool words.
+        // The generic machine must emit the setter's exact frames and
+        // land the same model state.
+        for on in [true, false] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_phase(3, on).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Phase).expect("phase binding");
+            machine
+                .apply_binding(binding, 3, Scalar::Bool(on))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[3].phase, machine.inputs()[3].phase);
+
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_autoset(1, on).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::AutoSet).expect("autoset binding");
+            machine
+                .apply_binding(binding, 1, Scalar::Bool(on))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[1].autoset, machine.inputs()[1].autoset);
+
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_input_record(2, on).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Record).expect("record binding");
+            machine
+                .apply_binding(binding, 2, Scalar::Bool(on))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[2].record, machine.inputs()[2].record);
+        }
     }
 
     #[test]

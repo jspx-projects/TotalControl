@@ -6,6 +6,7 @@ description = "Core library for controlling RME audio interfaces"
 license = "MIT"
 
 [dependencies]
+totalcontrol-protocol = { path = "../totalcontrol-protocol" }
 log = "0.4"
 rand = "0.8"
 thiserror = "2"
