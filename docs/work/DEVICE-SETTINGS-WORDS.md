@@ -113,6 +113,12 @@ device rows gated for the UC; the representation is `line_in_ref`,
 `line_out_ref` and `phones_ref` in `DeviceSettings`. The legacy GUI is not
 changed.
 
+2026-12-09 UC test: the three rows wrote through TCS and read back in the
+`0x17/0x0fc0` word. The level word started at `0x3fc0`; the TCS-state wrote
+`0x3cc0` (Line In Lo Gain, Line Out +4 dBu, Phones +4 dBu). Toggling each
+row changed the expected bits and restored. The settings app shows the three
+rows for the UC.
+
 ## 7. Open audit items
 
 1. Decode bit 13's exact stream/interface mode. Evidence needed: a
@@ -169,10 +175,11 @@ removal. The remaining writes are transport and stream clock.
 - The host app writes the options and level when the setting changes. If a
   Windows-style combined commit is required, the app can re-emit them on a
   rate apply; the driver stays transport-only.
-- **Risk:** the UC interrupt path used the Windows options commit. It was
-  removed in the settings-ownership change. A UC rate-change hardware test
-  is required. If the UC needs the commit, restore a narrow read-modify-write
-  as a transport step, not a settings write.
+- **UC rate test, 2026-12-09:** the UC (firmware 127, interrupt transport)
+  ran direct ALSA streams at 32, 44.1, 48, 96 and 192 kHz. The status rate
+  index matched every rate (0/1/2/6/10); the options word family bits moved
+  `0x01/0x11/0x21`; the user option bits stayed; `aplay` returned 0 and no
+  driver errors appeared. The options commit removal is safe in this test.
 
 ## 10. Candidates for the next driver simplification
 
