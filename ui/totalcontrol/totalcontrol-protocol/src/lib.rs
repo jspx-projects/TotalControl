@@ -1,0 +1,217 @@
+//! Device protocol vocabulary and binding types.
+//!
+//! This crate is the pure-data layer of the device-write migration
+//! (`docs/work/PROTOCOL-STORAGE-MIGRATION.md`): protocol classes, field
+//! bindings, wire forms and codecs. It has no I/O. Encoding a value to
+//! wire form is a pure function of a binding and a scalar. The machine
+//! that executes bindings against the transport lives in
+//! `totalcontrol-core`; the semantic model that consumes them lives in
+//! `totalcontrol-mixer`, which re-exports [`Family`] and [`FieldId`]
+//! from here.
+
+/// One channel address space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Family {
+    Input,
+    Playback,
+    Output,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FieldId {
+    Label,
+    Mute,
+    Link,
+    PreampGain,
+    ChannelTrim,
+    Phase,
+    Width,
+    MsCoding,
+    Pfl,
+    FxSend,
+    FxReturn,
+    Record,
+    EqEnabled,
+    DynamicsEnabled,
+    ReferenceLevel,
+    Status04,
+    ChannelGain,
+    Loopback,
+    Status06,
+    Status0b,
+    Status0d,
+    Status0e,
+    Status10,
+    Status14,
+    NoTrim,
+    MirrorTo,
+    AutoSet,
+    Phantom,
+    Instrument,
+    Pad,
+    TalkbackSelect,
+    LowCutEnabled,
+    LowCutSlope,
+    LowCutFreq,
+    EqBand1Freq,
+    EqBand1Q,
+    EqBand1Gain,
+    EqBand2Freq,
+    EqBand2Q,
+    EqBand2Gain,
+    EqBand3Freq,
+    EqBand3Q,
+    EqBand3Gain,
+    EqBand1Type,
+    EqBand3Type,
+    AutoLevelEnabled,
+    AutoMaxGain,
+    AutoHeadroom,
+    AutoRise,
+    CompGain,
+    CompAttack,
+    CompRelease,
+    CompThreshold,
+    CompRatio,
+    ExpThreshold,
+    ExpRatio,
+    HideState,
+    LayoutOpenClose,
+    Reserved1,
+    CellLevel,
+    CellPan,
+    CellFlags,
+    OutputFaderLevel,
+    OutputFaderBalance,
+    OutputFaderProperty,
+    OutputStripLevel,
+    OutputStripBalance,
+    MonitorLevel,
+    MonitorMute,
+    DimEnabled,
+    DimLevel,
+    RecallLevel,
+    TalkbackSource,
+    TalkbackEnabled,
+    TalkbackDim,
+    ListenbackSource,
+    ListenbackDim,
+    ExternalInputEnabled,
+    ExternalInputSource,
+    ExternalInputGain,
+    MonitorAssignment,
+    SpeakerBLink,
+    SpeakerB,
+    CueChannel,
+    CueTo,
+    MuteFx,
+    Mono,
+    PflMode,
+    PflExclusive,
+    SampleRate,
+    ClockSource,
+    Pitch,
+    LineInRef,
+    #[allow(non_camel_case_types)]
+    LineInRef_58,
+    LineOutRef,
+    PhonesRef,
+    ReverbEnabled,
+    ReverbType,
+    ReverbPreDelay,
+    ReverbLowCut,
+    ReverbHighCut,
+    ReverbAttack,
+    ReverbHold,
+    ReverbRelease,
+    ReverbRoomScale,
+    ReverbTime,
+    ReverbHighDamp,
+    ReverbSmoothness,
+    ReverbVolume,
+    ReverbWidth,
+    EchoEnabled,
+    EchoType,
+    EchoDelay,
+    EchoFeedback,
+    EchoHighCut,
+    EchoVolume,
+    EchoWidth,
+}
+
+/// A device protocol class. Keyed by class and transport, not by
+/// marketing model: the UCX and UFX share one settings class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProtocolClass {
+    Uc,
+    UcxUfx,
+}
+
+/// One plain semantic scalar handed to a binding at execution time.
+/// The gate converts the mixer's field value into this form; authority,
+/// sync and persistence metadata stay in the mixer model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scalar {
+    Bool(bool),
+    Number(f32),
+    Index(u32),
+}
+
+/// Whether the device can read a bound field back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readback {
+    Device,
+    None,
+    Unknown,
+}
+
+/// The wire form of one binding. The machine interprets the form
+/// against the class's transport; addresses here are class-relative
+/// (channel-block offsets and vendor request numbers), never absolute
+/// mixer addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireWrite {
+    /// A UCX-class channel-register offset inside the channel block.
+    UcxChannelWord { offset: u8 },
+    /// A UCX-class vendor request outside the channel block.
+    UcxVendor { request: u8 },
+    /// A UCX-class matrix-cell write.
+    UcxCell,
+    /// A UC-class vendor request.
+    UcVendor { request: u8 },
+    /// A UC-class matrix write.
+    UcMatrix,
+    /// The UC output-channel level request; the master is kept in step.
+    UcOutputLevel,
+    /// The value is host-only; no device write exists.
+    HostOnly,
+    /// The class has no such field.
+    Unsupported,
+    /// The protocol path is not settled. Never guessed.
+    Open,
+}
+
+/// How a scalar encodes into the binding's wire form. Closed set: a
+/// field that fits no existing codec needs a new variant, a
+/// specification entry, and capture evidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    /// Encode a bool as the wire word 0 or 1.
+    BoolWord,
+}
+
+/// One field's wire rule for one protocol class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldBinding {
+    pub family: Family,
+    pub field: FieldId,
+    pub wire: WireWrite,
+    pub codec: Codec,
+    pub readback: Readback,
+    /// Marketing model names this row is verified for, for example
+    /// `"Fireface UCX"`. A row without verification evidence is not
+    /// added.
+    pub verified_for: &'static [&'static str],
+    /// The protocol specification section that owns this binding.
+    pub spec: &'static str,
+}

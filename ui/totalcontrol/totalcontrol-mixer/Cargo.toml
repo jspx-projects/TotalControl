@@ -6,3 +6,4 @@ description = "Pure device-independent TotalControl mixer model and law engine"
 license = "GPL-3.0-only"
 
 [dependencies]
+totalcontrol-protocol = { path = "../totalcontrol-protocol" }

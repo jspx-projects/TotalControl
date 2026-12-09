@@ -3859,6 +3859,13 @@ dependencies = [
 [[package]]
 name = "totalcontrol-mixer"
 version = "0.1.0"
+dependencies = [
+ "totalcontrol-protocol",
+]
+
+[[package]]
+name = "totalcontrol-protocol"
+version = "0.1.0"
 
 [[package]]
 name = "totalcontrol-server"
