@@ -42,7 +42,7 @@ re-applies the live device settings after the driver connects.
 | `0x13` / `0x14` | `0x000f / 0xc000` | Playback mute and unmute mask. | verified |
 | `0x10` | `wValue 0x8000`, `wIndex 0x8000` | Bit 15 large buffer set at stream start (buffer longer than 32 blocks). | verified |
 | `0x10` | `wValue 0x0000`, `wIndex 0x8000` | Bit 15 large buffer cleared at stream stop. | verified |
-| `0x10` | `wValue 0x0800`, `wIndex 0x0800` | Bit 11 MIDI on. The driver sets it at init/stream start. | verified |
+| `0x10` | `wValue 0x0800`, `wIndex 0x0800` | Bit 11 MIDI on. The driver sets it at init/stream start. It enables the MIDI path that carries the TotalMix FX for iPad SysEx control channel on MIDI port 2 in Class Compliant mode. It is also set in normal driver mode. | verified |
 | `0x10` | `wValue 0x0000`, `wIndex 0x0800` | Bit 11 MIDI off. The driver clears it at stream stop. | verified |
 | `0x10` | `wValue 0x2000`, `wIndex 0x3000` | Bit 13 stream/interface mode set. Used in the init/start sequence before the ~110 ms settle. | partial |
 | `0x10` | `wValue 0x0000`, `wIndex 0x3000` | Bit 13 stream/interface mode clear. Used after the settle and at stop. | partial |
@@ -75,7 +75,7 @@ it until a capture shows whether the interrupt transport needs every step.
 | Bit | Mask | Owner | State |
 |---|---|---|---|
 | 9 | `0x0200` | device / settings alias | Always 1 in every captured word. The macOS settings app sets it in the 0x47cf alias (0x4200). The Windows settings dialog and driver do not write it. Purpose unknown. |
-| 11 | `0x0800` | driver | MIDI on. Set at init/stream start, cleared at stop. Not a user setting. |
+| 11 | `0x0800` | driver | MIDI on. Set at init/stream start, cleared at stop. Not a user setting. This is the MIDI enable for the SysEx control channel that TotalMix FX for iPad uses on MIDI port 2 in Class Compliant mode. The UCX supports CC mode; the UC does not. The bit is also set in normal driver mode, so it is a general MIDI enable, not CC-only. |
 | 12 | `0x1000` | driver | Always 0 in captured words; no writer found. |
 | 13 | `0x2000` | driver | Stream/interface mode. Set before the ~110 ms settle, cleared after. The exact mode is not decoded. |
 | 14 | `0x4000` | device / settings alias | Always 1 in every captured word. The macOS settings app sets it in the 0x47cf alias (0x4200). The Windows settings dialog and driver do not write it. Purpose unknown. |
@@ -104,6 +104,9 @@ and pitch. The UCX and UC profile `GLOBALS` expose those controls.
 
 The transport bits (9, 11, 12–13, 14 and 15) are not profile controls and
 have no mixer field. No profile or mixer change is required by this decode.
+Class Compliant mode is a separate USB enumeration; the vendor-mode TCS
+backend is not that path. Bit 11 is the MIDI enable for the iPad SysEx control
+channel, not a mixer field.
 
 The UC Line In, Line Out and Phones reference levels are TCS Audio Config
 device rows gated for the UC; the representation is `line_in_ref`,
@@ -125,3 +128,6 @@ changed.
 6. Confirm the unit retains the options word across a USB reset now that
    the driver no longer writes it. The 2026-12-09 test left `0xcf28`
    unchanged; a second unit state would strengthen it.
+7. Capture the options word in normal mode and in Class Compliant mode, and
+   capture MIDI port 2 SysEx while TotalMix FX for iPad changes the mixer.
+   This decides whether bit 11 is CC-specific or the general MIDI enable.
