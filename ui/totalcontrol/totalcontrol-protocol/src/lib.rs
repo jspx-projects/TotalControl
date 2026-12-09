@@ -654,6 +654,19 @@ pub enum Step {
     WriteLoopbackBank,
     /// Write the UC full matrix (all sources, reverse pair order).
     WriteFullMatrixUc,
+    /// Dim engage: capture the monitor pairs' levels for restore.
+    CaptureDimVolumes,
+    /// Dim engage/adjust: write the saved levels scaled by the dim
+    /// amount.
+    ScaleSavedVolumes,
+    /// Dim release: write the saved levels back.
+    RestoreSavedVolumes,
+    /// Write the UCX DIM global word.
+    WriteDimWord(u16),
+    /// Dim engage: mark dim active in settings.
+    MarkDimOn,
+    /// Dim release: clear dim state in settings.
+    ClearDimState,
 }
 
 /// Identity of a named write sequence.
@@ -670,6 +683,9 @@ pub enum SequenceId {
     InputLinkOn,
     InputLinkOff,
     FullMixerUc,
+    DimOn,
+    DimOff,
+    DimAdjust,
 }
 
 /// One named write sequence for one protocol class.
@@ -832,4 +848,34 @@ pub static UCX_INPUT_LINK_OFF: Sequence = Sequence {
             family: Family::Input,
         },
     ],
+};
+
+/// The dim engage sequence.
+pub static DIM_ON: Sequence = Sequence {
+    id: SequenceId::DimOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::CaptureDimVolumes,
+        Step::ScaleSavedVolumes,
+        Step::WriteDimWord(1),
+        Step::MarkDimOn,
+    ],
+};
+
+/// The dim release sequence.
+pub static DIM_OFF: Sequence = Sequence {
+    id: SequenceId::DimOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::RestoreSavedVolumes,
+        Step::WriteDimWord(0),
+        Step::ClearDimState,
+    ],
+};
+
+/// The dim amount-change sequence (dim already engaged).
+pub static DIM_ADJUST: Sequence = Sequence {
+    id: SequenceId::DimAdjust,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::ScaleSavedVolumes],
 };

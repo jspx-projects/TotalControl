@@ -5880,6 +5880,91 @@ impl Fireface {
         Ok(())
     }
 
+    /// Execute a dim sequence's steps. Guards live in `set_dim_with`;
+    /// the volume loops and the DIM word write move verbatim.
+    fn execute_dim_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        amount_db: f32,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        for step in steps {
+            match step {
+                Step::CaptureDimVolumes => {
+                    let pairs = self.control_room_dim_pairs();
+                    let mut saved = Vec::with_capacity(pairs.len());
+                    for pair in pairs {
+                        let left = pair * 2;
+                        let right = left + 1;
+                        if right >= self.outputs.len() {
+                            return Err(Error::InvalidChannel(format!(
+                                "Speaker pair {pair}"
+                            )));
+                        }
+                        saved.push((
+                            pair,
+                            self.outputs[left].volume,
+                            self.outputs[right].volume,
+                        ));
+                    }
+                    self.dim_saved = saved;
+                    self.settings.dim_saved = self.dim_saved.clone();
+                    self.dim_amount_db = amount_db.clamp(-65.0, 0.0);
+                }
+                Step::ScaleSavedVolumes => {
+                    let amount = amount_db.clamp(-65.0, 0.0);
+                    self.dim_amount_db = amount;
+                    let dim = move |v: f32| {
+                        if v <= 0.0 {
+                            0.0
+                        } else {
+                            db_to_linear(linear_db(v) + amount)
+                        }
+                    };
+                    let saved = self.dim_saved.clone();
+                    for (pair, left_level, right_level) in saved {
+                        self.set_volume(ChannelId::Output(pair * 2), 0, dim(left_level))?;
+                        self.set_volume(
+                            ChannelId::Output(pair * 2 + 1),
+                            0,
+                            dim(right_level),
+                        )?;
+                    }
+                    self.settings.dim_saved = self.dim_saved.clone();
+                }
+                Step::RestoreSavedVolumes => {
+                    let saved = std::mem::take(&mut self.dim_saved);
+                    for (saved_pair, left_level, right_level) in saved {
+                        self.set_volume(ChannelId::Output(saved_pair * 2), 0, left_level)?;
+                        self.set_volume(
+                            ChannelId::Output(saved_pair * 2 + 1),
+                            0,
+                            right_level,
+                        )?;
+                    }
+                }
+                Step::WriteDimWord(value) => {
+                    if !self.is_uc() {
+                        self.write_word(ucx::global::DIM, *value)?;
+                    }
+                }
+                Step::MarkDimOn => {
+                    self.settings.dim = true;
+                }
+                Step::ClearDimState => {
+                    self.settings.dim = false;
+                    self.settings.dim_saved.clear();
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a dim sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_cue(&mut self, source: usize, target: usize) -> Result<(), Error> {
         let source_pair = source / 2;
         let source_side = source % 2;
@@ -7764,76 +7849,23 @@ impl RmeDevice for Fireface {
         let amount_db = amount_db.clamp(-65.0, 0.0);
         self.settings.dim_amount_db = amount_db;
         if on == self.settings.dim {
-            if on {
-                let amount = amount_db.clamp(-65.0, 0.0);
-                if (amount - self.dim_amount_db).abs() > f32::EPSILON {
-                    self.dim_amount_db = amount;
-                    let saved = self.dim_saved.clone();
-                    let dim = move |v: f32| {
-                        if v <= 0.0 {
-                            0.0
-                        } else {
-                            db_to_linear(linear_db(v) + amount)
-                        }
-                    };
-                    for (pair, left_level, right_level) in saved {
-                        self.set_volume(ChannelId::Output(pair * 2), 0, dim(left_level))?;
-                        self.set_volume(ChannelId::Output(pair * 2 + 1), 0, dim(right_level))?;
-                    }
-                    self.settings.dim_saved = self.dim_saved.clone();
-                }
+            if on && (amount_db - self.dim_amount_db).abs() > f32::EPSILON {
+                return self.execute_dim_steps(
+                    &totalcontrol_protocol::DIM_ADJUST.steps,
+                    amount_db,
+                );
             }
             return Ok(());
         }
         if !on {
-            let saved = std::mem::take(&mut self.dim_saved);
-            for (saved_pair, left_level, right_level) in saved {
-                self.set_volume(ChannelId::Output(saved_pair * 2), 0, left_level)?;
-                self.set_volume(ChannelId::Output(saved_pair * 2 + 1), 0, right_level)?;
-            }
-            if !self.is_uc() {
-                self.write_word(ucx::global::DIM, 0)?;
-            }
-            self.settings.dim = false;
-            self.settings.dim_saved.clear();
-            return Ok(());
+            return self.execute_dim_steps(&totalcontrol_protocol::DIM_OFF.steps, amount_db);
         }
-        let pairs = self.control_room_dim_pairs();
-        if pairs.is_empty() {
+        if self.control_room_dim_pairs().is_empty() {
             return Err(Error::InvalidChannel(
                 "Dim needs an assigned Main Out".into(),
             ));
         }
-        let mut saved = Vec::with_capacity(pairs.len());
-        for pair in pairs {
-            let left = pair * 2;
-            let right = left + 1;
-            if right >= self.outputs.len() {
-                return Err(Error::InvalidChannel(format!("Speaker pair {pair}")));
-            }
-            saved.push((pair, self.outputs[left].volume, self.outputs[right].volume));
-        }
-        self.dim_saved = saved;
-        self.settings.dim_saved = self.dim_saved.clone();
-        self.dim_amount_db = amount_db.clamp(-65.0, 0.0);
-        let amount = self.dim_amount_db;
-        let dim = move |v: f32| {
-            if v <= 0.0 {
-                0.0
-            } else {
-                db_to_linear(linear_db(v) + amount)
-            }
-        };
-        let saved = self.dim_saved.clone();
-        for (pair, left_level, right_level) in saved {
-            self.set_volume(ChannelId::Output(pair * 2), 0, dim(left_level))?;
-            self.set_volume(ChannelId::Output(pair * 2 + 1), 0, dim(right_level))?;
-        }
-        if !self.is_uc() {
-            self.write_word(ucx::global::DIM, 1)?;
-        }
-        self.settings.dim = true;
-        Ok(())
+        self.execute_dim_steps(&totalcontrol_protocol::DIM_ON.steps, amount_db)
     }
 
     fn set_main_recall(&mut self, db: f32) -> Result<(), Error> {
