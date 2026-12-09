@@ -1436,61 +1436,66 @@ The write boundary is explicit:
 semantic change
     -> state transition
     -> WritePlan (ordered semantic intents)
-    -> DriverMap (physical encoding)
-    -> transport
+    -> DriverMap (physical encoding of channel intents)
+    -> device gate (submit / submit_now)
+    -> transport journal
 ```
 
-A write plan records:
+A write plan is the ordered intent list of one action. Execution stops
+at the first step that does not reach its postcondition. The outcome and
+the failed step index are the divergence report; the action reconciles
+the affected fields from the device read-back.
 
-- affected semantic values;
-- the ordered write intents;
-- order and dependencies;
-- guards and preconditions;
-- atomic, best-effort or partially applicable;
-- readback and reconciliation;
-- divergence report on partial completion.
+A write intent is one semantic device operation. Every server device write
+is a `WriteOp` executed by the device gate: a collected plan runs through
+`submit`, and an immediate operation runs through `submit_now` at its
+call site's position in the action. The closed intent inventory is:
 
-A write intent is one semantic device operation. The closed set for the
-implemented profile and action set is:
+| Intent | Operations | Meaning |
+|---|---|---|
+| `SetField` | `Channel` (through its driver row), `Mute`, `InputGain`, `InputPhantom`, `InputPad`, `InputInstrument`, `Autoset`, `InputMsProc`, `PlaybackMsProc`, `Phase`, `OutputPhase`, `RefLevel`, `ChannelWidth`, `ChannelFxSend`, `Trim`, `NoTrim`, `OutputVolume` | One typed channel field set. The driver map resolves a `Channel` operation's address and field. |
+| `SetMatrixCell` | `MatrixCell`, `SplitSourceFader`, `MatrixCoefficient`, `PairVolume`, `PairPan` | One matrix send: a mono block, a split-source fader record, a pair level or a pair pan. |
+| `SetLink` | `Link` | One pair link. |
+| `SetSoloScope` | `Solo`, `SoloLeaf`, `SoloAt` | One per-submix solo scope (`Solo`, `SoloAt`) or the exclusive solo leaf (`SoloLeaf`). |
+| `SetMonitor` | `Dim`, `DimWith`, `Mono`, `MuteFx`, `MainRecall`, `SpeakerB`, `SpeakerBLinked`, `PflMode`, `Talkback`, `ExternalInput`, `CueTarget`, `Cue`, `Pfl`, `ClearPflExcept`, `MainOut`, `MainOutB` | One Control Room switch, assignment or PFL operation. |
+| `SetFxBlock` | `Reverb`, `Echo`, `ApplyInputEq`, `OutputEq`, `DynamicsBlock` | One whole effects block write. |
+| `SetDeviceSetting` | `ClockSource`, `SampleRate`, `Pitch`, `LineInRef`, `LineInRef58`, `LineOutRef`, `PhonesRef`, `Width`, `An12`, `InputLink`, `EqForRecord`, `OpticalSpdif`, `WordClockTermination`, `WordClockSingleSpeed`, `SpdifProfessional` | One device setting or clock word. |
+| `ResetStep` | `ResetNames`, `ClearAllRoutings` | One reset-scope device operation. |
+| `Barrier` | `Barrier` | Drain every earlier write before later steps run. |
+| `ApplyScene` | `ApplyScene` | Apply a whole mixer scene to the device model. Used by the offline mismatch comparison on a mock backend. |
 
-| Intent | Meaning |
-|---|---|
-| `SetField(Address, value)` | One typed field set. The driver map resolves the address and field. |
-| `SetMatrixCell(source, destination, level)` | One primary matrix cell. |
-| `RebuildMatrix { scope: SourcePair or DestinationPair, postcondition }` | A coupled matrix rebuild with its affected scope and expected postcondition. |
-| `SetLink(family, pair, linked)` | One pair link. |
-| `SetMonitorAssignment(path, assignment)` | One Control Room assignment. |
-| `ResetStep { target, reset_scope, step, postcondition }` | One ordered reset step with its target, scope and step identity. |
-| `SetDeviceSetting(field, value)` | One device setting or reconfiguration value. |
-| `SetSoloScope(channel, pair, on)` | One per-submix solo scope. |
+The inventory is complete for the implemented action set. `intent_name`
+maps every `WriteOp` variant into exactly one intent group with an
+exhaustive match, so a new variant cannot be added without choosing a
+group. A coverage test checks that every group in the inventory is
+produced by a representative operation. An operation that fits no group
+is a specification gap, and the group table gains a row in the same
+change. The driver map may expand one intent into several writes.
 
-The inventory is complete for the implemented profile and action set. A
-coverage test checks both directions: every implemented action emits only an
-allowed intent, and every required action has a defined intent mapping. An
-operation that does not fit an intent is a spec gap, not an opaque driver row.
-The driver map may expand one intent into several physical writes.
+The driver map encodes a `Channel` intent into one or more writes. The
+gate executes plan steps in plan order. A step with a readable device
+leaf is confirmed after it executes. A read-back that differs from the
+requested value is a failed step. A step that reports an error after its
+effect landed is accepted when its own read-back matches. A failed step
+stops the plan; the action reports the divergence and reconciles the
+affected fields from the device.
 
-The driver map encodes each intent into one or more physical writes. The
-transport writer executes the encoded writes in plan order. A protocol code and
-a semantic address resolve to compiled descriptors at setup, not by string or
-hash lookup on the control path.
+The action layer builds each plan from its law bodies. A scripted
+transition declares its ordered steps explicitly.
 
-A step with a readable device leaf is confirmed after it executes. A read-back
-that differs from the requested value is a failed step. A step that reports an
-error after its effect landed is accepted when its own read-back matches. A
-failed step stops the plan; the action reports the divergence and reconciles
-the affected fields from the device.
+The transport journal coalesces plain state writes by device address. A
+payload-bearing vendor request, a control read and a flush are barriers:
+state sealed before a barrier is sent first, and no write crosses a
+barrier segment. The `Barrier` intent is that flush, expressed in the
+plan.
 
-The profile declares the available write mechanism. For a state-first
-transition the planner diffs the candidate state against the Device read-back
-and emits the changed intents. It suppresses an intent only when the read-back
-leaf is fresh and equal to the candidate. A stale or unknown leaf is written,
-refreshed or reported unverifiable. A scripted transition declares its ordered
-steps explicitly. The action layer builds the plan. The driver encodes it.
+### Open items
 
-A transport writer may coalesce state writes by device address. It preserves
-the plan's order and barriers: an ordered action is a barrier and no write
-crosses it.
+- A state-first planner that diffs the candidate state against the Device
+  read-back and emits only the changed intents. The implemented path
+  builds plans in the law bodies.
+- Per-field delta writes against the authoritative cell store for PFL,
+  Solo and reset rewrites (TODO D13).
 
 ## 12. Law application
 

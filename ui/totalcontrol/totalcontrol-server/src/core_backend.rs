@@ -13,7 +13,7 @@ use totalcontrol_core::fireface::{dump::output_pair_label, protocol::ucx, UcxDum
 use totalcontrol_core::pw_clock;
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice, TalkbackConfig};
 use totalcontrol_mixer::laws::{
-    compile_row, plan, resolve, Change, ChangeSet, Direction, LawContext, LawId, TransitionKind,
+    compile_row, resolve, Change, ChangeSet, Direction, LawContext, LawId, TransitionKind,
 };
 
 use crate::backend::Backend;
@@ -5615,12 +5615,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             log::warn!("{kind:?} transition wrote outside its row: {error:?}");
             return;
         }
-        let intents = plan(&changes);
-        log::trace!(
-            "{kind:?} transition: {} changed address(es), {} intent(s)",
-            changes.len(),
-            intents.len()
-        );
+        log::trace!("{kind:?} transition: {} changed address(es)", changes.len());
     }
 
     /// The wire destination of one model destination.
@@ -9121,8 +9116,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             return false;
         }
-        let intents = plan(&changes);
-        log::trace!("cell transition: {} intent(s)", intents.len());
+        log::trace!("cell transition: {} changed address(es)", changes.len());
         handled
     }
 

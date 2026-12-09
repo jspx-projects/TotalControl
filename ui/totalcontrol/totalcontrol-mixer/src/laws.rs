@@ -645,65 +645,6 @@ impl Transaction {
     }
 }
 
-/// A semantic device write. The device adapter owns register offsets and wire
-/// encodings; the planner only names the state that changed.
-#[derive(Clone, Debug, PartialEq)]
-pub enum WriteIntent {
-    Channel {
-        channel: ChannelId,
-        field: FieldId,
-        value: FieldValue,
-    },
-    Cell {
-        source: Source,
-        destination: Destination,
-        field: FieldId,
-        value: FieldValue,
-    },
-    Monitor {
-        path: crate::model::PathId,
-        field: FieldId,
-        value: FieldValue,
-    },
-    Setting {
-        field: FieldId,
-        value: FieldValue,
-    },
-}
-
-/// Turn a change set into ordered semantic write intents.
-pub fn plan(changes: &ChangeSet) -> Vec<WriteIntent> {
-    changes
-        .iter()
-        .filter_map(|(address, change)| {
-            let value = change.after.clone()?;
-            Some(match *address {
-                Address::Channel { channel, field } => WriteIntent::Channel {
-                    channel,
-                    field,
-                    value,
-                },
-                Address::Cell {
-                    source,
-                    destination,
-                    field,
-                } => WriteIntent::Cell {
-                    source,
-                    destination,
-                    field,
-                    value,
-                },
-                Address::Monitor { path, field } => WriteIntent::Monitor {
-                    path,
-                    field,
-                    value,
-                },
-                Address::Setting { field } => WriteIntent::Setting { field, value },
-            })
-        })
-        .collect()
-}
-
 /// Compact device read-back used by every law.
 #[derive(Clone, Debug, Default)]
 pub struct ObservedMixer {
@@ -1999,7 +1940,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transaction_commits_a_change_set_and_plans_intents() {
+    fn a_transaction_commits_a_change_set() {
         let source = Source::Channel(ChannelId::new(Family::Input, 1, 0));
         let address = Address::Cell {
             source,
@@ -2012,17 +1953,6 @@ mod tests {
         let (state, changes) = tx.commit();
         assert_eq!(changes.len(), 1);
         assert!(read_address(&state, address).is_some());
-        let intents = plan(&changes);
-        assert_eq!(intents.len(), 1);
-        assert!(matches!(
-            intents[0],
-            WriteIntent::Cell {
-                source: Source::Channel(_),
-                destination: Destination::Main,
-                field: FieldId::CellLevel,
-                ..
-            }
-        ));
     }
 
     #[test]
