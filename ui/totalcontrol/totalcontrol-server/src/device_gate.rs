@@ -59,6 +59,19 @@ impl<D: RmeDevice + Send> DeviceGate<D> {
     pub fn submit_now(&mut self, op: WriteOp) -> Result<(), Error> {
         op.execute_raw(&mut self.device)
     }
+
+    /// Start the pre-connect state capture on the wrapped device.
+    /// Lifecycle, not a mixer write; the gate owns it so callers do not
+    /// reach through to the device.
+    pub fn begin_connect_capture(&mut self) -> Result<bool, Error> {
+        self.device.begin_connect_capture()
+    }
+
+    /// Drain queued control writes on the wrapped device. Lifecycle,
+    /// not a mixer write; see `begin_connect_capture`.
+    pub fn flush_control_writes(&self) -> Result<(), Error> {
+        self.device.flush_control_writes()
+    }
 }
 
 impl<D: RmeDevice + Send> Deref for DeviceGate<D> {

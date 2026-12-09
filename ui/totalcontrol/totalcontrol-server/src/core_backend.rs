@@ -3966,7 +3966,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 2 => ChannelId::Output(index),
                 _ => continue,
             };
-            if let Err(error) = self.device.set_trim(channel, value) {
+            if let Err(error) = self.device.submit_now(WriteOp::Trim { channel, db: value }) {
                 log::warn!("input trim {index} restore failed: {error}");
             }
         }
@@ -5964,7 +5964,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if self.device.output_linked(pair) {
                 continue;
             }
-            let _ = self.device.set_output_linked(pair, true);
+            let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Output,
+                pair,
+                linked: true,
+            });
             let source = pair * 2;
             self.link_leaves
                 .insert((serialize::BLOCK_SOURCE_OUTPUT, source as u8), true);
@@ -9625,7 +9629,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // table.  The action record itself is never state.
                 return match property {
                     0x0005 => self.run_reset(number),
-                    0x0006 => self.device.reset_names().is_ok(),
+                    0x0006 => self.device.submit_now(WriteOp::ResetNames).is_ok(),
                     0x000a => {
                         self.recall_preset(number);
                         true
@@ -9777,7 +9781,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // state restores the field without replaying that transition; the
             // saved Main records then win.
             if block == 2 && property == 0x0012 {
-                let _ = self.device.set_no_trim(channel, on);
+                let _ = self.device.submit_now(WriteOp::NoTrim { channel, on });
                 if !self.loading && handled {
                     self.recompute_main_display();
                 }
@@ -9798,33 +9802,51 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         number: f32,
     ) -> bool {
         match (block, property) {
-            (_, 0x0002) => self.device.set_mute(id, on).is_ok(),
+            (_, 0x0002) => self.device.submit_now(WriteOp::Mute { channel: id, on }).is_ok(),
             (0, 0x0005) => self
                 .device
-                .set_input_gain(channel, number.max(0.0).round() as u32)
+                .submit_now(WriteOp::InputGain {
+                    channel,
+                    gain: number.max(0.0).round() as u32,
+                })
                 .is_ok(),
-            (0, 0x000d) => self.device.set_input_phantom(channel, on).is_ok(),
-            (0, 0x0014) => self.device.set_input_pad(channel, on).is_ok(),
-            (0, 0x000e) => self.device.set_input_instrument(channel, on).is_ok(),
-            (0, 0x0010) => self.device.set_autoset(channel, on).is_ok(),
+            (0, 0x000d) => self.device.submit_now(WriteOp::InputPhantom { channel, on }).is_ok(),
+            (0, 0x0014) => self.device.submit_now(WriteOp::InputPad { channel, on }).is_ok(),
+            (0, 0x000e) => self
+                .device
+                .submit_now(WriteOp::InputInstrument { channel, on })
+                .is_ok(),
+            (0, 0x0010) => self.device.submit_now(WriteOp::Autoset { channel, on }).is_ok(),
             // The bulk load path restores the saved state through the device
             // model.  Client writes use the model action and never reach here.
-            (0, 0x0008) => self.device.set_input_ms_proc(channel, on).is_ok(),
-            (1, 0x0008) => self.device.set_playback_ms_proc(channel, on).is_ok(),
-            (0, 0x0007) => self.device.set_phase(channel, on).is_ok(),
-            (2, 0x0007) => self.device.set_output_phase(channel, on).is_ok(),
+            (0, 0x0008) => self.device.submit_now(WriteOp::InputMsProc { channel, on }).is_ok(),
+            (1, 0x0008) => self
+                .device
+                .submit_now(WriteOp::PlaybackMsProc { channel, on })
+                .is_ok(),
+            (0, 0x0007) => self.device.submit_now(WriteOp::Phase { channel, on }).is_ok(),
+            (2, 0x0007) => self.device.submit_now(WriteOp::OutputPhase { channel, on }).is_ok(),
             (0, 0x0004) | (2, 0x0004) => self
                 .device
-                .set_ref_level(channel, number.round().clamp(0.0, 255.0) as u16)
+                .submit_now(WriteOp::RefLevel {
+                    channel,
+                    code: number.round().clamp(0.0, 255.0) as u16,
+                })
                 .is_ok(),
             (_, 0x0009) => self
                 .device
-                .set_channel_width(id, number.clamp(-1.0, 1.0))
+                .submit_now(WriteOp::ChannelWidth {
+                    channel: id,
+                    width: number.clamp(-1.0, 1.0),
+                })
                 .is_ok(),
-            (0, 0x000a) | (1, 0x000a) => self.device.set_pfl(id, on).is_ok(),
+            (0, 0x000a) | (1, 0x000a) => self.device.submit_now(WriteOp::Pfl { channel: id, on }).is_ok(),
             (_, 0x000b) => self
                 .device
-                .set_channel_fx_send(id, number.clamp(-65.0, 0.0))
+                .submit_now(WriteOp::ChannelFxSend {
+                    channel: id,
+                    db: number.clamp(-65.0, 0.0),
+                })
                 .is_ok(),
             _ => false,
         }
@@ -9974,7 +9996,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0 => {
                 let eq = self.device.inputs().get(channel).and_then(|c| c.eq);
                 if let Some(eq) = eq {
-                    let _ = self.device.apply_input_eq(channel, &eq);
+                    let _ = self.device.submit_now(WriteOp::ApplyInputEq { channel, eq });
                 }
                 let dynamics = self
                     .device
@@ -9982,15 +10004,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .get(channel)
                     .and_then(|c| c.dynamics);
                 if let Some(dynamics) = dynamics {
-                    let _ = self
-                        .device
-                        .set_dynamics(ChannelId::Input(channel), &dynamics);
+                    let _ = self.device.submit_now(WriteOp::DynamicsBlock {
+                        channel: ChannelId::Input(channel),
+                        dynamics,
+                    });
                 }
             }
             2 => {
                 let eq = self.device.outputs().get(channel).and_then(|c| c.eq);
                 if let Some(eq) = eq {
-                    let _ = self.device.set_output_eq(channel, &eq);
+                    let _ = self.device.submit_now(WriteOp::OutputEq { channel, eq });
                 }
                 let dynamics = self
                     .device
@@ -9998,9 +10021,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .get(channel)
                     .and_then(|c| c.dynamics);
                 if let Some(dynamics) = dynamics {
-                    let _ = self
-                        .device
-                        .set_dynamics(ChannelId::Output(channel), &dynamics);
+                    let _ = self.device.submit_now(WriteOp::DynamicsBlock {
+                        channel: ChannelId::Output(channel),
+                        dynamics,
+                    });
                 }
             }
             _ => {}
@@ -10024,19 +10048,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for index in 0..self.device.inputs().len() {
             // PFL uses the channel-level solo scope (pair `usize::MAX`), so
             // clearing only the pair scopes leaves the cell flag set.
-            let _ = self.device.set_solo(ChannelId::Input(index), false);
+            let _ = self.device.submit_now(WriteOp::SoloLeaf {
+                channel: ChannelId::Input(index),
+                on: false,
+            });
             for pair in 0..pairs {
-                let _ = self
-                    .device
-                    .set_solo_at(ChannelId::Input(index), pair, false);
+                let _ = self.device.submit_now(WriteOp::SoloAt {
+                    channel: ChannelId::Input(index),
+                    pair,
+                    on: false,
+                });
             }
         }
         for index in 0..self.device.playbacks().len() {
-            let _ = self.device.set_solo(ChannelId::Playback(index), false);
+            let _ = self.device.submit_now(WriteOp::SoloLeaf {
+                channel: ChannelId::Playback(index),
+                on: false,
+            });
             for pair in 0..pairs {
-                let _ = self
-                    .device
-                    .set_solo_at(ChannelId::Playback(index), pair, false);
+                let _ = self.device.submit_now(WriteOp::SoloAt {
+                    channel: ChannelId::Playback(index),
+                    pair,
+                    on: false,
+                });
             }
         }
         for cell in self.cells.values_mut() {
@@ -10066,13 +10100,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// change, as in the host; there is no trailing centre pass.
     fn set_factory_links(&mut self) {
         for pair in 0..(self.device.inputs().len() + 1) / 2 {
-            let _ = self.device.set_input_pair_linked(pair, pair >= 2);
+            let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Input,
+                pair,
+                linked: pair >= 2,
+            });
         }
         for pair in 0..(self.device.playbacks().len() + 1) / 2 {
-            let _ = self.device.set_playback_linked(pair, true);
+            let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Playback,
+                pair,
+                linked: true,
+            });
         }
         for pair in 0..(self.device.outputs().len() + 1) / 2 {
-            let _ = self.device.set_output_linked(pair, true);
+            let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Output,
+                pair,
+                linked: true,
+            });
         }
         for (block, source) in self.all_sources() {
             let linked = self.source_linked(block, source);
@@ -10083,8 +10129,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Set every output fader to 0 dB.
     fn set_output_volumes(&mut self) {
         for pair in 0..self.device.output_pair_count() {
-            let _ = self.device.set_output_volume(pair, 0, 1.0);
-            let _ = self.device.set_output_volume(pair, 1, 1.0);
+            let _ = self.device.submit_now(WriteOp::OutputVolume { pair, side: 0, volume: 1.0 });
+            let _ = self.device.submit_now(WriteOp::OutputVolume { pair, side: 1, volume: 1.0 });
         }
         // The output fader pan is the pair balance; the reset default is
         // centre.  The volume setter does not clear it.
@@ -10101,8 +10147,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return;
         };
         let gain = db_to_linear(RESET_MAIN_OUT_DB);
-        let _ = self.device.set_output_volume(main, 0, gain);
-        let _ = self.device.set_output_volume(main, 1, gain);
+        let _ = self.device.submit_now(WriteOp::OutputVolume {
+            pair: main,
+            side: 0,
+            volume: gain,
+        });
+        let _ = self.device.submit_now(WriteOp::OutputVolume {
+            pair: main,
+            side: 1,
+            volume: gain,
+        });
     }
 
     /// Drop seeded matrix-cell records that a reset supersedes.
@@ -10687,7 +10741,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 log::warn!(
                     "output pair {pair} is a Monitor path; adopting the linked pair"
                 );
-                let _ = self.device.set_output_linked(pair, true);
+                let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Output,
+                pair,
+                linked: true,
+            });
                 self.link_leaves.insert((block, source as u8), true);
                 self.link_leaves.insert((block, (source & !1) as u8), true);
                 self.link_leaves.insert((block, (source | 1) as u8), true);
@@ -10965,7 +11023,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ResetStep::Routing(mode) => {
                 if !matches!(mode, crate::reset_ops::RoutingMode::Keep) {
                     self.drop_extra_cells();
-                    self.device.clear_all_routings();
+                    let _ = self.device.submit_now(WriteOp::ClearAllRoutings);
                     self.mark_all_cells_off();
                     self.reset_width();
                 }
@@ -11221,7 +11279,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Route every playback channel to the output of the same index, and
     /// optionally mix every playback down to Main Out.
     fn straight_playback(&mut self, all_to_main: bool) {
-        self.device.clear_all_routings();
+        let _ = self.device.submit_now(WriteOp::ClearAllRoutings);
         let outputs = self.device.outputs().len();
         let order = self.device.output_display_order();
         for index in 0..self.device.playbacks().len().min(outputs) {
@@ -11236,25 +11294,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let dest_base = 2 + display_pair * 2;
             if self.device.output_linked(pair) {
                 // A linked output pair has one pair-level send.
-                let _ = self
-                    .device
-                    .set_volume(ChannelId::Playback(index), pair, 1.0);
+                let _ = self.device.submit_now(WriteOp::PairVolume {
+                    channel: ChannelId::Playback(index),
+                    pair,
+                    gain: 1.0,
+                });
                 self.route_cell(1, index, dest_base);
             } else if self.device.playback_linked(index / 2) {
                 // The reset routing writes both mono cells of a linked source
                 // pair, not only the source's own side.
                 let blocks = self.device.matrix_blocks_for_pair(pair);
                 for (side, &block) in blocks.iter().enumerate() {
-                    let _ = self
-                        .device
-                        .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+                    let _ = self.device.submit_now(WriteOp::MatrixCell {
+                        channel: ChannelId::Playback(index),
+                        block,
+                        gain: 1.0,
+                    });
                     self.route_cell(1, index, dest_base + side);
                 }
             } else {
                 let block = self.device.matrix_blocks_for_pair(pair)[index % 2];
-                let _ = self
-                    .device
-                    .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+                let _ = self.device.submit_now(WriteOp::MatrixCell {
+                    channel: ChannelId::Playback(index),
+                    block,
+                    gain: 1.0,
+                });
                 self.route_cell(1, index, dest_base + index % 2);
             }
         }
@@ -11271,16 +11335,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 let channel = ChannelId::Playback(index);
                 if linked {
-                    let _ = self.device.set_volume(channel, main, 1.0);
+                    let _ = self.device.submit_now(WriteOp::PairVolume {
+                        channel,
+                        pair: main,
+                        gain: 1.0,
+                    });
                     self.route_cell(1, index, main_dest);
                 } else if self.device.playback_linked(index / 2) {
                     for (side, &block) in blocks.iter().enumerate() {
-                        let _ = self.device.set_matrix_cell(channel, block, 1.0);
+                        let _ = self.device.submit_now(WriteOp::MatrixCell {
+                            channel,
+                            block,
+                            gain: 1.0,
+                        });
                         self.route_cell(1, index, main_dest + side);
                     }
                 } else {
                     for &block in &blocks {
-                        let _ = self.device.set_matrix_cell(channel, block, 1.0);
+                        let _ = self.device.submit_now(WriteOp::MatrixCell {
+                            channel,
+                            block,
+                            gain: 1.0,
+                        });
                     }
                     self.route_cell(1, index, main_dest);
                     self.route_cell(1, index, main_dest + 1);

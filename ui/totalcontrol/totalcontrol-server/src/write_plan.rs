@@ -9,7 +9,10 @@
 //! layer.  A plan expresses semantic order, guards and barriers; the journal
 //! coalesces plain state writes and preserves the barriers.
 
-use totalcontrol_core::{ChannelId, Echo, Error, Reverb, RmeDevice, TalkbackConfig};
+use totalcontrol_core::channel::InputEq;
+use totalcontrol_core::{
+    ChannelId, Dynamics, Echo, Error, Reverb, RmeDevice, TalkbackConfig,
+};
 
 use crate::driver_map::DriverRow;
 use crate::mixer_model::{Family, FieldId, Value, WriteOutcome};
@@ -137,6 +140,52 @@ pub enum WriteOp {
     WordClockSingleSpeed(bool),
     /// SPDIF professional format switch.
     SpdifProfessional(bool),
+    /// One channel mute leaf.
+    Mute { channel: ChannelId, on: bool },
+    /// One input preamp gain code.
+    InputGain { channel: usize, gain: u32 },
+    /// One input phantom switch.
+    InputPhantom { channel: usize, on: bool },
+    /// One input pad switch.
+    InputPad { channel: usize, on: bool },
+    /// One input instrument switch.
+    InputInstrument { channel: usize, on: bool },
+    /// One input AutoSet switch.
+    Autoset { channel: usize, on: bool },
+    /// One input M/S coding switch.
+    InputMsProc { channel: usize, on: bool },
+    /// One playback M/S coding switch.
+    PlaybackMsProc { channel: usize, on: bool },
+    /// One input phase switch.
+    Phase { channel: usize, on: bool },
+    /// One output phase switch.
+    OutputPhase { channel: usize, on: bool },
+    /// One channel reference level code.
+    RefLevel { channel: usize, code: u16 },
+    /// One channel width value.
+    ChannelWidth { channel: ChannelId, width: f32 },
+    /// One channel FX send level in dB.
+    ChannelFxSend { channel: ChannelId, db: f32 },
+    /// The whole input EQ block of one channel.
+    ApplyInputEq { channel: usize, eq: InputEq },
+    /// The whole output EQ block of one channel.
+    OutputEq { channel: usize, eq: InputEq },
+    /// The whole dynamics block of one channel.
+    DynamicsBlock { channel: ChannelId, dynamics: Dynamics },
+    /// One channel exclusive solo leaf.
+    SoloLeaf { channel: ChannelId, on: bool },
+    /// One per-submix solo scope.
+    SoloAt { channel: ChannelId, pair: usize, on: bool },
+    /// One output fader side level (linear).
+    OutputVolume { pair: usize, side: usize, volume: f32 },
+    /// One channel trim in dB.
+    Trim { channel: ChannelId, db: f32 },
+    /// Clear every channel name on the device.
+    ResetNames,
+    /// Clear every routing in the device matrix.
+    ClearAllRoutings,
+    /// One output No Trim switch.
+    NoTrim { channel: usize, on: bool },
 }
 
 /// The device writes one action needs.
@@ -264,6 +313,29 @@ impl WriteOp {
                 | WriteOp::WordClockTermination(..)
                 | WriteOp::WordClockSingleSpeed(..)
                 | WriteOp::SpdifProfessional(..)
+                | WriteOp::Mute { .. }
+                | WriteOp::InputGain { .. }
+                | WriteOp::InputPhantom { .. }
+                | WriteOp::InputPad { .. }
+                | WriteOp::InputInstrument { .. }
+                | WriteOp::Autoset { .. }
+                | WriteOp::InputMsProc { .. }
+                | WriteOp::PlaybackMsProc { .. }
+                | WriteOp::Phase { .. }
+                | WriteOp::OutputPhase { .. }
+                | WriteOp::RefLevel { .. }
+                | WriteOp::ChannelWidth { .. }
+                | WriteOp::ChannelFxSend { .. }
+                | WriteOp::ApplyInputEq { .. }
+                | WriteOp::OutputEq { .. }
+                | WriteOp::DynamicsBlock { .. }
+                | WriteOp::SoloLeaf { .. }
+                | WriteOp::SoloAt { .. }
+                | WriteOp::OutputVolume { .. }
+                | WriteOp::Trim { .. }
+                | WriteOp::ResetNames
+                | WriteOp::ClearAllRoutings
+                | WriteOp::NoTrim { .. }
         )
     }
 
@@ -315,6 +387,48 @@ impl WriteOp {
             WriteOp::WordClockTermination(on) => device.set_word_clock_termination(*on),
             WriteOp::WordClockSingleSpeed(on) => device.set_word_clock_single_speed(*on),
             WriteOp::SpdifProfessional(on) => device.set_spdif_professional(*on),
+            WriteOp::Mute { channel, on } => device.set_mute(*channel, *on),
+            WriteOp::InputGain { channel, gain } => device.set_input_gain(*channel, *gain),
+            WriteOp::InputPhantom { channel, on } => device.set_input_phantom(*channel, *on),
+            WriteOp::InputPad { channel, on } => device.set_input_pad(*channel, *on),
+            WriteOp::InputInstrument { channel, on } => {
+                device.set_input_instrument(*channel, *on)
+            }
+            WriteOp::Autoset { channel, on } => device.set_autoset(*channel, *on),
+            WriteOp::InputMsProc { channel, on } => device.set_input_ms_proc(*channel, *on),
+            WriteOp::PlaybackMsProc { channel, on } => {
+                device.set_playback_ms_proc(*channel, *on)
+            }
+            WriteOp::Phase { channel, on } => device.set_phase(*channel, *on),
+            WriteOp::OutputPhase { channel, on } => device.set_output_phase(*channel, *on),
+            WriteOp::RefLevel { channel, code } => device.set_ref_level(*channel, *code),
+            WriteOp::ChannelWidth { channel, width } => {
+                device.set_channel_width(*channel, *width)
+            }
+            WriteOp::ChannelFxSend { channel, db } => device.set_channel_fx_send(*channel, *db),
+            WriteOp::ApplyInputEq { channel, eq } => device.apply_input_eq(*channel, eq),
+            WriteOp::OutputEq { channel, eq } => device.set_output_eq(*channel, eq),
+            WriteOp::DynamicsBlock { channel, dynamics } => {
+                device.set_dynamics(*channel, dynamics)
+            }
+            WriteOp::SoloLeaf { channel, on } => device.set_solo(*channel, *on),
+            WriteOp::SoloAt { channel, pair, on } => device.set_solo_at(*channel, *pair, *on),
+            WriteOp::OutputVolume { pair, side, volume } => {
+                device.set_output_volume(*pair, *side, *volume)
+            }
+            WriteOp::Trim { channel, db } => device.set_trim(*channel, *db),
+            WriteOp::ResetNames => device.reset_names(),
+            WriteOp::ClearAllRoutings => {
+                device.clear_all_routings();
+                Ok(())
+            }
+            WriteOp::NoTrim { channel, on } => device.set_no_trim(*channel, *on),
+            WriteOp::MatrixCell { channel, block, gain } => {
+                device.set_matrix_cell(*channel, *block, *gain)
+            }
+            WriteOp::PairVolume { channel, pair, gain } => {
+                device.set_volume(*channel, *pair, *gain)
+            }
             WriteOp::Link {
                 family,
                 pair,
@@ -410,7 +524,30 @@ impl WriteOp {
             | WriteOp::OpticalSpdif(..)
             | WriteOp::WordClockTermination(..)
             | WriteOp::WordClockSingleSpeed(..)
-            | WriteOp::SpdifProfessional(..) => self.execute_raw(device),
+            | WriteOp::SpdifProfessional(..)
+            | WriteOp::Mute { .. }
+            | WriteOp::InputGain { .. }
+            | WriteOp::InputPhantom { .. }
+            | WriteOp::InputPad { .. }
+            | WriteOp::InputInstrument { .. }
+            | WriteOp::Autoset { .. }
+            | WriteOp::InputMsProc { .. }
+            | WriteOp::PlaybackMsProc { .. }
+            | WriteOp::Phase { .. }
+            | WriteOp::OutputPhase { .. }
+            | WriteOp::RefLevel { .. }
+            | WriteOp::ChannelWidth { .. }
+            | WriteOp::ChannelFxSend { .. }
+            | WriteOp::ApplyInputEq { .. }
+            | WriteOp::OutputEq { .. }
+            | WriteOp::DynamicsBlock { .. }
+            | WriteOp::SoloLeaf { .. }
+            | WriteOp::SoloAt { .. }
+            | WriteOp::OutputVolume { .. }
+            | WriteOp::Trim { .. }
+            | WriteOp::ResetNames
+            | WriteOp::ClearAllRoutings
+            | WriteOp::NoTrim { .. } => self.execute_raw(device),
         };
         match result {
             Ok(()) => WriteOutcome::Acked,
@@ -472,7 +609,30 @@ impl WriteOp {
             | WriteOp::OpticalSpdif(..)
             | WriteOp::WordClockTermination(..)
             | WriteOp::WordClockSingleSpeed(..)
-            | WriteOp::SpdifProfessional(..) => true,
+            | WriteOp::SpdifProfessional(..)
+            | WriteOp::Mute { .. }
+            | WriteOp::InputGain { .. }
+            | WriteOp::InputPhantom { .. }
+            | WriteOp::InputPad { .. }
+            | WriteOp::InputInstrument { .. }
+            | WriteOp::Autoset { .. }
+            | WriteOp::InputMsProc { .. }
+            | WriteOp::PlaybackMsProc { .. }
+            | WriteOp::Phase { .. }
+            | WriteOp::OutputPhase { .. }
+            | WriteOp::RefLevel { .. }
+            | WriteOp::ChannelWidth { .. }
+            | WriteOp::ChannelFxSend { .. }
+            | WriteOp::ApplyInputEq { .. }
+            | WriteOp::OutputEq { .. }
+            | WriteOp::DynamicsBlock { .. }
+            | WriteOp::SoloLeaf { .. }
+            | WriteOp::SoloAt { .. }
+            | WriteOp::OutputVolume { .. }
+            | WriteOp::Trim { .. }
+            | WriteOp::ResetNames
+            | WriteOp::ClearAllRoutings
+            | WriteOp::NoTrim { .. } => true,
             WriteOp::PairVolume {
                 channel,
                 pair,
@@ -620,19 +780,22 @@ mod tests {
     /// (`docs/work/PROTOCOL-STORAGE-MIGRATION.md`).
     ///
     /// Counts, per production source file, the lines that call a device
-    /// write method directly. A line counts when it contains `device` and
-    /// a write-method prefix (`.set_`, `.apply_`, …), or when a line
-    /// starting with such a prefix follows a non-empty line containing
-    /// `device`. Production code ends at the first `#[cfg(test)]` line.
-    /// `write_plan.rs`, `driver_map.rs` and `device_gate.rs` are the
-    /// funnel itself and are excluded. The legacy GUI is out of scope
-    /// and not scanned.
+    /// write method directly. A line counts when it calls a write-method
+    /// name on a `device` receiver (`device.set_…`, `device_mut().set_…`,
+    /// `device().set_…`), or when a line starting with `.set_…`-style
+    /// continuation follows a line ending in a device receiver. Method
+    /// names the gate itself exposes as lifecycle passthroughs
+    /// (`begin_connect_capture`, `flush_control_writes`, parsed from
+    /// `device_gate.rs`) do not count. Production code ends at the first
+    /// `#[cfg(test)]` line. `write_plan.rs`, `driver_map.rs` and
+    /// `device_gate.rs` are the funnel itself and are excluded. The
+    /// legacy GUI is out of scope and not scanned.
     ///
-    /// Any increase means a new direct device write bypassed `WritePlan`:
-    /// route it through the plan instead. A decrease is progress: lower
-    /// the baseline in the same change. Known false positive included in
-    /// the baseline: `settings.rs` 1 is a `backend.apply_audio` call
-    /// whose previous line contains the word "device" in an error string.
+    /// Any increase means a new direct device write bypassed the gate:
+    /// route it through `submit`/`submit_now` instead. A decrease is
+    /// progress: lower the baseline in the same change. The remaining
+    /// baseline is the mock-only scene apply in `mismatch.rs`, which
+    /// uses the backend's transitional `device_mut` accessor.
     #[test]
     fn direct_device_write_census_matches_baseline() {
         const VERBS: [&str; 11] = [
@@ -648,14 +811,63 @@ mod tests {
             ".split_",
             ".refresh_",
         ];
-        const BASELINE: [(&str, usize); 4] = [
-            ("core_backend.rs", 54),
-            ("main.rs", 4),
-            ("mismatch.rs", 4),
-            ("settings.rs", 1),
-        ];
+        const BASELINE: [(&str, usize); 1] = [("mismatch.rs", 4)];
+
+        fn method_name(after_dot: &str) -> Option<String> {
+            let name: String = after_dot
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if name.is_empty() {
+                None
+            } else {
+                Some(name)
+            }
+        }
+
+        fn is_write_name(name: &str) -> bool {
+            VERBS.iter().any(|verb| name.starts_with(&verb[1..]))
+        }
+
+        /// The write-method name called on a device receiver in this line.
+        fn direct_verb(line: &str) -> Option<String> {
+            let mut rest = line;
+            while let Some(at) = rest.find("device") {
+                let after = &rest[at + "device".len()..];
+                let after = after
+                    .strip_prefix("_mut()")
+                    .or_else(|| after.strip_prefix("()"))
+                    .unwrap_or(after);
+                if let Some(after_dot) = after.strip_prefix('.') {
+                    if let Some(name) = method_name(after_dot) {
+                        if is_write_name(&name) {
+                            return Some(name);
+                        }
+                    }
+                }
+                rest = &rest[at + "device".len()..];
+            }
+            None
+        }
 
         let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+
+        // Gate lifecycle passthroughs do not count as direct writes.
+        let gate_text =
+            std::fs::read_to_string(src.join("device_gate.rs")).expect("read device_gate.rs");
+        let passthrough: Vec<String> = gate_text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub fn "))
+            .filter_map(|rest| rest.split('(').next())
+            .map(|name| name.trim().to_string())
+            .filter(|name| {
+                !matches!(
+                    name.as_str(),
+                    "new" | "submit" | "submit_now" | "as_device" | "as_device_mut"
+                )
+            })
+            .collect();
+
         let mut actual: Vec<(String, usize)> = Vec::new();
         for entry in std::fs::read_dir(&src).expect("read server src").flatten() {
             let path = entry.path();
@@ -675,19 +887,33 @@ mod tests {
                 lines.push(line);
             }
             let mut count = 0;
-            for (index, line) in lines.iter().enumerate() {
-                let direct = line.contains("device")
-                    && VERBS.iter().any(|verb| line.contains(verb));
-                let continuation = VERBS
-                    .iter()
-                    .any(|verb| line.trim_start().starts_with(verb))
-                    && lines[..index]
-                        .iter()
-                        .rev()
-                        .find(|previous| !previous.trim().is_empty())
-                        .is_some_and(|previous| previous.contains("device"));
-                if direct || continuation {
-                    count += 1;
+            let mut previous: Option<&str> = None;
+            for line in &lines {
+                let mut verb = direct_verb(line);
+                if verb.is_none() {
+                    let trimmed = line.trim_start();
+                    if let Some(after_dot) = trimmed.strip_prefix('.') {
+                        if let Some(name) = method_name(after_dot) {
+                            if is_write_name(&name) {
+                                if let Some(prev) = previous.map(str::trim_end) {
+                                    if prev.ends_with("device")
+                                        || prev.ends_with("device_mut()")
+                                        || prev.ends_with("device()")
+                                    {
+                                        verb = Some(name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(verb) = verb {
+                    if !passthrough.iter().any(|name| name == &verb) {
+                        count += 1;
+                    }
+                }
+                if !line.trim().is_empty() {
+                    previous = Some(line);
                 }
             }
             if count > 0 {
@@ -702,9 +928,9 @@ mod tests {
         assert_eq!(
             actual, expected,
             "direct device write census changed; new direct writes must go \
-             through WritePlan, reductions must lower the baseline"
+             through the gate, reductions must lower the baseline"
         );
-        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 63);
+        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 4);
     }
 
     #[test]

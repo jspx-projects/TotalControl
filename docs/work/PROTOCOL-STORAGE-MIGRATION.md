@@ -152,13 +152,15 @@ log before/after) is the preservation proof wherever a write path moves.
 ### Phase 1 — the gate owns the device
 
 Status: in progress. `DeviceGate` (`device_gate.rs`) owns the device in
-`CoreBackend`; plan execution goes through `submit`, and the monitor/PFL
-cluster (monitor inner, monitor laws, PFL setters) goes through
-`submit_now` immediate ops, followed by the `apply_audio` settings
-cluster and the reference-group writes. Ratchet baseline: 108 → 63
-(includes one documented false positive in `settings.rs`).
-`DerefMut` remains as a transitional compile bridge for the clusters not
-yet migrated; removing it is this phase's exit gate.
+`CoreBackend`; plan execution goes through `submit`, and immediate writes
+go through `submit_now` ops. Migrated clusters: monitor/PFL, `apply_audio`
+settings, reference groups, reset helpers, the legacy bulk scalar path,
+`sync_dsp`, trims, straight playback. The census (receiver-based since
+the second slice) stands at 4, all in `mismatch.rs`: mock-only scene
+applies through the backend's transitional `device_mut` accessor.
+`DerefMut` remains as a transitional compile bridge; removing it (with
+the `device_mut` accessor and the `as_device_mut` reset-defaults sites)
+is this phase's exit gate.
 
 - `DeviceGate` in the server owns `&mut dyn RmeDevice`. Action bodies
   submit plans; they do not call the device.
