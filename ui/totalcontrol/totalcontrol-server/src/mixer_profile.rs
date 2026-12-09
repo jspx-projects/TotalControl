@@ -1000,11 +1000,17 @@ pub static UCX: DeviceProfile = DeviceProfile {
 /// The server opens the UCX and the UC. A mock reports the same model name
 /// with a backend suffix, so the comparison is a prefix match.
 pub fn for_device<D: RmeDevice>(device: &D) -> &'static DeviceProfile {
-    let model = device.canonical_model();
-    if model.starts_with(UCX.model) {
-        &UCX
-    } else {
-        &UC
+    // Exact match only: a prefix or default selection would silently
+    // give an unknown model another model's writes. Unsupported models
+    // never reach the server backend; panic names the model instead of
+    // writing with the wrong profile. The mock backend's display name
+    // carries a ` (mock)` suffix that is not part of the model identity.
+    let canonical = device.canonical_model();
+    let model = canonical.strip_suffix(" (mock)").unwrap_or(canonical);
+    match model {
+        model if model == UCX.model => &UCX,
+        model if model == UC.model => &UC,
+        model => panic!("no device profile for model {model:?}"),
     }
 }
 

@@ -859,10 +859,12 @@ pub fn uc_rows() -> &'static [DriverRow] {
 
 /// The driver map for one semantic device profile.
 pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
-    if profile.model == UC.model {
-        &UC
-    } else {
-        &UCX
+    // Exact match only, matching `mixer_profile::for_device`: an
+    // unknown profile must never receive another class's rows.
+    match profile.model {
+        model if model == UC.model => &UC,
+        model if model == UCX.model => &UCX,
+        model => panic!("no driver map for profile model {model:?}"),
     }
 }
 
