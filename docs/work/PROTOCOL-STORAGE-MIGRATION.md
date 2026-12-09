@@ -151,6 +151,13 @@ log before/after) is the preservation proof wherever a write path moves.
 
 ### Phase 1 — the gate owns the device
 
+Status: in progress. `DeviceGate` (`device_gate.rs`) owns the device in
+`CoreBackend`; plan execution goes through `submit`, and the monitor/PFL
+cluster (monitor inner, monitor laws, PFL setters) goes through
+`submit_now` immediate ops. Ratchet baseline dropped 108 → 82.
+`DerefMut` remains as a transitional compile bridge for the clusters not
+yet migrated; removing it is this phase's exit gate.
+
 - `DeviceGate` in the server owns `&mut dyn RmeDevice`. Action bodies
   submit plans; they do not call the device.
 - Reads during an action go through gate read accessors. Sequence

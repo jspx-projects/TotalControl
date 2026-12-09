@@ -8,6 +8,7 @@
 
 pub mod backend;
 pub mod core_backend;
+pub mod device_gate;
 pub mod driver_map;
 pub mod groups;
 pub mod http;

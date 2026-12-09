@@ -9,7 +9,7 @@
 //! layer.  A plan expresses semantic order, guards and barriers; the journal
 //! coalesces plain state writes and preserves the barriers.
 
-use totalcontrol_core::{ChannelId, RmeDevice};
+use totalcontrol_core::{ChannelId, Echo, Error, Reverb, RmeDevice, TalkbackConfig};
 
 use crate::driver_map::DriverRow;
 use crate::mixer_model::{Family, FieldId, Value, WriteOutcome};
@@ -67,6 +67,46 @@ pub enum WriteOp {
         pair: usize,
         linked: bool,
     },
+    /// Control Room Dim switch.
+    Dim(bool),
+    /// Control Room Dim with an explicit amount in dB.
+    DimWith { on: bool, amount_db: f32 },
+    /// Control Room Mono switch.
+    Mono(bool),
+    /// Control Room Mute FX switch.
+    MuteFx(bool),
+    /// Control Room Recall level in dB.
+    MainRecall(f32),
+    /// Control Room Speaker B switch.
+    SpeakerB(bool),
+    /// Control Room Speaker B link switch.
+    SpeakerBLinked(bool),
+    /// PFL mode and Solo/PFL exclusivity switches.
+    PflMode { pfl: bool, exclusive: bool },
+    /// Talkback switch with its source and dim configuration.
+    Talkback { on: bool, config: TalkbackConfig },
+    /// Control Room External Input switch with source pair and gain in dB.
+    ExternalInput {
+        on: bool,
+        source: Option<usize>,
+        gain_db: f32,
+    },
+    /// The global Reverb block.
+    Reverb(Reverb),
+    /// The global Echo block.
+    Echo(Echo),
+    /// Main Out assignment (internal pair order).
+    MainOut(Option<usize>),
+    /// Main Out B assignment (internal pair order).
+    MainOutB(Option<usize>),
+    /// The output pair receiving Cue/PFL.
+    CueTarget(Option<usize>),
+    /// Cue one mono output channel into the Cue/PFL target.
+    Cue { channel: usize, on: bool },
+    /// Set one input or playback PFL leaf.
+    Pfl { channel: ChannelId, on: bool },
+    /// Clear every active PFL leaf except one, without releasing the target.
+    ClearPflExcept(ChannelId),
 }
 
 /// The device writes one action needs.
@@ -161,7 +201,73 @@ impl WriteOp {
             WriteOp::Channel { .. }
                 | WriteOp::SplitSourceFader { .. }
                 | WriteOp::MatrixCoefficient { .. }
+                | WriteOp::Dim(..)
+                | WriteOp::DimWith { .. }
+                | WriteOp::Mono(..)
+                | WriteOp::MuteFx(..)
+                | WriteOp::MainRecall(..)
+                | WriteOp::SpeakerB(..)
+                | WriteOp::SpeakerBLinked(..)
+                | WriteOp::PflMode { .. }
+                | WriteOp::Talkback { .. }
+                | WriteOp::ExternalInput { .. }
+                | WriteOp::Reverb(..)
+                | WriteOp::Echo(..)
+                | WriteOp::MainOut(..)
+                | WriteOp::MainOutB(..)
+                | WriteOp::CueTarget(..)
+                | WriteOp::Cue { .. }
+                | WriteOp::Pfl { .. }
+                | WriteOp::ClearPflExcept(..)
         )
+    }
+
+    /// Execute one operation immediately and return the device result.
+    ///
+    /// Only operations whose device call is a single `RmeDevice` method
+    /// returning a `Result` belong here; the gate submits these at the
+    /// call site's exact position in the action. Channel operations go
+    /// through their driver row in a plan and are rejected here.
+    pub(crate) fn execute_raw<D: RmeDevice>(&self, device: &mut D) -> Result<(), Error> {
+        match self {
+            WriteOp::Dim(on) => device.set_dim(*on),
+            WriteOp::DimWith { on, amount_db } => device.set_dim_with(*on, *amount_db),
+            WriteOp::Mono(on) => device.set_mono(*on),
+            WriteOp::MuteFx(on) => device.set_mute_fx(*on),
+            WriteOp::MainRecall(db) => device.set_main_recall(*db),
+            WriteOp::SpeakerB(on) => device.set_speaker_b(*on),
+            WriteOp::SpeakerBLinked(on) => device.set_speaker_b_linked(*on),
+            WriteOp::PflMode { pfl, exclusive } => device.set_pfl_mode(*pfl, *exclusive),
+            WriteOp::Talkback { on, config } => device.set_talkback_with(*on, config),
+            WriteOp::ExternalInput {
+                on,
+                source,
+                gain_db,
+            } => device.set_external_input(*on, *source, *gain_db),
+            WriteOp::Reverb(reverb) => device.set_reverb(reverb),
+            WriteOp::Echo(echo) => device.set_echo(echo),
+            WriteOp::MainOut(pair) => device.set_main_out(*pair),
+            WriteOp::MainOutB(pair) => device.set_main_out_b(*pair),
+            WriteOp::CueTarget(pair) => device.set_cue_target(*pair),
+            WriteOp::Cue { channel, on } => device.set_cue(*channel, *on),
+            WriteOp::Pfl { channel, on } => device.set_pfl(*channel, *on),
+            WriteOp::ClearPflExcept(channel) => {
+                device.clear_pfl_except(*channel);
+                Ok(())
+            }
+            WriteOp::Link {
+                family,
+                pair,
+                linked,
+            } => match family {
+                Family::Input => device.set_input_pair_linked(*pair, *linked),
+                Family::Playback => device.set_playback_linked(*pair, *linked),
+                Family::Output => device.set_output_linked(*pair, *linked),
+            },
+            _ => Err(Error::InvalidChannel(
+                "operation is plan-only, not an immediate gate operation".into(),
+            )),
+        }
     }
     fn execute<D: RmeDevice>(&self, device: &mut D) -> WriteOutcome {
         let result = match self {
@@ -212,6 +318,24 @@ impl WriteOp {
                 Family::Playback => device.set_playback_linked(*pair, *linked),
                 Family::Output => device.set_output_linked(*pair, *linked),
             },
+            WriteOp::Dim(..)
+            | WriteOp::DimWith { .. }
+            | WriteOp::Mono(..)
+            | WriteOp::MuteFx(..)
+            | WriteOp::MainRecall(..)
+            | WriteOp::SpeakerB(..)
+            | WriteOp::SpeakerBLinked(..)
+            | WriteOp::PflMode { .. }
+            | WriteOp::Talkback { .. }
+            | WriteOp::ExternalInput { .. }
+            | WriteOp::Reverb(..)
+            | WriteOp::Echo(..)
+            | WriteOp::MainOut(..)
+            | WriteOp::MainOutB(..)
+            | WriteOp::CueTarget(..)
+            | WriteOp::Cue { .. }
+            | WriteOp::Pfl { .. }
+            | WriteOp::ClearPflExcept(..) => self.execute_raw(device),
         };
         match result {
             Ok(()) => WriteOutcome::Acked,
@@ -239,7 +363,26 @@ impl WriteOp {
                 Some(actual) => (actual - *gain).abs() <= EPSILON,
                 None => *gain <= EPSILON,
             },
-            WriteOp::SplitSourceFader { .. } | WriteOp::MatrixCoefficient { .. } => true,
+            WriteOp::SplitSourceFader { .. }
+            | WriteOp::MatrixCoefficient { .. }
+            | WriteOp::Dim(..)
+            | WriteOp::DimWith { .. }
+            | WriteOp::Mono(..)
+            | WriteOp::MuteFx(..)
+            | WriteOp::MainRecall(..)
+            | WriteOp::SpeakerB(..)
+            | WriteOp::SpeakerBLinked(..)
+            | WriteOp::PflMode { .. }
+            | WriteOp::Talkback { .. }
+            | WriteOp::ExternalInput { .. }
+            | WriteOp::Reverb(..)
+            | WriteOp::Echo(..)
+            | WriteOp::MainOut(..)
+            | WriteOp::MainOutB(..)
+            | WriteOp::CueTarget(..)
+            | WriteOp::Cue { .. }
+            | WriteOp::Pfl { .. }
+            | WriteOp::ClearPflExcept(..) => true,
             WriteOp::PairVolume {
                 channel,
                 pair,
@@ -391,8 +534,9 @@ mod tests {
     /// a write-method prefix (`.set_`, `.apply_`, …), or when a line
     /// starting with such a prefix follows a non-empty line containing
     /// `device`. Production code ends at the first `#[cfg(test)]` line.
-    /// `write_plan.rs` and `driver_map.rs` are the funnel itself and are
-    /// excluded. The legacy GUI is out of scope and not scanned.
+    /// `write_plan.rs`, `driver_map.rs` and `device_gate.rs` are the
+    /// funnel itself and are excluded. The legacy GUI is out of scope
+    /// and not scanned.
     ///
     /// Any increase means a new direct device write bypassed `WritePlan`:
     /// route it through the plan instead. A decrease is progress: lower
@@ -413,7 +557,7 @@ mod tests {
             ".refresh_",
         ];
         const BASELINE: [(&str, usize); 3] =
-            [("core_backend.rs", 100), ("main.rs", 4), ("mismatch.rs", 4)];
+            [("core_backend.rs", 74), ("main.rs", 4), ("mismatch.rs", 4)];
 
         let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut actual: Vec<(String, usize)> = Vec::new();
@@ -423,7 +567,7 @@ mod tests {
                 continue;
             }
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if name == "write_plan.rs" || name == "driver_map.rs" {
+            if name == "write_plan.rs" || name == "driver_map.rs" || name == "device_gate.rs" {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("read source file");
@@ -464,7 +608,7 @@ mod tests {
             "direct device write census changed; new direct writes must go \
              through WritePlan, reductions must lower the baseline"
         );
-        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 108);
+        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 82);
     }
 
     #[test]
