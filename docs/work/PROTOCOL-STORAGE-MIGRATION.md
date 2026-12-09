@@ -174,6 +174,14 @@ it.
 
 ### Phase 2 — one intent vocabulary
 
+Status: done. The mixer crate's `WriteIntent` planner was computed only
+for a trace log and discarded; it is deleted. Server `WriteOp` is the
+single vocabulary, grouped by the exhaustive `intent_name` inventory
+(10 groups, coverage-tested), with a real `Barrier` intent (journal
+flush). Spec §11 now lists the implemented inventory; the
+candidate-versus-read-back diff planner is recorded there as an open
+item, not claimed as implemented.
+
 - The law planner's output becomes the gate's input; scripted transitions
   emit explicit ordered intents. One of the three vocabularies survives.
 - The gate gains a barrier/flush intent matching journal semantics.

@@ -190,6 +190,99 @@ pub enum WriteOp {
     /// mismatch comparison path; the live scene apply is a scripted
     /// plan through the normal action path).
     ApplyScene(Scene),
+    /// Seal the journal: drain every earlier write before later steps
+    /// run. The core journal's flush barrier, expressed in the plan.
+    Barrier,
+}
+
+/// The semantic intent groups of the write plan
+/// (`TOTALCONTROL-MIXER-STATE-SPEC.md` §11). `WriteOp::intent_name` maps
+/// every variant into exactly one group; the match is exhaustive, so a
+/// new variant cannot be added without choosing a group.
+pub(crate) const INTENT_INVENTORY: [&str; 10] = [
+    "SetField",
+    "SetMatrixCell",
+    "SetLink",
+    "SetSoloScope",
+    "SetMonitor",
+    "SetFxBlock",
+    "SetDeviceSetting",
+    "ResetStep",
+    "Barrier",
+    "ApplyScene",
+];
+
+impl WriteOp {
+    /// The §11 intent group of this operation.
+    pub(crate) fn intent_name(&self) -> &'static str {
+        match self {
+            WriteOp::Channel { .. }
+            | WriteOp::Mute { .. }
+            | WriteOp::InputGain { .. }
+            | WriteOp::InputPhantom { .. }
+            | WriteOp::InputPad { .. }
+            | WriteOp::InputInstrument { .. }
+            | WriteOp::Autoset { .. }
+            | WriteOp::InputMsProc { .. }
+            | WriteOp::PlaybackMsProc { .. }
+            | WriteOp::Phase { .. }
+            | WriteOp::OutputPhase { .. }
+            | WriteOp::RefLevel { .. }
+            | WriteOp::ChannelWidth { .. }
+            | WriteOp::ChannelFxSend { .. }
+            | WriteOp::Trim { .. }
+            | WriteOp::NoTrim { .. }
+            | WriteOp::OutputVolume { .. } => "SetField",
+            WriteOp::MatrixCell { .. }
+            | WriteOp::SplitSourceFader { .. }
+            | WriteOp::MatrixCoefficient { .. }
+            | WriteOp::PairVolume { .. }
+            | WriteOp::PairPan { .. } => "SetMatrixCell",
+            WriteOp::Link { .. } => "SetLink",
+            WriteOp::Solo { .. } | WriteOp::SoloLeaf { .. } | WriteOp::SoloAt { .. } => {
+                "SetSoloScope"
+            }
+            WriteOp::Dim(..)
+            | WriteOp::DimWith { .. }
+            | WriteOp::Mono(..)
+            | WriteOp::MuteFx(..)
+            | WriteOp::MainRecall(..)
+            | WriteOp::SpeakerB(..)
+            | WriteOp::SpeakerBLinked(..)
+            | WriteOp::PflMode { .. }
+            | WriteOp::Talkback { .. }
+            | WriteOp::ExternalInput { .. }
+            | WriteOp::CueTarget(..)
+            | WriteOp::Cue { .. }
+            | WriteOp::Pfl { .. }
+            | WriteOp::ClearPflExcept(..)
+            | WriteOp::MainOut(..)
+            | WriteOp::MainOutB(..) => "SetMonitor",
+            WriteOp::Reverb(..)
+            | WriteOp::Echo(..)
+            | WriteOp::ApplyInputEq { .. }
+            | WriteOp::OutputEq { .. }
+            | WriteOp::DynamicsBlock { .. } => "SetFxBlock",
+            WriteOp::ClockSource(..)
+            | WriteOp::SampleRate(..)
+            | WriteOp::Pitch(..)
+            | WriteOp::LineInRef(..)
+            | WriteOp::LineInRef58(..)
+            | WriteOp::LineOutRef(..)
+            | WriteOp::PhonesRef(..)
+            | WriteOp::Width(..)
+            | WriteOp::An12(..)
+            | WriteOp::InputLink(..)
+            | WriteOp::EqForRecord(..)
+            | WriteOp::OpticalSpdif(..)
+            | WriteOp::WordClockTermination(..)
+            | WriteOp::WordClockSingleSpeed(..)
+            | WriteOp::SpdifProfessional(..) => "SetDeviceSetting",
+            WriteOp::ResetNames | WriteOp::ClearAllRoutings => "ResetStep",
+            WriteOp::Barrier => "Barrier",
+            WriteOp::ApplyScene(..) => "ApplyScene",
+        }
+    }
 }
 
 /// The device writes one action needs.
@@ -341,6 +434,7 @@ impl WriteOp {
                 | WriteOp::ClearAllRoutings
                 | WriteOp::NoTrim { .. }
                 | WriteOp::ApplyScene(..)
+                | WriteOp::Barrier
         )
     }
 
@@ -429,6 +523,7 @@ impl WriteOp {
             }
             WriteOp::NoTrim { channel, on } => device.set_no_trim(*channel, *on),
             WriteOp::ApplyScene(scene) => device.apply_scene(scene),
+            WriteOp::Barrier => device.flush_control_writes(),
             WriteOp::MatrixCell { channel, block, gain } => {
                 device.set_matrix_cell(*channel, *block, *gain)
             }
@@ -554,7 +649,8 @@ impl WriteOp {
             | WriteOp::ResetNames
             | WriteOp::ClearAllRoutings
             | WriteOp::NoTrim { .. }
-            | WriteOp::ApplyScene(..) => self.execute_raw(device),
+            | WriteOp::ApplyScene(..)
+            | WriteOp::Barrier => self.execute_raw(device),
         };
         match result {
             Ok(()) => WriteOutcome::Acked,
@@ -640,7 +736,8 @@ impl WriteOp {
             | WriteOp::ResetNames
             | WriteOp::ClearAllRoutings
             | WriteOp::NoTrim { .. }
-            | WriteOp::ApplyScene(..) => true,
+            | WriteOp::ApplyScene(..)
+            | WriteOp::Barrier => true,
             WriteOp::PairVolume {
                 channel,
                 pair,
@@ -937,6 +1034,58 @@ mod tests {
              through the gate, reductions must lower the baseline"
         );
         assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 0);
+    }
+
+    #[test]
+    fn every_intent_group_is_in_the_inventory() {
+        let scene = {
+            let mut device = MockDevice::open_ucx().expect("mock opens");
+            device.capture_scene()
+        };
+        let samples = [
+            WriteOp::Mute {
+                channel: ChannelId::Input(0),
+                on: true,
+            },
+            WriteOp::MatrixCell {
+                channel: ChannelId::Input(0),
+                block: 2,
+                gain: 0.5,
+            },
+            WriteOp::Link {
+                family: Family::Input,
+                pair: 0,
+                linked: true,
+            },
+            WriteOp::Solo {
+                channel: ChannelId::Input(0),
+                pair: 0,
+                on: true,
+            },
+            WriteOp::Dim(true),
+            WriteOp::DynamicsBlock {
+                channel: ChannelId::Input(0),
+                dynamics: Default::default(),
+            },
+            WriteOp::Pitch(0.0),
+            WriteOp::ResetNames,
+            WriteOp::Barrier,
+            WriteOp::ApplyScene(scene),
+        ];
+        assert_eq!(samples.len(), INTENT_INVENTORY.len());
+        for (index, op) in samples.iter().enumerate() {
+            assert_eq!(
+                op.intent_name(),
+                INTENT_INVENTORY[index],
+                "sample {index} must cover its inventory group in order"
+            );
+        }
+    }
+
+    #[test]
+    fn a_barrier_step_flushes_through_immediate_execution() {
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        assert!(WriteOp::Barrier.execute_raw(&mut device).is_ok());
     }
 
     #[test]
