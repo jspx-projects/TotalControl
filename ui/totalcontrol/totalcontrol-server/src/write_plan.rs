@@ -383,6 +383,90 @@ mod tests {
         assert!(!device.inputs()[0].mute);
     }
 
+    /// Ratchet for the device-write funnel migration
+    /// (`docs/work/PROTOCOL-STORAGE-MIGRATION.md`).
+    ///
+    /// Counts, per production source file, the lines that call a device
+    /// write method directly. A line counts when it contains `device` and
+    /// a write-method prefix (`.set_`, `.apply_`, …), or when a line
+    /// starting with such a prefix follows a non-empty line containing
+    /// `device`. Production code ends at the first `#[cfg(test)]` line.
+    /// `write_plan.rs` and `driver_map.rs` are the funnel itself and are
+    /// excluded. The legacy GUI is out of scope and not scanned.
+    ///
+    /// Any increase means a new direct device write bypassed `WritePlan`:
+    /// route it through the plan instead. A decrease is progress: lower
+    /// the baseline in the same change.
+    #[test]
+    fn direct_device_write_census_matches_baseline() {
+        const VERBS: [&str; 11] = [
+            ".set_",
+            ".apply_",
+            ".write_",
+            ".clear_",
+            ".reset_",
+            ".flush_",
+            ".begin_",
+            ".store_",
+            ".fold_",
+            ".split_",
+            ".refresh_",
+        ];
+        const BASELINE: [(&str, usize); 3] =
+            [("core_backend.rs", 100), ("main.rs", 4), ("mismatch.rs", 4)];
+
+        let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut actual: Vec<(String, usize)> = Vec::new();
+        for entry in std::fs::read_dir(&src).expect("read server src").flatten() {
+            let path = entry.path();
+            if path.extension().map(|e| e != "rs").unwrap_or(true) {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name == "write_plan.rs" || name == "driver_map.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read source file");
+            let mut lines: Vec<&str> = Vec::new();
+            for line in text.lines() {
+                if line.trim() == "#[cfg(test)]" {
+                    break;
+                }
+                lines.push(line);
+            }
+            let mut count = 0;
+            for (index, line) in lines.iter().enumerate() {
+                let direct = line.contains("device")
+                    && VERBS.iter().any(|verb| line.contains(verb));
+                let continuation = VERBS
+                    .iter()
+                    .any(|verb| line.trim_start().starts_with(verb))
+                    && lines[..index]
+                        .iter()
+                        .rev()
+                        .find(|previous| !previous.trim().is_empty())
+                        .is_some_and(|previous| previous.contains("device"));
+                if direct || continuation {
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                actual.push((name, count));
+            }
+        }
+        actual.sort();
+        let expected: Vec<(String, usize)> = BASELINE
+            .iter()
+            .map(|(name, count)| (name.to_string(), *count))
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "direct device write census changed; new direct writes must go \
+             through WritePlan, reductions must lower the baseline"
+        );
+        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 108);
+    }
+
     #[test]
     fn a_device_error_is_not_acknowledged() {
         let mut device = MockDevice::open_ucx().expect("mock opens");
