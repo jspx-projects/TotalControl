@@ -2612,10 +2612,19 @@ impl Fireface {
     /// fixed prefix; this function owns the 30 × `0x15`, 18 × `0x1a` and
     /// 666 × `0x12` mixer push.
     fn apply_uc_full_matrix(&mut self) -> Result<(), Error> {
-        // TotalMix writes the complete 30-entry loopback bank before the
-        // mixer push.  A single-index update is ignored by the unit.
-        self.uc_write_loopback_bank()?;
+        self.execute_full_mixer_steps(&totalcontrol_protocol::UC_FULL_MIXER.steps)
+    }
 
+    /// Execute the UC full-mixer sequence's steps.
+    fn execute_full_mixer_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        for step in steps {
+            match step {
+                Step::WriteLoopbackBank => self.uc_write_loopback_bank()?,
+                Step::WriteFullMatrixUc => {
         // The UC's outputs are numeric ascending (AN1/2 .. ADAT 7/8), so
         // the scene push walks the pairs in reverse hardware order with no
         // Phones exception.
@@ -2654,6 +2663,14 @@ impl Fireface {
                     let gain =
                         self.cell_gain(channel, block).unwrap_or(0.0) * self.trim_gain(channel);
                     self.uc_write_matrix(block, source, gain)?;
+                }
+            }
+        }
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in the full-mixer sequence"
+                    )))
                 }
             }
         }
