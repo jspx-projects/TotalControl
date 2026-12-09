@@ -1,0 +1,28 @@
+#!/bin/sh
+# Reinstall the Fireface transport module from the configured checkout.
+#
+# Installed as /usr/local/sbin/install-fireface-module with a NOPASSWD rule.
+# The checkout is fixed in /etc/totalcontrol/checkout, written by
+# scripts/lab/install-sudoers, so the rule cannot be pointed at another tree.
+set -eu
+
+CONF=/etc/totalcontrol/checkout
+[ -r "$CONF" ] || {
+    echo "missing $CONF; run sudo scripts/lab/install-sudoers" >&2
+    exit 1
+}
+ROOT=$(cat "$CONF")
+case "$ROOT" in
+/*) ;;
+*)
+    echo "$CONF must contain an absolute checkout path" >&2
+    exit 1
+    ;;
+esac
+
+INSTALL="$ROOT/scripts/install-dkms.sh"
+[ -x "$INSTALL" ] || {
+    echo "no installer at $INSTALL" >&2
+    exit 1
+}
+exec "$INSTALL"

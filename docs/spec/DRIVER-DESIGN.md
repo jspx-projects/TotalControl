@@ -974,6 +974,20 @@ marker is absent or different. The Fedora module package publishes the value
 as the `snd-fireface-uc-abi` capability, and the application package requires
 it, so an application update selects a matching module.
 
+The runtime rule relates the driver ABI to the application ABI:
+
+| Driver ABI | Application ABI | Result |
+|---|---|---|
+| equal | equal | compatible; the unit opens normally |
+| newer | older | compatible; one warning per card path |
+| older | newer | incompatible; the unit stays listed with the red "!" and the application falls back to the next unit or a simulation |
+| marker missing | any | the build and load tooling refuse the image before it is loaded |
+
+The tooling rule is stricter than the runtime rule. A checkout image must
+match the checkout header exactly, because both come from the same source
+tree. The runtime and package rules accept a newer driver, because a newer
+driver keeps the older layout and adds fields.
+
 U2 carries two transfer modes with opposite characteristics:
 
 | | F2: ioctl | F3: read()/poll() |

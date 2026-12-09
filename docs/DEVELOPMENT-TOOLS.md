@@ -205,7 +205,8 @@ hwdep ABI (`modinfo -F hwdep_abi snd_fireface_uc` and
 `/sys/module/snd_fireface_uc/parameters/hwdep_abi`); `reload-fireface-uc`
 refuses an image without the marker or with a marker that differs from its
 checkout header. Rebuild and reinstall the module with
-`./scripts/install-dkms.sh`, then reload it with
+`./scripts/install-dkms.sh`, or with `sudo -n install-fireface-module` once
+`scripts/lab/install-sudoers` has run, then reload it with
 `sudo -n reload-fireface-uc` (or `scripts/bench-reload.sh --build --restore`
 while the audio graph holds it). This is a module swap, not a USB problem.
 
@@ -678,6 +679,7 @@ raw `sudo rmmod`/`insmod`. Source copies live in [`scripts/lab/`](../scripts/lab
 |---|---|---|
 | `reset-fireface-usb` | `sudo -n reset-fireface-usb` | USB port reset (`usbreset`) without unplugging. Finds the unit by product string, waits for the card to reappear in `/proc/asound/cards`. Use when the card vanished or the interface will not re-bind. |
 | `reload-fireface-uc` | `sudo -n reload-fireface-uc` | Full module reload: discovers the newest `snd-fireface-uc.ko` (prefers `/usr/local/lib/ff-lab/`, else the newest build under any checkout), refuses a world-writable module, refuses an image without the `hwdep_abi` marker or with a marker that differs from its checkout header, unbinds interfaces, `rmmod` + `insmod`, verifies the loaded module reports the same ABI, prints cards and hwdep nodes. If `rmmod` fails (the module is still referenced), it re-binds the interfaces it unbound, reports the holders (`refcnt`, `fuser`) and exits non-zero — the unit keeps working on the loaded module. A true swap while the audio graph holds the device needs `scripts/bench-reload.sh`, which stops the graph first. |
+| `install-fireface-module` | `sudo -n install-fireface-module` | Reinstall the module through DKMS from the checkout recorded in `/etc/totalcontrol/checkout`. Runs `scripts/install-dkms.sh`, so the installed image is refused unless its `hwdep_abi` matches `kernel/ff-uapi.h`. |
 | `ff-lab` | `sudo -n ff-lab stats` / `ringtrace` / `pause <ms>` / `double <0\|1>` / `kill` | Driver debugfs surface. `stats` reads the transport counters; `ringtrace` reads the playback ring-fill trace (one record per URB completion). `pause`/`double`/`kill` probe the meter pump. Fixed subcommands only; `stats` and `ringtrace` are read-only. |
 
 Recovery sequence when the card disappears or a reload fails: stop the user
@@ -692,29 +694,41 @@ for a checkout build and prefers `sudo -n` when the scoped rule is present.
 
 ### Scoped sudoers rule
 
-The helpers and the raw bench commands are covered by
-`/etc/sudoers.d/ff-bench` (0440 root:root). It grants **no general root** —
-only these commands:
+Install the helpers and their rules once from the checkout:
 
+```sh
+sudo scripts/lab/install-sudoers
 ```
-Cmnd_Alias FF_BENCH = /usr/bin/rmmod snd_fireface_uc, \
-    /usr/bin/modprobe snd-pcm, \
-    /usr/bin/dmesg, \
-    /usr/bin/tee /sys/bus/usb/drivers/snd-fireface-uc/unbind, \
-    /usr/bin/insmod <checkout>/kernel/snd-fireface-uc.ko, \
-    /usr/bin/insmod <checkout>/kernel/snd-fireface-uc.ko *
 
-<user> ALL=(root) NOPASSWD: FF_BENCH
-```
+The installer copies the four helpers to `/usr/local/sbin`, records the
+checkout path in `/etc/totalcontrol/checkout`, and writes a validated
+`/etc/sudoers.d/ff-bench` (0440 root:root) for the invoking user. The
+template is [`scripts/lab/ff-bench.sudoers.in`](../scripts/lab/ff-bench.sudoers.in);
+edit the template and rerun the installer to change the checkout or the
+rules.
+
+The file grants **no general root**. It covers three command groups:
+
+| Alias | Commands |
+|---|---|
+| `FF_LAB` | the four `/usr/local/sbin` helpers |
+| `FF_BENCH` | `rmmod snd_fireface_uc`, `modprobe snd-pcm`, `dmesg`, the unbind `tee`, and `insmod` of the checkout module with and without parameters |
+| `FF_HELPERS` | refresh the installed helper copies from the checkout |
 
 `<checkout>` is the absolute checkout path and `<user>` the bench user; the
 `insmod` lines are pinned to that module so it cannot load arbitrary modules.
 The first `insmod` line covers a reload with default module parameters; the
-second covers explicit parameters. Install with `sudo visudo -f
-/etc/sudoers.d/ff-bench` (validate syntax first with `visudo -cf`). The three
-`/usr/local/sbin` helpers have their own `NOPASSWD` lines.
+second covers explicit parameters. The template trusts the checkout: the
+bench user can already load a module built from it, so the password-free
+module install adds no capability beyond that.
 `bench-reload.sh` probes with `sudo -n dmesg` (a covered command) to decide
 whether to use plain `sudo` or the `ksshaskpass` GUI fallback.
+
+After the bootstrap, a module reinstall needs no password:
+
+```sh
+sudo -n install-fireface-module
+```
 
 `scripts/run-totalcontrol.sh` builds the current GUI sources in the release
 profile, stops a running instance of any profile and starts the freshly built
