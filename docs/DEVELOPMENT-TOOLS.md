@@ -200,8 +200,14 @@ still missing.
 
 A host card can appear on an older installed module whose hwdep ABI is below
 the checkout build. The tools then report an incompatible driver even though
-the card is present. Run `sudo -n reload-fireface-uc` to load the checkout
-build; this is a module swap, not a USB problem.
+the card is present. The module image and the loaded module both report their
+hwdep ABI (`modinfo -F hwdep_abi snd_fireface_uc` and
+`/sys/module/snd_fireface_uc/parameters/hwdep_abi`); `reload-fireface-uc`
+refuses an image without the marker or with a marker that differs from its
+checkout header. Rebuild and reinstall the module with
+`./scripts/install-dkms.sh`, then reload it with
+`sudo -n reload-fireface-uc` (or `scripts/bench-reload.sh --build --restore`
+while the audio graph holds it). This is a module swap, not a USB problem.
 
 The default lab rule preserves the unit scene across a hardware test. When
 the operator explicitly waives preservation, record the waiver with the test
@@ -562,6 +568,15 @@ and runs those steps from `postinst` (Debian's `dh_dkms`, or the Fedora
 spec), with `prerm` calling `dkms remove`. Bump `PACKAGE_VERSION` with the
 package version so an upgrade replaces the older build cleanly.
 
+The module carries its hwdep ABI in the image (`.modinfo`, read with
+`modinfo -F hwdep_abi`) and exposes it as the read-only `hwdep_abi` parameter
+of the loaded module. `scripts/install-dkms.sh` compares both against
+`FF_ABI_VERSION` in `kernel/ff-uapi.h`. A missing marker or a different value
+fails the install, so a stale source tree cannot replace a working module
+silently. The Fedora kmod package provides `snd-fireface-uc-abi = 9` and the
+application package requires that capability, so updating the application
+also selects a matching module package.
+
 Upgrade survival depends on three things outside `dkms.conf`:
 
 - **Headers for the new kernel** — the package depends on the distribution's
@@ -644,11 +659,13 @@ for the field reference, the validation rules and the change workflow.
 
 `scripts/audio-health.sh` and `scripts/reload-kernel.sh` are transport and
 driver helpers. `scripts/bench-reload.sh` is the bench module swap: it stops
-the user audio graph, asserts no `/dev/snd` holder, reloads the built module
-(unbinding the USB interface if the card holds a reference), and restores the
-graph with `--restore`; `--build` builds first. `reload-kernel.sh` delegates
-to it. `scripts/install-dkms.sh` is the supported driver installer;
-`scripts/install-kernel.sh` is its compatibility wrapper.
+the user audio graph, asserts no `/dev/snd` holder, rejects a built module
+whose `hwdep_abi` does not match `kernel/ff-uapi.h`, reloads the built module
+(unbinding the USB interface if the card holds a reference), verifies the
+loaded ABI, and restores the graph with `--restore`; `--build` builds first.
+`reload-kernel.sh` delegates to it. `scripts/install-dkms.sh` is the
+supported driver installer; `scripts/install-kernel.sh` is its compatibility
+wrapper.
 
 ## Lab helpers (installed, password-free)
 
@@ -660,7 +677,7 @@ raw `sudo rmmod`/`insmod`. Source copies live in [`scripts/lab/`](../scripts/lab
 | Helper | Usage | Purpose |
 |---|---|---|
 | `reset-fireface-usb` | `sudo -n reset-fireface-usb` | USB port reset (`usbreset`) without unplugging. Finds the unit by product string, waits for the card to reappear in `/proc/asound/cards`. Use when the card vanished or the interface will not re-bind. |
-| `reload-fireface-uc` | `sudo -n reload-fireface-uc` | Full module reload: discovers the newest `snd-fireface-uc.ko` (prefers `/usr/local/lib/ff-lab/`, else the newest build under any checkout), refuses a world-writable module, unbinds interfaces, `rmmod` + `insmod`, prints cards and hwdep nodes. If `rmmod` fails (the module is still referenced), it re-binds the interfaces it unbound, reports the holders (`refcnt`, `fuser`) and exits non-zero — the unit keeps working on the loaded module. A true swap while the audio graph holds the device needs `scripts/bench-reload.sh`, which stops the graph first. |
+| `reload-fireface-uc` | `sudo -n reload-fireface-uc` | Full module reload: discovers the newest `snd-fireface-uc.ko` (prefers `/usr/local/lib/ff-lab/`, else the newest build under any checkout), refuses a world-writable module, refuses an image without the `hwdep_abi` marker or with a marker that differs from its checkout header, unbinds interfaces, `rmmod` + `insmod`, verifies the loaded module reports the same ABI, prints cards and hwdep nodes. If `rmmod` fails (the module is still referenced), it re-binds the interfaces it unbound, reports the holders (`refcnt`, `fuser`) and exits non-zero — the unit keeps working on the loaded module. A true swap while the audio graph holds the device needs `scripts/bench-reload.sh`, which stops the graph first. |
 | `ff-lab` | `sudo -n ff-lab stats` / `ringtrace` / `pause <ms>` / `double <0\|1>` / `kill` | Driver debugfs surface. `stats` reads the transport counters; `ringtrace` reads the playback ring-fill trace (one record per URB completion). `pause`/`double`/`kill` probe the meter pump. Fixed subcommands only; `stats` and `ringtrace` are read-only. |
 
 Recovery sequence when the card disappears or a reload fails: stop the user
@@ -684,18 +701,20 @@ Cmnd_Alias FF_BENCH = /usr/bin/rmmod snd_fireface_uc, \
     /usr/bin/modprobe snd-pcm, \
     /usr/bin/dmesg, \
     /usr/bin/tee /sys/bus/usb/drivers/snd-fireface-uc/unbind, \
+    /usr/bin/insmod <checkout>/kernel/snd-fireface-uc.ko, \
     /usr/bin/insmod <checkout>/kernel/snd-fireface-uc.ko *
 
 <user> ALL=(root) NOPASSWD: FF_BENCH
 ```
 
 `<checkout>` is the absolute checkout path and `<user>` the bench user; the
-`insmod` line is pinned to that module so it cannot load arbitrary modules.
-Install with `sudo visudo -f /etc/sudoers.d/ff-bench` (validate syntax
-first with `visudo -cf`). The three `/usr/local/sbin` helpers have their own
-`NOPASSWD` lines. `bench-reload.sh` probes with `sudo -n dmesg` (a covered
-command) to decide whether to use plain `sudo` or the `ksshaskpass` GUI
-fallback.
+`insmod` lines are pinned to that module so it cannot load arbitrary modules.
+The first `insmod` line covers a reload with default module parameters; the
+second covers explicit parameters. Install with `sudo visudo -f
+/etc/sudoers.d/ff-bench` (validate syntax first with `visudo -cf`). The three
+`/usr/local/sbin` helpers have their own `NOPASSWD` lines.
+`bench-reload.sh` probes with `sudo -n dmesg` (a covered command) to decide
+whether to use plain `sudo` or the `ksshaskpass` GUI fallback.
 
 `scripts/run-totalcontrol.sh` builds the current GUI sources in the release
 profile, stops a running instance of any profile and starts the freshly built

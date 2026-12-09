@@ -966,6 +966,14 @@ failure. Kernel rebuilds that don't change the interface do not change the
 ABI. A new transport (e.g. CC-mode SysEx) is the case that legitimately
 demands a minimum driver version; old hosts never use it and keep working.
 
+The module image carries the ABI it implements in its `.modinfo` section as
+`hwdep_abi`, and the loaded module exposes the same value as the read-only
+`hwdep_abi` parameter. The installer, the build helper and the bench reload
+helper compare that value with `kernel/ff-uapi.h` and refuse a module whose
+marker is absent or different. The Fedora module package publishes the value
+as the `snd-fireface-uc-abi` capability, and the application package requires
+it, so an application update selects a matching module.
+
 U2 carries two transfer modes with opposite characteristics:
 
 | | F2: ioctl | F3: read()/poll() |

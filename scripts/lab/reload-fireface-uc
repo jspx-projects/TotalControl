@@ -15,6 +15,16 @@
 # stops the graph first.
 set -eu
 
+abi_header()
+{
+    sed -n 's/^#define[[:space:]][[:space:]]*FF_ABI_VERSION[[:space:]][[:space:]]*\([0-9][0-9]*\).*$/\1/p' "$1" | head -n 1
+}
+
+abi_loaded()
+{
+    cat /sys/module/snd_fireface_uc/parameters/hwdep_abi 2>/dev/null || true
+}
+
 KO=/usr/local/lib/ff-lab/snd-fireface-uc.ko
 if [ ! -f "$KO" ]; then
     KO=$(find /home /opt -maxdepth 7 -type f \
@@ -28,7 +38,28 @@ case $(ls -l "$KO" | cut -c9) in
     w) echo "refusing world-writable module: $KO" >&2; exit 1 ;;
 esac
 
-echo "loading $KO"
+# The module image must carry its hwdep ABI.  A build without the marker
+# predates the marker and cannot be checked, so it is not loaded.
+got=$(modinfo -F hwdep_abi "$KO" 2>/dev/null || true)
+[ -n "$got" ] || {
+    echo "refusing $KO: no hwdep ABI marker; rebuild it from the current checkout" >&2
+    exit 1
+}
+
+# A checkout build carries its header beside the image; a stable copy may
+# carry the expected ABI in /usr/local/lib/ff-lab/hwdep-abi.
+want=
+if [ -f "$(dirname "$KO")/ff-uapi.h" ]; then
+    want=$(abi_header "$(dirname "$KO")/ff-uapi.h")
+elif [ -f /usr/local/lib/ff-lab/hwdep-abi ]; then
+    want=$(cat /usr/local/lib/ff-lab/hwdep-abi)
+fi
+if [ -n "$want" ] && [ "$got" != "$want" ]; then
+    echo "refusing $KO: hwdep ABI $got, expected $want" >&2
+    exit 1
+fi
+
+echo "loading $KO (hwdep ABI $got)"
 IFACES=$(ls -d /sys/bus/usb/drivers/snd-fireface-uc/*:*.* 2>/dev/null |
          xargs -r -n1 basename || true)
 for i in $IFACES; do
@@ -55,6 +86,18 @@ modprobe snd-pcm || true
 if ! insmod "$KO"; then
     echo "insmod failed; the module is unloaded and the unit is offline" >&2
     echo "recover: sudo -n reset-fireface-usb, then re-run this helper" >&2
+    exit 1
+fi
+i=0
+while [ "$i" -lt 20 ] && [ -z "$(abi_loaded)" ]; do
+    i=$((i + 1))
+    sleep 0.1
+done
+loaded=$(abi_loaded)
+if [ "$loaded" != "$got" ]; then
+    echo "loaded module reports hwdep ABI '${loaded:-none}', expected $got" >&2
+    rmmod snd_fireface_uc 2>/dev/null || true
+    echo "module unloaded; rebuild from the current checkout" >&2
     exit 1
 fi
 sleep 2

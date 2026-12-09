@@ -95,6 +95,11 @@ installs the boot loader unit.  Fedora's
 new kernel.  Keep `kernel-devel` installed so the matching headers are
 available for the update.
 
+The build embeds `FF_ABI_VERSION` in the module image as `hwdep_abi` and
+exposes the same value as the read-only `hwdep_abi` parameter of the loaded
+module.  The installer and the bench reload helpers compare it with
+`kernel/ff-uapi.h` and refuse a stale build.
+
 `scripts/install-kernel.sh` is a compatibility wrapper for this installer.
 
 ## Current scope

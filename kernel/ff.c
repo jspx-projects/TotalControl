@@ -14,6 +14,7 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/stringify.h>
 #include <linux/usb.h>
 #include <sound/core.h>
 #include <sound/control.h>
@@ -39,6 +40,9 @@ static unsigned int fixed_rate;
  * preserved zero can be distinguished from never-written memory.  Values
  * are near-silent in both formats: float32 denormal and s32 DC null. */
 static bool ff_poison = true;
+/* The snd-hwdep ABI this module implements.  Read-only: tooling checks it
+ * before and after loading so a stale build cannot be used by a newer host. */
+static unsigned int hwdep_abi = FF_ABI_VERSION;
 
 static DEFINE_MUTEX(devices_mutex);
 static unsigned long devices_used;
@@ -59,6 +63,9 @@ MODULE_PARM_DESC(lead_margin, "OUT lead bias override in frames; -1 = the refere
 
 module_param(ff_poison, bool, 0644);
 MODULE_PARM_DESC(ff_poison, "Poison-fill the PCM rings with 0x00005A5A at prepare (diagnostics).");
+
+module_param(hwdep_abi, uint, 0444);
+MODULE_PARM_DESC(hwdep_abi, "The snd-hwdep ABI version this module implements (read-only).");
 
 module_param_array(index, int, NULL, 0444);
 MODULE_PARM_DESC(index, "Index value for the Fireface sound card.");
@@ -4709,3 +4716,4 @@ module_usb_driver(ff_driver);
 
 MODULE_DESCRIPTION("RME Fireface UC/UCX USB audio transport (PCM + hwdep)");
 MODULE_LICENSE("GPL");
+MODULE_INFO(hwdep_abi, __stringify(FF_ABI_VERSION));
