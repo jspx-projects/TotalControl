@@ -7850,6 +7850,15 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn apply_binding(
+        &mut self,
+        binding: &totalcontrol_protocol::FieldBinding,
+        input: usize,
+        scalar: totalcontrol_protocol::Scalar,
+    ) -> Result<(), Error> {
+        Fireface::apply_binding(self, binding, input, scalar)
+    }
+
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
         if idx >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("input {idx}")));

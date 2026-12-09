@@ -5,6 +5,7 @@ use crate::channel::{
 };
 use crate::error::Error;
 use crate::scene::Scene;
+use totalcontrol_protocol::{FieldBinding, Scalar};
 
 /// Copy the even channel's pair-shared strip into the odd channel.
 ///
@@ -2002,6 +2003,21 @@ pub trait RmeDevice {
     }
 
     /// Phase Ø invert for an input (bitwise-NOT of its crosspoints).
+    /// Execute one protocol binding through this backend's writing
+    /// machine. The default rejects: backends without a machine keep
+    /// their named setters, and callers fall back to them only where
+    /// the binding's wire form says to.
+    fn apply_binding(
+        &mut self,
+        _binding: &FieldBinding,
+        _input: usize,
+        _scalar: Scalar,
+    ) -> Result<(), Error> {
+        Err(Error::InvalidChannel(
+            "binding machine is not supported on this backend".into(),
+        ))
+    }
+
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
         let _ = (idx, invert);
         Err(Error::InvalidChannel(

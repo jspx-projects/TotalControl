@@ -1383,6 +1383,28 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn apply_binding(
+        &mut self,
+        binding: &totalcontrol_protocol::FieldBinding,
+        input: usize,
+        scalar: totalcontrol_protocol::Scalar,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{FieldId, Scalar};
+        let Scalar::Bool(on) = scalar else {
+            return Err(Error::InvalidChannel(
+                "binding machine requires a bool scalar".into(),
+            ));
+        };
+        match binding.field {
+            FieldId::Phase => self.set_phase(input, on),
+            FieldId::AutoSet => self.set_autoset(input, on),
+            FieldId::Record => self.set_input_record(input, on),
+            other => Err(Error::InvalidChannel(format!(
+                "no mock machine update for field {other:?}"
+            ))),
+        }
+    }
+
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
         let inp = self
             .inputs
