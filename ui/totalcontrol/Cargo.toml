@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "totalcontrol-mixer",
+    "totalcontrol-protocol",
     "totalcontrol-core",
     "totalcontrol-tui",
     "totalcontrol-gui",
