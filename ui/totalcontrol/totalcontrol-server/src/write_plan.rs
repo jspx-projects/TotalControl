@@ -540,7 +540,9 @@ mod tests {
     ///
     /// Any increase means a new direct device write bypassed `WritePlan`:
     /// route it through the plan instead. A decrease is progress: lower
-    /// the baseline in the same change.
+    /// the baseline in the same change. Known false positive included in
+    /// the baseline: `settings.rs` 1 is a `backend.apply_audio` call
+    /// whose previous line contains the word "device" in an error string.
     #[test]
     fn direct_device_write_census_matches_baseline() {
         const VERBS: [&str; 11] = [
@@ -556,8 +558,12 @@ mod tests {
             ".split_",
             ".refresh_",
         ];
-        const BASELINE: [(&str, usize); 3] =
-            [("core_backend.rs", 74), ("main.rs", 4), ("mismatch.rs", 4)];
+        const BASELINE: [(&str, usize); 4] = [
+            ("core_backend.rs", 74),
+            ("main.rs", 4),
+            ("mismatch.rs", 4),
+            ("settings.rs", 1),
+        ];
 
         let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut actual: Vec<(String, usize)> = Vec::new();
@@ -608,7 +614,7 @@ mod tests {
             "direct device write census changed; new direct writes must go \
              through WritePlan, reductions must lower the baseline"
         );
-        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 82);
+        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 83);
     }
 
     #[test]

@@ -154,7 +154,9 @@ log before/after) is the preservation proof wherever a write path moves.
 Status: in progress. `DeviceGate` (`device_gate.rs`) owns the device in
 `CoreBackend`; plan execution goes through `submit`, and the monitor/PFL
 cluster (monitor inner, monitor laws, PFL setters) goes through
-`submit_now` immediate ops. Ratchet baseline dropped 108 → 82.
+`submit_now` immediate ops. Ratchet baseline dropped 108 → 83 after the
+rebase onto merged main (the extra count is a documented false positive
+in `settings.rs`).
 `DerefMut` remains as a transitional compile bridge for the clusters not
 yet migrated; removing it is this phase's exit gate.
 
