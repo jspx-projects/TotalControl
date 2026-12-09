@@ -105,13 +105,16 @@ Install the kernel driver from the same checkout:
 
 The installer registers `snd-fireface-uc` with DKMS, builds it for the running
 kernel and enables the load service. Keep the kernel headers installed so the
-module is rebuilt after a kernel update.
+module is rebuilt after a kernel update. The installer also verifies that the
+built and installed module report the same hwdep ABI as the checkout, so an
+older module cannot be left in place by accident.
 
 Check the installation:
 
 ```sh
 dkms status
 modinfo -k "$(uname -r)" snd-fireface-uc
+modinfo -F hwdep_abi snd_fireface_uc
 ```
 
 If the module is missing after a kernel update:
@@ -163,6 +166,11 @@ Install the kernel module first, then the application:
 sudo dnf install ./packaging/fedora/out/totalcontrol-kmod-*.rpm
 sudo dnf install ./packaging/fedora/out/totalcontrol-[0-9]*.rpm
 ```
+
+The application package requires `snd-fireface-uc-abi >= 9`, which the
+matching `totalcontrol-kmod` package provides. Installing the application
+therefore selects a module package that speaks the same hwdep ABI; keep the
+two packages from the same release.
 
 The `totalcontrol-kmod` package builds the module for the running kernel
 during installation.  If it cannot build, install the matching headers and
@@ -501,8 +509,10 @@ automatically when it reappears. The next connect compares TCS-state with the
 unit and shows the startup mismatch dialogs if they differ. A unit whose driver is too old for
 this TCS build is shown with a red "!" — hover for "incompatible
 driver". TCS then falls back to the next unit or a simulation;
-updating the driver (or TCS) restores the unit. This is why the
-mixer may occasionally show a simulation instead of your hardware.
+installing the module from the same checkout or release restores the unit.
+`scripts/install-dkms.sh` and the matching `totalcontrol-kmod` package verify
+the module ABI, so a stale driver is refused instead of being loaded. This is
+why the mixer may occasionally show a simulation instead of your hardware.
 
 ### Low-latency host tuning
 

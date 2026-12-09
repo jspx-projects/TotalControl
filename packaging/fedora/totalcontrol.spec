@@ -5,13 +5,14 @@
 
 %{!?app_version:%global app_version 0.1.0}
 %{!?commit:%global commit unknown}
+%global hwdep_abi 9
 # Convenience package: keep the release assets to the application and kmod
 # binaries, as in the existing Fedora release.
 %global debug_package %{nil}
 
 Name:           totalcontrol
 Version:        %{app_version}
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        TotalMix-compatible mixer for RME Fireface interfaces
 License:        GPL-3.0-only
 URL:            https://github.com/jspx-projects/TotalControl
@@ -40,6 +41,7 @@ BuildRequires:  gzip
 
 Requires:       hicolor-icon-theme
 Requires:       systemd-udev
+Requires:       snd-fireface-uc-abi >= %{hwdep_abi}
 
 %description
 TotalControl is a Linux control surface for RME Fireface UC and UCX
@@ -55,6 +57,11 @@ package.
 %autosetup -n TotalControl-%{version}
 
 %build
+abi=$(sed -n 's/^#define[[:space:]][[:space:]]*FF_ABI_VERSION[[:space:]][[:space:]]*\([0-9][0-9]*\).*$/\1/p' kernel/ff-uapi.h | head -n 1)
+if [ "$abi" != "%{hwdep_abi}" ]; then
+    echo "kernel/ff-uapi.h reports hwdep ABI '${abi:-unknown}', spec expects %{hwdep_abi}" >&2
+    exit 1
+fi
 cd ui/totalcontrol
 TOTALCONTROL_DATADIR=%{_datadir} cargo build --release --locked -p totalcontrol-gui -p totalcontrol-tui
 
@@ -109,6 +116,9 @@ touch --no-create %{_datadir}/icons/hicolor &>/dev/null || :
 %doc %{_docdir}/totalcontrol/README.md
 
 %changelog
+* Wed Dec 09 2026 TotalControl contributors <noreply@localhost> - 0.1.0-2
+- Require the kernel module package that provides the matching hwdep ABI.
+
 * Thu Nov 12 2026 TotalControl contributors <noreply@localhost> - 0.1.0-1
 - TotalControl 0.1.0: UC front-panel input/output events and matrix cell
   encoding fixes.

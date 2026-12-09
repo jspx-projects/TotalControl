@@ -1,0 +1,104 @@
+#!/bin/sh
+# Install the lab helpers and their scoped password-free sudoers rules.
+#
+# Run once from the checkout with sudo:
+#
+#   sudo scripts/lab/install-sudoers
+#
+# The generated /etc/sudoers.d/ff-bench grants the invoking user only the
+# helper commands, the raw bench commands, and the helper copy commands.
+# Afterwards the module can be reinstalled without a password:
+#
+#   sudo -n /usr/local/sbin/install-fireface-module
+#
+# The checkout path is recorded in /etc/totalcontrol/checkout.  Rerun this
+# installer to point the rules at a different checkout.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+LAB="$ROOT/scripts/lab"
+TEMPLATE="$LAB/ff-bench.sudoers.in"
+TARGET=/etc/sudoers.d/ff-bench
+CHECKOUT_CONF=/etc/totalcontrol/checkout
+
+case "$ROOT" in
+*[[:space:],|@]*)
+	echo "checkout path '$ROOT' contains a character that cannot appear in sudoers" >&2
+	exit 1
+	;;
+esac
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "Run with sudo: sudo $0" >&2
+	exit 1
+fi
+
+user=${SUDO_USER:-}
+[ -n "$user" ] || {
+	echo "Run this through sudo from the bench account, not as root directly." >&2
+	exit 1
+}
+case "$user" in
+*[!A-Za-z0-9_.-]*)
+	echo "invalid invoking user name '$user'" >&2
+	exit 1
+	;;
+esac
+
+for f in reset-fireface-usb reload-fireface-uc ff-lab install-fireface-module; do
+	[ -f "$LAB/$f" ] || {
+		echo "missing $LAB/$f" >&2
+		exit 1
+	}
+done
+[ -f "$TEMPLATE" ] || {
+	echo "missing $TEMPLATE" >&2
+	exit 1
+}
+
+install -d -m 0755 /usr/local/sbin
+for f in reset-fireface-usb reload-fireface-uc ff-lab install-fireface-module; do
+	install -m 0755 -o root -g root "$LAB/$f" "/usr/local/sbin/$f"
+done
+
+install -d -m 0755 "$(dirname "$CHECKOUT_CONF")"
+printf '%s\n' "$ROOT" > "$CHECKOUT_CONF"
+chmod 0644 "$CHECKOUT_CONF"
+
+tmp=$(mktemp)
+backup="$TARGET.bak"
+trap 'rm -f "$tmp"' EXIT
+sed -e "s|@CHECKOUT@|$ROOT|g" -e "s|@USER@|$user|g" \
+	"$TEMPLATE" > "$tmp"
+chmod 0440 "$tmp"
+if ! visudo -cf "$tmp" >/dev/null; then
+	echo "generated sudoers file failed validation" >&2
+	exit 1
+fi
+
+rm -f "$backup"
+if [ -f "$TARGET" ]; then
+	cp -p "$TARGET" "$backup"
+fi
+install -m 0440 -o root -g root "$tmp" "$TARGET"
+
+if ! visudo -c >/dev/null; then
+	echo "the full sudoers configuration is invalid; restoring $TARGET" >&2
+	if [ -f "$backup" ]; then
+		mv -f "$backup" "$TARGET"
+	else
+		rm -f "$TARGET"
+	fi
+	exit 1
+fi
+rm -f "$backup"
+
+for old in /etc/sudoers.d/ff-lab /etc/sudoers.d/ff-lab-helpers; do
+	if [ -f "$old" ]; then
+		echo "note: $old is superseded by $TARGET; remove it" >&2
+	fi
+done
+
+echo "installed /etc/sudoers.d/ff-bench for $user"
+echo "checkout: $ROOT"
+echo "reinstall the module with: sudo -n /usr/local/sbin/install-fireface-module"

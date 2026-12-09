@@ -16,6 +16,11 @@ requires `dkms`, `kernel-devel`, `gcc` and `make`; matching headers for the
 running kernel must be installed.  On Fedora with UEFI Secure Boot, sign the
 DKMS module and enrol the key in MOK before it can load.
 
+The application package requires `snd-fireface-uc-abi >= 9`, which the module
+package provides.  An application update therefore asks for a module package
+that speaks the same hwdep ABI, and a missing or stale module fails the
+dependency instead of leaving the tray with an incompatible driver.
+
 ## Build locally
 
 On Fedora:
