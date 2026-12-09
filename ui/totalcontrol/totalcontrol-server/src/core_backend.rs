@@ -33,6 +33,7 @@ use crate::record::{
     decode_records, encode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY, SESSION_ID_KEY,
 };
 use crate::serialize;
+use crate::device_gate::DeviceGate;
 use crate::write_plan::{WriteOp, WritePlan};
 
 /// Resolve one transition to its row and compile the law order.
@@ -437,7 +438,10 @@ fn push_link_records(
 
 /// A backend over a device that implements [`RmeDevice`].
 pub struct CoreBackend<D: RmeDevice + Send> {
-    device: D,
+    /// The device, owned by the gate. Every server write goes through
+    /// `submit` (plans) or `submit_now` (immediate ops) on this field;
+    /// reads deref to the device.
+    device: DeviceGate<D>,
     /// The authoritative in-memory mixer state.  The first action slice
     /// (input mute) reads and writes this state; the remaining fields are
     /// still projected from the device.  Device-backed values are reconciled
@@ -890,7 +894,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     pub fn new(device: D) -> Self {
         let block5 = serialize::default_block5_slots(&device).into_iter().collect();
         let mut backend = Self {
-            device,
+            device: DeviceGate::new(device),
             state: MixerState::default(),
             retained: MixerState::default(),
             groups: crate::groups::Groups::default(),
@@ -927,7 +931,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             solo_group_fanout: false,
             present_signature: std::collections::BTreeSet::new(),
         };
-        let profile = mixer_profile::for_device(&backend.device);
+        let profile = mixer_profile::for_device(backend.device.as_device());
         backend.present_signature =
             mixer_profile::present_channels(profile, backend.device.settings().sample_rate)
                 .into_iter()
@@ -992,8 +996,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     pub(crate) fn refresh_state(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
-        self.state = mixer_projection::project(&self.device, profile);
+        let profile = mixer_profile::for_device(self.device.as_device());
+        self.state = mixer_projection::project(self.device.as_device(), profile);
         if !self.present_signature.is_empty() {
             let present = self.present_signature.clone();
             self.state.channels.retain(|id, _| present.contains(id));
@@ -1321,7 +1325,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let order = self.device.output_display_order();
         for pair in 0..(outputs + 1) / 2 {
             let display_pair = internal_to_display(&order, pair);
-            let Some(id) = mixer_projection::output_id(&self.device, profile, pair * 2) else {
+            let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, pair * 2) else {
                 continue;
             };
             push_link_records(
@@ -1462,7 +1466,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::Pfl {
             return self.set_channel_pfl(ChannelId::Input(index), on);
         }
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
             return WriteOutcome::Rejected;
         };
@@ -1569,7 +1573,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             Value::Bool(expected),
             row,
         );
-        let outcome = plan.execute(&mut self.device);
+        let outcome = self.device.submit(&plan).0;
         let actual = self.input_bool(index, field_id);
         self.reconcile_channel_bool_with(id, field_id, on, expected, outcome, actual);
         outcome
@@ -1585,7 +1589,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ChannelId::Playback(index) => (Family::Playback, index),
             ChannelId::Output(_) => return WriteOutcome::Rejected,
         };
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, family, index) else {
             return WriteOutcome::Rejected;
         };
@@ -1610,7 +1614,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ),
                 },
             );
-        let outcome = match self.device.set_pfl(channel, on) {
+        let outcome = match self.device.submit_now(WriteOp::Pfl { channel, on }) {
             Ok(()) => WriteOutcome::Acked,
             Err(error) => {
                 log::warn!("{family:?} PFL {index} write failed: {error}");
@@ -1648,8 +1652,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // Clear the device leaves without releasing the cue target, so the
         // new PFL rewrites the target once and the FX returns stay at
         // -65.0 dB across the handover.
-        self.device.clear_pfl_except(channel);
-        let profile = mixer_profile::for_device(&self.device);
+        let _ = self.device.submit_now(WriteOp::ClearPflExcept(channel));
+        let profile = mixer_profile::for_device(self.device.as_device());
         let keep = match channel {
             ChannelId::Input(index) | ChannelId::Playback(index) => Some(index),
             ChannelId::Output(_) => None,
@@ -1725,7 +1729,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if dest < HARDWARE_DESTINATION_BASE {
             return;
         }
-        let output = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+        let output = display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
         let pair = output / 2;
         let source_linked = self.source_linked(source_block, source);
         for block in [
@@ -1794,7 +1798,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // Solo is scoped to one destination pair.  PFL is a
                     // channel-wide scope and flags every destination.
                     let pair = display_to_internal(
-                        &self.device,
+                        self.device.as_device(),
                         dest - HARDWARE_DESTINATION_BASE,
                     ) / 2;
                     let scope = (self.pfl_mode && pfl)
@@ -1909,7 +1913,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// A pending write is left to its action.  Any other value follows the
     /// device: the device is the authority for a device-backed field.
     fn reconcile_input_bools(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
@@ -1932,7 +1936,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// disagreement leaves the projected value in place until the next
     /// reconciliation, so a stale model never overrides the device.
     fn overlay_input_bools(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
@@ -1987,7 +1991,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Serve the authoritative playback booleans.  A mute group keeps the
     /// served individual value even though the device carries the override.
     fn overlay_playback_bools(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.playbacks().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Playback, index) else {
                 continue;
@@ -2041,10 +2045,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Serve the authoritative output booleans, including the individual
     /// mute under a group override.
     fn overlay_output_bools(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let order = self.device.output_display_order();
         for index in 0..self.device.outputs().len() {
-            let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+            let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
                 continue;
             };
             for &field_id in Self::OUTPUT_BOOL_FIELDS {
@@ -2205,7 +2209,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::Pfl {
             return self.set_channel_pfl(ChannelId::Playback(index), on);
         }
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
         else {
             return WriteOutcome::Rejected;
@@ -2315,7 +2319,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 })
                 .collect(),
         );
-        let outcome = plan.execute(&mut self.device);
+        let outcome = self.device.submit(&plan).0;
         let actual = self.playback_bool(index, field_id);
         self.reconcile_channel_bool_with(id, field_id, on, expected, outcome, actual);
         outcome
@@ -2415,7 +2419,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
         else {
             return WriteOutcome::Rejected;
@@ -2483,7 +2487,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             Value::Number(requested),
             row,
         );
-        let outcome = plan.execute(&mut self.device);
+        let outcome = self.device.submit(&plan).0;
         let actual = self.playback_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
         outcome
@@ -2491,7 +2495,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's playback booleans from the read-back.
     fn reconcile_playback_bools(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.playbacks().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
             else {
@@ -2511,7 +2515,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's playback numeric fields from the read-back.
     fn reconcile_playback_numbers(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.playbacks().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
             else {
@@ -2596,8 +2600,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         on: bool,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(&self.device);
-        let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
             return WriteOutcome::Rejected;
         };
         if !self.hazard_write_allowed(id, field_id) {
@@ -2704,7 +2708,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 })
                 .collect(),
         );
-        let outcome = plan.execute(&mut self.device);
+        let outcome = self.device.submit(&plan).0;
         let actual = self.output_bool(index, field_id);
         self.reconcile_channel_bool_with(id, field_id, on, expected, outcome, actual);
         // The partner of a linked pair follows the same device value.
@@ -2714,9 +2718,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's output booleans from the device read-back.
     fn reconcile_output_bools(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.outputs().len() {
-            let Some(id) = mixer_projection::output_id(&self.device, profile, index)
+            let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index)
             else {
                 continue;
             };
@@ -2756,7 +2760,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// cue on both sides; a split pair carries it on the selected side.
     fn set_output_cue_inner(&mut self, index: usize, on: bool) -> WriteOutcome {
         let pair = index / 2;
-        if self.device.set_cue(index, on).is_err() {
+        if self.device
+            .submit_now(WriteOp::Cue { channel: index, on })
+            .is_err()
+        {
             return WriteOutcome::TimedOut;
         }
         let active = self.device.cue();
@@ -2765,7 +2772,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Rejected;
         }
         let cued = active == Some(index);
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for output in self.device.outputs_mut() {
             output.pfl = false;
         }
@@ -2779,7 +2786,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if let Some(output) = self.device.outputs_mut().get_mut(channel) {
                 output.pfl = cued;
             }
-            if let Some(id) = mixer_projection::output_id(&self.device, profile, channel) {
+            if let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, channel) {
                 self.state.channels.entry(id).or_default().fields.insert(
                     FieldId::Pfl,
                     FieldValue {
@@ -2904,8 +2911,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(&self.device);
-        let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
             return WriteOutcome::Rejected;
         };
         if !self.hazard_write_allowed(id, field_id) {
@@ -3020,7 +3027,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 })
                 .collect(),
         );
-        let outcome = plan.execute(&mut self.device);
+        let outcome = self.device.submit(&plan).0;
         let actual = self.output_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
         // The partner of a linked pair follows the same device value.
@@ -3114,8 +3121,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// action did not address.  The projection is the device ground truth;
     /// replacing the working leaves keeps the served matrix honest.
     fn refresh_cells_from_device(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
-        let projected = mixer_projection::project(&self.device, profile);
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let projected = mixer_projection::project(self.device.as_device(), profile);
         let mut cells = std::collections::BTreeMap::new();
         for ((source, destination), cell) in &projected.cells {
             let Source::Channel(channel) = source else {
@@ -3159,9 +3166,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's output numeric fields from the device read-back.
     fn reconcile_output_numbers(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.outputs().len() {
-            let Some(id) = mixer_projection::output_id(&self.device, profile, index)
+            let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index)
             else {
                 continue;
             };
@@ -3250,7 +3257,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Gain is a physical hazard.  The profile range is the bound the action
     /// clamps to before any device write.
     fn input_gain_range(&self, index: usize) -> Option<(f32, f32)> {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let preamp = profile.preamps.iter().find(|preamp| preamp.input == index)?;
         if preamp.gain_step <= 0.0 || preamp.gain_max <= preamp.gain_min {
             return None;
@@ -3261,7 +3268,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Whether one input has a selectable reference level in the profile.
     fn input_has_level(&self, index: usize) -> bool {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         profile
             .preamps
             .iter()
@@ -3403,7 +3410,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         requested: f32,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
             return WriteOutcome::Rejected;
         };
@@ -3498,7 +3505,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // value and serve it.  A unit whose levels are hardware-only keeps
         // the leaf refused.
         if field_id == FieldId::ReferenceLevel && !self.input_has_level(index) {
-            let unit_has_software_level = mixer_profile::for_device(&self.device)
+            let unit_has_software_level = mixer_profile::for_device(self.device.as_device())
                 .preamps
                 .iter()
                 .any(|preamp| preamp.level);
@@ -3551,7 +3558,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             Value::Number(requested),
             row,
         );
-        let outcome = plan.execute(&mut self.device);
+        let outcome = self.device.submit(&plan).0;
         let actual = self.input_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
         outcome
@@ -3596,7 +3603,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Confirm the model's input numeric fields from the device read-back.
     fn reconcile_input_numbers(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
@@ -3631,7 +3638,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// `0x0033`.  The typed model is authoritative for both, including the
     /// hidden side of a linked pair.
     fn overlay_layout_fields(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let order = self.device.output_display_order();
         let mut put = |key: [u8; 4], value: f32| {
             if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
@@ -3672,7 +3679,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         for index in 0..self.device.outputs().len() {
-            let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+            let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
                 continue;
             };
             let Some(channel) = self.state.channels.get(&id) else {
@@ -3708,7 +3715,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Serve the authoritative input numeric fields when the model and device
     /// agree.
     fn overlay_input_numbers(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
                 continue;
@@ -3760,11 +3767,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// The model channel identity of one internal device channel index.
     fn label_model_channel(&self, block: u8, internal: usize) -> Option<crate::mixer_model::ChannelId> {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         match block {
             0 => mixer_projection::family_id(profile, Family::Input, internal),
             1 => mixer_projection::family_id(profile, Family::Playback, internal),
-            2 => mixer_projection::output_id(&self.device, profile, internal),
+            2 => mixer_projection::output_id(self.device.as_device(), profile, internal),
             _ => None,
         }
     }
@@ -3869,7 +3876,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Take the user labels from a typed mixer document into the name store.
     fn load_labels_from_mixer(&mut self, mixer: &MixerState) {
         self.name_buffers.clear();
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let mut found = Vec::new();
         for (input, _) in self.device.inputs().iter().enumerate() {
             if let Some(id) = mixer_projection::family_id(profile, Family::Input, input) {
@@ -3882,7 +3889,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         for (output, _) in self.device.outputs().iter().enumerate() {
-            if let Some(id) = mixer_projection::output_id(&self.device, profile, output) {
+            if let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, output) {
                 found.push((2u8, output, id));
             }
         }
@@ -3924,7 +3931,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Apply the typed channel trim values to the device model.
     fn apply_mixer_trims(&mut self, mixer: &MixerState) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let mut trims = Vec::new();
         for (input, _) in self.device.inputs().iter().enumerate() {
             if let Some(id) = mixer_projection::family_id(profile, Family::Input, input) {
@@ -3937,7 +3944,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
         }
         for (output, _) in self.device.outputs().iter().enumerate() {
-            if let Some(id) = mixer_projection::output_id(&self.device, profile, output) {
+            if let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, output) {
                 trims.push((2u8, output, id));
             }
         }
@@ -3959,7 +3966,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 2 => ChannelId::Output(index),
                 _ => continue,
             };
-            if let Err(error) = self.device.set_trim(channel, value) {
+            if let Err(error) = self.device.submit_now(WriteOp::Trim { channel, db: value }) {
                 log::warn!("input trim {index} restore failed: {error}");
             }
         }
@@ -4073,7 +4080,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Add records that the serializer does not yet produce.
     pub fn with_extra(mut self, extra: Vec<Record>) -> Self {
         for (key, value) in extra {
-            if let Some((base, slot, chunk)) = serialize::block5_chunk(&self.device, &key) {
+            if let Some((base, slot, chunk)) = serialize::block5_chunk(self.device.as_device(), &key) {
                 self.write_block5_chunk(base, slot, chunk, value);
             } else if let Some(block) = crate::state_map::cell_source_block(&key) {
                 if key[0] <= 2 {
@@ -4143,7 +4150,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0 => self.device.input_pair_linked(channel / 2),
             1 => self.device.playback_linked(channel / 2),
             2 => {
-                let internal = display_to_internal(&self.device, channel);
+                let internal = display_to_internal(self.device.as_device(), channel);
                 self.device.output_linked(internal / 2)
             }
             _ => return false,
@@ -4167,7 +4174,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if display % 2 == 0 {
             return false;
         }
-        let internal = display_to_internal(&self.device, display);
+        let internal = display_to_internal(self.device.as_device(), display);
         self.device.output_linked(internal / 2)
     }
 
@@ -4420,14 +4427,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         );
     }
 
-    /// The device model, mutably.
+    /// The device model, mutably. Test and offline-comparison accessor:
+    /// production writes go through the gate (`submit`/`submit_now`).
     pub fn device_mut(&mut self) -> &mut D {
-        &mut self.device
+        self.device.as_device_mut()
+    }
+
+    /// Apply a captured mixer scene to the device model through the gate.
+    /// Used by the offline mismatch comparison on a mock backend; the
+    /// live scene apply is a scripted plan through the action path.
+    pub(crate) fn apply_mixer_scene(
+        &mut self,
+        scene: &totalcontrol_core::Scene,
+    ) -> Result<(), totalcontrol_core::Error> {
+        self.device.submit_now(WriteOp::ApplyScene(scene.clone()))
     }
 
     /// The device model.
     pub fn device(&self) -> &D {
-        &self.device
+        self.device.as_device()
     }
 
     /// The fallback of one Main bus cell.  An unrouted source shows the host
@@ -5235,7 +5253,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 .push(self.current_key.unwrap_or([0x00; 4]));
             WriteOutcome::Acked
         } else {
-            let outcome = WritePlan::from_ops(vec![op]).execute(&mut self.device);
+            let plan = WritePlan::from_ops(vec![op]);
+            let outcome = self.device.submit(&plan).0;
             if outcome != WriteOutcome::Acked {
                 log::warn!("device operation was not acknowledged: {outcome:?}");
             }
@@ -5255,7 +5274,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     fn finish_action(&mut self, previous: Option<WriteAction>) -> WriteOutcome {
         let action = self.action.take().unwrap_or_default();
         self.action = previous;
-        let (outcome, failed) = action.plan.execute_with_progress(&mut self.device);
+        let (outcome, failed) = self.device.submit(&action.plan);
         if let Some(index) = failed {
             if let Some(key) = action.op_keys.get(index) {
                 if *key != [0x00; 4] {
@@ -5306,7 +5325,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if dest < HARDWARE_DESTINATION_BASE {
             return Some(Destination::Main);
         }
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         profile
             .output_display_order
             .get(dest - HARDWARE_DESTINATION_BASE)
@@ -5321,7 +5340,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         undo: &std::collections::BTreeMap<(u8, u8, u8), Option<CellValue>>,
     ) -> ChangeSet {
         let mut changes = ChangeSet::default();
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for (key, before) in undo {
             let (block, source, dest) = *key;
             let Some(channel) = (match block {
@@ -5609,7 +5628,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match destination {
             Destination::Main => Some(0),
             Destination::Output(channel) => {
-                let profile = mixer_profile::for_device(&self.device);
+                let profile = mixer_profile::for_device(self.device.as_device());
                 profile
                     .output_display_order
                     .iter()
@@ -5643,7 +5662,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         else {
             return;
         };
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
@@ -5704,7 +5723,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
             _ => return,
         };
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(id) = mixer_projection::family_id(profile, family, source) else {
             return;
         };
@@ -5775,7 +5794,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field: u8,
         number: f32,
     ) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
@@ -5824,7 +5843,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         dest: usize,
         outcome: WriteOutcome,
     ) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let Some(source) = mixer_projection::family_id(profile, family, index) else {
             return;
         };
@@ -5845,7 +5864,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return;
         }
         let Some((level, pan, solo)) =
-            mixer_projection::projected_cell(&self.device, profile, family, index, destination)
+            mixer_projection::projected_cell(self.device.as_device(), profile, family, index, destination)
         else {
             cell.level.meta.sync = Sync::Unverifiable;
             cell.pan.meta.sync = Sync::Unverifiable;
@@ -5876,7 +5895,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Update the model link leaf with an explicit reconciliation state.
     fn sync_link_with(&mut self, family: Family, index: usize, joined: bool, sync: Sync) {
         let base = index & !1;
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let count = match family {
             Family::Input => self.device.inputs().len(),
             Family::Playback => self.device.playbacks().len(),
@@ -5894,7 +5913,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             let id = match family {
                 Family::Output => {
-                    mixer_projection::output_id(&self.device, profile, channel)
+                    mixer_projection::output_id(self.device.as_device(), profile, channel)
                 }
                 _ => mixer_projection::family_id(profile, family, channel),
             };
@@ -5956,7 +5975,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if self.device.output_linked(pair) {
                 continue;
             }
-            let _ = self.device.set_output_linked(pair, true);
+            let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Output,
+                pair,
+                linked: true,
+            });
             let source = pair * 2;
             self.link_leaves
                 .insert((serialize::BLOCK_SOURCE_OUTPUT, source as u8), true);
@@ -5995,7 +6018,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Serve the model-owned link leaves over the serializer records.
     fn overlay_links(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for (family, block, count) in [
             (
                 Family::Input,
@@ -6016,7 +6039,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             for index in 0..count {
                 let id = match family {
                     Family::Output => {
-                        mixer_projection::output_id(&self.device, profile, index)
+                        mixer_projection::output_id(self.device.as_device(), profile, index)
                     }
                     _ => mixer_projection::family_id(profile, family, index),
                 };
@@ -6112,7 +6135,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Serve the model-owned matrix cells over the legacy leaf store.
     fn overlay_cells(&self, records: &mut Vec<Record>) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for ((source, destination), cell) in &self.state.cells {
             let Source::Channel(channel) = source else {
                 continue;
@@ -6191,7 +6214,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 );
             }
         }
-        let records = decode_records(&serialize::serialize(&self.device));
+        let records = decode_records(&serialize::serialize(self.device.as_device()));
         for (key, value) in records {
             let Some(block) = crate::state_map::cell_source_block(&key) else {
                 continue;
@@ -6418,7 +6441,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // destination set comes from the cells.
         let destinations = self.routed_destinations(block, source);
         for dest in destinations {
-            let internal = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+            let internal = display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
             let pair = internal / 2;
             for &src in &sources {
                 let materialised = self.cell_displayed(block, src, dest);
@@ -6521,7 +6544,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Send every Main bus level to the output pair assigned as Main Out.
     fn apply_main_to_device_inner(&mut self) {
-        for (source_block, source) in serialize::cell_sources(&self.device) {
+        for (source_block, source) in serialize::cell_sources(self.device.as_device()) {
             self.apply_main_source(source_block, source);
         }
     }
@@ -6539,11 +6562,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
             _ => return,
         };
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let value = {
             let cells = &self.cells;
             mixer_projection::main_display(
-                &self.device,
+                self.device.as_device(),
                 profile,
                 family,
                 source,
@@ -6620,7 +6643,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Set every Main bus level, keeping pan and flags untouched.
     fn set_all_main_levels(&mut self, inputs: f32, playbacks: f32) {
-        for (source_block, source) in serialize::cell_sources(&self.device) {
+        for (source_block, source) in serialize::cell_sources(self.device.as_device()) {
             let level = if source_block == serialize::BLOCK_SOURCE_INPUT {
                 inputs
             } else {
@@ -6632,7 +6655,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Clear every Main bus cell: level off, pan centre, flags zero.
     fn clear_main(&mut self) {
-        for (source_block, source) in serialize::cell_sources(&self.device) {
+        for (source_block, source) in serialize::cell_sources(self.device.as_device()) {
             self.set_main_cell(source_block, source as u8, 0, -300.0);
             self.set_main_cell(source_block, source as u8, 1, 0.0);
             self.set_main_cell(source_block, source as u8, 2, 0.0);
@@ -6671,7 +6694,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn audio_snapshot(&self) -> Option<serde_json::Value> {
-        Some(audio_snapshot(&self.device))
+        Some(audio_snapshot(self.device.as_device()))
     }
 
     fn apply_audio(
@@ -6679,8 +6702,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         change: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         if let Some(value) = change.get("clock_source").and_then(|v| v.as_str()) {
-            self.device
-                .set_clock_source(value)
+            self.device.submit_now(WriteOp::ClockSource(value.to_string()))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("sample_rate").and_then(|v| v.as_u64()) {
@@ -6716,102 +6738,87 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     "the device rate is owned by {label}; stop audio before changing it"
                 ));
             }
-            self.device
-                .set_sample_rate(value as u32)
+            self.device.submit_now(WriteOp::SampleRate(value as u32))
                 .map_err(|error| error.to_string())?;
-            let profile = mixer_profile::for_device(&self.device);
+            let profile = mixer_profile::for_device(self.device.as_device());
             let present =
                 mixer_profile::present_channels(profile, self.device.settings().sample_rate);
             self.note_configuration(&present);
         }
         if let Some(value) = change.get("pitch_percent").and_then(|v| v.as_f64()) {
-            self.device
-                .set_pitch(value as f32)
+            self.device.submit_now(WriteOp::Pitch(value as f32))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("line_in_ref").and_then(|v| v.as_u64()) {
-            self.device
-                .set_line_in_ref(value as u16)
+            self.device.submit_now(WriteOp::LineInRef(value as u16))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("line_in_ref_58").and_then(|v| v.as_u64()) {
-            if mixer_profile::for_device(&self.device).model == "Fireface UC" {
-                self.device
-                    .set_line_in_ref(value as u16)
+            if mixer_profile::for_device(self.device.as_device()).model == "Fireface UC" {
+                self.device.submit_now(WriteOp::LineInRef(value as u16))
                     .map_err(|error| error.to_string())?;
             } else {
-                self.device
-                    .set_line_in_ref_58(value as u16)
+                self.device.submit_now(WriteOp::LineInRef58(value as u16))
                     .map_err(|error| error.to_string())?;
             }
         }
         if let Some(value) = change.get("line_out_ref").and_then(|v| v.as_u64()) {
-            self.device
-                .set_line_out_ref(value as u16)
+            self.device.submit_now(WriteOp::LineOutRef(value as u16))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("phones_ref").and_then(|v| v.as_u64()) {
-            self.device
-                .set_phones_ref(value as u16)
+            self.device.submit_now(WriteOp::PhonesRef(value as u16))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("width").and_then(|v| v.as_f64()) {
-            self.device
-                .set_width(value as f32)
+            self.device.submit_now(WriteOp::Width(value as f32))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("an12").and_then(|v| v.as_bool()) {
-            self.device
-                .set_an12(value)
+            self.device.submit_now(WriteOp::An12(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("input_link").and_then(|v| v.as_bool()) {
-            self.device
-                .set_input_link(value)
+            self.device.submit_now(WriteOp::InputLink(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("eq_for_record").and_then(|v| v.as_bool()) {
-            self.device
-                .set_eq_for_record(value)
+            self.device.submit_now(WriteOp::EqForRecord(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
             .get("optical_out_spdif")
             .and_then(|v| v.as_bool())
         {
-            self.device
-                .set_optical_out_format(value)
+            self.device.submit_now(WriteOp::OpticalSpdif(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
             .get("word_clock_termination")
             .and_then(|v| v.as_bool())
         {
-            self.device
-                .set_word_clock_termination(value)
+            self.device.submit_now(WriteOp::WordClockTermination(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
             .get("word_clock_single_speed")
             .and_then(|v| v.as_bool())
         {
-            self.device
-                .set_word_clock_single_speed(value)
+            self.device.submit_now(WriteOp::WordClockSingleSpeed(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
             .get("spdif_professional")
             .and_then(|v| v.as_bool())
         {
-            self.device
-                .set_spdif_professional(value)
+            self.device.submit_now(WriteOp::SpdifProfessional(value))
                 .map_err(|error| error.to_string())?;
         }
-        Ok(audio_snapshot(&self.device))
+        Ok(audio_snapshot(self.device.as_device()))
     }
 
     fn blob(&self) -> Vec<u8> {
-        let mut records = decode_records(&serialize::serialize(&self.device));
+        let mut records = decode_records(&serialize::serialize(self.device.as_device()));
         // The cell store is authoritative.  The serializer seeds it from the
         // device projection, but every served cell leaf comes from here so a
         // reset or a load keeps the stored value.
@@ -6850,7 +6857,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             }
             let display = ((element >> 4) & 0xff) as usize;
             let internal = if block == 2 {
-                display_to_internal(&self.device, display)
+                display_to_internal(self.device.as_device(), display)
             } else {
                 display
             };
@@ -6918,12 +6925,12 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 f32_value(sample_rate_index(self.device.settings().sample_rate)),
             ));
         }
-        for (key, value) in serialize::default_channel_status(&self.device) {
+        for (key, value) in serialize::default_channel_status(self.device.as_device()) {
             if present.insert(key) {
                 records.push((key, value));
             }
         }
-        for (key, value) in serialize::default_block3(&self.device) {
+        for (key, value) in serialize::default_block3(self.device.as_device()) {
             if present.insert(key) {
                 records.push((key, value));
             }
@@ -6990,8 +6997,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     }
 
     fn live_state_snapshot(&self) -> crate::live_state::Snapshot {
-        let profile = mixer_profile::for_device(&self.device);
-        let mut mixer = mixer_projection::project(&self.device, profile);
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let mut mixer = mixer_projection::project(self.device.as_device(), profile);
         self.apply_labels_to_state(&mut mixer);
         // Layout state is host presentation state, not a device value.  The
         // projection cannot rebuild it, so carry the typed hide state and
@@ -7034,7 +7041,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             for index in 0..count {
                 let id = match family {
                     Family::Output => {
-                        mixer_projection::output_id(&self.device, profile, index)
+                        mixer_projection::output_id(self.device.as_device(), profile, index)
                     }
                     _ => mixer_projection::family_id(profile, family, index),
                 };
@@ -7069,7 +7076,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.seed_order.clone()
         };
         crate::live_state::snapshot(
-            &self.device,
+            self.device.as_device(),
             profile,
             mixer,
             self.host_document(),
@@ -7119,14 +7126,14 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 merge_seed_fields(&mut mixer, seed);
             }
         }
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         // Reject a document that cannot describe this device before any
         // materialisation or device write.
         validate_mixer(&mixer, profile)?;
         // The document stores only the values that differ from the default
         // baseline.  Restore the full model before serializing it to the
         // device and the served state.
-        mixer_projection::materialize(&self.device, profile, &mut mixer);
+        mixer_projection::materialize(self.device.as_device(), profile, &mut mixer);
         let reference_groups = ReferenceGroupValues::from_mixer(&mixer);
         self.apply_mixer_settings(&mixer)?;
 
@@ -7228,7 +7235,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // The typed mixer is the source for every mixer field.  The host
         // stores follow it so the authoritative cell and host values win.
         let mut records =
-            decode_records(&crate::serialize::serialize_state(&self.device, profile, &mixer));
+            decode_records(&crate::serialize::serialize_state(self.device.as_device(), profile, &mixer));
         for cell in &host.cells {
             if !cell.materialised
                 || !self.cell_displayed(
@@ -7298,7 +7305,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 || is_monitor_assignment_record(&key)
                 || crate::state_map::cell_source_block(&key).is_some()
                 || serialize::effect_property(&key).is_some()
-                || serialize::block5_chunk(&self.device, &key).is_some()
+                || serialize::block5_chunk(self.device.as_device(), &key).is_some()
             {
                 continue;
             }
@@ -7749,7 +7756,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if source >= source_count {
             return false;
         }
-        let internal = display_to_internal(&self.device, offset & !1);
+        let internal = display_to_internal(self.device.as_device(), offset & !1);
         let split_destination = !self.device.output_linked(internal / 2);
         let side = offset % 2;
         if !split_destination && side == 1 {
@@ -7866,7 +7873,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // internal pair position.
         if block == 2 && kind == 0 && property == 0x0007 {
             let display = ((element >> 4) & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
+            let index = display_to_internal(self.device.as_device(), display);
             let outcome =
                 self.set_output_bool(index, FieldId::Phase, value_f32(value) >= 0.5);
             if outcome != WriteOutcome::Acked {
@@ -7878,7 +7885,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if block == 2 && kind == 0 && property == 0x0002 {
             let display = ((element >> 4) & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
+            let index = display_to_internal(self.device.as_device(), display);
             let outcome =
                 self.set_output_bool(index, FieldId::Mute, value_f32(value) >= 0.5);
             if outcome != WriteOutcome::Acked {
@@ -7890,7 +7897,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if block == 2 && kind == 0 && property == 0x000f {
             let display = ((element >> 4) & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
+            let index = display_to_internal(self.device.as_device(), display);
             let outcome =
                 self.set_output_bool(index, FieldId::Record, value_f32(value) >= 0.5);
             if outcome != WriteOutcome::Acked {
@@ -7902,7 +7909,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if block == 2 && kind == 0 && property == 0x000a {
             let display = ((element >> 4) & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
+            let index = display_to_internal(self.device.as_device(), display);
             let outcome = self.set_output_cue(index, value_f32(value) >= 0.5);
             if outcome != WriteOutcome::Acked {
                 log::warn!("output cue {display} write not acknowledged: {outcome:?}");
@@ -7911,7 +7918,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if block == 2 && kind == 0 && property == 0x0011 {
             let display = ((element >> 4) & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
+            let index = display_to_internal(self.device.as_device(), display);
             let outcome = self.set_output_number(
                 index,
                 FieldId::TalkbackSelect,
@@ -7926,7 +7933,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if block == 2 && kind == 0 && property == 0x0003 {
             let display = ((element >> 4) & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
+            let index = display_to_internal(self.device.as_device(), display);
             let outcome =
                 self.set_output_number(index, FieldId::FxReturn, value_f32(value));
             if outcome != WriteOutcome::Acked {
@@ -7938,8 +7945,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if block == 2 && kind == 0 && property == 0x0004 {
             let display = ((element >> 4) & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
-            let profile = mixer_profile::for_device(&self.device);
+            let index = display_to_internal(self.device.as_device(), display);
+            let profile = mixer_profile::for_device(self.device.as_device());
             let code = value_f32(value).round().clamp(0.0, 4.0) as u16;
             if profile.model == "Fireface UCX" && index < 8 {
                 // The output reference is one group for Phones and one for
@@ -7959,7 +7966,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             // The UC reference is a device setting, not a per-channel
             // register.  The projection reads the stored leaf.
-            let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+            let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
                 return false;
             };
             let Some(output) = self.device.outputs_mut().get_mut(index) else {
@@ -7983,7 +7990,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if block == 2 && kind == 0 {
             if let Some(field_id) = dsp_field(property) {
                 let display = ((element >> 4) & 0xff) as usize;
-                let index = display_to_internal(&self.device, display);
+                let index = display_to_internal(self.device.as_device(), display);
                 let outcome =
                     self.set_output_dsp(index, property, field_id, value_f32(value));
                 self.last_action_outcome = outcome;
@@ -8075,7 +8082,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if key[3] & 0x7f == 0x42 && property & 0xff == 0 {
             let display = (element & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
+            let index = display_to_internal(self.device.as_device(), display);
             let outcome = self.set_output_number(
                 index,
                 FieldId::OutputFaderLevel,
@@ -8090,7 +8097,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         if key[3] & 0x7f == 0x42 && property & 0xff == 1 {
             let display = (element & 0xff) as usize;
-            let index = display_to_internal(&self.device, display);
+            let index = display_to_internal(self.device.as_device(), display);
             let outcome = self.set_output_number(
                 index,
                 FieldId::OutputFaderBalance,
@@ -8182,7 +8189,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let mut block5 = self.block5.clone();
             for (key, value) in records {
                 let Some((base, slot, chunk)) =
-                    serialize::block5_chunk(&self.device, key)
+                    serialize::block5_chunk(self.device.as_device(), key)
                 else {
                     continue;
                 };
@@ -8225,7 +8232,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 continue;
             }
             let property = key[0] as u16 | (key[1] as u16) << 8;
-            if serialize::block5_chunk(&self.device, key).is_some() {
+            if serialize::block5_chunk(self.device.as_device(), key).is_some() {
                 continue;
             }
             if is_reset_command(key) {
@@ -8429,7 +8436,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         let raw = ((element >> 4) & 0xff) as usize;
         let channel = if block == serialize::BLOCK_SOURCE_OUTPUT {
-            display_to_internal(&self.device, raw)
+            display_to_internal(self.device.as_device(), raw)
         } else {
             raw
         };
@@ -8470,7 +8477,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// typed load.  Every group member and the group device register follow
     /// the group value.
     fn normalize_reference_groups(&mut self, groups: ReferenceGroupValues) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         if profile.model == "Fireface UC" {
             if let Some(code) = groups.line_in_ref {
                 let _ = self.apply_reference_group(Family::Input, 0, code);
@@ -8517,7 +8524,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// written through the same device operations the settings app uses.
     fn apply_mixer_settings(&mut self, mixer: &MixerState) -> Result<(), String> {
         let mut change = serde_json::Map::new();
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         if profile.model == "Fireface UC" {
             if let Some(value) = setting_number(mixer, FieldId::LineInRef) {
                 change.insert("line_in_ref".into(), serde_json::json!(value));
@@ -8547,24 +8554,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         index: usize,
         code: u16,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let (targets, write): (std::ops::Range<usize>, Result<(), totalcontrol_core::Error>) =
             match (profile.model, family) {
                 ("Fireface UCX", Family::Input) if (4..8).contains(&index) => {
-                    (4..8, self.device.set_line_in_ref_58(code))
+                    (4..8, self.device.submit_now(WriteOp::LineInRef58(code)))
                 }
                 ("Fireface UC", Family::Input) if index < 8 => {
-                    (0..8, self.device.set_line_in_ref(code))
+                    (0..8, self.device.submit_now(WriteOp::LineInRef(code)))
                 }
                 ("Fireface UCX", Family::Output) | ("Fireface UC", Family::Output)
                     if index < 2 =>
                 {
-                    (0..2, self.device.set_phones_ref(code))
+                    (0..2, self.device.submit_now(WriteOp::PhonesRef(code)))
                 }
                 ("Fireface UCX", Family::Output) | ("Fireface UC", Family::Output)
                     if (2..8).contains(&index) =>
                 {
-                    (2..8, self.device.set_line_out_ref(code))
+                    (2..8, self.device.submit_now(WriteOp::LineOutRef(code)))
                 }
                 _ => return WriteOutcome::Rejected,
             };
@@ -8583,7 +8590,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         targets: std::ops::Range<usize>,
         code: u16,
     ) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for target in targets {
             match family {
                 Family::Input => {
@@ -8618,7 +8625,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         output.ref_level = code as u8;
                     }
                     if let Some(id) =
-                        mixer_projection::output_id(&self.device, profile, target)
+                        mixer_projection::output_id(self.device.as_device(), profile, target)
                     {
                         self.state
                             .channels
@@ -8680,11 +8687,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let property = key[0] as u16 | (key[1] as u16) << 8;
         let element = key[2] as u16 | (key[3] as u16) << 8;
         let kind = key[3] & 0x7f;
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         if kind == 0x42 {
             let display = (element & 0xff) as usize;
-            let internal = display_to_internal(&self.device, display);
-            return mixer_projection::output_id(&self.device, profile, internal)
+            let internal = display_to_internal(self.device.as_device(), display);
+            return mixer_projection::output_id(self.device.as_device(), profile, internal)
                 .map(|id| self.present_signature.contains(&id))
                 .unwrap_or(true);
         }
@@ -8705,8 +8712,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let destination = (property >> 8) as usize;
             if destination >= HARDWARE_DESTINATION_BASE {
                 let internal =
-                    display_to_internal(&self.device, destination - HARDWARE_DESTINATION_BASE);
-                if let Some(id) = mixer_projection::output_id(&self.device, profile, internal) {
+                    display_to_internal(self.device.as_device(), destination - HARDWARE_DESTINATION_BASE);
+                if let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, internal) {
                     if !self.present_signature.contains(&id) {
                         return false;
                     }
@@ -8725,8 +8732,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     mixer_projection::family_id(profile, Family::Playback, channel)
                 }
                 serialize::BLOCK_SOURCE_OUTPUT => {
-                    let internal = display_to_internal(&self.device, channel);
-                    mixer_projection::output_id(&self.device, profile, internal)
+                    let internal = display_to_internal(self.device.as_device(), channel);
+                    mixer_projection::output_id(self.device.as_device(), profile, internal)
                 }
                 _ => return true,
             };
@@ -8757,8 +8764,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// The fader property-2 mask of one output channel.
     fn output_fader_mask(&self, index: usize) -> u32 {
-        let profile = mixer_profile::for_device(&self.device);
-        let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
             return 0;
         };
         let leaf = self
@@ -8931,7 +8938,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if members.is_empty() {
             return;
         }
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         let block = if moved.family == Family::Input {
             serialize::BLOCK_SOURCE_INPUT
         } else {
@@ -9263,7 +9270,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // becomes a real address again when the destination is split: there
         // the even source feeds the left side and the odd source the right.
         let split_destination = dest >= HARDWARE_DESTINATION_BASE && {
-            let output = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+            let output = display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
             !self.device.output_linked(output / 2)
         };
         if linked && source % 2 == 1 && !split_destination {
@@ -9341,7 +9348,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
         // The hardware output pairs start at destination 2, so pair `p`
         // channel `s` is `2 + 2p + s`.
-        let output = display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
+        let output = display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
         let pair = output / 2;
         let side = output % 2;
         let block = self.device.matrix_blocks_for_pair(pair)[side];
@@ -9551,7 +9558,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let kind = key[3] & 0x7f;
         let number = value_f32(&value);
         if kind == 0x42 {
-            let channel = display_to_internal(&self.device, (element & 0xff) as usize);
+            let channel = display_to_internal(self.device.as_device(), (element & 0xff) as usize);
             // The client carries the selected submix in the property high
             // byte; only the low byte is the field (0 level, 1 pan).
             let field = property & 0xff;
@@ -9575,9 +9582,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     outcome == WriteOutcome::Acked
                 }
                 2 => {
-                    let profile = mixer_profile::for_device(&self.device);
+                    let profile = mixer_profile::for_device(self.device.as_device());
                     let Some(id) =
-                        mixer_projection::output_id(&self.device, profile, channel)
+                        mixer_projection::output_id(self.device.as_device(), profile, channel)
                     else {
                         return false;
                     };
@@ -9621,7 +9628,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if block == 5 {
                 // A name chunk updates the slot buffer; chunk 7 commits it.
                 if let Some((base, slot, chunk)) =
-                    serialize::block5_chunk(&self.device, &key)
+                    serialize::block5_chunk(self.device.as_device(), &key)
                 {
                     self.write_block5_chunk(base, slot, chunk, value);
                     return true;
@@ -9633,7 +9640,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // table.  The action record itself is never state.
                 return match property {
                     0x0005 => self.run_reset(number),
-                    0x0006 => self.device.reset_names().is_ok(),
+                    0x0006 => self.device.submit_now(WriteOp::ResetNames).is_ok(),
                     0x000a => {
                         self.recall_preset(number);
                         true
@@ -9653,7 +9660,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             let raw = ((element >> 4) & 0xff) as usize;
             let channel = if block == 2 {
-                display_to_internal(&self.device, raw)
+                display_to_internal(self.device.as_device(), raw)
             } else {
                 raw
             };
@@ -9785,7 +9792,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // state restores the field without replaying that transition; the
             // saved Main records then win.
             if block == 2 && property == 0x0012 {
-                let _ = self.device.set_no_trim(channel, on);
+                let _ = self.device.submit_now(WriteOp::NoTrim { channel, on });
                 if !self.loading && handled {
                     self.recompute_main_display();
                 }
@@ -9806,33 +9813,51 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         number: f32,
     ) -> bool {
         match (block, property) {
-            (_, 0x0002) => self.device.set_mute(id, on).is_ok(),
+            (_, 0x0002) => self.device.submit_now(WriteOp::Mute { channel: id, on }).is_ok(),
             (0, 0x0005) => self
                 .device
-                .set_input_gain(channel, number.max(0.0).round() as u32)
+                .submit_now(WriteOp::InputGain {
+                    channel,
+                    gain: number.max(0.0).round() as u32,
+                })
                 .is_ok(),
-            (0, 0x000d) => self.device.set_input_phantom(channel, on).is_ok(),
-            (0, 0x0014) => self.device.set_input_pad(channel, on).is_ok(),
-            (0, 0x000e) => self.device.set_input_instrument(channel, on).is_ok(),
-            (0, 0x0010) => self.device.set_autoset(channel, on).is_ok(),
+            (0, 0x000d) => self.device.submit_now(WriteOp::InputPhantom { channel, on }).is_ok(),
+            (0, 0x0014) => self.device.submit_now(WriteOp::InputPad { channel, on }).is_ok(),
+            (0, 0x000e) => self
+                .device
+                .submit_now(WriteOp::InputInstrument { channel, on })
+                .is_ok(),
+            (0, 0x0010) => self.device.submit_now(WriteOp::Autoset { channel, on }).is_ok(),
             // The bulk load path restores the saved state through the device
             // model.  Client writes use the model action and never reach here.
-            (0, 0x0008) => self.device.set_input_ms_proc(channel, on).is_ok(),
-            (1, 0x0008) => self.device.set_playback_ms_proc(channel, on).is_ok(),
-            (0, 0x0007) => self.device.set_phase(channel, on).is_ok(),
-            (2, 0x0007) => self.device.set_output_phase(channel, on).is_ok(),
+            (0, 0x0008) => self.device.submit_now(WriteOp::InputMsProc { channel, on }).is_ok(),
+            (1, 0x0008) => self
+                .device
+                .submit_now(WriteOp::PlaybackMsProc { channel, on })
+                .is_ok(),
+            (0, 0x0007) => self.device.submit_now(WriteOp::Phase { channel, on }).is_ok(),
+            (2, 0x0007) => self.device.submit_now(WriteOp::OutputPhase { channel, on }).is_ok(),
             (0, 0x0004) | (2, 0x0004) => self
                 .device
-                .set_ref_level(channel, number.round().clamp(0.0, 255.0) as u16)
+                .submit_now(WriteOp::RefLevel {
+                    channel,
+                    code: number.round().clamp(0.0, 255.0) as u16,
+                })
                 .is_ok(),
             (_, 0x0009) => self
                 .device
-                .set_channel_width(id, number.clamp(-1.0, 1.0))
+                .submit_now(WriteOp::ChannelWidth {
+                    channel: id,
+                    width: number.clamp(-1.0, 1.0),
+                })
                 .is_ok(),
-            (0, 0x000a) | (1, 0x000a) => self.device.set_pfl(id, on).is_ok(),
+            (0, 0x000a) | (1, 0x000a) => self.device.submit_now(WriteOp::Pfl { channel: id, on }).is_ok(),
             (_, 0x000b) => self
                 .device
-                .set_channel_fx_send(id, number.clamp(-65.0, 0.0))
+                .submit_now(WriteOp::ChannelFxSend {
+                    channel: id,
+                    db: number.clamp(-65.0, 0.0),
+                })
                 .is_ok(),
             _ => false,
         }
@@ -9882,14 +9907,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         field_id: FieldId,
         value: f32,
     ) -> WriteOutcome {
-        let profile = mixer_profile::for_device(&self.device);
-        let Some(id) = mixer_projection::output_id(&self.device, profile, index) else {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
             return WriteOutcome::Rejected;
         };
         let linked = self.device.output_linked(index / 2);
         let partner = index ^ 1;
         let partner_id = if linked {
-            mixer_projection::output_id(&self.device, profile, partner)
+            mixer_projection::output_id(self.device.as_device(), profile, partner)
         } else {
             None
         };
@@ -9982,7 +10007,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0 => {
                 let eq = self.device.inputs().get(channel).and_then(|c| c.eq);
                 if let Some(eq) = eq {
-                    let _ = self.device.apply_input_eq(channel, &eq);
+                    let _ = self.device.submit_now(WriteOp::ApplyInputEq { channel, eq });
                 }
                 let dynamics = self
                     .device
@@ -9990,15 +10015,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .get(channel)
                     .and_then(|c| c.dynamics);
                 if let Some(dynamics) = dynamics {
-                    let _ = self
-                        .device
-                        .set_dynamics(ChannelId::Input(channel), &dynamics);
+                    let _ = self.device.submit_now(WriteOp::DynamicsBlock {
+                        channel: ChannelId::Input(channel),
+                        dynamics,
+                    });
                 }
             }
             2 => {
                 let eq = self.device.outputs().get(channel).and_then(|c| c.eq);
                 if let Some(eq) = eq {
-                    let _ = self.device.set_output_eq(channel, &eq);
+                    let _ = self.device.submit_now(WriteOp::OutputEq { channel, eq });
                 }
                 let dynamics = self
                     .device
@@ -10006,9 +10032,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     .get(channel)
                     .and_then(|c| c.dynamics);
                 if let Some(dynamics) = dynamics {
-                    let _ = self
-                        .device
-                        .set_dynamics(ChannelId::Output(channel), &dynamics);
+                    let _ = self.device.submit_now(WriteOp::DynamicsBlock {
+                        channel: ChannelId::Output(channel),
+                        dynamics,
+                    });
                 }
             }
             _ => {}
@@ -10017,12 +10044,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Clear every channel EQ and dynamics processor to the reset defaults.
     fn clear_effects(&mut self) {
-        reset_defaults::reset_channel_defaults(&mut self.device, 0x15, 0x2f);
+        self.device.reset_channel_defaults(0x15, 0x2f);
     }
 
     /// Reset the scalar strip defaults of every family over a field range.
     fn reset_channel_fields(&mut self, start: u16, end: u16) {
-        reset_defaults::reset_channel_defaults(&mut self.device, start, end);
+        self.device.reset_channel_defaults(start, end);
         self.reset_host_fields(start, end);
     }
 
@@ -10032,19 +10059,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for index in 0..self.device.inputs().len() {
             // PFL uses the channel-level solo scope (pair `usize::MAX`), so
             // clearing only the pair scopes leaves the cell flag set.
-            let _ = self.device.set_solo(ChannelId::Input(index), false);
+            let _ = self.device.submit_now(WriteOp::SoloLeaf {
+                channel: ChannelId::Input(index),
+                on: false,
+            });
             for pair in 0..pairs {
-                let _ = self
-                    .device
-                    .set_solo_at(ChannelId::Input(index), pair, false);
+                let _ = self.device.submit_now(WriteOp::SoloAt {
+                    channel: ChannelId::Input(index),
+                    pair,
+                    on: false,
+                });
             }
         }
         for index in 0..self.device.playbacks().len() {
-            let _ = self.device.set_solo(ChannelId::Playback(index), false);
+            let _ = self.device.submit_now(WriteOp::SoloLeaf {
+                channel: ChannelId::Playback(index),
+                on: false,
+            });
             for pair in 0..pairs {
-                let _ = self
-                    .device
-                    .set_solo_at(ChannelId::Playback(index), pair, false);
+                let _ = self.device.submit_now(WriteOp::SoloAt {
+                    channel: ChannelId::Playback(index),
+                    pair,
+                    on: false,
+                });
             }
         }
         for cell in self.cells.values_mut() {
@@ -10074,13 +10111,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// change, as in the host; there is no trailing centre pass.
     fn set_factory_links(&mut self) {
         for pair in 0..(self.device.inputs().len() + 1) / 2 {
-            let _ = self.device.set_input_pair_linked(pair, pair >= 2);
+            let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Input,
+                pair,
+                linked: pair >= 2,
+            });
         }
         for pair in 0..(self.device.playbacks().len() + 1) / 2 {
-            let _ = self.device.set_playback_linked(pair, true);
+            let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Playback,
+                pair,
+                linked: true,
+            });
         }
         for pair in 0..(self.device.outputs().len() + 1) / 2 {
-            let _ = self.device.set_output_linked(pair, true);
+            let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Output,
+                pair,
+                linked: true,
+            });
         }
         for (block, source) in self.all_sources() {
             let linked = self.source_linked(block, source);
@@ -10091,8 +10140,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Set every output fader to 0 dB.
     fn set_output_volumes(&mut self) {
         for pair in 0..self.device.output_pair_count() {
-            let _ = self.device.set_output_volume(pair, 0, 1.0);
-            let _ = self.device.set_output_volume(pair, 1, 1.0);
+            let _ = self.device.submit_now(WriteOp::OutputVolume { pair, side: 0, volume: 1.0 });
+            let _ = self.device.submit_now(WriteOp::OutputVolume { pair, side: 1, volume: 1.0 });
         }
         // The output fader pan is the pair balance; the reset default is
         // centre.  The volume setter does not clear it.
@@ -10109,8 +10158,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return;
         };
         let gain = db_to_linear(RESET_MAIN_OUT_DB);
-        let _ = self.device.set_output_volume(main, 0, gain);
-        let _ = self.device.set_output_volume(main, 1, gain);
+        let _ = self.device.submit_now(WriteOp::OutputVolume {
+            pair: main,
+            side: 0,
+            volume: gain,
+        });
+        let _ = self.device.submit_now(WriteOp::OutputVolume {
+            pair: main,
+            side: 1,
+            volume: gain,
+        });
     }
 
     /// Drop seeded matrix-cell records that a reset supersedes.
@@ -10181,7 +10238,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// index 65 stay. The capability-dependent meter pre/post record 0x001e
     /// is preserved when the unit serves it.
     fn reset_block3_settings(&mut self) {
-        let defaults = serialize::default_block3(&self.device);
+        let defaults = serialize::default_block3(self.device.as_device());
         for (key, value) in defaults {
             let property = key[0] as u16 | (key[1] as u16) << 8;
             if !(1..=0x40).contains(&property) || property == 0x001e {
@@ -10288,7 +10345,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if display < 0.0 {
             None
         } else {
-            Some(display_to_internal(&self.device, display as usize) / 2)
+            Some(display_to_internal(self.device.as_device(), display as usize) / 2)
         }
     }
 
@@ -10376,7 +10433,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return;
         }
         let pair = self.cue_target_pair_for_code(code);
-        let _ = self.device.set_cue_target(pair);
+        let _ = self.device.submit_now(WriteOp::CueTarget(pair));
     }
 
     /// Whether a source pair is linked currently.
@@ -10695,7 +10752,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 log::warn!(
                     "output pair {pair} is a Monitor path; adopting the linked pair"
                 );
-                let _ = self.device.set_output_linked(pair, true);
+                let _ = self.device.submit_now(WriteOp::Link {
+                family: Family::Output,
+                pair,
+                linked: true,
+            });
                 self.link_leaves.insert((block, source as u8), true);
                 self.link_leaves.insert((block, (source & !1) as u8), true);
                 self.link_leaves.insert((block, (source | 1) as u8), true);
@@ -10738,12 +10799,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             _ => return,
         };
         let pair = source / 2;
-        let outcome = WritePlan::from_ops(vec![WriteOp::Link {
+        let plan = WritePlan::from_ops(vec![WriteOp::Link {
             family,
             pair,
             linked: joined,
-        }])
-        .execute(&mut self.device);
+        }]);
+        let outcome = self.device.submit(&plan).0;
         self.link_leaves.insert((block, source as u8), joined);
         if joined {
             // The link transition copies the written member's strip to the
@@ -10973,7 +11034,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ResetStep::Routing(mode) => {
                 if !matches!(mode, crate::reset_ops::RoutingMode::Keep) {
                     self.drop_extra_cells();
-                    self.device.clear_all_routings();
+                    let _ = self.device.submit_now(WriteOp::ClearAllRoutings);
                     self.mark_all_cells_off();
                     self.reset_width();
                 }
@@ -11229,7 +11290,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Route every playback channel to the output of the same index, and
     /// optionally mix every playback down to Main Out.
     fn straight_playback(&mut self, all_to_main: bool) {
-        self.device.clear_all_routings();
+        let _ = self.device.submit_now(WriteOp::ClearAllRoutings);
         let outputs = self.device.outputs().len();
         let order = self.device.output_display_order();
         for index in 0..self.device.playbacks().len().min(outputs) {
@@ -11244,25 +11305,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let dest_base = 2 + display_pair * 2;
             if self.device.output_linked(pair) {
                 // A linked output pair has one pair-level send.
-                let _ = self
-                    .device
-                    .set_volume(ChannelId::Playback(index), pair, 1.0);
+                let _ = self.device.submit_now(WriteOp::PairVolume {
+                    channel: ChannelId::Playback(index),
+                    pair,
+                    gain: 1.0,
+                });
                 self.route_cell(1, index, dest_base);
             } else if self.device.playback_linked(index / 2) {
                 // The reset routing writes both mono cells of a linked source
                 // pair, not only the source's own side.
                 let blocks = self.device.matrix_blocks_for_pair(pair);
                 for (side, &block) in blocks.iter().enumerate() {
-                    let _ = self
-                        .device
-                        .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+                    let _ = self.device.submit_now(WriteOp::MatrixCell {
+                        channel: ChannelId::Playback(index),
+                        block,
+                        gain: 1.0,
+                    });
                     self.route_cell(1, index, dest_base + side);
                 }
             } else {
                 let block = self.device.matrix_blocks_for_pair(pair)[index % 2];
-                let _ = self
-                    .device
-                    .set_matrix_cell(ChannelId::Playback(index), block, 1.0);
+                let _ = self.device.submit_now(WriteOp::MatrixCell {
+                    channel: ChannelId::Playback(index),
+                    block,
+                    gain: 1.0,
+                });
                 self.route_cell(1, index, dest_base + index % 2);
             }
         }
@@ -11279,16 +11346,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 let channel = ChannelId::Playback(index);
                 if linked {
-                    let _ = self.device.set_volume(channel, main, 1.0);
+                    let _ = self.device.submit_now(WriteOp::PairVolume {
+                        channel,
+                        pair: main,
+                        gain: 1.0,
+                    });
                     self.route_cell(1, index, main_dest);
                 } else if self.device.playback_linked(index / 2) {
                     for (side, &block) in blocks.iter().enumerate() {
-                        let _ = self.device.set_matrix_cell(channel, block, 1.0);
+                        let _ = self.device.submit_now(WriteOp::MatrixCell {
+                            channel,
+                            block,
+                            gain: 1.0,
+                        });
                         self.route_cell(1, index, main_dest + side);
                     }
                 } else {
                     for &block in &blocks {
-                        let _ = self.device.set_matrix_cell(channel, block, 1.0);
+                        let _ = self.device.submit_now(WriteOp::MatrixCell {
+                            channel,
+                            block,
+                            gain: 1.0,
+                        });
                     }
                     self.route_cell(1, index, main_dest);
                     self.route_cell(1, index, main_dest + 1);
@@ -11449,12 +11528,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if value < 0.0 {
                     return true;
                 }
-                let pair = monitor_pair(&self.device, value);
-                self.device.set_main_out(pair).is_ok()
+                let pair = monitor_pair(self.device.as_device(), value);
+                self.device.submit_now(WriteOp::MainOut(pair)).is_ok()
             }
             0x0012 => {
-                let pair = monitor_pair(&self.device, value);
-                self.device.set_main_out_b(pair).is_ok()
+                let pair = monitor_pair(self.device.as_device(), value);
+                self.device.submit_now(WriteOp::MainOutB(pair)).is_ok()
             }
             0x0013..=0x0016 => {
                 let slot = (property - 0x0013 + 1) as usize;
@@ -11491,7 +11570,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if let Some(pair) = self.phones_assignment_pair(slot) {
                     // A Control Room monitor path is stereo; assigning a
                     // mono pair relinks it, as Main Out does.
-                    let _ = self.device.set_output_linked(pair, true);
+                    let _ = self.device.submit_now(WriteOp::Link {
+                        family: Family::Output,
+                        pair,
+                        linked: true,
+                    });
                     self.confirm_monitor_link(Some(pair));
                 }
                 true
@@ -11525,7 +11608,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let code = code as usize;
                 self.device.settings_mut().cue_target = Some(code);
                 let pair = self.cue_target_pair_for_code(code);
-                self.device.set_cue_target(pair).is_ok()
+                self.device.submit_now(WriteOp::CueTarget(pair)).is_ok()
             }
             _ => false,
         }
@@ -11585,7 +11668,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         // so it stays linked while it is selected.
                         if matches!(property, 0x0028 | 0x0029) && value >= 0.0 {
                             let pair = value as usize / 2;
-                            if self.device.set_input_pair_linked(pair, true).is_ok() {
+                            if self.device
+                                .submit_now(WriteOp::Link {
+                                    family: Family::Input,
+                                    pair,
+                                    linked: true,
+                                })
+                                .is_ok()
+                            {
                                 self.sync_link(Family::Input, pair * 2, true);
                                 self.link_leaves.insert(
                                     (serialize::BLOCK_SOURCE_INPUT, (pair * 2) as u8),
@@ -11603,8 +11693,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                             && self.device.talkback_active() == Some(true)
                         {
                             let config = self.talkback_config();
-                            let _ = self.device.set_talkback_with(false, &config);
-                            let _ = self.device.set_talkback_with(true, &config);
+                            let _ = self.device
+                                .submit_now(WriteOp::Talkback { on: false, config });
+                            let _ = self.device
+                                .submit_now(WriteOp::Talkback { on: true, config });
                         }
                         if property == 0x0028 {
                             let new = (value >= 0.0).then_some(value as usize);
@@ -11741,8 +11833,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Refresh the monitor paths and globals from the device settings.
     fn sync_monitor_state(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
-        mixer_projection::project_monitor(&self.device, profile, &mut self.state);
+        let profile = mixer_profile::for_device(self.device.as_device());
+        mixer_projection::project_monitor(self.device.as_device(), profile, &mut self.state);
     }
 
     fn write_monitor_inner(&mut self, property: u16, value: f32) -> bool {
@@ -11756,7 +11848,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let mut reverb = self.device.settings().reverb.unwrap_or_default();
                 if totalcontrol_core::presets::set_reverb_property(&mut reverb, property, value) {
                     self.device.settings_mut().reverb = Some(reverb);
-                    let _ = self.device.set_reverb(&reverb);
+                    let _ = self.device.submit_now(WriteOp::Reverb(reverb));
                     true
                 } else {
                     false
@@ -11765,7 +11857,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 let mut echo = self.device.settings().echo.unwrap_or_default();
                 if totalcontrol_core::presets::set_echo_property(&mut echo, property, value) {
                     self.device.settings_mut().echo = Some(echo);
-                    let _ = self.device.set_echo(&echo);
+                    let _ = self.device.submit_now(WriteOp::Echo(echo));
                     true
                 } else {
                     false
@@ -11781,7 +11873,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return true;
         }
         match property {
-            0x0010 => self.device.set_speaker_b_linked(on).is_ok(),
+            0x0010 => self.device.submit_now(WriteOp::SpeakerBLinked(on)).is_ok(),
             0x0011 => {
                 self.monitor_assignment_law(property, value)
                     && self.monitor_link_law(property, value)
@@ -11799,14 +11891,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     && self.monitor_cue_law(property, value)
                     && self.monitor_protection_law(property, value)
             }
-            0x0017 => self.device.set_speaker_b(on).is_ok(),
+            0x0017 => self.device.submit_now(WriteOp::SpeakerB(on)).is_ok(),
             0x0019 => self.monitor_cue_law(property, value),
-            0x001a => self.device.set_dim(on).is_ok(),
+            0x001a => self.device.submit_now(WriteOp::Dim(on)).is_ok(),
             0x0023 => {
                 self.pfl_mode = on;
                 let ok = self
                     .device
-                    .set_pfl_mode(self.pfl_mode, self.pfl_exclusive)
+                    .submit_now(WriteOp::PflMode {
+                        pfl: self.pfl_mode,
+                        exclusive: self.pfl_exclusive,
+                    })
                     .is_ok();
                 if ok {
                     self.refresh_solo_cell_flags();
@@ -11816,19 +11911,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x0041 => {
                 self.pfl_exclusive = on;
                 self.device
-                    .set_pfl_mode(self.pfl_mode, self.pfl_exclusive)
+                    .submit_now(WriteOp::PflMode {
+                        pfl: self.pfl_mode,
+                        exclusive: self.pfl_exclusive,
+                    })
                     .is_ok()
             }
             0x001b => {
                 let dim = self.device.settings().dim;
-                self.device.set_dim_with(dim, value).is_ok()
+                self.device
+                    .submit_now(WriteOp::DimWith {
+                        on: dim,
+                        amount_db: value,
+                    })
+                    .is_ok()
             }
-            0x001f => self.device.set_main_recall(value).is_ok(),
-            0x0020 => self.device.set_mute_fx(on).is_ok(),
-            0x0022 => self.device.set_mono(on).is_ok(),
+            0x001f => self.device.submit_now(WriteOp::MainRecall(value)).is_ok(),
+            0x0020 => self.device.submit_now(WriteOp::MuteFx(on)).is_ok(),
+            0x0022 => self.device.submit_now(WriteOp::Mono(on)).is_ok(),
             0x0027 => {
                 let config = self.talkback_config();
-                self.device.set_talkback_with(on, &config).is_ok()
+                self.device
+                    .submit_now(WriteOp::Talkback { on, config })
+                    .is_ok()
             }
             0x0028 => {
                 self.device.settings_mut().talk_channel = (value >= 0.0).then_some(value as usize);
@@ -11850,19 +11955,31 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x0024 => {
                 self.ext_in.0 = on;
                 self.device
-                    .set_external_input(self.ext_in.0, self.ext_in.1, self.ext_in.2)
+                    .submit_now(WriteOp::ExternalInput {
+                        on: self.ext_in.0,
+                        source: self.ext_in.1,
+                        gain_db: self.ext_in.2,
+                    })
                     .is_ok()
             }
             0x0025 => {
                 self.ext_in.1 = (value >= 0.0).then_some(value as usize);
                 self.device
-                    .set_external_input(self.ext_in.0, self.ext_in.1, self.ext_in.2)
+                    .submit_now(WriteOp::ExternalInput {
+                        on: self.ext_in.0,
+                        source: self.ext_in.1,
+                        gain_db: self.ext_in.2,
+                    })
                     .is_ok()
             }
             0x0026 => {
                 self.ext_in.2 = value;
                 self.device
-                    .set_external_input(self.ext_in.0, self.ext_in.1, self.ext_in.2)
+                    .submit_now(WriteOp::ExternalInput {
+                        on: self.ext_in.0,
+                        source: self.ext_in.1,
+                        gain_db: self.ext_in.2,
+                    })
                     .is_ok()
             }
             _ => false,
@@ -12036,7 +12153,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         block: u8,
         index: usize,
     ) -> Option<crate::mixer_model::ChannelId> {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         match block {
             serialize::BLOCK_SOURCE_INPUT => {
                 mixer_projection::family_id(profile, Family::Input, index)
@@ -12045,7 +12162,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 mixer_projection::family_id(profile, Family::Playback, index)
             }
             serialize::BLOCK_SOURCE_OUTPUT => {
-                mixer_projection::output_id(&self.device, profile, index)
+                mixer_projection::output_id(self.device.as_device(), profile, index)
             }
             _ => None,
         }
@@ -12078,7 +12195,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// value stays in the model; the device holds the OR with the enabled
     /// mute groups.
     fn apply_mute_group_override(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for (family, block, count) in [
             (
                 Family::Input,
@@ -12133,7 +12250,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     Value::Bool(expected),
                     row,
                 );
-                let outcome = plan.execute(&mut self.device);
+                let outcome = self.device.submit(&plan).0;
                 let actual = self.family_bool(family, index, FieldId::Mute);
                 self.reconcile_channel_bool_with(
                     id,
@@ -12190,7 +12307,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if let Some((_, value)) = self.extra.iter().rev().find(|(stored, _)| *stored == key) {
             return value_f32(value);
         }
-        serialize::default_block3(&self.device)
+        serialize::default_block3(self.device.as_device())
             .into_iter()
             .find(|(stored, _)| *stored == key)
             .map(|(_, value)| value_f32(&value))
@@ -12748,7 +12865,7 @@ mod tests {
         let pair = wire_pair(backend.device(), 4);
         let changed = backend.apply(&[(key, f32_value(64.0))]);
         assert_eq!(changed, vec![(key, f32_value(64.0))]);
-        assert!(backend.device.solo_at(ChannelId::Input(0), pair).unwrap());
+        assert!(backend.device_mut().solo_at(ChannelId::Input(0), pair).unwrap());
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&cell_key(0, 4, 2, 0)], f32_value(64.0));
@@ -12756,7 +12873,7 @@ mod tests {
 
         let changed = backend.apply(&[(key, f32_value(0.0))]);
         assert_eq!(changed, vec![(key, f32_value(0.0))]);
-        assert!(!backend.device.solo_at(ChannelId::Input(0), pair).unwrap());
+        assert!(!backend.device_mut().solo_at(ChannelId::Input(0), pair).unwrap());
     }
 
     #[test]
@@ -14993,7 +15110,7 @@ mod tests {
         );
         let _ = backend.write_monitor(0x0028, 2.0);
         assert!(
-            backend.device.input_pair_linked(1),
+            backend.device_mut().input_pair_linked(1),
             "a Talk source selection relinks its input pair"
         );
         assert_eq!(
@@ -15237,7 +15354,7 @@ mod tests {
     fn a_full_mixer_write_clears_an_absent_phones_cell() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let dest = backend.input_mix_destination(0);
-        let internal = display_to_internal(&backend.device, (dest - HARDWARE_DESTINATION_BASE) & !1);
+        let internal = display_to_internal(backend.device(), (dest - HARDWARE_DESTINATION_BASE) & !1);
         let pair = internal / 2;
         assert_eq!(pair, 0, "display pair 0 is Phones on the UCX");
         backend
@@ -15271,7 +15388,7 @@ mod tests {
     #[test]
     fn a_full_mixer_write_clears_an_absent_cell() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let internal = display_to_internal(&backend.device, 0);
+        let internal = display_to_internal(backend.device(), 0);
         let pair = internal / 2;
         backend
             .device_mut()
@@ -15307,7 +15424,7 @@ mod tests {
 
         for device in [MockDevice::open_ucx().unwrap(), MockDevice::open_uc().unwrap()] {
             let mut backend = CoreBackend::new(device);
-            let internal = display_to_internal(&backend.device, 0);
+            let internal = display_to_internal(backend.device(), 0);
             let pair = internal / 2;
             backend
                 .device_mut()
@@ -15332,7 +15449,7 @@ mod tests {
                     .map(|cell| cell.level),
                 Some(-12.0)
             );
-            assert!(!backend.device.inputs()[0].mute);
+            assert!(!backend.device_mut().inputs()[0].mute);
             backend.write_full_mixer();
             let actual = backend
                 .device()
@@ -15457,7 +15574,7 @@ mod tests {
         assert!(backend.device().output_linked(pair));
         assert!(backend.is_monitor_output_pair(pair));
         let display =
-            internal_to_display(&backend.device.output_display_order(), pair);
+            internal_to_display(&backend.device_mut().output_display_order(), pair);
         let split = channel_key(2, (display * 2) as u8, 0, 0);
         backend.load_state(&[(split, f32_value(0.0))]);
         assert_eq!(
@@ -17673,12 +17790,10 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        backend
-            .device
+        backend.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         // The stored shape after a join: the even row remains, the odd row
@@ -17700,24 +17815,20 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        backend
-            .device
+        backend.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         // Store the split shape while the pair is still unlinked, then
         // link it: the two materialised rows are the input to the join law.
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, false)
             .expect("unlink output pair");
         backend.set_cell(0, 0, 4, 0.0, -1.0, 0.0);
         backend.set_cell(0, 0, 5, 0.0, 1.0, 0.0);
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
         backend.repair_linked_output_cells();
@@ -17739,12 +17850,10 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        backend
-            .device
+        backend.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         backend.load_state(&[(cell_key(0, 4, 0, 0), f32_value(6.9897))]);
@@ -17767,24 +17876,20 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        source
-            .device
+        source.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        source
-            .device
+        source.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         source.set_cell(0, 0, 4, 6.9897, -0.2163, 0.0);
         let typed = source.persist_live_state();
 
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        restored
-            .device
+        restored.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        restored
-            .device
+        restored.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         restored.load_live_state(&typed).expect("typed load");
@@ -20661,7 +20766,7 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(
             blob.keys()
-                .filter(|key| crate::serialize::block5_chunk(&backend.device, key).is_some())
+                .filter(|key| crate::serialize::block5_chunk(backend.device(), key).is_some())
                 .count(),
             992,
             "118 named slots and 6 layout slots, eight chunks each"
