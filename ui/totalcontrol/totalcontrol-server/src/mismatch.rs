@@ -297,8 +297,7 @@ impl UcxComparison {
             let mut scene = backend.device().capture_scene();
             dump.apply_to_scene(&mut scene);
             backend
-                .device_mut()
-                .apply_scene(&scene)
+                .apply_mixer_scene(&scene)
                 .map_err(|error| error.to_string())?;
         }
         // A Main/Phones pair is linked by definition.  A saved split is
@@ -359,7 +358,7 @@ impl UcxComparison {
     /// predicates from the device model.
     fn apply_base_to_backend(&mut self) {
         let scene = self.base.clone();
-        if self.backend.device_mut().apply_scene(&scene).is_ok() {
+        if self.backend.apply_mixer_scene(&scene).is_ok() {
             self.backend.refresh_state();
             self.backend.refresh_link_leaves();
         }
@@ -373,8 +372,7 @@ impl UcxComparison {
     pub fn document(&mut self) -> Result<Vec<u8>, String> {
         let scene = self.base.clone();
         self.backend
-            .device_mut()
-            .apply_scene(&scene)
+            .apply_mixer_scene(&scene)
             .map_err(|error| error.to_string())?;
         // The offline backend holds the saved cell leaves plus any adopted
         // mixer records.  Rebuild the model and the link leaves from the
@@ -417,8 +415,7 @@ fn seed_mixer(
     let mut scene = backend.device().capture_scene();
     dump.apply_to_scene(&mut scene);
     backend
-        .device_mut()
-        .apply_scene(&scene)
+        .apply_mixer_scene(&scene)
         .map_err(|error| error.to_string())?;
     let profile = crate::mixer_profile::for_device(backend.device());
     Ok(crate::mixer_projection::project(backend.device(), profile))

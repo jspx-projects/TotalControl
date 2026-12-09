@@ -6,15 +6,15 @@
 //! operation immediately, preserving the call site's position in the
 //! action's write order. Reads go through `Deref<Target = D>`.
 //!
-//! `DerefMut` is transitional: it keeps not-yet-migrated direct calls
-//! compiling while the bypass clusters move behind `submit_now` one at a
-//! time. Removing it is the exit gate of the funnel migration
-//! (`docs/work/PROTOCOL-STORAGE-MIGRATION.md`); the direct-write ratchet
-//! in `write_plan.rs` tests counts what remains.
+//! There is deliberately no `DerefMut`: every mutable device method the
+//! server needs is either a gate submission or one of the passthroughs
+//! below (device-model accessors and lifecycle drains). The
+//! direct-write ratchet in `write_plan.rs` tests counts what remains
+//! outside the gate.
 
-use std::ops::{Deref, DerefMut};
+use std::ops::Deref;
 
-use totalcontrol_core::{Error, RmeDevice};
+use totalcontrol_core::{Error, InputChannel, OutputChannel, PlaybackChannel, RmeDevice};
 
 use crate::mixer_model::WriteOutcome;
 use crate::write_plan::{WriteOp, WritePlan};
@@ -37,10 +37,9 @@ impl<D: RmeDevice + Send> DeviceGate<D> {
         &self.device
     }
 
-    /// The wrapped device, mutably. Transitional: only for helpers that
-    /// take `&mut D` and have not moved behind the gate yet (reset
-    /// defaults, the backend's own `device_mut` accessor). New callers
-    /// must use `submit`/`submit_now`.
+    /// The wrapped device, mutably. Only for the backend's `device_mut`
+    /// accessor, which tests and the offline mismatch comparison use to
+    /// seed a mock model. Production writes use `submit`/`submit_now`.
     pub fn as_device_mut(&mut self) -> &mut D {
         &mut self.device
     }
@@ -72,6 +71,41 @@ impl<D: RmeDevice + Send> DeviceGate<D> {
     pub fn flush_control_writes(&self) -> Result<(), Error> {
         self.device.flush_control_writes()
     }
+
+    /// Reset the scalar strip defaults of every channel over a field
+    /// range, through the server's reset-defaults table. Model mutation
+    /// plus the device syncs that table performs; the gate owns the
+    /// mutable borrow.
+    pub fn reset_channel_defaults(&mut self, start: u16, end: u16) {
+        crate::reset_defaults::reset_channel_defaults(&mut self.device, start, end);
+    }
+
+    /// Drain pending device events. Lifecycle, not a mixer write.
+    pub fn poll_events(&mut self) -> Result<(), Error> {
+        self.device.poll_events()
+    }
+
+    /// The mutable input model. Passthrough: the typed model is mutated
+    /// through the device model in the load/reset paths, and the wire
+    /// syncs that follow go through gate submissions.
+    pub fn inputs_mut(&mut self) -> &mut [InputChannel] {
+        self.device.inputs_mut()
+    }
+
+    /// The mutable playback model. See `inputs_mut`.
+    pub fn playbacks_mut(&mut self) -> &mut [PlaybackChannel] {
+        self.device.playbacks_mut()
+    }
+
+    /// The mutable output model. See `inputs_mut`.
+    pub fn outputs_mut(&mut self) -> &mut [OutputChannel] {
+        self.device.outputs_mut()
+    }
+
+    /// The mutable device settings model. See `inputs_mut`.
+    pub fn settings_mut(&mut self) -> &mut totalcontrol_core::DeviceSettings {
+        self.device.settings_mut()
+    }
 }
 
 impl<D: RmeDevice + Send> Deref for DeviceGate<D> {
@@ -82,8 +116,4 @@ impl<D: RmeDevice + Send> Deref for DeviceGate<D> {
     }
 }
 
-impl<D: RmeDevice + Send> DerefMut for DeviceGate<D> {
-    fn deref_mut(&mut self) -> &mut D {
-        &mut self.device
-    }
-}
+

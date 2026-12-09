@@ -4427,9 +4427,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         );
     }
 
-    /// The device model, mutably.
+    /// The device model, mutably. Test and offline-comparison accessor:
+    /// production writes go through the gate (`submit`/`submit_now`).
     pub fn device_mut(&mut self) -> &mut D {
         self.device.as_device_mut()
+    }
+
+    /// Apply a captured mixer scene to the device model through the gate.
+    /// Used by the offline mismatch comparison on a mock backend; the
+    /// live scene apply is a scripted plan through the action path.
+    pub(crate) fn apply_mixer_scene(
+        &mut self,
+        scene: &totalcontrol_core::Scene,
+    ) -> Result<(), totalcontrol_core::Error> {
+        self.device.submit_now(WriteOp::ApplyScene(scene.clone()))
     }
 
     /// The device model.
@@ -10033,12 +10044,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Clear every channel EQ and dynamics processor to the reset defaults.
     fn clear_effects(&mut self) {
-        reset_defaults::reset_channel_defaults(self.device.as_device_mut(), 0x15, 0x2f);
+        self.device.reset_channel_defaults(0x15, 0x2f);
     }
 
     /// Reset the scalar strip defaults of every family over a field range.
     fn reset_channel_fields(&mut self, start: u16, end: u16) {
-        reset_defaults::reset_channel_defaults(self.device.as_device_mut(), start, end);
+        self.device.reset_channel_defaults(start, end);
         self.reset_host_fields(start, end);
     }
 
@@ -12854,7 +12865,7 @@ mod tests {
         let pair = wire_pair(backend.device(), 4);
         let changed = backend.apply(&[(key, f32_value(64.0))]);
         assert_eq!(changed, vec![(key, f32_value(64.0))]);
-        assert!(backend.device.solo_at(ChannelId::Input(0), pair).unwrap());
+        assert!(backend.device_mut().solo_at(ChannelId::Input(0), pair).unwrap());
         let blob: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(blob[&cell_key(0, 4, 2, 0)], f32_value(64.0));
@@ -12862,7 +12873,7 @@ mod tests {
 
         let changed = backend.apply(&[(key, f32_value(0.0))]);
         assert_eq!(changed, vec![(key, f32_value(0.0))]);
-        assert!(!backend.device.solo_at(ChannelId::Input(0), pair).unwrap());
+        assert!(!backend.device_mut().solo_at(ChannelId::Input(0), pair).unwrap());
     }
 
     #[test]
@@ -15099,7 +15110,7 @@ mod tests {
         );
         let _ = backend.write_monitor(0x0028, 2.0);
         assert!(
-            backend.device.input_pair_linked(1),
+            backend.device_mut().input_pair_linked(1),
             "a Talk source selection relinks its input pair"
         );
         assert_eq!(
@@ -15343,7 +15354,7 @@ mod tests {
     fn a_full_mixer_write_clears_an_absent_phones_cell() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let dest = backend.input_mix_destination(0);
-        let internal = display_to_internal(backend.device.as_device(), (dest - HARDWARE_DESTINATION_BASE) & !1);
+        let internal = display_to_internal(backend.device(), (dest - HARDWARE_DESTINATION_BASE) & !1);
         let pair = internal / 2;
         assert_eq!(pair, 0, "display pair 0 is Phones on the UCX");
         backend
@@ -15377,7 +15388,7 @@ mod tests {
     #[test]
     fn a_full_mixer_write_clears_an_absent_cell() {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        let internal = display_to_internal(backend.device.as_device(), 0);
+        let internal = display_to_internal(backend.device(), 0);
         let pair = internal / 2;
         backend
             .device_mut()
@@ -15413,7 +15424,7 @@ mod tests {
 
         for device in [MockDevice::open_ucx().unwrap(), MockDevice::open_uc().unwrap()] {
             let mut backend = CoreBackend::new(device);
-            let internal = display_to_internal(backend.device.as_device(), 0);
+            let internal = display_to_internal(backend.device(), 0);
             let pair = internal / 2;
             backend
                 .device_mut()
@@ -15438,7 +15449,7 @@ mod tests {
                     .map(|cell| cell.level),
                 Some(-12.0)
             );
-            assert!(!backend.device.inputs()[0].mute);
+            assert!(!backend.device_mut().inputs()[0].mute);
             backend.write_full_mixer();
             let actual = backend
                 .device()
@@ -15563,7 +15574,7 @@ mod tests {
         assert!(backend.device().output_linked(pair));
         assert!(backend.is_monitor_output_pair(pair));
         let display =
-            internal_to_display(&backend.device.output_display_order(), pair);
+            internal_to_display(&backend.device_mut().output_display_order(), pair);
         let split = channel_key(2, (display * 2) as u8, 0, 0);
         backend.load_state(&[(split, f32_value(0.0))]);
         assert_eq!(
@@ -17779,12 +17790,10 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        backend
-            .device
+        backend.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         // The stored shape after a join: the even row remains, the odd row
@@ -17806,24 +17815,20 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        backend
-            .device
+        backend.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         // Store the split shape while the pair is still unlinked, then
         // link it: the two materialised rows are the input to the join law.
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, false)
             .expect("unlink output pair");
         backend.set_cell(0, 0, 4, 0.0, -1.0, 0.0);
         backend.set_cell(0, 0, 5, 0.0, 1.0, 0.0);
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
         backend.repair_linked_output_cells();
@@ -17845,12 +17850,10 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend
-            .device
+        backend.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        backend
-            .device
+        backend.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         backend.load_state(&[(cell_key(0, 4, 0, 0), f32_value(6.9897))]);
@@ -17873,24 +17876,20 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
 
         let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        source
-            .device
+        source.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        source
-            .device
+        source.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         source.set_cell(0, 0, 4, 6.9897, -0.2163, 0.0);
         let typed = source.persist_live_state();
 
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        restored
-            .device
+        restored.device_mut()
             .set_output_linked(2, true)
             .expect("link output pair");
-        restored
-            .device
+        restored.device_mut()
             .set_input_pair_linked(0, false)
             .expect("mono input");
         restored.load_live_state(&typed).expect("typed load");
@@ -20767,7 +20766,7 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(
             blob.keys()
-                .filter(|key| crate::serialize::block5_chunk(backend.device.as_device(), key).is_some())
+                .filter(|key| crate::serialize::block5_chunk(backend.device(), key).is_some())
                 .count(),
             992,
             "118 named slots and 6 layout slots, eight chunks each"

@@ -11,7 +11,7 @@
 
 use totalcontrol_core::channel::InputEq;
 use totalcontrol_core::{
-    ChannelId, Dynamics, Echo, Error, Reverb, RmeDevice, TalkbackConfig,
+    ChannelId, Dynamics, Echo, Error, Reverb, RmeDevice, Scene, TalkbackConfig,
 };
 
 use crate::driver_map::DriverRow;
@@ -186,6 +186,10 @@ pub enum WriteOp {
     ClearAllRoutings,
     /// One output No Trim switch.
     NoTrim { channel: usize, on: bool },
+    /// Apply a whole mixer scene to the device model (offline/mock
+    /// mismatch comparison path; the live scene apply is a scripted
+    /// plan through the normal action path).
+    ApplyScene(Scene),
 }
 
 /// The device writes one action needs.
@@ -336,6 +340,7 @@ impl WriteOp {
                 | WriteOp::ResetNames
                 | WriteOp::ClearAllRoutings
                 | WriteOp::NoTrim { .. }
+                | WriteOp::ApplyScene(..)
         )
     }
 
@@ -423,6 +428,7 @@ impl WriteOp {
                 Ok(())
             }
             WriteOp::NoTrim { channel, on } => device.set_no_trim(*channel, *on),
+            WriteOp::ApplyScene(scene) => device.apply_scene(scene),
             WriteOp::MatrixCell { channel, block, gain } => {
                 device.set_matrix_cell(*channel, *block, *gain)
             }
@@ -547,7 +553,8 @@ impl WriteOp {
             | WriteOp::Trim { .. }
             | WriteOp::ResetNames
             | WriteOp::ClearAllRoutings
-            | WriteOp::NoTrim { .. } => self.execute_raw(device),
+            | WriteOp::NoTrim { .. }
+            | WriteOp::ApplyScene(..) => self.execute_raw(device),
         };
         match result {
             Ok(()) => WriteOutcome::Acked,
@@ -632,7 +639,8 @@ impl WriteOp {
             | WriteOp::Trim { .. }
             | WriteOp::ResetNames
             | WriteOp::ClearAllRoutings
-            | WriteOp::NoTrim { .. } => true,
+            | WriteOp::NoTrim { .. }
+            | WriteOp::ApplyScene(..) => true,
             WriteOp::PairVolume {
                 channel,
                 pair,
@@ -791,11 +799,9 @@ mod tests {
     /// `device_gate.rs` are the funnel itself and are excluded. The
     /// legacy GUI is out of scope and not scanned.
     ///
-    /// Any increase means a new direct device write bypassed the gate:
-    /// route it through `submit`/`submit_now` instead. A decrease is
-    /// progress: lower the baseline in the same change. The remaining
-    /// baseline is the mock-only scene apply in `mismatch.rs`, which
-    /// uses the backend's transitional `device_mut` accessor.
+    /// Any counted line means a direct device write bypassed the gate:
+    /// route it through `submit`/`submit_now` instead. The baseline is
+    /// zero and must stay zero.
     #[test]
     fn direct_device_write_census_matches_baseline() {
         const VERBS: [&str; 11] = [
@@ -811,7 +817,7 @@ mod tests {
             ".split_",
             ".refresh_",
         ];
-        const BASELINE: [(&str, usize); 1] = [("mismatch.rs", 4)];
+        const BASELINE: [(&str, usize); 0] = [];
 
         fn method_name(after_dot: &str) -> Option<String> {
             let name: String = after_dot
@@ -930,7 +936,7 @@ mod tests {
             "direct device write census changed; new direct writes must go \
              through the gate, reductions must lower the baseline"
         );
-        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 4);
+        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 0);
     }
 
     #[test]
