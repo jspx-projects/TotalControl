@@ -3332,16 +3332,19 @@ impl Fireface {
                 binding.wire
             )));
         };
-        if binding.codec != Codec::BoolWord {
-            return Err(Error::InvalidChannel(format!(
-                "unsupported codec for binding execution: {:?}",
-                binding.codec
-            )));
-        }
-        let Scalar::Bool(on) = scalar else {
-            return Err(Error::InvalidChannel(
-                "BoolWord binding requires a bool scalar".into(),
-            ));
+        let on = match (binding.codec, scalar) {
+            (Codec::BoolWord, Scalar::Bool(on)) => Some(on),
+            (Codec::LevelCodeWord, Scalar::Index(_))
+            | (Codec::IndexWord, Scalar::Index(_))
+            | (Codec::DbTenthsWord, Scalar::Number(_))
+            | (Codec::EqFieldWord, _)
+            | (Codec::DynamicsFieldWord, _) => None,
+            _ => {
+                return Err(Error::InvalidChannel(format!(
+                    "codec {:?} does not accept scalar {:?}",
+                    binding.codec, scalar
+                )))
+            }
         };
         if self.is_uc() {
             return Err(Error::InvalidChannel(
@@ -3354,6 +3357,7 @@ impl Fireface {
         // Field guards and model order mirror the setters.
         match binding.field {
             FieldId::Phase => {
+                let on = on.expect("bool scalar checked above");
                 self.write_word(
                     ucx::channel_reg(ucx::input_channel(input), offset),
                     on as u16,
@@ -3361,6 +3365,7 @@ impl Fireface {
                 self.inputs[input].phase = on;
             }
             FieldId::AutoSet => {
+                let on = on.expect("bool scalar checked above");
                 if input >= 2 {
                     return Err(Error::InvalidChannel(format!(
                         "input {input} has no AutoSet on the UCX"
@@ -3373,11 +3378,270 @@ impl Fireface {
                 self.inputs[input].autoset = on;
             }
             FieldId::Record => {
+                let on = on.expect("bool scalar checked above");
                 self.inputs[input].record = on;
                 self.write_word(
                     ucx::channel_reg(ucx::input_channel(input), offset),
                     on as u16,
                 )?;
+            }
+            FieldId::Phantom => {
+                let on = on.expect("bool scalar checked above");
+                if input >= 2 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no phantom switch on the UCX"
+                    )));
+                }
+                // Mirror the trait pair wrapper: a linked pair writes
+                // both members, addressed channel first.
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(target), offset),
+                        on as u16,
+                    )?;
+                    self.inputs[target].phantom = on;
+                }
+            }
+            FieldId::Instrument => {
+                let on = on.expect("bool scalar checked above");
+                if !(2..4).contains(&input) {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no instrument switch"
+                    )));
+                }
+                // Mirror the trait pair wrapper: linked pair writes both.
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(target), offset),
+                        on as u16,
+                    )?;
+                    self.inputs[target].instrument = on;
+                }
+            }
+            FieldId::ReferenceLevel => {
+                let Scalar::Index(raw) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "LevelCodeWord binding requires an index scalar".into(),
+                    ));
+                };
+                let raw = raw.min(u16::MAX as u32) as u16;
+                if (2..4).contains(&input) {
+                    let level =
+                        InputLevel::from_code(raw).unwrap_or(InputLevel::Plus4dBu);
+                    self.write_word(
+                        ucx::channel_reg(ucx::input_channel(input), offset),
+                        level.code(),
+                    )?;
+                }
+                self.inputs[input].ref_level = raw;
+                self.inputs[input].level = InputLevel::from_code(raw);
+            }
+            FieldId::PreampGain => {
+                let Scalar::Index(gain) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "IndexWord binding requires an index scalar".into(),
+                    ));
+                };
+                if input >= 4 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no preamp"
+                    )));
+                }
+                let max = if input < 2 { 65 } else { 24 };
+                let gain = gain.min(max);
+                let tenths = if input < 2 { gain * 10 } else { gain * 5 };
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    tenths.min(0xffff) as u16,
+                )?;
+                self.inputs[input].gain = Some(gain);
+            }
+            FieldId::FxSend => {
+                let Scalar::Number(db) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "DbTenthsWord binding requires a number scalar".into(),
+                    ));
+                };
+                let stored = if db <= -300.0 {
+                    -300.0
+                } else {
+                    db.clamp(-65.0, 0.0)
+                };
+                let word_db = stored.clamp(-65.0, 0.0);
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    (word_db * 10.0).round() as i16 as u16,
+                )?;
+                self.inputs[input].fx_send_db = stored;
+            }
+            FieldId::EqEnabled | FieldId::LowCutEnabled => {
+                let Scalar::Bool(on) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "EQ enable binding requires a bool scalar".into(),
+                    ));
+                };
+                if let Some(eq) = self.inputs[input].eq.as_mut() {
+                    if binding.field == FieldId::EqEnabled {
+                        eq.enabled = on;
+                    } else {
+                        eq.low_cut_enabled = on;
+                    }
+                }
+                self.sync_input_eq(input);
+                let settings = self.input_settings[input];
+                self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::LowCutFreq
+            | FieldId::EqBand1Freq
+            | FieldId::EqBand2Freq
+            | FieldId::EqBand3Freq
+            | FieldId::EqBand1Q
+            | FieldId::EqBand2Q
+            | FieldId::EqBand3Q
+            | FieldId::EqBand1Gain
+            | FieldId::EqBand2Gain
+            | FieldId::EqBand3Gain => {
+                let Scalar::Number(value) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "EQ field binding requires a number scalar".into(),
+                    ));
+                };
+                let eq = self.inputs[input].eq.as_mut();
+                match binding.field {
+                    FieldId::LowCutFreq => {
+                        if let Some(eq) = eq {
+                            eq.low_cut_freq_hz =
+                                value.round().clamp(20.0, 500.0) as u16;
+                        }
+                    }
+                    FieldId::EqBand1Freq | FieldId::EqBand2Freq | FieldId::EqBand3Freq => {
+                        let band = match binding.field {
+                            FieldId::EqBand1Freq => 0,
+                            FieldId::EqBand2Freq => 1,
+                            _ => 2,
+                        };
+                        if let Some(eq) = eq {
+                            eq.bands[band].freq_hz =
+                                value.round().clamp(20.0, 20_000.0) as u16;
+                        }
+                    }
+                    FieldId::EqBand1Q | FieldId::EqBand2Q | FieldId::EqBand3Q => {
+                        let band = match binding.field {
+                            FieldId::EqBand1Q => 0,
+                            FieldId::EqBand2Q => 1,
+                            _ => 2,
+                        };
+                        if let Some(eq) = eq {
+                            eq.bands[band].q = value.clamp(0.7, 5.0);
+                        }
+                    }
+                    _ => {
+                        let band = match binding.field {
+                            FieldId::EqBand1Gain => 0,
+                            FieldId::EqBand2Gain => 1,
+                            _ => 2,
+                        };
+                        if let Some(eq) = eq {
+                            eq.bands[band].gain_db = value.clamp(-20.0, 20.0);
+                        }
+                    }
+                }
+                self.sync_input_eq(input);
+                let settings = self.input_settings[input];
+                self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::LowCutSlope => {
+                let Scalar::Index(slope) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "EQ slope binding requires an index scalar".into(),
+                    ));
+                };
+                if let Some(eq) = self.inputs[input].eq.as_mut() {
+                    eq.low_cut_slope_db_oct = (slope.min(255) as u8).clamp(6, 24);
+                }
+                self.sync_input_eq(input);
+                let settings = self.input_settings[input];
+                self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::EqBand1Type | FieldId::EqBand3Type => {
+                let Scalar::Index(code) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "EQ type binding requires an index scalar".into(),
+                    ));
+                };
+                let band = if binding.field == FieldId::EqBand1Type { 0 } else { 2 };
+                let band_type = match (band, code.min(3)) {
+                    (0, 1) => EqBandType::LowShelf,
+                    (2, 1) => EqBandType::HighShelf,
+                    (2, 2) => EqBandType::LowPass,
+                    _ => EqBandType::Bell,
+                };
+                let Some(eq) = self.inputs[input].eq.as_mut() else {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no EQ"
+                    )));
+                };
+                eq.bands[band].band_type = band_type;
+                self.sync_input_eq(input);
+                let settings = self.input_settings[input];
+                self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::AutoLevelEnabled
+            | FieldId::DynamicsEnabled
+            | FieldId::AutoMaxGain
+            | FieldId::AutoHeadroom
+            | FieldId::AutoRise
+            | FieldId::CompGain
+            | FieldId::CompAttack
+            | FieldId::CompRelease
+            | FieldId::CompThreshold
+            | FieldId::CompRatio
+            | FieldId::ExpThreshold
+            | FieldId::ExpRatio => {
+                let Scalar::Number(value) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "dynamics binding requires a number scalar".into(),
+                    ));
+                };
+                let on = value >= 0.5;
+                let Some(dynamics) = self.inputs[input].dynamics.as_mut() else {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no dynamics"
+                    )));
+                };
+                match binding.field {
+                    FieldId::AutoLevelEnabled => dynamics.auto_level = on,
+                    FieldId::DynamicsEnabled => dynamics.on = on,
+                    FieldId::AutoMaxGain => dynamics.auto_max_gain_db = value.clamp(0.0, 18.0),
+                    FieldId::AutoHeadroom => dynamics.auto_headroom_db = value.clamp(3.0, 12.0),
+                    FieldId::AutoRise => dynamics.auto_rise_s = value.clamp(0.1, 9.9),
+                    FieldId::CompGain => dynamics.gain_db = value.clamp(-30.0, 30.0),
+                    FieldId::CompAttack => {
+                        dynamics.attack_ms = value.round().clamp(0.0, 200.0) as u16
+                    }
+                    FieldId::CompRelease => {
+                        dynamics.release_ms = value.round().clamp(100.0, 999.0) as u16
+                    }
+                    FieldId::CompThreshold => {
+                        dynamics.comp_threshold_db = value.clamp(-60.0, 0.0)
+                    }
+                    FieldId::CompRatio => dynamics.comp_ratio = value.clamp(1.0, 10.0),
+                    FieldId::ExpThreshold => {
+                        dynamics.exp_threshold_db = value.clamp(-99.0, -20.0)
+                    }
+                    _ => dynamics.exp_ratio = value.clamp(1.0, 10.0),
+                }
+                let mutated = *dynamics;
+                self.ucx_write_dynamics(ChannelId::Input(input), &mutated)?;
+                self.inputs[input].dynamics = Some(mutated.clamped());
             }
             other => {
                 return Err(Error::InvalidChannel(format!(
@@ -13425,6 +13689,229 @@ mod tests {
                 .unwrap();
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[2].record, machine.inputs()[2].record);
+        }
+    }
+
+    #[test]
+    fn machine_phantom_and_reference_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // Phantom on inputs 0/1 (pair-aware), error path on input 2.
+        for (idx, on) in [(0usize, true), (1, false), (2, true)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_phantom(idx, on);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Phantom).expect("phantom binding");
+            let machine_result = machine.apply_binding(binding, idx, Scalar::Bool(on));
+            assert_eq!(
+                setter_result.is_err(),
+                machine_result.is_err(),
+                "phantom idx {idx} error parity"
+            );
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].phantom, machine.inputs()[idx].phantom);
+        }
+        // ReferenceLevel: writes NN08 only on inputs 2/3; model-only
+        // elsewhere; unmapped codes fall back to the +4 dBu word.
+        for (idx, raw) in [(2usize, 1u32), (3, 99), (0, 1)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            dev.set_ref_level(idx, raw as u16).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding =
+                ucx_input_binding(FieldId::ReferenceLevel).expect("reference binding");
+            machine
+                .apply_binding(binding, idx, Scalar::Index(raw))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].ref_level, machine.inputs()[idx].ref_level);
+            assert_eq!(dev.inputs()[idx].level, machine.inputs()[idx].level);
+        }
+    }
+
+    #[test]
+    fn machine_gain_and_fx_send_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        for (idx, gain) in [(0usize, 10u32), (3, 30), (5, 1)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_gain(idx, gain);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::PreampGain).expect("gain binding");
+            let machine_result =
+                machine.apply_binding(binding, idx, Scalar::Index(gain));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].gain, machine.inputs()[idx].gain);
+        }
+        for (idx, db) in [(1usize, -6.5f32), (2, -400.0), (99, -1.0)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_channel_fx_send(ChannelId::Input(idx), db);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::FxSend).expect("fx send binding");
+            let machine_result =
+                machine.apply_binding(binding, idx, Scalar::Number(db));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            if idx < machine.inputs().len() {
+                assert_eq!(dev.inputs()[idx].fx_send_db, machine.inputs()[idx].fx_send_db);
+            }
+        }
+    }
+
+    #[test]
+    fn machine_eq_fields_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // EqEnabled (bool), band freq, band gain, band type (code 1 =
+        // LowShelf on band 1), low-cut slope (raw dB/oct index).
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_enabled(2, true).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::EqEnabled).unwrap(),
+                2,
+                Scalar::Bool(true),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[2].eq, machine.inputs()[2].eq);
+
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_band_freq(1, 0, 1000).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::EqBand1Freq).unwrap(),
+                1,
+                Scalar::Number(1000.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[1].eq, machine.inputs()[1].eq);
+
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_band_gain(4, 1, -6.0).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::EqBand2Gain).unwrap(),
+                4,
+                Scalar::Number(-6.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[4].eq, machine.inputs()[4].eq);
+
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_band_type(0, 0, EqBandType::LowShelf).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::EqBand1Type).unwrap(),
+                0,
+                Scalar::Index(1),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[0].eq, machine.inputs()[0].eq);
+
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        dev.set_eq_low_cut_slope(3, 12).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::LowCutSlope).unwrap(),
+                3,
+                Scalar::Index(12),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[3].eq, machine.inputs()[3].eq);
+        assert_eq!(dev.input_settings[3], machine.input_settings[3]);
+    }
+
+    #[test]
+    fn machine_dynamics_fields_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // CompGain through the whole-struct setter vs the machine.
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        let mut dynamics = dev.inputs()[0].dynamics.expect("dynamics present");
+        dynamics.gain_db = (-6.0f32).clamp(-30.0, 30.0);
+        dev.set_dynamics(ChannelId::Input(0), &dynamics).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::CompGain).unwrap(),
+                0,
+                Scalar::Number(-6.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[0].dynamics, machine.inputs()[0].dynamics);
+
+        // DynamicsEnabled via the 0/1 number form the server sends.
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        let mut dynamics = dev.inputs()[1].dynamics.expect("dynamics present");
+        dynamics.on = true;
+        dev.set_dynamics(ChannelId::Input(1), &dynamics).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::DynamicsEnabled).unwrap(),
+                1,
+                Scalar::Number(1.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[1].dynamics, machine.inputs()[1].dynamics);
+    }
+
+    #[test]
+    fn machine_instrument_matches_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        for (idx, on) in [(2usize, true), (3, false), (0, true)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_instrument(idx, on);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::Instrument).expect("instrument binding");
+            let machine_result = machine.apply_binding(binding, idx, Scalar::Bool(on));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].instrument, machine.inputs()[idx].instrument);
         }
     }
 

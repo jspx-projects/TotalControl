@@ -188,7 +188,7 @@ impl DriverRow {
         &self,
         device: &mut D,
         channel: ChannelId,
-        on: bool,
+        scalar: Scalar,
     ) -> Option<WriteOutcome> {
         let DeviceWrite::UcxChannel { offset } = self.write else {
             return None;
@@ -204,7 +204,7 @@ impl DriverRow {
         let ChannelId::Input(index) = channel else {
             return None;
         };
-        Some(match device.apply_binding(binding, index, Scalar::Bool(on)) {
+        Some(match device.apply_binding(binding, index, scalar) {
             Ok(()) => WriteOutcome::Acked,
             Err(error) => {
                 log::warn!("binding write failed for {:?}: {error}", self.field);
@@ -242,7 +242,7 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
                     return outcome;
                 }
                 match device.set_phase(index, on) {
@@ -260,6 +260,9 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
+                    return outcome;
+                }
                 match device.set_input_phantom(index, on) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
@@ -275,6 +278,9 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
+                    return outcome;
+                }
                 match device.set_input_instrument(index, on) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
@@ -290,7 +296,7 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
                     return outcome;
                 }
                 match device.set_input_record(index, on) {
@@ -308,7 +314,7 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
                     return outcome;
                 }
                 match device.set_autoset(index, on) {
@@ -356,7 +362,13 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                match device.set_input_gain(index, gain.round().max(0.0) as u32) {
+                let gain = gain.round().max(0.0) as u32;
+                if let Some(outcome) =
+                    self.execute_binding(device, channel, Scalar::Index(gain))
+                {
+                    return outcome;
+                }
+                match device.set_input_gain(index, gain) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
                         log::warn!("input {index} gain write failed: {error}");
@@ -371,7 +383,13 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                match device.set_ref_level(index, code.round().clamp(0.0, 255.0) as u16) {
+                let raw = code.round().clamp(0.0, 255.0) as u16;
+                if let Some(outcome) =
+                    self.execute_binding(device, channel, Scalar::Index(raw as u32))
+                {
+                    return outcome;
+                }
+                match device.set_ref_level(index, raw) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
                         log::warn!("input {index} reference level write failed: {error}");
@@ -386,6 +404,10 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Number(db))
+                {
+                    return outcome;
+                }
                 match device.set_channel_fx_send(channel, db) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
@@ -410,10 +432,10 @@ impl DriverRow {
                 }
             }
             (Family::Input, field) if is_input_eq_field(field) => {
-                execute_input_eq(device, channel, field, value)
+                execute_input_eq(self, device, channel, field, value)
             }
             (Family::Input, field) if is_input_dynamics_field(field) => {
-                execute_input_dynamics(device, channel, field, value)
+                execute_input_dynamics(self, device, channel, field, value)
             }
             (Family::Playback, FieldId::Mute) => {
                 let Value::Bool(on) = value else {
@@ -581,6 +603,7 @@ fn is_input_eq_field(field: FieldId) -> bool {
 
 /// Execute one input EQ write through the decoded granular setters.
 fn execute_input_eq<D: RmeDevice>(
+    row: &DriverRow,
     device: &mut D,
     channel: ChannelId,
     field: FieldId,
@@ -589,6 +612,34 @@ fn execute_input_eq<D: RmeDevice>(
     let ChannelId::Input(index) = channel else {
         return WriteOutcome::Rejected;
     };
+    // Binding first: scalar conversion mirrors the setter arms below.
+    let scalar = match field {
+        FieldId::EqEnabled | FieldId::LowCutEnabled => match value {
+            Value::Bool(on) => Some(Scalar::Bool(on)),
+            _ => None,
+        },
+        FieldId::LowCutSlope => match value {
+            Value::Number(code) => {
+                Some(Scalar::Index(reset_defaults::low_cut_slope_db(code) as u32))
+            }
+            _ => None,
+        },
+        FieldId::EqBand1Type | FieldId::EqBand3Type => match value {
+            Value::Number(code) => {
+                Some(Scalar::Index(code.round().clamp(0.0, 3.0) as u32))
+            }
+            _ => None,
+        },
+        _ => match value {
+            Value::Number(number) => Some(Scalar::Number(number)),
+            _ => None,
+        },
+    };
+    if let Some(scalar) = scalar {
+        if let Some(outcome) = row.execute_binding(device, channel, scalar) {
+            return outcome;
+        }
+    }
     let result = match field {
         FieldId::LowCutEnabled => {
             let Value::Bool(on) = value else {
@@ -712,6 +763,7 @@ fn is_input_dynamics_field(field: FieldId) -> bool {
 
 /// Execute one input dynamics write through the whole-struct device setter.
 fn execute_input_dynamics<D: RmeDevice>(
+    row: &DriverRow,
     device: &mut D,
     channel: ChannelId,
     field: FieldId,
@@ -734,6 +786,17 @@ fn execute_input_dynamics<D: RmeDevice>(
     let Some(property) = crate::remote_map::channel_property(Family::Input, field) else {
         return WriteOutcome::Rejected;
     };
+    // Binding first when a dynamics block exists to mutate. Without
+    // one the setter path below rejects, as before.
+    let has_dynamics = device
+        .inputs()
+        .get(index)
+        .is_some_and(|input| input.dynamics.is_some());
+    if has_dynamics {
+        if let Some(outcome) = row.execute_binding(device, channel, Scalar::Number(number)) {
+            return outcome;
+        }
+    }
     let dynamics = {
         let Some(input) = device.inputs_mut().get_mut(index) else {
             return WriteOutcome::Rejected;
@@ -799,10 +862,12 @@ pub fn uc_rows() -> &'static [DriverRow] {
 
 /// The driver map for one semantic device profile.
 pub fn for_profile(profile: &DeviceProfile) -> &'static DriverMap {
-    if profile.model == UC.model {
-        &UC
-    } else {
-        &UCX
+    // Exact match only, matching `mixer_profile::for_device`: an
+    // unknown profile must never receive another class's rows.
+    match profile.model {
+        model if model == UC.model => &UC,
+        model if model == UCX.model => &UCX,
+        model => panic!("no driver map for profile model {model:?}"),
     }
 }
 

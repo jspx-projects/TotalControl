@@ -77,6 +77,24 @@ pub struct MockDevice {
 }
 
 impl MockDevice {
+    fn mock_dynamics_field(
+        &mut self,
+        input: usize,
+        mutate: impl Fn(&mut Dynamics),
+    ) -> Result<(), Error> {
+        let Some(d) = self
+            .inputs
+            .get_mut(input)
+            .and_then(|channel| channel.dynamics.as_mut())
+        else {
+            return Err(Error::InvalidChannel(format!(
+                "input {input} has no dynamics"
+            )));
+        };
+        mutate(d);
+        let copy = *d;
+        self.set_dynamics(ChannelId::Input(input), &copy)
+    }
     /// Whether this in-memory device is the UCX rather than the UC.
     pub fn is_ucx(&self) -> bool {
         std::ptr::eq(self.profile, &UCX_PROFILE)
@@ -435,6 +453,16 @@ impl MockDevice {
             .eq
             .as_mut()
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx} has no EQ")))
+    }
+}
+
+/// Mirror of the server's band-type code map for the mock machine.
+fn mock_band_type(band: usize, code: u32) -> EqBandType {
+    match (band, code.min(3)) {
+        (0, 1) => EqBandType::LowShelf,
+        (2, 1) => EqBandType::HighShelf,
+        (2, 2) => EqBandType::LowPass,
+        _ => EqBandType::Bell,
     }
 }
 
@@ -1390,16 +1418,99 @@ impl RmeDevice for MockDevice {
         scalar: totalcontrol_protocol::Scalar,
     ) -> Result<(), Error> {
         use totalcontrol_protocol::{FieldId, Scalar};
-        let Scalar::Bool(on) = scalar else {
-            return Err(Error::InvalidChannel(
-                "binding machine requires a bool scalar".into(),
-            ));
-        };
-        match binding.field {
-            FieldId::Phase => self.set_phase(input, on),
-            FieldId::AutoSet => self.set_autoset(input, on),
-            FieldId::Record => self.set_input_record(input, on),
-            other => Err(Error::InvalidChannel(format!(
+        match (binding.field, scalar) {
+            (FieldId::Phase, Scalar::Bool(on)) => self.set_phase(input, on),
+            (FieldId::AutoSet, Scalar::Bool(on)) => self.set_autoset(input, on),
+            (FieldId::Record, Scalar::Bool(on)) => self.set_input_record(input, on),
+            (FieldId::Phantom, Scalar::Bool(on)) => self.set_input_phantom(input, on),
+            (FieldId::Instrument, Scalar::Bool(on)) => {
+                self.set_input_instrument(input, on)
+            }
+            (FieldId::ReferenceLevel, Scalar::Index(raw)) => {
+                self.set_ref_level(input, raw.min(u16::MAX as u32) as u16)
+            }
+            (FieldId::PreampGain, Scalar::Index(gain)) => self.set_input_gain(input, gain),
+            (FieldId::FxSend, Scalar::Number(db)) => {
+                self.set_channel_fx_send(ChannelId::Input(input), db)
+            }
+            (FieldId::EqEnabled, Scalar::Bool(on)) => self.set_eq_enabled(input, on),
+            (FieldId::LowCutEnabled, Scalar::Bool(on)) => {
+                self.set_eq_low_cut_enabled(input, on)
+            }
+            (FieldId::LowCutFreq, Scalar::Number(hz)) => {
+                self.set_eq_low_cut_freq(input, hz.round().clamp(20.0, 500.0) as u16)
+            }
+            (FieldId::LowCutSlope, Scalar::Index(slope)) => {
+                self.set_eq_low_cut_slope(input, slope.min(255) as u8)
+            }
+            (FieldId::EqBand1Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 0, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand2Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 1, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand3Freq, Scalar::Number(hz)) => {
+                self.set_eq_band_freq(input, 2, hz.round().clamp(20.0, 20_000.0) as u16)
+            }
+            (FieldId::EqBand1Q, Scalar::Number(q)) => self.set_eq_band_q(input, 0, q),
+            (FieldId::EqBand2Q, Scalar::Number(q)) => self.set_eq_band_q(input, 1, q),
+            (FieldId::EqBand3Q, Scalar::Number(q)) => self.set_eq_band_q(input, 2, q),
+            (FieldId::EqBand1Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 0, db)
+            }
+            (FieldId::EqBand2Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 1, db)
+            }
+            (FieldId::EqBand3Gain, Scalar::Number(db)) => {
+                self.set_eq_band_gain(input, 2, db)
+            }
+            (FieldId::EqBand1Type, Scalar::Index(code)) => {
+                self.set_eq_band_type(input, 0, mock_band_type(0, code))
+            }
+            (FieldId::EqBand3Type, Scalar::Index(code)) => {
+                self.set_eq_band_type(input, 2, mock_band_type(2, code))
+            }
+            (FieldId::DynamicsEnabled, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.on = v >= 0.5)
+            }
+            (FieldId::AutoLevelEnabled, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_level = v >= 0.5)
+            }
+            (FieldId::AutoMaxGain, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_max_gain_db = v.clamp(0.0, 18.0))
+            }
+            (FieldId::AutoHeadroom, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_headroom_db = v.clamp(3.0, 12.0))
+            }
+            (FieldId::AutoRise, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_rise_s = v.clamp(0.1, 9.9))
+            }
+            (FieldId::CompGain, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.gain_db = v.clamp(-30.0, 30.0))
+            }
+            (FieldId::CompAttack, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| {
+                    d.attack_ms = v.round().clamp(0.0, 200.0) as u16
+                })
+            }
+            (FieldId::CompRelease, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| {
+                    d.release_ms = v.round().clamp(100.0, 999.0) as u16
+                })
+            }
+            (FieldId::CompThreshold, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.comp_threshold_db = v.clamp(-60.0, 0.0))
+            }
+            (FieldId::CompRatio, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.comp_ratio = v.clamp(1.0, 10.0))
+            }
+            (FieldId::ExpThreshold, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.exp_threshold_db = v.clamp(-99.0, -20.0))
+            }
+            (FieldId::ExpRatio, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.exp_ratio = v.clamp(1.0, 10.0))
+            }
+            (other, _) => Err(Error::InvalidChannel(format!(
                 "no mock machine update for field {other:?}"
             ))),
         }
