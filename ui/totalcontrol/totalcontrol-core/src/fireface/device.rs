@@ -3283,6 +3283,101 @@ impl Fireface {
         )
     }
 
+    /// Execute one UC protocol binding against this backend.
+    /// Arms mirror the UC setters: switch/reference writes are masked
+    /// read-modify-writes of the `0x17` word, preamp gains rewrite all
+    /// four words (driver flush law), phase uses the `0x18` form.
+    fn apply_uc_binding(
+        &mut self,
+        binding: &totalcontrol_protocol::FieldBinding,
+        channel: ChannelId,
+        scalar: totalcontrol_protocol::Scalar,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{Codec, FieldId, Scalar, WireWrite};
+        let ChannelId::Input(input) = channel else {
+            return Err(Error::InvalidChannel(format!(
+                "UC binding requires an input channel, got {channel:?}"
+            )));
+        };
+        match (binding.field, binding.wire, binding.codec, scalar) {
+            (FieldId::Phase, WireWrite::UcVendor { request: 0x18 }, Codec::PhaseWord, Scalar::Bool(on)) => {
+                self.uc_write_phase(input, on)?;
+                self.inputs[input].phase = on;
+                Ok(())
+            }
+            (FieldId::Phantom, WireWrite::UcMaskedRegister { request: 0x17, .. }, Codec::MaskedBoolWord, Scalar::Bool(on)) => {
+                if input >= 2 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no phantom switch on the UC"
+                    )));
+                }
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.uc_write_switch(1u16 << target, on)?;
+                    self.inputs[target].phantom = on;
+                }
+                Ok(())
+            }
+            (FieldId::Pad, WireWrite::UcMaskedRegister { request: 0x17, .. }, Codec::MaskedBoolWord, Scalar::Bool(on)) => {
+                if !(2..4).contains(&input) {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no pad"
+                    )));
+                }
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.uc_write_switch(1 << (5 - target), on)?;
+                    self.inputs[target].pad = on;
+                }
+                Ok(())
+            }
+            (FieldId::Instrument, WireWrite::UcMaskedRegister { request: 0x17, .. }, Codec::MaskedBoolWord, Scalar::Bool(on)) => {
+                if !(2..4).contains(&input) {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no instrument switch"
+                    )));
+                }
+                let mut targets = vec![input];
+                if self.input_pair_linked(input / 2) {
+                    targets.push(input ^ 1);
+                }
+                for target in targets {
+                    self.uc_write_switch(1 << (7 - target), on)?;
+                    self.inputs[target].instrument = on;
+                }
+                Ok(())
+            }
+            (FieldId::ReferenceLevel, WireWrite::UcMaskedRegister { request: 0x17, .. }, Codec::RefCodeWord { shift }, Scalar::Index(raw)) => {
+                self.write_uc_reference(shift as u16, raw.min(u16::MAX as u32) as u16)
+            }
+            (FieldId::PreampGain, WireWrite::UcVendor { request: 0x1a }, Codec::IndexWord, Scalar::Index(gain)) => {
+                if input >= 4 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no preamp"
+                    )));
+                }
+                let clamped = gain.min(if input < 2 { 65 } else { 36 });
+                self.inputs[input].gain = Some(clamped);
+                for i in 0..4 {
+                    let max = if i < 2 { 65 } else { 36 };
+                    let g = self.inputs[i].gain.unwrap_or(0).min(max);
+                    self.vendor_out(protocol::req::PGA, g as u16, i as u16)?;
+                }
+                Ok(())
+            }
+            _ => Err(Error::InvalidChannel(format!(
+                "unsupported UC binding {:?} {:?} {:?} {:?}",
+                binding.field, binding.wire, binding.codec, scalar
+            ))),
+        }
+    }
+
     /// Execute one protocol binding against this backend: the generic
     /// writing machine for atomic UCX-class input bool words.
     ///
@@ -3294,9 +3389,18 @@ impl Fireface {
     pub fn apply_binding(
         &mut self,
         binding: &totalcontrol_protocol::FieldBinding,
-        input: usize,
+        channel: ChannelId,
+        _dest: Option<u8>,
         scalar: totalcontrol_protocol::Scalar,
     ) -> Result<(), Error> {
+        if self.is_uc() {
+            return self.apply_uc_binding(binding, channel, scalar);
+        }
+        let ChannelId::Input(input) = channel else {
+            return Err(Error::InvalidChannel(format!(
+                "UCX binding requires an input channel, got {channel:?}"
+            )));
+        };
         use totalcontrol_protocol::{Codec, FieldId, Scalar, WireWrite};
         let totalcontrol_protocol::WireWrite::UcxChannelWord { offset } = binding.wire else {
             return Err(Error::InvalidChannel(format!(
@@ -3318,11 +3422,6 @@ impl Fireface {
                 )))
             }
         };
-        if self.is_uc() {
-            return Err(Error::InvalidChannel(
-                "UCX-class binding executed on a UC backend".into(),
-            ));
-        }
         if input >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("input {input}")));
         }
@@ -8632,10 +8731,11 @@ impl RmeDevice for Fireface {
     fn apply_binding(
         &mut self,
         binding: &totalcontrol_protocol::FieldBinding,
-        input: usize,
+        channel: ChannelId,
+        dest: Option<u8>,
         scalar: totalcontrol_protocol::Scalar,
     ) -> Result<(), Error> {
-        Fireface::apply_binding(self, binding, input, scalar)
+        Fireface::apply_binding(self, binding, channel, dest, scalar)
     }
 
     fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
@@ -14174,7 +14274,7 @@ mod tests {
             machine_writes.lock().unwrap().clear();
             let binding = ucx_input_binding(FieldId::Phase).expect("phase binding");
             machine
-                .apply_binding(binding, 3, Scalar::Bool(on))
+                .apply_binding(binding, ChannelId::Input(3), None, Scalar::Bool(on))
                 .unwrap();
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[3].phase, machine.inputs()[3].phase);
@@ -14187,7 +14287,7 @@ mod tests {
             machine_writes.lock().unwrap().clear();
             let binding = ucx_input_binding(FieldId::AutoSet).expect("autoset binding");
             machine
-                .apply_binding(binding, 1, Scalar::Bool(on))
+                .apply_binding(binding, ChannelId::Input(1), None, Scalar::Bool(on))
                 .unwrap();
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[1].autoset, machine.inputs()[1].autoset);
@@ -14200,7 +14300,7 @@ mod tests {
             machine_writes.lock().unwrap().clear();
             let binding = ucx_input_binding(FieldId::Record).expect("record binding");
             machine
-                .apply_binding(binding, 2, Scalar::Bool(on))
+                .apply_binding(binding, ChannelId::Input(2), None, Scalar::Bool(on))
                 .unwrap();
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[2].record, machine.inputs()[2].record);
@@ -14219,7 +14319,7 @@ mod tests {
             let (mut machine, machine_writes) = open(Model::Ucx);
             machine_writes.lock().unwrap().clear();
             let binding = ucx_input_binding(FieldId::Phantom).expect("phantom binding");
-            let machine_result = machine.apply_binding(binding, idx, Scalar::Bool(on));
+            let machine_result = machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Bool(on));
             assert_eq!(
                 setter_result.is_err(),
                 machine_result.is_err(),
@@ -14240,7 +14340,7 @@ mod tests {
             let binding =
                 ucx_input_binding(FieldId::ReferenceLevel).expect("reference binding");
             machine
-                .apply_binding(binding, idx, Scalar::Index(raw))
+                .apply_binding(binding, ChannelId::Input(idx), None, Scalar::Index(raw))
                 .unwrap();
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[idx].ref_level, machine.inputs()[idx].ref_level);
@@ -14260,7 +14360,7 @@ mod tests {
             machine_writes.lock().unwrap().clear();
             let binding = ucx_input_binding(FieldId::PreampGain).expect("gain binding");
             let machine_result =
-                machine.apply_binding(binding, idx, Scalar::Index(gain));
+                machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Index(gain));
             assert_eq!(setter_result.is_err(), machine_result.is_err());
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[idx].gain, machine.inputs()[idx].gain);
@@ -14274,13 +14374,110 @@ mod tests {
             machine_writes.lock().unwrap().clear();
             let binding = ucx_input_binding(FieldId::FxSend).expect("fx send binding");
             let machine_result =
-                machine.apply_binding(binding, idx, Scalar::Number(db));
+                machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Number(db));
             assert_eq!(setter_result.is_err(), machine_result.is_err());
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             if idx < machine.inputs().len() {
                 assert_eq!(dev.inputs()[idx].fx_send_db, machine.inputs()[idx].fx_send_db);
             }
         }
+    }
+
+    #[test]
+    fn uc_machine_bindings_match_setter_frames() {
+        use totalcontrol_protocol::{uc_input_binding, FieldId, Scalar};
+        // Phase: the 0x18 form, error parity past input 3.
+        for (idx, on) in [(0usize, true), (1, false), (3, true), (4, true)] {
+            let (mut dev, writes) = open(Model::Uc);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_phase(idx, on);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Uc);
+            machine_writes.lock().unwrap().clear();
+            let binding = uc_input_binding(FieldId::Phase).expect("uc phase binding");
+            let machine_result =
+                machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Bool(on));
+            assert_eq!(setter_result.is_err(), machine_result.is_err(), "phase idx {idx}");
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            if idx < 4 {
+                assert_eq!(dev.inputs()[idx].phase, machine.inputs()[idx].phase);
+            }
+        }
+        // Masked 0x17 switches: phantom (inputs 0/1), pad and instrument
+        // (inputs 2/3), pair-aware through both paths.
+        for (field, idx, on) in [
+            (FieldId::Phantom, 0usize, true),
+            (FieldId::Phantom, 1, false),
+            (FieldId::Phantom, 2, true),
+            (FieldId::Pad, 2, true),
+            (FieldId::Pad, 3, false),
+            (FieldId::Pad, 0, true),
+            (FieldId::Instrument, 2, true),
+            (FieldId::Instrument, 3, true),
+            (FieldId::Instrument, 1, true),
+        ] {
+            let (mut dev, writes) = open(Model::Uc);
+            writes.lock().unwrap().clear();
+            let setter_result = match field {
+                FieldId::Phantom => dev.set_input_phantom(idx, on),
+                FieldId::Pad => dev.set_input_pad(idx, on),
+                _ => dev.set_input_instrument(idx, on),
+            };
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Uc);
+            machine_writes.lock().unwrap().clear();
+            let binding = uc_input_binding(field).expect("uc switch binding");
+            let machine_result =
+                machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Bool(on));
+            assert_eq!(
+                setter_result.is_err(),
+                machine_result.is_err(),
+                "{field:?} idx {idx} error parity"
+            );
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap(), "{field:?} idx {idx}");
+        }
+        // ReferenceLevel: the UC binding is the line-in reference word
+        // (bits 9:8 under mask 0x0fc0), mirroring set_line_in_ref.
+        for code in [0u32, 1, 3] {
+            let (mut dev, writes) = open(Model::Uc);
+            writes.lock().unwrap().clear();
+            dev.set_line_in_ref(code as u16).unwrap();
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Uc);
+            machine_writes.lock().unwrap().clear();
+            let binding = uc_input_binding(FieldId::ReferenceLevel).expect("uc reference binding");
+            machine
+                .apply_binding(binding, ChannelId::Input(0), None, Scalar::Index(code))
+                .unwrap();
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.settings.line_in_ref, machine.settings.line_in_ref);
+        }
+        // PreampGain: the machine rewrites all four PGA words from the
+        // model (driver flush law), unlike the single-word setter.
+        let (mut machine, machine_writes) = open(Model::Uc);
+        machine.set_input_gain(0, 10).unwrap();
+        machine.set_input_gain(2, 12).unwrap();
+        machine_writes.lock().unwrap().clear();
+        let binding = uc_input_binding(FieldId::PreampGain).expect("uc preamp binding");
+        machine
+            .apply_binding(binding, ChannelId::Input(1), None, Scalar::Index(20))
+            .unwrap();
+        assert_eq!(
+            *machine_writes.lock().unwrap(),
+            vec![
+                Write::Vendor(protocol::req::PGA, 10, 0),
+                Write::Vendor(protocol::req::PGA, 20, 1),
+                Write::Vendor(protocol::req::PGA, 12, 2),
+                Write::Vendor(protocol::req::PGA, 0, 3),
+            ]
+        );
+        assert_eq!(machine.inputs()[1].gain, Some(20));
+        // Past the preamps the machine rejects without writing.
+        machine_writes.lock().unwrap().clear();
+        let rejected =
+            machine.apply_binding(binding, ChannelId::Input(4), None, Scalar::Index(1));
+        assert!(rejected.is_err());
+        assert!(machine_writes.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -14297,7 +14494,8 @@ mod tests {
         machine
             .apply_binding(
                 ucx_input_binding(FieldId::EqEnabled).unwrap(),
-                2,
+                ChannelId::Input(2),
+                None,
                 Scalar::Bool(true),
             )
             .unwrap();
@@ -14313,7 +14511,8 @@ mod tests {
         machine
             .apply_binding(
                 ucx_input_binding(FieldId::EqBand1Freq).unwrap(),
-                1,
+                ChannelId::Input(1),
+                None,
                 Scalar::Number(1000.0),
             )
             .unwrap();
@@ -14329,7 +14528,8 @@ mod tests {
         machine
             .apply_binding(
                 ucx_input_binding(FieldId::EqBand2Gain).unwrap(),
-                4,
+                ChannelId::Input(4),
+                None,
                 Scalar::Number(-6.0),
             )
             .unwrap();
@@ -14345,7 +14545,8 @@ mod tests {
         machine
             .apply_binding(
                 ucx_input_binding(FieldId::EqBand1Type).unwrap(),
-                0,
+                ChannelId::Input(0),
+                None,
                 Scalar::Index(1),
             )
             .unwrap();
@@ -14361,7 +14562,8 @@ mod tests {
         machine
             .apply_binding(
                 ucx_input_binding(FieldId::LowCutSlope).unwrap(),
-                3,
+                ChannelId::Input(3),
+                None,
                 Scalar::Index(12),
             )
             .unwrap();
@@ -14385,7 +14587,8 @@ mod tests {
         machine
             .apply_binding(
                 ucx_input_binding(FieldId::CompGain).unwrap(),
-                0,
+                ChannelId::Input(0),
+                None,
                 Scalar::Number(-6.0),
             )
             .unwrap();
@@ -14404,7 +14607,8 @@ mod tests {
         machine
             .apply_binding(
                 ucx_input_binding(FieldId::DynamicsEnabled).unwrap(),
-                1,
+                ChannelId::Input(1),
+                None,
                 Scalar::Number(1.0),
             )
             .unwrap();
@@ -14423,7 +14627,7 @@ mod tests {
             let (mut machine, machine_writes) = open(Model::Ucx);
             machine_writes.lock().unwrap().clear();
             let binding = ucx_input_binding(FieldId::Instrument).expect("instrument binding");
-            let machine_result = machine.apply_binding(binding, idx, Scalar::Bool(on));
+            let machine_result = machine.apply_binding(binding, ChannelId::Input(idx), None, Scalar::Bool(on));
             assert_eq!(setter_result.is_err(), machine_result.is_err());
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[idx].instrument, machine.inputs()[idx].instrument);

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use totalcontrol_core::fireface::protocol::req;
 use totalcontrol_core::{ChannelId, RmeDevice};
 
-use totalcontrol_protocol::{ucx_input_binding, Scalar, WireWrite};
+use totalcontrol_protocol::{uc_input_binding, ucx_input_binding, Scalar, WireWrite};
 
 use crate::mixer_model::{Family, FieldId, Value, WriteOutcome};
 use crate::mixer_profile::DeviceProfile;
@@ -181,30 +181,43 @@ impl DriverRow {
     /// performs it.  A row that is open or unsupported is rejected before any
     /// device call.
     /// Execute this row through the writing machine when the row's
-    /// wire form is a UCX channel word with a matching atomic binding.
-    /// Returns `None` outside that case; the caller keeps its setter
-    /// path (UC rows, non-atomic fields).
+    /// wire form has a matching atomic binding (UCX channel word, or
+    /// UC vendor/masked-register request). Returns `None` outside
+    /// that case; the caller keeps its setter path.
     fn execute_binding<D: RmeDevice>(
         &self,
         device: &mut D,
         channel: ChannelId,
         scalar: Scalar,
     ) -> Option<WriteOutcome> {
-        let DeviceWrite::UcxChannel { offset } = self.write else {
-            return None;
+        let binding = match self.write {
+            DeviceWrite::UcxChannel { offset } => {
+                let binding = ucx_input_binding(self.field)?;
+                match binding.wire {
+                    WireWrite::UcxChannelWord { offset: bound } if bound == offset => binding,
+                    _ => return None,
+                }
+            }
+            DeviceWrite::UcVendor { request } => {
+                let binding = uc_input_binding(self.field)?;
+                let bound_request = match binding.wire {
+                    WireWrite::UcVendor { request: bound }
+                    | WireWrite::UcMaskedRegister {
+                        request: bound, ..
+                    } => bound,
+                    _ => return None,
+                };
+                if bound_request != request {
+                    return None;
+                }
+                binding
+            }
+            _ => return None,
         };
-        let binding = ucx_input_binding(self.field)?;
         if binding.family != self.family {
             return None;
         }
-        match binding.wire {
-            WireWrite::UcxChannelWord { offset: bound } if bound == offset => {}
-            _ => return None,
-        }
-        let ChannelId::Input(index) = channel else {
-            return None;
-        };
-        Some(match device.apply_binding(binding, index, scalar) {
+        Some(match device.apply_binding(binding, channel, None, scalar) {
             Ok(()) => WriteOutcome::Acked,
             Err(error) => {
                 log::warn!("binding write failed for {:?}: {error}", self.field);
@@ -332,6 +345,9 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Bool(on)) {
+                    return outcome;
+                }
                 match device.set_input_pad(index, on) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
