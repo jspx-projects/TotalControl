@@ -201,10 +201,7 @@ impl DriverRow {
             WireWrite::UcxChannelWord { offset: bound } if bound == offset => {}
             _ => return None,
         }
-        let ChannelId::Input(index) = channel else {
-            return None;
-        };
-        Some(match device.apply_binding(binding, index, scalar) {
+        Some(match device.apply_binding(binding, channel, None, scalar) {
             Ok(()) => WriteOutcome::Acked,
             Err(error) => {
                 log::warn!("binding write failed for {:?}: {error}", self.field);

@@ -183,6 +183,9 @@ pub enum WireWrite {
     UcMatrix,
     /// The UC output-channel level request; the master is kept in step.
     UcOutputLevel,
+    /// A UC masked register write: read-modify-write of the request's
+    /// register, writing the complete word back under `index` as mask.
+    UcMaskedRegister { request: u8, index: u16 },
     /// The value is host-only; no device write exists.
     HostOnly,
     /// The class has no such field.
@@ -215,6 +218,16 @@ pub enum Codec {
     /// scalar mutates one dynamics field, then the machine writes the
     /// whole dynamics block and models the clamped copy.
     DynamicsFieldWord,
+    /// UC input phase: a bool scalar selects the normal/inverted
+    /// (value, index-base) pair; the channel code rides in the index.
+    PhaseWord,
+    /// UC masked switch: a bool scalar sets or clears the field's bit
+    /// in a read-modify-write of the mask register. Bit position is
+    /// the field arm's mapping.
+    MaskedBoolWord,
+    /// UC reference level: an index scalar is written into the mask
+    /// register at the binding's shift.
+    RefCodeWord { shift: u8 },
 }
 
 /// The UCX-class atomic input bool bindings: one channel word per
@@ -989,3 +1002,81 @@ pub static SPEAKER_B_SWITCH: Sequence = Sequence {
         Step::ReapplyMonoIfActive,
     ],
 };
+
+/// The UC atomic input bindings. Masked-register rows are the `0x17`
+/// levels word; the preamp row is the `0x1a` gain request.
+pub static UC_INPUT_BINDINGS: &[FieldBinding] = &[
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::Phase,
+        wire: WireWrite::UcVendor { request: 0x18 },
+        codec: Codec::PhaseWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UC"],
+        spec: "FIREFFACE-UC-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::Phantom,
+        wire: WireWrite::UcMaskedRegister {
+            request: 0x17,
+            index: 0xf03f,
+        },
+        codec: Codec::MaskedBoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UC"],
+        spec: "FIREFFACE-UC-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::Pad,
+        wire: WireWrite::UcMaskedRegister {
+            request: 0x17,
+            index: 0xf03f,
+        },
+        codec: Codec::MaskedBoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UC"],
+        spec: "FIREFFACE-UC-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::Instrument,
+        wire: WireWrite::UcMaskedRegister {
+            request: 0x17,
+            index: 0xf03f,
+        },
+        codec: Codec::MaskedBoolWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UC"],
+        spec: "FIREFFACE-UC-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::ReferenceLevel,
+        wire: WireWrite::UcMaskedRegister {
+            request: 0x17,
+            index: 0x0fc0,
+        },
+        codec: Codec::RefCodeWord { shift: 8 },
+        readback: Readback::Device,
+        verified_for: &["Fireface UC"],
+        spec: "FIREFFACE-UC-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::PreampGain,
+        wire: WireWrite::UcVendor { request: 0x1a },
+        codec: Codec::IndexWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UC"],
+        spec: "FIREFFACE-UC-PROTOCOL-SPEC",
+    },
+];
+
+/// The UC binding for one input field, if the field is atomic.
+pub fn uc_input_binding(field: FieldId) -> Option<&'static FieldBinding> {
+    UC_INPUT_BINDINGS
+        .iter()
+        .find(|binding| binding.family == Family::Input && binding.field == field)
+}

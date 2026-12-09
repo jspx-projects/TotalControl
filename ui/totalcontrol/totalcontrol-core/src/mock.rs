@@ -1414,10 +1414,16 @@ impl RmeDevice for MockDevice {
     fn apply_binding(
         &mut self,
         binding: &totalcontrol_protocol::FieldBinding,
-        input: usize,
+        channel: ChannelId,
+        _dest: Option<u8>,
         scalar: totalcontrol_protocol::Scalar,
     ) -> Result<(), Error> {
         use totalcontrol_protocol::{FieldId, Scalar};
+        let ChannelId::Input(input) = channel else {
+            return Err(Error::InvalidChannel(format!(
+                "mock binding requires an input channel, got {channel:?}"
+            )));
+        };
         match (binding.field, scalar) {
             (FieldId::Phase, Scalar::Bool(on)) => self.set_phase(input, on),
             (FieldId::AutoSet, Scalar::Bool(on)) => self.set_autoset(input, on),
@@ -1509,6 +1515,12 @@ impl RmeDevice for MockDevice {
             }
             (FieldId::ExpRatio, Scalar::Number(v)) => {
                 self.mock_dynamics_field(input, |d| d.exp_ratio = v.clamp(1.0, 10.0))
+            }
+            (FieldId::Pad, Scalar::Bool(on)) => self.set_input_pad(input, on),
+            (FieldId::ReferenceLevel, Scalar::Index(raw)) => {
+                // UCX arm above matches first for UCX bindings; the UC
+                // reference binding reaches here only via its own row.
+                self.set_ref_level(input, raw.min(u16::MAX as u32) as u16)
             }
             (other, _) => Err(Error::InvalidChannel(format!(
                 "no mock machine update for field {other:?}"

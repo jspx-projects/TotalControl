@@ -2010,7 +2010,8 @@ pub trait RmeDevice {
     fn apply_binding(
         &mut self,
         _binding: &FieldBinding,
-        _input: usize,
+        _channel: ChannelId,
+        _dest: Option<u8>,
         _scalar: Scalar,
     ) -> Result<(), Error> {
         Err(Error::InvalidChannel(
