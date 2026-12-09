@@ -200,6 +200,17 @@ item, not claimed as implemented.
 - Both fallback selections deleted; exact class lookup, no default arm.
 - Gate: every present UCX field has a binding or an explicit
   host-only/unsupported/open marker; no row without `verified_for`.
+- Status: atomic input fields bound and machine-executed (Phase,
+  AutoSet, Record, Phantom, ReferenceLevel, PreampGain, FxSend,
+  Instrument, 15 EQ fields, 12 dynamics fields), each proven by
+  frame equality. Fallback selections deleted (exact match, panic on
+  unknown model). Remaining fields are sequence or law-path writes,
+  not atomic bindings: Mute (send-zeroing), Width/MsCoding and
+  playback FX send (pair matrix rewrites), FxReturn (pair plus
+  Speaker-B coupling), Loopback (pair vendor writes), OutputStrip
+  level/balance (OutputStripLeaf law) and output-family words
+  generally (the machine is input-addressed today). Those move with
+  Phase 4 sequences; their `CHANNEL_WRITES` rows stay as the marker.
 
 UC sequencing (decided 2026-12-09): the UC class is added only after the
 UCX refactor completes. Evidence order per field: decode the relevant
