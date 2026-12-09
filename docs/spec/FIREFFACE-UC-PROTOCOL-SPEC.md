@@ -200,9 +200,9 @@ change the request set.
 | `0x1d` | OUT | Stream-open word |
 | `0x20` | OUT | Global enable |
 
-The host reads `0x10`, `0x11`, `0x1c` and `0x17` as data.  The data stage of
-`0x17` is two bytes; the other three carry four bytes.  Every other request the host
-sends carries no data stage.
+The host reads `0x10`, `0x11`, `0x1c` and `0x17` as data.  The other three
+carry four bytes.  The `0x17` data stage length is open (§11.10 item 9).
+Every other request the host sends carries no data stage.
 
 ### 2.1 Firmware identification
 
@@ -298,10 +298,11 @@ source = 18..35  software playback channels
 block  = 0..17   hardware output blocks
 ```
 
-The effective level is the 12-bit `wValue`; `0x2000` is 0 dB.  The two level
-LSBs that would occupy `wIndex` bits 14:15 are not used for matrix cells.
-Those bits select submix banks for output masters, so a crosspoint write keeps
-them clear and writes the plain cell address.
+The Mac TMFX host class packs a write as `wValue = level >> 2` (arithmetic
+shift) and `wIndex` bits 14:15 = `level & 3`, for cells and masters alike
+(`CCardIOUC::SetGain`).  The effective level is the 12-bit `wValue`;
+`0x2000` is 0 dB.  Whether cell callers pass `level & 3` as zero, and
+whether bits 14:15 select submix banks at the device, is open.
 
 For a stereo pair, source `N` writes the left cell in block `2p` and source
 `N + 1` writes the right cell in block `2p + 1`; `p` is the output pair.
@@ -545,8 +546,8 @@ fresh device holds no scene.  Loopback is live as well.
 
 Input gain uses `0x1a` with 1 dB steps for inputs 1/2 and 0.5 dB steps
 (codes 0–36) for inputs 3/4. `wIndex` 0..3 selects the preamp for input
-1..4. A change to one gain rewrites all four preamp words; the three
-unchanged inputs keep their values.
+1..4. Whether one gain change rewrites all four preamp words is open.
+The implemented path writes the one changed preamp word.
 
 ## 6. Switches and references
 
@@ -561,10 +562,12 @@ Request `0x17` is a 16-bit register:
 | 8–9 | Line input reference |
 | 10–11 | Phones reference |
 
-A switch change reads the complete register, changes the target field and
-writes the complete 16-bit value with `wIndex 0xf03f`.  The three reference
-fields keep their codes.  A reference-level
-change uses `wIndex 0x0fc0` and the same read-modify-write form.
+Switch writes use mask `0xf03f`.  Reference writes use mask `0x0fc0`.
+The decoded Mac host paths write the masked value directly, with no
+preceding read: the settings app builds the levels word from its
+settings struct, and TMFX `WriteDWORD` writes mask-or-zero per switch.
+The device-side mask preserves the fields outside the mask.  Whether
+the Windows host reads the register back before writing is open.
 
 Reference codes:
 
@@ -574,7 +577,8 @@ Reference codes:
 | Line input | 8–9 | `0` Lo Gain, `1` +4 dBu, `3` −10 dBV |
 | Phones | 10–11 | `1` Hi Gain, `2` −10 dBV, `3` +4 dBu |
 
-The reference register has base `0x3000`.  `SPDIF In TMS` is a host-side
+The base value the reference host preserves outside the two masks is
+open.  `SPDIF In TMS` is a host-side
 option on the UC and does not change this register.
 
 ## 7. Firmware programming channel
@@ -672,6 +676,14 @@ The options word at `wIndex 1487` carries word clock input termination
 professional (bit 7) and optical output format (bit 10; set for SPDIF, clear
 for ADAT).  All bits clear is Internal clock, termination off, SPDIF Consumer
 and optical ADAT.  `SPDIF In TMS` is host-side and has no bit in this word.
+
+The macOS settings app writes an alias form.  Its `wIndex` is `0x46cf` on
+the UC and `0x47cf` on the UCX.  The alias encodes internal clock as 1,
+always sets bits 9 and 14, and otherwise carries the same option bits.
+On the UCX the alias puts word-clock termination at bit 3 and the
+record-dry bit at bit 8 (the inverse of the app's BypassDSP field).  On
+the UC2 firmware at or above 0x85 the alias puts termination at bit 0.
+Bits 9 and 14 have no decoded meaning.
 
 The Windows reference host (RME driver 1.1.68, firmware 138) writes the whole
 options word with `wIndex 1487` for every settings change, and again 30–45 ms
@@ -790,6 +802,9 @@ Open items:
    (`0x19` bits 0–1) passes instantly on the UC, so the condition that
    ends the capture-derived session gaps is undecoded. The driver TODO
    (DRIVER-DESIGN §7) owns the replacement.
+4. Mac UC state-word fields. The macOS settings decode reads rate fields
+   at bits 12–23, clamped to 12, and maps clock source from bits 9–11.
+   Its relation to the top-byte internal-clock index above is open.
 
 ## 10. Host-side mixer operations
 
@@ -857,7 +872,9 @@ mutes, loopback, output levels and output balance.  The kernel probe writes
 the `0x16` channel slots for the device mode and the accompanying words
 from §2.3.  The host scene apply then writes 30 loopback entries, one `0x17`
 switch reset, four `0x1a` preamps, 18 `0x1a` output levels and 666 `0x12`
-matrix/master words.
+matrix/master words.  Whether the reference scene apply writes that
+device group is open.  The implemented apply preserves the device group
+from live reads and pushes loopback, output levels and matrix only.
 
 Front-panel gain and output-level changes arrive on `0x8b` and update the
 live model.  Byte 3 bit 7 is present on captured output frames and does not
@@ -1108,6 +1125,8 @@ init sequence does not set it.
    of bytes 0 and 1 are not decoded.
 8. The bulk endpoints on interface 0 at 1x and 2x.  `0x03` and `0x84` are
    bulk there and `INT` at 4x; the bulk role is not decoded.
+9. The `0x17` read length.  Reads in the implementation request four
+   bytes and use the low 16 bits.  No decoded host path reads `0x17`.
 
 ## 12. Metering
 
@@ -1454,7 +1473,7 @@ post-fader: the header and RMS-page output RMS words follow the row's
    decidable on every heartbeat (748/748; the RMS-half count stayed 0
    because ADAT 3..7 were silent). The exact case of ADAT 3..7 carrying
    signal still needs an ADAT source.
-4. `0x1fff` appears in three roles: as the no-update sentinel in meter
+6. `0x1fff` appears in three roles: as the no-update sentinel in meter
    records and RMS bank power words, and as a beat-word value in some
    sessions.  Whether the DSP uses one code for all three roles on
    purpose is unknown; the roles are distinct field positions.
