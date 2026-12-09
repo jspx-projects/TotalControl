@@ -227,14 +227,16 @@ Each sequence: golden frames before/after, postcondition from device
 read-back, hardware differential on the UCX. H3 evidence is required
 before the full-mixer and input-mix sequences are marked verified.
 
-Status: monitor-word consolidation, UCX talkback, cue and external-input
-sequences done (step lists in the protocol crate, burst-assembly loops
-moved verbatim into step handlers, existing burst tests unchanged).
-Remaining: dim/recall/main-assignment/mute-FX/speaker-B are stateful
-early-return operations rather than burst assemblies; they stay named
-operations behind gate ops until a named-operation step kind exists.
-Link fold/split and full mixer follow. UC arms of every sequence stay
-on their existing UC setters until UC bindings are captured.
+Status: monitor-word consolidation, UCX talkback, cue, external-input,
+output-link, input-link and UC full-mixer sequences done (step lists in
+the protocol crate, assembly loops moved verbatim into step handlers,
+existing burst/link tests unchanged). Remaining: dim/recall/
+main-assignment/mute-FX/speaker-B are stateful early-return operations
+rather than burst assemblies; they stay named operations behind gate
+ops until a named-operation step kind exists. Playback link stays the
+trait-default composition (host stereo split plus mute/solo copy; it
+writes no UCX words itself). UC arms of every sequence stay on their
+existing UC setters until UC bindings are captured.
 
 ### Phase 5 — new-model recipe
 
