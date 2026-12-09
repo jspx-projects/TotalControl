@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 use totalcontrol_core::fireface::protocol::req;
 use totalcontrol_core::{ChannelId, RmeDevice};
 
+use totalcontrol_protocol::{ucx_input_binding, Scalar, WireWrite};
+
 use crate::mixer_model::{Family, FieldId, Value, WriteOutcome};
 use crate::mixer_profile::DeviceProfile;
 use crate::reset_defaults;
@@ -178,6 +180,39 @@ impl DriverRow {
     /// write path selects the model-specific device operation; the device API
     /// performs it.  A row that is open or unsupported is rejected before any
     /// device call.
+    /// Execute this row through the writing machine when the row's
+    /// wire form is a UCX channel word with a matching atomic binding.
+    /// Returns `None` outside that case; the caller keeps its setter
+    /// path (UC rows, non-atomic fields).
+    fn execute_binding<D: RmeDevice>(
+        &self,
+        device: &mut D,
+        channel: ChannelId,
+        on: bool,
+    ) -> Option<WriteOutcome> {
+        let DeviceWrite::UcxChannel { offset } = self.write else {
+            return None;
+        };
+        let binding = ucx_input_binding(self.field)?;
+        if binding.family != self.family {
+            return None;
+        }
+        match binding.wire {
+            WireWrite::UcxChannelWord { offset: bound } if bound == offset => {}
+            _ => return None,
+        }
+        let ChannelId::Input(index) = channel else {
+            return None;
+        };
+        Some(match device.apply_binding(binding, index, Scalar::Bool(on)) {
+            Ok(()) => WriteOutcome::Acked,
+            Err(error) => {
+                log::warn!("binding write failed for {:?}: {error}", self.field);
+                WriteOutcome::TimedOut
+            }
+        })
+    }
+
     pub fn execute<D: RmeDevice>(
         &self,
         device: &mut D,
@@ -207,6 +242,9 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                    return outcome;
+                }
                 match device.set_phase(index, on) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
@@ -252,6 +290,9 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                    return outcome;
+                }
                 match device.set_input_record(index, on) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
@@ -267,6 +308,9 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, on) {
+                    return outcome;
+                }
                 match device.set_autoset(index, on) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
