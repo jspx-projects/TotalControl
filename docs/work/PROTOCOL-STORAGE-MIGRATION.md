@@ -194,12 +194,19 @@ item, not claimed as implemented.
 
 - Create `totalcontrol-protocol`; move `FieldId`/`Family`/scalar vocabulary
   down; mixer re-exports.
-- UC and UCX bindings for atomic fields; codecs as one closed enum.
+- UCX bindings for atomic fields first; codecs as one closed enum.
 - Binding drives execution; `DriverRow` and the dead offset table are
   deleted per field as its binding takes over, proven by frame equality.
 - Both fallback selections deleted; exact class lookup, no default arm.
-- Gate: every present field has a binding or an explicit
+- Gate: every present UCX field has a binding or an explicit
   host-only/unsupported/open marker; no row without `verified_for`.
+
+UC sequencing (decided 2026-12-09): the UC class is added only after the
+UCX refactor completes. Evidence order per field: decode the relevant
+TMFX path for the ground-truth wire form, capture on UC hardware where
+the decode is incomplete, then add the binding row with its codec and a
+frame-equality test against the existing setter. Until a UC row exists,
+UC execution keeps the current setter path; no UC behaviour changes.
 
 ### Phase 4 — sequences, one at a time
 
