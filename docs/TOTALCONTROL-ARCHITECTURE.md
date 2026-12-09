@@ -97,6 +97,9 @@ or open questions. Unresolved work belongs in `work/`.
 | Layer | Responsibility | Main code |
 |---|---|---|
 | Mixer model | channels, routing, settings, scenes | `totalcontrol-core` |
+| Device gate | sole owner of the server's device; executes every server write | `totalcontrol-server/src/device_gate.rs` |
+| Protocol tables | per-class field bindings, codecs and named sequences (pure data) | `totalcontrol-protocol` |
+| Writing machine | applies one protocol class's bindings and sequences to the transport | `totalcontrol-core` (`Fireface::apply_binding`, sequence executors) |
 | Device backend | read/write the model over one transport | `totalcontrol-core`, `DeviceHandle` |
 | Device service | own the real handle on its own thread | `totalcontrol-gui/src/device_service.rs` |
 | Application state | selection, view, undo, prefs, host scene | `totalcontrol-gui/src/app.rs` |
@@ -327,6 +330,28 @@ undo handling, host-scene merge and autosave. The update loop captures the
 scene before an undoable change and merges the confirmed device state after the
 command, either immediately on the direct path or after the next snapshot with
 the service.
+
+### Server write path
+
+The server (`totalcontrol-server`) never calls a device setter directly.
+Its law and action bodies build `WriteOp` intents and hand them to the
+device gate. A collected plan runs through `submit`; an immediate
+operation runs through `submit_now` at its call site's position in the
+action. The gate is the only owner of the device handle, and its
+`DerefMut` does not exist: mutable access is gate submissions plus named
+passthroughs (device-model accessors, lifecycle drains). A ratchet test
+counts direct device writes in server production code and must stay at
+zero. The intent inventory is `TOTALCONTROL-MIXER-STATE-SPEC.md` §11.
+
+Atomic field writes execute through protocol bindings: `DriverRow`
+resolves a channel intent to its binding, and the core writing machine
+applies the binding to the model and the wire (see `apply_binding`).
+Multi-write actions (talkback, cue, external input, link transitions,
+dim, recall, assignment, mute FX, speaker B switch, UC full mixer) are
+named sequences in the protocol tables, executed step by step by the
+machine. Their guards stay in the announcing setter. The transport
+journal below the machine coalesces plain state writes by address and
+owns pacing; a `Barrier` intent is its flush expressed in a plan.
 
 ## 8. Control surfaces
 
@@ -741,13 +766,20 @@ beside it.
 ### Another device backend
 
 A new device model or transport implements `RmeDevice` and adds a
-`DeviceHandle` variant. Control surfaces do not change.
+`DeviceHandle` variant. Control surfaces do not change. A UCX-like model
+also adds its protocol class entry: field bindings and named sequences
+in `totalcontrol-protocol`, each row carrying `verified_for` and a spec
+reference, proven by frame equality against the current setters before
+`DriverRow` dispatches to the machine. A genuinely new codec or step
+kind is a design change with specification evidence, not a table entry.
 
 ## 13. Code map
 
 | Area | Location |
 |---|---|
 | Model and `RmeDevice` | `ui/totalcontrol/totalcontrol-core/src/device.rs` |
+| Protocol tables and vocabulary | `ui/totalcontrol/totalcontrol-protocol` |
+| Device gate | `ui/totalcontrol/totalcontrol-server/src/device_gate.rs` |
 | Scene and persistence | `totalcontrol-core/src/scene.rs` |
 | Fireface UC/UCX hwdep backend | `totalcontrol-core/src/fireface/` |
 | USB resource layer | `kernel/` |

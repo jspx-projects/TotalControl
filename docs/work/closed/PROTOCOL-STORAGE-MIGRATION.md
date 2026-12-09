@@ -1,6 +1,9 @@
 # Device write funnel and protocol migration
 
-Status: **open** — design agreed 2026-12-09, Phase 0 in progress.
+Status: **closed** — implemented 2026-12-09 (Phases 0-4 for the UCX;
+see the phase statuses below). Remaining work has its own homes:
+UC bindings (`UC-PROTOCOL-DECODE.md`), Babyface profile (TODO H20),
+per-class input-mix evidence (H3).
 Goal: every device write travels one funnel, and a generic writing machine
 executes it from per-class protocol tables, so a new UCX-like model is a
 table entry rather than new write code.
