@@ -17,7 +17,7 @@ Status key:
 
 | Request | Value / index | Owner | Meaning | Status |
 |---|---|---|---|---|
-| `0x10` | `wValue` bits, `wIndex 0x05cf` | TCS device section | UCX options word. Bits 0–2 clock, 3 termination, 4–5 rate family, 6 single speed, 7 SPDIF professional, 8 record dry, 9 always 1, 10 optical SPDIF, 11 MIDI, 12–13 always 0, 14 always 1, 15 large buffer. | verified (spec §11.5) |
+| `0x10` | `wValue` bits, `wIndex 0x05cf` | TCS device section | UCX options word. Bits 0–2 clock, 3 termination, 4–5 rate family, 6 single speed, 7 SPDIF professional, 8 record dry, 9 always 1, 10 optical SPDIF, 11 MIDI, 12–13 always 0 at idle, 14 always 1, 15 large buffer. | verified (spec §11.5) |
 | `0x10` | `wValue 0x0028`, `wIndex 0x05ff` | Windows host, not the Linux driver | Connect word: rate family 2 (48 kHz) plus termination. `0x0018` is family 1 (44.1 kHz) plus termination. Not a buffer size. | verified |
 | `0x17` | `wValue` level, `wIndex 0x0fc0` | Windows/UC host, not the Linux driver | Gain-reference word. Input level bits 8–9, output bits 6–7, phones bits 10–11. The UCX ignores the level fields; its references are the per-channel registers. | partial |
 | `0x10` | `wValue` word, `wIndex 0x1208…0x1808` | TCS device section | UCX per-output reference levels (Line Out, Phones, Line In 5–8). | verified |
@@ -40,16 +40,18 @@ re-applies the live device settings after the driver connects.
 | `0x10` | `wValue family << 4`, `wIndex 0x0030` | Active rate family: 0 32/64/128k, 1 44.1/88.2/176.4k, 2 48/96/192k. | verified |
 | `0x1d` | `0x0000 / 0x0000` | Stream start/stop support word. | partial |
 | `0x13` / `0x14` | `0x000f / 0xc000` | Playback mute and unmute mask. | verified |
-| `0x10` | `wValue 0x8000`, `wIndex 0x8000` | UCX stream start/stop flag. | partial |
-| `0x10` | `wValue 0x0000`, `wIndex 0x8000` | UCX stream start/stop flag, clear. | partial |
-| `0x10` | `wValue 0x0800`, `wIndex 0xb800` | UC init word. | unknown |
+| `0x10` | `wValue 0x8000`, `wIndex 0x8000` | Bit 15 large buffer set at stream start (buffer longer than 32 blocks). | verified |
+| `0x10` | `wValue 0x0000`, `wIndex 0x8000` | Bit 15 large buffer cleared at stream stop. | verified |
+| `0x10` | `wValue 0x0800`, `wIndex 0x0800` | Bit 11 MIDI on. The driver sets it at init/stream start. | verified |
+| `0x10` | `wValue 0x0000`, `wIndex 0x0800` | Bit 11 MIDI off. The driver clears it at stream stop. | verified |
+| `0x10` | `wValue 0x2000`, `wIndex 0x3000` | Bit 13 stream/interface mode set. Used in the init/start sequence before the ~110 ms settle. | partial |
+| `0x10` | `wValue 0x0000`, `wIndex 0x3000` | Bit 13 stream/interface mode clear. Used after the settle and at stop. | partial |
+| `0x10` | `wValue 0x0800`, `wIndex 0xb800` | UC init: bit 11 MIDI on; the mask covers bits 11, 12–13 and 15, so the value clears the other three. | partial |
 | `0x20` | `0x0001 / 0x0000` | UC global enable. | verified |
-| `0x10` | `wValue` group word, `wIndex 0x3000` / `0x0800` | UCX interrupt-transport init group (`grp_pre` / `grp_post`, with a ~100 ms settle). | unknown |
-| `0x10` | `wValue 0x2000`, `wIndex 0x3000` | UCX interrupt-transport init group. | unknown |
 
-The `0x3000`/`0x0800` group is Windows-only; the macOS binaries do not write
-it. It is kept in the driver until a capture shows whether the interrupt
-transport needs it.
+The `0x3000`/`0x0800` group is the Windows and Linux interrupt-transport
+init/stream path. The macOS binaries do not write it. The Linux driver keeps
+it until a capture shows whether the interrupt transport needs every step.
 
 ## 3. Read-only words
 
@@ -68,31 +70,58 @@ transport needs it.
 | `0x3d44` | Class-compliant mode enable. | verified |
 | `0x3d45` / `0x3d46` | Unknown mirrors. | unknown |
 
-## 4. Options-word bits not yet decoded
+## 4. Options-word bits outside the user settings
 
-| Bit | Mask | State |
+| Bit | Mask | Owner | State |
+|---|---|---|---|
+| 9 | `0x0200` | device / settings alias | Always 1 in every captured word. The macOS settings app sets it in the 0x47cf alias (0x4200). The Windows settings dialog and driver do not write it. Purpose unknown. |
+| 11 | `0x0800` | driver | MIDI on. Set at init/stream start, cleared at stop. Not a user setting. |
+| 12 | `0x1000` | driver | Always 0 in captured words; no writer found. |
+| 13 | `0x2000` | driver | Stream/interface mode. Set before the ~110 ms settle, cleared after. The exact mode is not decoded. |
+| 14 | `0x4000` | device / settings alias | Always 1 in every captured word. The macOS settings app sets it in the 0x47cf alias (0x4200). The Windows settings dialog and driver do not write it. Purpose unknown. |
+| 15 | `0x8000` | driver | Large buffer, more than 32 blocks. Set at stream start, cleared at stop. |
+| 4–5 | `0x0030` | driver | Rate family. Stream clock, not a user setting. |
+
+The user settings remain bits 0–3, 6, 7, 8 and 10. Bits 9, 11, 12–13, 14
+and 15 are transport or fixed device state.
+
+## 5. Where each binary writes
+
+| Binary | Writes | Does not write |
 |---|---|---|
-| 9 | `0x0200` | Always 1 in every captured word. Purpose unknown. Outside the options mask. |
-| 14 | `0x4000` | Always 1 in every captured word. Purpose unknown. Outside the options mask. |
-| 11 | `0x0800` | MIDI on. Known meaning, not part of the Audio Config settings. |
-| 15 | `0x8000` | Large buffer, set on the interrupt personality. Known meaning. |
-| 12–13 | `0x3000` | Always 0 in captured words. |
-| 4–5 | `0x0030` | Rate family. Known, owned by the stream clock. |
+| macOS Fireface USB Settings | mode word at `0x10/0x47cf` with options and fixed 0x4200; level word at `0x17/0x0fc0` | options bits 11, 12–13 and 15; the settings dialog exposes no control for them |
+| macOS TotalMix FX | device settings through request `0x17` with packed `(address << 16) \| value` | the options word; TMFX sets the user option state and the driver/host writes the word |
+| Windows settings dialog | options word at `0x10/0x05cf` (capture) | options bits 9, 11–15; the word carries the user options only |
+| Windows driver | options and family under `0x5ff` on rate apply; `0x0800` MIDI, `0x3000` stream/interface mode, `0x8000` large buffer in the init/stream path | options bits 9 and 14; the settings mask `0x5cf` excludes them |
+| Linux driver | channel format, DDS, rate family, `0x0800`/`0x3000` init group, `0x8000` large buffer, stream start/stop | the options word and the level word |
 
-## 5. Open audit items
+## 6. Device profile and mixer representation
 
-1. Decode the `0x3000`/`0x0800` interrupt init group. Evidence needed: a
-   Windows connect capture with the group removed or varied, and a check
-   that the interrupt stream still starts.
-2. Decode the UC `0x10/0xb800 = 0x0800` init word. Evidence needed: a UC
-   connect capture and a stream test.
-3. Decode the UCX `0x10/0x8000` stream start/stop word. Evidence needed: a
-   start/stop capture.
-4. Decode `0x3d45`/`0x3d46`. Evidence needed: a device-side capture.
-5. Decode options-word bits 9 and 14. Evidence needed: a device-side
-   capture or a host write test.
-6. Decode the UC level word (`0x17/0x0fc0`) fully. The Mac app gives the
+The user settings map to the existing `DeviceSettings` fields:
+`clock_source`, `word_clock_termination`, `word_clock_single_speed`,
+`spdif_professional`, `eq_for_record` and `optical_out_spdif`, plus the rate
+and pitch. The UCX and UC profile `GLOBALS` expose those controls.
+
+The transport bits (9, 11, 12–13, 14 and 15) are not profile controls and
+have no mixer field. No profile or mixer change is required by this decode.
+
+The UC Line In, Line Out and Phones reference levels are TCS Audio Config
+device rows gated for the UC; the representation is `line_in_ref`,
+`line_out_ref` and `phones_ref` in `DeviceSettings`. The legacy GUI is not
+changed.
+
+## 7. Open audit items
+
+1. Decode bit 13's exact stream/interface mode. Evidence needed: a
+   Windows start/stop capture with the bit varied, and a check that the
+   interrupt stream still starts.
+2. Decode options bits 9 and 14. Evidence needed: a device-side capture or
+   a host write test. They are fixed 1 and no settings dialog exposes them.
+3. Decode the UC level word (`0x17/0x0fc0`) fully. The Mac app gives the
    input/output/phones fields; the Windows capture shows 0x3c00/0x3d00.
-7. Confirm that the unit retains the options word across a USB reset now
-   that the driver no longer writes it. If it does not, TCS needs a
-   persisted device-settings preference rather than the live read.
+4. Decode `0x3d45`/`0x3d46`. Evidence needed: a device-side capture.
+5. Confirm the Linux driver's `0x3000`/`0x0800` group is transport-only.
+   Bit 11 is MIDI on; bit 13 is stream/interface mode.
+6. Confirm the unit retains the options word across a USB reset now that
+   the driver no longer writes it. The 2026-12-09 test left `0xcf28`
+   unchanged; a second unit state would strengthen it.
