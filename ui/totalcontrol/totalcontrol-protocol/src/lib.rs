@@ -600,6 +600,23 @@ pub enum Step {
     SubmitBurst,
     /// Write the stored undo capture back verbatim.
     RestoreUndo,
+    /// Cue engage: capture the target pair's FX returns, mute them,
+    /// and store the cue state.
+    CaptureFxMuteTarget,
+    /// Cue engage: copy the source submix into the target pair.
+    ApplyCueCopy,
+    /// Cue engage: mark the cued output strip(s), clearing others.
+    MarkCuedOutputs,
+    /// Cue engage: write the cue monitor mask.
+    WriteCueMask,
+    /// Cue release: restore the target pair's sends from the model.
+    RestorePairFromModel,
+    /// Cue release: restore the captured FX return levels.
+    RestoreFxReturns,
+    /// Cue release: clear every output cue flag.
+    ClearCueFlags,
+    /// Cue release: write the idle monitor mask.
+    WriteIdleMask,
 }
 
 /// Identity of a named write sequence.
@@ -607,6 +624,8 @@ pub enum Step {
 pub enum SequenceId {
     TalkbackOn,
     TalkbackOff,
+    CueOn,
+    CueOff,
 }
 
 /// One named write sequence for one protocol class.
@@ -646,4 +665,28 @@ pub static UCX_TALKBACK_OFF: Sequence = Sequence {
     id: SequenceId::TalkbackOff,
     class: ProtocolClass::UcxUfx,
     steps: &[Step::RestoreUndo],
+};
+
+/// The UCX cue engage sequence.
+pub static UCX_CUE_ON: Sequence = Sequence {
+    id: SequenceId::CueOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::CaptureFxMuteTarget,
+        Step::ApplyCueCopy,
+        Step::MarkCuedOutputs,
+        Step::WriteCueMask,
+    ],
+};
+
+/// The UCX cue release sequence.
+pub static UCX_CUE_OFF: Sequence = Sequence {
+    id: SequenceId::CueOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::RestorePairFromModel,
+        Step::RestoreFxReturns,
+        Step::ClearCueFlags,
+        Step::WriteIdleMask,
+    ],
 };

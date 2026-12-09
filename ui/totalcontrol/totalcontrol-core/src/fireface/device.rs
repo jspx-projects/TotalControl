@@ -4644,6 +4644,11 @@ impl Fireface {
                         self.write_words(&saved)?;
                     }
                 }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a talkback sequence"
+                    )))
+                }
             }
         }
         Ok(())
@@ -5792,14 +5797,77 @@ impl Fireface {
         let Some((_, target, fx)) = self.cue_state.take() else {
             return Ok(());
         };
-        self.restore_pair_from_model(target)?;
-        for (idx, db) in fx {
-            self.ucx_write_fx_return(idx, db)?;
+        self.execute_cue_steps(&totalcontrol_protocol::UCX_CUE_OFF.steps, 0, target, &fx)
+    }
+
+    /// Execute a cue sequence's steps (UCX class). Guards live in
+    /// `set_cue`/`release_cue`; this runs the engage/release steps.
+    /// `fx` carries the release path's captured FX return levels.
+    fn execute_cue_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        channel: usize,
+        target: usize,
+        fx: &[(usize, f32)],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        let pair = channel / 2;
+        for step in steps {
+            match step {
+                Step::CaptureFxMuteTarget => {
+                    let mut captured = Vec::new();
+                    for side in 0..2 {
+                        let out = target * 2 + side;
+                        if let Some(output) = self.outputs.get(out) {
+                            captured.push((out, output.fx_return_db));
+                        }
+                    }
+                    for (out, _) in &captured {
+                        self.ucx_write_fx_return(*out, -65.0)?;
+                    }
+                    self.cue_state = Some((channel, target, captured));
+                }
+                Step::ApplyCueCopy => self.apply_cue(channel, target)?,
+                Step::MarkCuedOutputs => {
+                    for output in &mut self.outputs {
+                        output.cue = false;
+                    }
+                    if self.output_linked(pair) {
+                        // A linked pair is one output.  The strip is on its base
+                        // channel and both DSP sides are cued.
+                        for side in 0..2 {
+                            if let Some(output) = self.outputs.get_mut(pair * 2 + side) {
+                                output.cue = true;
+                            }
+                        }
+                    } else if let Some(output) = self.outputs.get_mut(channel) {
+                        output.cue = true;
+                    }
+                }
+                Step::WriteCueMask => {
+                    self.write_monitor_mask(self.cue_monitor_mask(channel, target))?
+                }
+                Step::RestorePairFromModel => self.restore_pair_from_model(target)?,
+                Step::RestoreFxReturns => {
+                    for (idx, db) in fx {
+                        self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                }
+                Step::ClearCueFlags => {
+                    for output in &mut self.outputs {
+                        output.cue = false;
+                    }
+                }
+                Step::WriteIdleMask => {
+                    self.write_monitor_mask(self.idle_monitor_mask())?
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a cue sequence"
+                    )))
+                }
+            }
         }
-        for output in &mut self.outputs {
-            output.cue = false;
-        }
-        self.write_monitor_mask(self.idle_monitor_mask())?;
         Ok(())
     }
 
@@ -8076,34 +8144,7 @@ impl RmeDevice for Fireface {
             }
             return Ok(());
         }
-        let mut fx = Vec::new();
-        for side in 0..2 {
-            let out = target * 2 + side;
-            if let Some(output) = self.outputs.get(out) {
-                fx.push((out, output.fx_return_db));
-            }
-        }
-        for (out, _) in &fx {
-            self.ucx_write_fx_return(*out, -65.0)?;
-        }
-        self.cue_state = Some((channel, target, fx));
-        self.apply_cue(channel, target)?;
-        for output in &mut self.outputs {
-            output.cue = false;
-        }
-        if self.output_linked(pair) {
-            // A linked pair is one output.  The strip is on its base
-            // channel and both DSP sides are cued.
-            for side in 0..2 {
-                if let Some(output) = self.outputs.get_mut(pair * 2 + side) {
-                    output.cue = true;
-                }
-            }
-        } else if let Some(output) = self.outputs.get_mut(channel) {
-            output.cue = true;
-        }
-        self.write_monitor_mask(self.cue_monitor_mask(channel, target))?;
-        Ok(())
+        self.execute_cue_steps(&totalcontrol_protocol::UCX_CUE_ON.steps, channel, target, &[])
     }
 
     fn cue(&self) -> Option<usize> {
