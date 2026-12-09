@@ -107,6 +107,36 @@ pub enum WriteOp {
     Pfl { channel: ChannelId, on: bool },
     /// Clear every active PFL leaf except one, without releasing the target.
     ClearPflExcept(ChannelId),
+    /// Device clock source name ("Internal", "ADAT", …).
+    ClockSource(String),
+    /// Device sample rate in Hz.
+    SampleRate(u32),
+    /// Clock pitch/varispeed in percent.
+    Pitch(f32),
+    /// Input reference level code, channels 1–4 range.
+    LineInRef(u16),
+    /// Input reference level code, channels 5–8 range (UCX).
+    LineInRef58(u16),
+    /// Line output reference level code.
+    LineOutRef(u16),
+    /// Phones output reference level code.
+    PhonesRef(u16),
+    /// Global width value.
+    Width(f32),
+    /// AN1/2 (mic/line) selector switch.
+    An12(bool),
+    /// Input link switch (UC USB flag).
+    InputLink(bool),
+    /// EQ + D for record switch.
+    EqForRecord(bool),
+    /// Optical output format: `true` = SPDIF, `false` = ADAT.
+    OpticalSpdif(bool),
+    /// Word clock termination switch.
+    WordClockTermination(bool),
+    /// Word clock single-speed switch.
+    WordClockSingleSpeed(bool),
+    /// SPDIF professional format switch.
+    SpdifProfessional(bool),
 }
 
 /// The device writes one action needs.
@@ -219,6 +249,21 @@ impl WriteOp {
                 | WriteOp::Cue { .. }
                 | WriteOp::Pfl { .. }
                 | WriteOp::ClearPflExcept(..)
+                | WriteOp::ClockSource(..)
+                | WriteOp::SampleRate(..)
+                | WriteOp::Pitch(..)
+                | WriteOp::LineInRef(..)
+                | WriteOp::LineInRef58(..)
+                | WriteOp::LineOutRef(..)
+                | WriteOp::PhonesRef(..)
+                | WriteOp::Width(..)
+                | WriteOp::An12(..)
+                | WriteOp::InputLink(..)
+                | WriteOp::EqForRecord(..)
+                | WriteOp::OpticalSpdif(..)
+                | WriteOp::WordClockTermination(..)
+                | WriteOp::WordClockSingleSpeed(..)
+                | WriteOp::SpdifProfessional(..)
         )
     }
 
@@ -255,6 +300,21 @@ impl WriteOp {
                 device.clear_pfl_except(*channel);
                 Ok(())
             }
+            WriteOp::ClockSource(source) => device.set_clock_source(source),
+            WriteOp::SampleRate(rate) => device.set_sample_rate(*rate),
+            WriteOp::Pitch(percent) => device.set_pitch(*percent),
+            WriteOp::LineInRef(code) => device.set_line_in_ref(*code),
+            WriteOp::LineInRef58(code) => device.set_line_in_ref_58(*code),
+            WriteOp::LineOutRef(code) => device.set_line_out_ref(*code),
+            WriteOp::PhonesRef(code) => device.set_phones_ref(*code),
+            WriteOp::Width(width) => device.set_width(*width),
+            WriteOp::An12(on) => device.set_an12(*on),
+            WriteOp::InputLink(on) => device.set_input_link(*on),
+            WriteOp::EqForRecord(on) => device.set_eq_for_record(*on),
+            WriteOp::OpticalSpdif(spdif) => device.set_optical_out_format(*spdif),
+            WriteOp::WordClockTermination(on) => device.set_word_clock_termination(*on),
+            WriteOp::WordClockSingleSpeed(on) => device.set_word_clock_single_speed(*on),
+            WriteOp::SpdifProfessional(on) => device.set_spdif_professional(*on),
             WriteOp::Link {
                 family,
                 pair,
@@ -335,7 +395,22 @@ impl WriteOp {
             | WriteOp::CueTarget(..)
             | WriteOp::Cue { .. }
             | WriteOp::Pfl { .. }
-            | WriteOp::ClearPflExcept(..) => self.execute_raw(device),
+            | WriteOp::ClearPflExcept(..)
+            | WriteOp::ClockSource(..)
+            | WriteOp::SampleRate(..)
+            | WriteOp::Pitch(..)
+            | WriteOp::LineInRef(..)
+            | WriteOp::LineInRef58(..)
+            | WriteOp::LineOutRef(..)
+            | WriteOp::PhonesRef(..)
+            | WriteOp::Width(..)
+            | WriteOp::An12(..)
+            | WriteOp::InputLink(..)
+            | WriteOp::EqForRecord(..)
+            | WriteOp::OpticalSpdif(..)
+            | WriteOp::WordClockTermination(..)
+            | WriteOp::WordClockSingleSpeed(..)
+            | WriteOp::SpdifProfessional(..) => self.execute_raw(device),
         };
         match result {
             Ok(()) => WriteOutcome::Acked,
@@ -382,7 +457,22 @@ impl WriteOp {
             | WriteOp::CueTarget(..)
             | WriteOp::Cue { .. }
             | WriteOp::Pfl { .. }
-            | WriteOp::ClearPflExcept(..) => true,
+            | WriteOp::ClearPflExcept(..)
+            | WriteOp::ClockSource(..)
+            | WriteOp::SampleRate(..)
+            | WriteOp::Pitch(..)
+            | WriteOp::LineInRef(..)
+            | WriteOp::LineInRef58(..)
+            | WriteOp::LineOutRef(..)
+            | WriteOp::PhonesRef(..)
+            | WriteOp::Width(..)
+            | WriteOp::An12(..)
+            | WriteOp::InputLink(..)
+            | WriteOp::EqForRecord(..)
+            | WriteOp::OpticalSpdif(..)
+            | WriteOp::WordClockTermination(..)
+            | WriteOp::WordClockSingleSpeed(..)
+            | WriteOp::SpdifProfessional(..) => true,
             WriteOp::PairVolume {
                 channel,
                 pair,
@@ -559,7 +649,7 @@ mod tests {
             ".refresh_",
         ];
         const BASELINE: [(&str, usize); 4] = [
-            ("core_backend.rs", 74),
+            ("core_backend.rs", 54),
             ("main.rs", 4),
             ("mismatch.rs", 4),
             ("settings.rs", 1),
@@ -614,7 +704,7 @@ mod tests {
             "direct device write census changed; new direct writes must go \
              through WritePlan, reductions must lower the baseline"
         );
-        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 83);
+        assert_eq!(actual.iter().map(|(_, count)| count).sum::<usize>(), 63);
     }
 
     #[test]

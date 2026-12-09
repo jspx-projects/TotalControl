@@ -6687,8 +6687,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         change: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         if let Some(value) = change.get("clock_source").and_then(|v| v.as_str()) {
-            self.device
-                .set_clock_source(value)
+            self.device.submit_now(WriteOp::ClockSource(value.to_string()))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("sample_rate").and_then(|v| v.as_u64()) {
@@ -6724,8 +6723,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     "the device rate is owned by {label}; stop audio before changing it"
                 ));
             }
-            self.device
-                .set_sample_rate(value as u32)
+            self.device.submit_now(WriteOp::SampleRate(value as u32))
                 .map_err(|error| error.to_string())?;
             let profile = mixer_profile::for_device(self.device.as_device());
             let present =
@@ -6733,86 +6731,72 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.note_configuration(&present);
         }
         if let Some(value) = change.get("pitch_percent").and_then(|v| v.as_f64()) {
-            self.device
-                .set_pitch(value as f32)
+            self.device.submit_now(WriteOp::Pitch(value as f32))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("line_in_ref").and_then(|v| v.as_u64()) {
-            self.device
-                .set_line_in_ref(value as u16)
+            self.device.submit_now(WriteOp::LineInRef(value as u16))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("line_in_ref_58").and_then(|v| v.as_u64()) {
             if mixer_profile::for_device(self.device.as_device()).model == "Fireface UC" {
-                self.device
-                    .set_line_in_ref(value as u16)
+                self.device.submit_now(WriteOp::LineInRef(value as u16))
                     .map_err(|error| error.to_string())?;
             } else {
-                self.device
-                    .set_line_in_ref_58(value as u16)
+                self.device.submit_now(WriteOp::LineInRef58(value as u16))
                     .map_err(|error| error.to_string())?;
             }
         }
         if let Some(value) = change.get("line_out_ref").and_then(|v| v.as_u64()) {
-            self.device
-                .set_line_out_ref(value as u16)
+            self.device.submit_now(WriteOp::LineOutRef(value as u16))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("phones_ref").and_then(|v| v.as_u64()) {
-            self.device
-                .set_phones_ref(value as u16)
+            self.device.submit_now(WriteOp::PhonesRef(value as u16))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("width").and_then(|v| v.as_f64()) {
-            self.device
-                .set_width(value as f32)
+            self.device.submit_now(WriteOp::Width(value as f32))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("an12").and_then(|v| v.as_bool()) {
-            self.device
-                .set_an12(value)
+            self.device.submit_now(WriteOp::An12(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("input_link").and_then(|v| v.as_bool()) {
-            self.device
-                .set_input_link(value)
+            self.device.submit_now(WriteOp::InputLink(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("eq_for_record").and_then(|v| v.as_bool()) {
-            self.device
-                .set_eq_for_record(value)
+            self.device.submit_now(WriteOp::EqForRecord(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
             .get("optical_out_spdif")
             .and_then(|v| v.as_bool())
         {
-            self.device
-                .set_optical_out_format(value)
+            self.device.submit_now(WriteOp::OpticalSpdif(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
             .get("word_clock_termination")
             .and_then(|v| v.as_bool())
         {
-            self.device
-                .set_word_clock_termination(value)
+            self.device.submit_now(WriteOp::WordClockTermination(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
             .get("word_clock_single_speed")
             .and_then(|v| v.as_bool())
         {
-            self.device
-                .set_word_clock_single_speed(value)
+            self.device.submit_now(WriteOp::WordClockSingleSpeed(value))
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change
             .get("spdif_professional")
             .and_then(|v| v.as_bool())
         {
-            self.device
-                .set_spdif_professional(value)
+            self.device.submit_now(WriteOp::SpdifProfessional(value))
                 .map_err(|error| error.to_string())?;
         }
         Ok(audio_snapshot(self.device.as_device()))
@@ -8559,20 +8543,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let (targets, write): (std::ops::Range<usize>, Result<(), totalcontrol_core::Error>) =
             match (profile.model, family) {
                 ("Fireface UCX", Family::Input) if (4..8).contains(&index) => {
-                    (4..8, self.device.set_line_in_ref_58(code))
+                    (4..8, self.device.submit_now(WriteOp::LineInRef58(code)))
                 }
                 ("Fireface UC", Family::Input) if index < 8 => {
-                    (0..8, self.device.set_line_in_ref(code))
+                    (0..8, self.device.submit_now(WriteOp::LineInRef(code)))
                 }
                 ("Fireface UCX", Family::Output) | ("Fireface UC", Family::Output)
                     if index < 2 =>
                 {
-                    (0..2, self.device.set_phones_ref(code))
+                    (0..2, self.device.submit_now(WriteOp::PhonesRef(code)))
                 }
                 ("Fireface UCX", Family::Output) | ("Fireface UC", Family::Output)
                     if (2..8).contains(&index) =>
                 {
-                    (2..8, self.device.set_line_out_ref(code))
+                    (2..8, self.device.submit_now(WriteOp::LineOutRef(code)))
                 }
                 _ => return WriteOutcome::Rejected,
             };
