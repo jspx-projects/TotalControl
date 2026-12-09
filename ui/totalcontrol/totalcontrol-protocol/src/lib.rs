@@ -560,3 +560,90 @@ pub struct FieldBinding {
     /// The protocol specification section that owns this binding.
     pub spec: &'static str,
 }
+
+/// Which dim amount a send-dimming step applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DimSource {
+    /// The talkback dim for receiver outputs.
+    Talkback,
+    /// The listenback dim for the Main output.
+    Listenback,
+}
+
+/// One step of a named write sequence. Closed set: a sequence that
+/// needs a new primitive gains a variant here with specification
+/// evidence, not a new code path in the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Begin capturing replaced words for a later restore.
+    CaptureUndo,
+    /// Dim every active send of the targeted outputs by the chosen
+    /// dim amount, recording replaced words for undo.
+    DimActiveSends {
+        /// `true`: talkback receiver outputs. `false`: Main outputs.
+        receivers: bool,
+        dim: DimSource,
+    },
+    /// Route the talkback (or listenback) source into the targeted
+    /// outputs at the measured split. Guard rules live in the machine.
+    RouteSource {
+        /// `true`: receivers with the talkback source. `false`: Main
+        /// outputs with the listenback source.
+        receivers: bool,
+    },
+    /// Mute the FX returns of receivers and Main, recording replaced
+    /// words for undo.
+    MuteFxReturns,
+    /// Set bits in the monitor flags word, recording the replaced word.
+    SetMonitorFlag(u16),
+    /// Write the assembled burst and store the undo capture.
+    SubmitBurst,
+    /// Write the stored undo capture back verbatim.
+    RestoreUndo,
+}
+
+/// Identity of a named write sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SequenceId {
+    TalkbackOn,
+    TalkbackOff,
+}
+
+/// One named write sequence for one protocol class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sequence {
+    pub id: SequenceId,
+    pub class: ProtocolClass,
+    pub steps: &'static [Step],
+}
+
+/// The UCX talkback engage sequence: capture, dim receiver and Main
+/// sends, route the talkback and listenback sources, mute FX returns,
+/// set the monitor flag bit, submit one burst.
+pub static UCX_TALKBACK_ON: Sequence = Sequence {
+    id: SequenceId::TalkbackOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::CaptureUndo,
+        Step::DimActiveSends {
+            receivers: true,
+            dim: DimSource::Talkback,
+        },
+        Step::DimActiveSends {
+            receivers: false,
+            dim: DimSource::Listenback,
+        },
+        Step::RouteSource { receivers: true },
+        Step::RouteSource { receivers: false },
+        Step::MuteFxReturns,
+        Step::SetMonitorFlag(0x0001),
+        Step::SubmitBurst,
+    ],
+};
+
+/// The UCX talkback release sequence: restore the captured words.
+pub static UCX_TALKBACK_OFF: Sequence = Sequence {
+    id: SequenceId::TalkbackOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::RestoreUndo],
+};

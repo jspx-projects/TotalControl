@@ -4444,9 +4444,7 @@ impl Fireface {
             return Ok(());
         }
         if !on {
-            if let Some(saved) = self.talkback_saved.take() {
-                self.write_words(&saved)?;
-            }
+            self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_OFF.steps, config)?;
             self.talkback_active = false;
             return Ok(());
         }
@@ -4463,18 +4461,19 @@ impl Fireface {
         if source >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("talkback input {source}")));
         }
-        let main_pair = self.settings.main_out;
-        let receivers: Vec<usize> = (0..BLOCKS)
-            .filter(|&output| self.outputs.get(output).is_some_and(|out| out.talkback))
-            .collect();
-        let main_outputs: Vec<usize> = main_pair
-            .map(|pair| vec![pair * 2, pair * 2 + 1])
-            .unwrap_or_default();
+        self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_ON.steps, config)
+    }
 
-        // (address, previous value, activation value), de-duplicated by
-        // address in case a source route and a normal send share a cell.
+    /// Execute a talkback sequence's steps (UCX class). Guards and the
+    /// no-burst cases live in `set_talkback_with`; this runs only the
+    /// burst assembly and restore steps of `UCX_TALKBACK_ON`/`OFF`.
+    fn execute_talkback_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        config: &TalkbackConfig,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{DimSource, Step};
         let mut edits: Vec<(u16, u16, u16)> = Vec::new();
-
         fn push_edit(edits: &mut Vec<(u16, u16, u16)>, addr: u16, old: u16, new: u16) {
             // Fader records deliberately use the same address twice (level
             // then pan), so do not coalesce by address.
@@ -4568,60 +4567,86 @@ impl Fireface {
             }
         }
 
-        for &output in &receivers {
-            add_sends(self, &mut edits, output, config.dim_db);
-        }
-        for &output in &main_outputs {
-            add_sends(self, &mut edits, output, config.listenback_dim_db);
-        }
-
-        // Source routes are written after the attenuated normal sends so a
-        // source that is also a normal send cannot overwrite the talkback
-        // route with the dimmed value.  The reference app omits the source
-        // block when Listenback uses the same input: the captured form is
-        // the short 36-byte burst.
-        if config.listenback != Some(source) {
-            for &output in &receivers {
-                source_block(self, &mut edits, output, source);
-            }
-        }
-        if let Some(listen) = config.listenback {
-            if listen != source {
-                for &output in &main_outputs {
-                    source_block(self, &mut edits, output, listen);
+        let source = config.source.unwrap_or(0);
+        let main_pair = self.settings.main_out;
+        let receivers: Vec<usize> = (0..BLOCKS)
+            .filter(|&output| self.outputs.get(output).is_some_and(|out| out.talkback))
+            .collect();
+        let main_outputs: Vec<usize> = main_pair
+            .map(|pair| vec![pair * 2, pair * 2 + 1])
+            .unwrap_or_default();
+        for step in steps {
+            match step {
+                Step::CaptureUndo => edits.clear(),
+                Step::DimActiveSends { receivers: is_receivers, dim } => {
+                    let dim_db = match dim {
+                        DimSource::Talkback => config.dim_db,
+                        DimSource::Listenback => config.listenback_dim_db,
+                    };
+                    let targets = if *is_receivers { &receivers } else { &main_outputs };
+                    for &output in targets {
+                        add_sends(self, &mut edits, output, dim_db);
+                    }
+                }
+                Step::RouteSource { receivers: is_receivers } => {
+                    if *is_receivers {
+                        if config.listenback != Some(source) {
+                            for &output in &receivers {
+                                source_block(self, &mut edits, output, source);
+                            }
+                        }
+                    } else if let Some(listen) = config.listenback {
+                        if listen != source {
+                            for &output in &main_outputs {
+                                source_block(self, &mut edits, output, listen);
+                            }
+                        }
+                    }
+                }
+                Step::MuteFxReturns => {
+                    let mut fx_outputs = receivers.clone();
+                    fx_outputs.extend(main_outputs.iter().copied());
+                    fx_outputs.sort_unstable();
+                    fx_outputs.dedup();
+                    for output in fx_outputs {
+                        let Some(out) = self.outputs.get(output) else {
+                            continue;
+                        };
+                        let old =
+                            (out.fx_return_db.clamp(-65.0, 6.0) * 10.0).round() as i16 as u16;
+                        let pair = output / 2;
+                        let dsp = ucx::output_pair_dsp(pair).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output {output}"))
+                        })?;
+                        let addr = ucx::channel_reg(
+                            ucx::output_channel(dsp + output % 2),
+                            ucx::offset::FX_RETURN,
+                        );
+                        push_edit(&mut edits, addr, old, 0xfd76);
+                    }
+                }
+                Step::SetMonitorFlag(bit) => {
+                    let old_flag = (self.settings.mono as u16) << 1
+                        | ((self.settings.external_input as u16) << 5);
+                    push_edit(&mut edits, 0x3f9e, old_flag, old_flag | bit);
+                }
+                Step::SubmitBurst => {
+                    let old: Vec<(u16, u16)> =
+                        edits.iter().map(|(a, o, _)| (*a, *o)).collect();
+                    let new: Vec<(u16, u16)> =
+                        edits.iter().map(|(a, _, n)| (*a, *n)).collect();
+                    self.talkback_saved = Some(old);
+                    self.talkback_active = true;
+                    self.write_words(&new)?;
+                }
+                Step::RestoreUndo => {
+                    if let Some(saved) = self.talkback_saved.take() {
+                        self.write_words(&saved)?;
+                    }
                 }
             }
         }
-
-        let mut fx_outputs = receivers.clone();
-        fx_outputs.extend(main_outputs);
-        fx_outputs.sort_unstable();
-        fx_outputs.dedup();
-        for output in fx_outputs {
-            let Some(out) = self.outputs.get(output) else {
-                continue;
-            };
-            let old = (out.fx_return_db.clamp(-65.0, 6.0) * 10.0).round() as i16 as u16;
-            let pair = output / 2;
-            let dsp = ucx::output_pair_dsp(pair)
-                .ok_or_else(|| Error::InvalidChannel(format!("output {output}")))?;
-            let addr = ucx::channel_reg(
-                ucx::output_channel(dsp + output % 2),
-                ucx::offset::FX_RETURN,
-            );
-            push_edit(&mut edits, addr, old, 0xfd76);
-        }
-
-        let old_flag =
-            (self.settings.mono as u16) << 1 | ((self.settings.external_input as u16) << 5);
-        let flag_addr = 0x3f9e;
-        push_edit(&mut edits, flag_addr, old_flag, old_flag | 1);
-
-        let old: Vec<(u16, u16)> = edits.iter().map(|(a, o, _)| (*a, *o)).collect();
-        let new: Vec<(u16, u16)> = edits.iter().map(|(a, _, n)| (*a, *n)).collect();
-        self.talkback_saved = Some(old);
-        self.talkback_active = true;
-        self.write_words(&new)
+        Ok(())
     }
 
     /// Compatibility entry point for callers that have no Control Room
