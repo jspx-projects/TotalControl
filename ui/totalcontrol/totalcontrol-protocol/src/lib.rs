@@ -664,6 +664,12 @@ pub enum Step {
     CaptureAndMuteFxReturns,
     /// Mute FX release: clear the mute-FX flag in settings.
     ClearMutefx,
+    /// Speaker B switch: release Mono from the old pair when active.
+    ReleaseMonoIfActive,
+    /// Speaker B switch: store the Speaker B flag.
+    StoreSpeakerBFlag,
+    /// Speaker B switch: reapply Mono when it was active.
+    ReapplyMonoIfActive,
     /// Write both members' stereo words for a link transition.
     WriteStereoWords { family: Family },
     /// Store the link leaf in the settings model.
@@ -722,6 +728,7 @@ pub enum SequenceId {
     MainBAssign,
     MuteFxOn,
     MuteFxOff,
+    SpeakerBSwitch,
 }
 
 /// One named write sequence for one protocol class.
@@ -968,4 +975,17 @@ pub static MUTEFX_OFF: Sequence = Sequence {
     id: SequenceId::MuteFxOff,
     class: ProtocolClass::UcxUfx,
     steps: &[Step::RestoreFxReturns, Step::ClearMutefx],
+};
+
+/// The Speaker B switch sequence (engage or release by parameter).
+pub static SPEAKER_B_SWITCH: Sequence = Sequence {
+    id: SequenceId::SpeakerBSwitch,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::ReleaseMonoIfActive,
+        Step::StoreSpeakerBFlag,
+        Step::ReconcileControlRoom,
+        Step::WriteSpeakerBState,
+        Step::ReapplyMonoIfActive,
+    ],
 };

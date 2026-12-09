@@ -6177,6 +6177,49 @@ impl Fireface {
         Ok(())
     }
 
+    /// Execute the Speaker B switch sequence. Assignment guards and
+    /// the already-in-state reconcile stay in `set_speaker_b`.
+    fn execute_speaker_b_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        on: bool,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        // Mono belongs to both monitor pairs; it is released from the
+        // old pair before switching and reapplied afterwards.
+        let mut mono_active = false;
+        for step in steps {
+            match step {
+                Step::ReleaseMonoIfActive => {
+                    mono_active = self.settings.mono;
+                    if mono_active {
+                        self.set_mono(false)?;
+                    }
+                }
+                Step::StoreSpeakerBFlag => {
+                    self.settings.speaker_b = on;
+                }
+                Step::ReconcileControlRoom => {
+                    self.reconcile_control_room();
+                }
+                Step::WriteSpeakerBState => {
+                    self.control_room_write_speaker_b_state(on)?;
+                }
+                Step::ReapplyMonoIfActive => {
+                    if mono_active {
+                        self.set_mono(true)?;
+                    }
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in the speaker-B sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_cue(&mut self, source: usize, target: usize) -> Result<(), Error> {
         let source_pair = source / 2;
         let source_side = source % 2;
@@ -8434,21 +8477,7 @@ impl RmeDevice for Fireface {
             self.reconcile_control_room();
             return Ok(());
         }
-        // Mono belongs to the active monitor output.  Release it from the
-        // old pair before switching, then apply it to the new active pair.
-        let mono_active = self.settings.mono;
-        if mono_active {
-            self.set_mono(false)?;
-        }
-        self.settings.speaker_b = on;
-        // Reference order: write the monitor-mute bits first, then the
-        // Speaker B active word.
-        self.reconcile_control_room();
-        self.control_room_write_speaker_b_state(on)?;
-        if mono_active {
-            self.set_mono(true)?;
-        }
-        Ok(())
+        self.execute_speaker_b_steps(&totalcontrol_protocol::SPEAKER_B_SWITCH.steps, on)
     }
 
     fn set_mono(&mut self, on: bool) -> Result<(), Error> {
