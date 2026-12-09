@@ -67,6 +67,7 @@ contradicts a rule revises the rule.
 | `spec/DRIVER-DESIGN.md` | kernel transport contract, URB engines, hwdep ABI, quirks and driver extension |
 | `spec/TOTALCONTROL-GUI-SPEC.md` | layout, controls, panels, gestures, motion and visible state |
 | `spec/TOTALCONTROL-SERVER-SPEC.md` | TCS lifecycle, unit ownership, serving states, candidate selection, advertising and release |
+| `spec/TOTALCONTROL-AUDIO-PATH-SPEC.md` | audio-path authority, rate and quantum ownership, desired values, stability minimum and the TCS engine service |
 | `spec/TOTALCONTROL-STATE-SPEC.md` | TCS-state, TCS settings and GUI config ownership, autosave, restore, tray settings and layout files |
 | `spec/TOTALCONTROL-SCENE-SPEC.md` | mixer scene contents, default scene, ownership, persistence and startup sync |
 | `spec/TOTALCONTROL-DEVICE-PROFILE-SPEC.md` | profile table, selection, TCS operations, capabilities and scene compatibility |
@@ -553,28 +554,28 @@ conductor (`node.force-rate`, `node.force-quantum`, `node.lock-rate`,
 `node.lock-quantum`) and, while a change is being applied, the graph quantum the
 server actually runs (`pw-top`). A PipeWire client that sets a node force or
 lock overrides the graph defaults; TotalControl writes the defaults
-`clock.rate` / `clock.quantum` and adopts the running values. It never writes a
-global `clock.force-rate` / `clock.force-quantum`: the global force clears the
-client's node lock in the PipeWire graph. Under an external clock it writes the
-device rate as the preferred default and reports a mismatch; it does not force.
-The conducting node's name is the owner. The device keeps the last rate and
-quantum after the stream stops; TotalControl does not restore an older value.
-The quantum picker offers the driver floor intersected with the host policy
-bounds, so an entry it shows can be honoured.
+`clock.rate` / `clock.quantum` and adopts the running values. It writes a
+global `clock.force-rate` only as the source-rate-lock fallback, when a running
+PCM stays at another rate for 300 ms and no node or global force conducts the
+rate. It never clears a global force it did not write. Under an external clock
+it writes the device rate as the preferred default and reports a mismatch; it
+does not force. The conducting node's name is the owner. The device keeps the
+last rate and quantum after the stream stops; TotalControl does not restore an
+older value. The quantum picker offers only driver-valid values at or above the
+pitch-safe minimum, so an entry it shows can be honoured and leaves one graph
+cycle of slack for pitch.
 
-An idle default applies even when the graph is idle. A suspended node does not
-act on the metadata, because the graph re-prepares only while a stream runs.
-TotalControl applies the default by activating the graph with a brief capture
-stream. The capture is held open until the device confirms the rate and
-quantum, then closed; the apply is a closed loop of write, activate, confirm and
-retry. The capture reads the inputs and injects nothing into the playback path.
-PipeWire owns the PCM and multiplexes the capture, so a DAW keeps its stream.
+An idle default applies at the next graph start. A suspended node does not act
+on the metadata, because the graph re-prepares only while a stream runs; the
+suspended device keeps its last rate until a stream opens. TotalControl does
+not open an idle stream.
 The scheduling policy pins `api.alsa.period-size` to the running graph quantum
 on both Pro Audio nodes and sizes the cushion `H = 2·P` from that running
 value, not from the stored target. The ALSA node retains its last negotiated
 period as a node property; an unpinned or bumped period would override the
-graph quantum and run the PCM at the wrong period. The idle re-prepare pins the
-period before and after its quantum bump and confirms both directions.
+graph quantum and run the PCM at the wrong period. The bounded quantum transfer
+pins the period before and after its driver-valid bump and confirms both
+directions.
 TotalControl never writes a global quantum force under a host stream: the
 stream owns the quantum, and the policy props land at the next natural
 re-prepare.

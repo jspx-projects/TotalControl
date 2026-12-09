@@ -1309,7 +1309,11 @@ pub fn checkbox(
     status: iced::widget::checkbox::Status,
 ) -> iced::widget::checkbox::Style {
     use iced::widget::checkbox::Status;
-    let disabled = matches!(status, Status::Disabled { .. });
+    let (disabled, checked) = match status {
+        Status::Active { is_checked } => (false, is_checked),
+        Status::Hovered { is_checked } => (false, is_checked),
+        Status::Disabled { is_checked } => (true, is_checked),
+    };
     let hovered = matches!(status, Status::Hovered { .. });
     iced::widget::checkbox::Style {
         background: Background::Color(if hovered && !disabled {
@@ -1319,9 +1323,14 @@ pub fn checkbox(
         }),
         icon_color: if disabled { disabled_text() } else { ACCENT },
         border: Border {
-            // The unchecked box needs a contrasting outline; the dialog
-            // surface and the default border are too close in value.
-            color: if disabled { disabled_text() } else { text_sec() },
+            // One rule for every checkbox: an unchecked box keeps the same
+            // gray outline as a grayed-out control; the white outline is the
+            // positive "checked and active" state.
+            color: if checked && !disabled {
+                text_primary()
+            } else {
+                disabled_text()
+            },
             width: 1.5,
             radius: RADIUS_SM.into(),
         },

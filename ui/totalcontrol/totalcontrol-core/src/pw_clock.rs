@@ -149,17 +149,41 @@ impl PwClock {
 /// stays Auto; the bump base is the force when set, else the graph default.
 /// `None` when no quantum is known to bump. Only acts while the graph is running.
 pub fn reprepare_bump(clock: &PwClock) -> Option<(u32, u32)> {
-    reprepare_bump_at(clock.effective_quantum(), clock.force_quantum)
+    reprepare_bump_at(
+        clock.effective_quantum(),
+        clock.force_quantum,
+        1,
+        1,
+        clock.max_quantum,
+    )
 }
 
 /// The bump-and-restore pair for an explicit target period. The base is the
 /// period the PCM must end at, not the default: while a host stream runs the
 /// target comes from the policy, not from `clock.quantum`.
-pub fn reprepare_bump_at(base: u32, restore: u32) -> Option<(u32, u32)> {
+///
+/// The bump must be a value the driver accepts; a bump to `base - 1` is
+/// rejected on the interrupt transport, whose period is a whole multiple of
+/// the URB. Move one period step up when there is room, else one step down,
+/// never below the floor.
+pub fn reprepare_bump_at(
+    base: u32,
+    restore: u32,
+    step: u32,
+    floor: u32,
+    max: u32,
+) -> Option<(u32, u32)> {
     if base == 0 {
         return None;
     }
-    let bump = if base > 1 { base - 1 } else { base + 1 };
+    let step = step.max(1);
+    let floor = floor.max(1);
+    let up = base.saturating_add(step);
+    let bump = if max == 0 || up <= max {
+        up
+    } else {
+        base.saturating_sub(step).max(floor)
+    };
     Some((bump, restore))
 }
 
@@ -183,6 +207,13 @@ pub fn reprepare_rate_target(clock: &PwClock, conducting: Option<u32>) -> u32 {
 /// relationship confirms the quantum.
 pub fn period_confirms_quantum(period: u32, quantum: u32) -> bool {
     period == quantum || period.saturating_mul(2) == quantum
+}
+
+/// Whether a negotiated period represents a quantum below `quantum`. A period
+/// that confirms the target directly (IRQ) or at twice the period (timer) is
+/// not low; any other period below the target is.
+pub fn period_below_quantum(period: u32, quantum: u32) -> bool {
+    period < quantum && !period_confirms_quantum(period, quantum)
 }
 
 /// Parses `pw-metadata -n settings 0` output, lines like
@@ -475,6 +506,47 @@ pub fn fireface_source_name() -> Option<String> {
     fireface_node("sources", "pro-input-0")
 }
 
+/// The Pro Audio capture node of one ALSA card, by its PipeWire node name.
+/// With two Firefaces connected, the first RME source in the list can be the
+/// other unit; the served card selects the right node.
+pub fn fireface_source_name_for_card(card_id: &str) -> Option<String> {
+    let card = card_number(card_id)?;
+    let out = pw_output(Command::new("pw-dump").stdin(Stdio::null()))?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_source_name_for_card(&String::from_utf8_lossy(&out.stdout), card)
+        .or_else(fireface_source_name)
+}
+
+/// Pure parser for [`fireface_source_name_for_card`].
+pub fn parse_source_name_for_card(json: &str, card: i32) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    for obj in value.as_array()? {
+        let Some(props) = obj["info"]["props"].as_object() else { continue };
+        let Some(name) = props.get("node.name").and_then(|v| v.as_str()) else { continue };
+        if !name.contains("pro-input-0") || name.contains(".monitor") {
+            continue;
+        }
+        if node_card(props) == Some(card) {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// The ALSA card number a PipeWire object's props report, if any.
+fn node_card(props: &serde_json::Map<String, serde_json::Value>) -> Option<i32> {
+    props
+        .get("alsa.card")
+        .or_else(|| props.get("alsa.pcm.card"))
+        .and_then(|v| {
+            v.as_i64()
+                .map(|n| n as i32)
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
+}
+
 /// The host (PipeWire/Pulse) volume of the RME Pro Audio sink, as percent
 /// and dB.  This is a separate attenuation before the device: a sink at
 /// 35 % feeds the interface at -27 dB even when the player sends a
@@ -564,8 +636,16 @@ pub fn capture_reprepare_with_period(card_id: &str, period: Option<u32>) -> bool
     if target_rate == 0 || target_quantum == 0 {
         return false;
     }
-    let Some(source) = fireface_source_name() else { return false };
+    let Some(source) = fireface_source_name_for_card(card_id) else { return false };
     let rate_arg = target_rate.to_string();
+    // Force the TARGET quantum, hold it while the graph reconfigures, then
+    // release it back to the force found on entry. Forcing the target (not a
+    // neighbouring bump) means the suspend/resume cycle rebuilds every
+    // follower stage for the target quantum; releasing afterwards is a no-op
+    // for the stages because the graph default is the same target. A bump
+    // instead builds the stages for the bump value and restores without a
+    // second reconfigure, leaving them sized for the wrong quantum.
+    let previous_force = clock.force_quantum;
     for _attempt in 0..2 {
         let Ok(mut child) = Command::new("pw-record")
             .args(["--rate", &rate_arg, "--target", &source, "/dev/null"])
@@ -587,40 +667,36 @@ pub fn capture_reprepare_with_period(card_id: &str, period: Option<u32>) -> bool
         while Instant::now() < awake && !capture_running(card_id) {
             std::thread::sleep(Duration::from_millis(30));
         }
-        // The ALSA node keeps the last negotiated period as its
-        // `api.alsa.period-size` property and uses it as the next
-        // `default_period_size`; the bump would otherwise stick. Pin the target
-        // before the bump and again after the restore.
-        pin_period(target_quantum);
-        if let Some((bump, restore)) =
-            reprepare_bump_at(target_quantum, clock.force_quantum)
-        {
-            let _ = force_quantum(bump);
-            let _ = force_quantum(restore);
-        }
-        pin_period(target_quantum);
+        // Pin the whole scheduling policy (period-size is read by the ALSA
+        // node only at format setup) and force the target quantum. The force
+        // suspends the driver and followers; they resume with stages built
+        // for the target.
+        pin_policy_for_card(card_id, target_quantum);
+        let _ = force_quantum(target_quantum);
         // Wait until both directions run at the target rate and period. The PCM
-        // period is the audio truth: IRQ mode prepares period = quantum, timer
-        // mode serves a batch device at two periods per graph cycle
-        // (period = quantum / 2). The period persists while the node is
-        // suspended, whereas the running-graph quantum reads empty once the
-        // re-prepare lets the node idle. Polling, not a single read, makes a
-        // quantum-only change confirm. A closed direction is not a failure:
-        // the activated graph may expose only the capture side.
+        // period is the audio truth. An explicit target is pinned as the node
+        // period, so it must arrive exactly: half the target is the timer
+        // relation and would leave the running period at the old value (the
+        // 192-frame period under a 384 quantum at 192 kHz). Without an
+        // explicit target, either relation confirms. A closed direction is
+        // not a failure: the activated graph may expose only the capture side.
+        let explicit = period.is_some_and(|p| p > 0);
+        let confirms = |stream: &CardStream| {
+            stream.rate == target_rate
+                && (if explicit {
+                    stream.period == target_quantum
+                } else {
+                    period_confirms_quantum(stream.period, target_quantum)
+                })
+        };
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut confirmed = false;
         while Instant::now() < deadline {
             let play = card_stream(card_id);
             let cap = capture_stream(card_id);
             let present = play.is_some() || cap.is_some();
-            let play_ok = play.is_none_or(|s| {
-                s.rate == target_rate
-                    && period_confirms_quantum(s.period, target_quantum)
-            });
-            let cap_ok = cap.is_none_or(|s| {
-                s.rate == target_rate
-                    && period_confirms_quantum(s.period, target_quantum)
-            });
+            let play_ok = play.as_ref().is_none_or(confirms);
+            let cap_ok = cap.as_ref().is_none_or(confirms);
             if present && play_ok && cap_ok {
                 confirmed = true;
                 break;
@@ -629,6 +705,11 @@ pub fn capture_reprepare_with_period(card_id: &str, period: Option<u32>) -> bool
         }
         let _ = child.kill();
         let _ = child.wait();
+        // Release the force back to what was found on entry. When the entry
+        // force is 0 (the TCS transfer), the graph keeps running at the
+        // target from the default the caller wrote; the stages built under
+        // the force stay valid.
+        let _ = force_quantum(previous_force);
         if confirmed {
             return true;
         }
@@ -636,16 +717,35 @@ pub fn capture_reprepare_with_period(card_id: &str, period: Option<u32>) -> bool
     // Leave the audio period at the intended value even when the graph could
     // not confirm the change: a wrong period is an audible defect, a stale
     // graph report is not.
-    pin_period(target_quantum);
+    pin_period_for_card(card_id, target_quantum);
     false
 }
 
-/// Pin both Pro Audio nodes' ALSA period. Best-effort: no nodes is a no-op.
-fn pin_period(period: u32) {
+/// Pin the full scheduling policy for one card's Pro Audio nodes: interrupt
+/// scheduling, period equal to the target quantum, cushion two periods,
+/// 32 periods of ring. Best-effort: no nodes is a no-op.
+fn pin_policy_for_card(card_id: &str, target_quantum: u32) {
+    if target_quantum == 0 {
+        return;
+    }
+    let Some((out, inp)) = fireface_pro_node_ids_for_card(card_id) else { return };
+    let policy = SchedPolicy {
+        disable_tsched: true,
+        headroom: target_quantum.saturating_mul(2),
+        start_delay: 0,
+        period_num: 32,
+        period_size: target_quantum,
+    };
+    let _ = set_sched_policy(out, &policy);
+    let _ = set_sched_policy(inp, &policy);
+}
+
+/// Pin both Pro Audio nodes of one card. Best-effort: no nodes is a no-op.
+fn pin_period_for_card(card_id: &str, period: u32) {
     if period == 0 {
         return;
     }
-    let Some((out, inp)) = fireface_pro_node_ids() else { return };
+    let Some((out, inp)) = fireface_pro_node_ids_for_card(card_id) else { return };
     let _ = set_node_period_size(out, period);
     let _ = set_node_period_size(inp, period);
 }
@@ -776,8 +876,19 @@ pub fn parse_pcm_status(text: &str) -> Option<PcmStatus> {
 /// The open playback PCM status of the ALSA card whose `id` is `card_id`.
 /// `None` when the card is absent or the PCM is closed.
 pub fn card_pcm_status(card_id: &str) -> Option<PcmStatus> {
+    card_direction_status(card_id, "pcm0p")
+}
+
+/// The open capture PCM status of the card. `None` when the card is absent or
+/// the capture stream is closed. The capture queue is the live input host term
+/// for the latency display.
+pub fn card_capture_pcm_status(card_id: &str) -> Option<PcmStatus> {
+    card_direction_status(card_id, "pcm0c")
+}
+
+fn card_direction_status(card_id: &str, pcm: &str) -> Option<PcmStatus> {
     let dir = card_proc_dir(card_id)?;
-    let text = std::fs::read_to_string(dir.join("pcm0p/sub0/status")).ok()?;
+    let text = std::fs::read_to_string(dir.join(pcm).join("sub0").join("status")).ok()?;
     parse_pcm_status(&text)
 }
 
@@ -791,6 +902,10 @@ pub fn process_comm(pid: u32) -> Option<String> {
 /// The PipeWire node ids of the RME Pro Audio playback and capture nodes,
 /// from `pw-dump`. `None` when PipeWire is absent or does not own the
 /// device (a JACK client holding the PCM leaves no Pro Audio nodes).
+///
+/// With two Firefaces connected the answer is ambiguous; this legacy form
+/// prefers the pair whose nodes are running. Callers that serve one unit use
+/// [`fireface_pro_node_ids_for_card`].
 pub fn fireface_pro_node_ids() -> Option<(u32, u32)> {
     let out = pw_output(Command::new("pw-dump").stdin(Stdio::null()))?;
     if !out.status.success() {
@@ -799,24 +914,81 @@ pub fn fireface_pro_node_ids() -> Option<(u32, u32)> {
     parse_pro_node_ids(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// Pure parser for [`fireface_pro_node_ids`]: the `pw-dump` JSON array.
-pub fn parse_pro_node_ids(json: &str) -> Option<(u32, u32)> {
+/// The Pro Audio node ids of one ALSA card. Two connected Firefaces each have
+/// `pro-output-0`/`pro-input-0` nodes; the ALSA card number from the node
+/// props selects the served unit. Writing the other unit's nodes leaves the
+/// served unit at its old period — the 192-frame period under a 384 quantum
+/// at 192 kHz.
+pub fn fireface_pro_node_ids_for_card(card_id: &str) -> Option<(u32, u32)> {
+    let card = card_number(card_id)?;
+    let out = pw_output(Command::new("pw-dump").stdin(Stdio::null()))?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_pro_node_ids_for_card(&String::from_utf8_lossy(&out.stdout), card)
+}
+
+/// Pure parser for [`fireface_pro_node_ids_for_card`]: the pair on `card`.
+pub fn parse_pro_node_ids_for_card(json: &str, card: i32) -> Option<(u32, u32)> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let mut output = None;
     let mut input = None;
     for obj in value.as_array()? {
-        let name = obj["info"]["props"]["node.name"].as_str().unwrap_or("");
+        let Some(props) = obj["info"]["props"].as_object() else { continue };
+        if node_card(props) != Some(card) {
+            continue;
+        }
+        let name = props.get("node.name").and_then(|v| v.as_str()).unwrap_or("");
         if name.contains(".monitor") {
             continue;
         }
         let id = obj["id"].as_u64()? as u32;
-        if name.contains("pro-output-0") {
+        if name.contains("pro-output-0") && output.is_none() {
             output = Some(id);
-        } else if name.contains("pro-input-0") {
+        } else if name.contains("pro-input-0") && input.is_none() {
             input = Some(id);
         }
     }
     Some((output?, input?))
+}
+
+/// Pure parser for [`fireface_pro_node_ids`]: the `pw-dump` JSON array. When
+/// several cards carry Pro Audio nodes, the pair with both nodes running
+/// wins; otherwise the first complete pair wins.
+pub fn parse_pro_node_ids(json: &str) -> Option<(u32, u32)> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let mut pairs: Vec<(i64, bool, u32, u32)> = Vec::new();
+    let mut by_card: std::collections::HashMap<i64, (Option<u32>, Option<u32>, bool)> =
+        std::collections::HashMap::new();
+    for obj in value.as_array()? {
+        let Some(props) = obj["info"]["props"].as_object() else { continue };
+        let name = props.get("node.name").and_then(|v| v.as_str()).unwrap_or("");
+        if name.contains(".monitor") {
+            continue;
+        }
+        let id = obj["id"].as_u64()? as u32;
+        let card = node_card(props).unwrap_or(-1) as i64;
+        let running = obj["info"]["state"].as_str() == Some("running");
+        let entry = by_card.entry(card).or_default();
+        if name.contains("pro-output-0") && entry.0.is_none() {
+            entry.0 = Some(id);
+        } else if name.contains("pro-input-0") && entry.1.is_none() {
+            entry.1 = Some(id);
+        }
+        if running {
+            entry.2 = true;
+        }
+    }
+    for (card, (output, input, running)) in by_card {
+        if let (Some(output), Some(input)) = (output, input) {
+            pairs.push((card, running, output, input));
+        }
+    }
+    pairs
+        .iter()
+        .find(|(_, running, _, _)| *running)
+        .or_else(|| pairs.first())
+        .map(|(_, _, output, input)| (*output, *input))
 }
 
 /// A PipeWire node that requests a graph rate or quantum. A pro-audio client
@@ -870,12 +1042,20 @@ pub fn parse_conductors(json: &str) -> Option<Vec<Conductor>> {
         }
         let force_rate = props
             .get("node.force-rate")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32;
+            .and_then(|v| {
+                v.as_u64()
+                    .map(|value| value as u32)
+                    .or_else(|| v.as_str().map(parse_node_rate))
+            })
+            .unwrap_or(0);
         let force_quantum = props
             .get("node.force-quantum")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32;
+            .and_then(|v| {
+                v.as_u64()
+                    .map(|value| value as u32)
+                    .or_else(|| v.as_str().map(parse_node_rate))
+            })
+            .unwrap_or(0);
         let lock_rate = props
             .get("node.lock-rate")
             .and_then(|v| v.as_bool())
@@ -914,6 +1094,122 @@ pub fn select_conductor(list: &[Conductor], rate: u32, quantum: u32) -> Option<C
         .find(|c| (rate > 0 && c.force_rate == rate) || (quantum > 0 && c.force_quantum == quantum))
         .or_else(|| list.iter().find(|c| c.forces_rate() || c.forces_quantum()))
         .or_else(|| list.first())
+        .cloned()
+}
+
+/// A playback client in the graph: a `Stream/Output/Audio` node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackSource {
+    pub node_id: u32,
+    /// The global object serial. A higher serial is a newer stream; node ids
+    /// are reused and do not order the streams.
+    pub serial: u64,
+    pub name: String,
+    /// The rate the node requests in `node.rate`, in frames per second; `0`
+    /// when the node reports none.
+    pub rate: u32,
+    /// The quantum the node requests in `node.quantum`; `0` when none.
+    pub quantum: u32,
+    pub running: bool,
+}
+
+/// The playback streams in the graph, from `pw-dump`. `None` when PipeWire is
+/// absent.
+pub fn playback_sources() -> Option<Vec<PlaybackSource>> {
+    let out = pw_output(Command::new("pw-dump").stdin(Stdio::null()))?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_playback_sources(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Parse a `node.rate` fraction or a plain frame rate.
+///
+/// PipeWire writes `node.rate` as `1/96000` (one sample per 1/96000 s), but a
+/// client may write the inverse `96000/1`. Both are accepted: the larger
+/// term is the frame rate.
+fn parse_node_rate(value: &str) -> u32 {
+    let value = value.trim();
+    let rate = match value.split_once('/') {
+        Some((num, den)) => {
+            let num: f64 = num.trim().parse().unwrap_or(0.0);
+            let den: f64 = den.trim().parse().unwrap_or(0.0);
+            if num > 0.0 && den > 0.0 {
+                (den / num).max(num / den)
+            } else {
+                0.0
+            }
+        }
+        None => value.parse::<f64>().unwrap_or(0.0),
+    };
+    rate.round() as u32
+}
+
+/// Pure parser for [`playback_sources`]. Every `Stream/Output/Audio` node is
+/// included; a node without `node.rate` reports `0`.
+pub fn parse_playback_sources(json: &str) -> Option<Vec<PlaybackSource>> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let mut out = Vec::new();
+    for obj in value.as_array()? {
+        let Some(props) = obj.get("info").and_then(|info| info.get("props")) else {
+            continue;
+        };
+        if !props.is_object() {
+            continue;
+        }
+        if props.get("media.class").and_then(|v| v.as_str()) != Some("Stream/Output/Audio") {
+            continue;
+        }
+        let name = props
+            .get("application.name")
+            .and_then(|v| v.as_str())
+            .or_else(|| props.get("node.description").and_then(|v| v.as_str()))
+            .or_else(|| props.get("node.name").and_then(|v| v.as_str()))
+            .unwrap_or("a playback client")
+            .to_string();
+        let rate = props
+            .get("node.rate")
+            .and_then(|v| {
+                v.as_str()
+                    .map(parse_node_rate)
+                    .or_else(|| v.as_u64().map(|rate| rate as u32))
+            })
+            .unwrap_or(0);
+        let quantum = props
+            .get("node.quantum")
+            .and_then(|v| {
+                v.as_str()
+                    .map(parse_node_rate)
+                    .or_else(|| v.as_u64().map(|quantum| quantum as u32))
+            })
+            .unwrap_or(0);
+        let running = obj
+            .get("info")
+            .and_then(|info| info.get("state"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|state| state == "running");
+        out.push(PlaybackSource {
+            node_id: obj.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            serial: props
+                .get("object.serial")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            name,
+            rate,
+            quantum,
+            running,
+        });
+    }
+    Some(out)
+}
+
+/// The active playback source: the newest running node that reports a rate.
+/// PipeWire's global object serial orders the streams; node ids are reused.
+/// `None` when nothing is playing.
+pub fn select_playback_source(list: &[PlaybackSource]) -> Option<PlaybackSource> {
+    list.iter()
+        .filter(|source| source.running && source.rate > 0)
+        .max_by_key(|source| (source.serial, source.node_id))
         .cloned()
 }
 
@@ -1003,32 +1299,37 @@ pub struct SchedPolicy {
 /// The `params` Props pod for a scheduling policy. The multi-key array form
 /// `[key, value, …]` is desk-verified on PipeWire 1.6.11 (the object form
 /// builds an empty pod in `pw-cli`). Pure, for tests.
-pub fn sched_policy_pod(p: &SchedPolicy) -> String {
-    format!(
-        "{{ \"params\": [ \"api.alsa.disable-tsched\", {}, \"api.alsa.headroom\", {}, \
-         \"api.alsa.start-delay\", {}, \"api.alsa.period-num\", {}, \
-         \"api.alsa.period-size\", {} ] }}",
-        p.disable_tsched, p.headroom, p.start_delay, p.period_num, p.period_size
-    )
+/// The scheduling policy's properties, in the order they are applied. The
+/// one-key form is the live-verified `pw-cli set-param` shape; the multi-key
+/// object form is accepted but does not apply every property.
+pub fn sched_policy_entries(p: &SchedPolicy) -> Vec<(&'static str, String)> {
+    vec![
+        ("api.alsa.disable-tsched", p.disable_tsched.to_string()),
+        ("api.alsa.headroom", p.headroom.to_string()),
+        ("api.alsa.start-delay", p.start_delay.to_string()),
+        ("api.alsa.period-num", p.period_num.to_string()),
+        ("api.alsa.period-size", p.period_size.to_string()),
+    ]
 }
 
 /// Set the scheduling policy on a node. The value lands at the next PCM
 /// re-prepare; the caller triggers one (a rate/quantum force, or a quantum
 /// toggle on a mode switch — a same-value force does not re-prepare).
 pub fn set_sched_policy(node: u32, p: &SchedPolicy) -> Result<(), String> {
-    let pod = sched_policy_pod(p);
-    let status = pw_output(
-        Command::new("pw-cli")
-            .args(["set-param", &node.to_string(), "Props", &pod])
-            .stdin(Stdio::null()),
-    )
-    .ok_or_else(|| "pw-cli set-param sched policy timed out".to_string())?
-    .status;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("pw-cli set-param sched policy failed ({status})"))
+    for (key, value) in sched_policy_entries(p) {
+        let pod = format!("{{ \"params\": [ \"{key}\", {value} ] }}");
+        let status = pw_output(
+            Command::new("pw-cli")
+                .args(["set-param", &node.to_string(), "Props", &pod])
+                .stdin(Stdio::null()),
+        )
+        .ok_or_else(|| format!("pw-cli set-param {key} timed out"))?
+        .status;
+        if !status.success() {
+            return Err(format!("pw-cli set-param {key} failed ({status})"));
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1123,15 +1424,18 @@ update: id:0 key:'clock.force-rate' value:'0' type:''
             min_quantum: 0,
             max_quantum: 0,
         };
-        // A forced quantum is nudged down one frame and put back exactly.
-        assert_eq!(reprepare_bump(&clock(256, 64)), Some((255, 256)));
-        // The smallest force bumps up, not to zero.
+        // With no transport step the bump is one frame up and the restore is
+        // the exact force (or Auto 0).
+        assert_eq!(reprepare_bump(&clock(256, 64)), Some((257, 256)));
         assert_eq!(reprepare_bump(&clock(1, 64)), Some((2, 1)));
-        // Auto (0) stays Auto: the bump uses the graph default, the restore is
-        // still 0, so the re-prepare never pins an Auto quantum.
-        assert_eq!(reprepare_bump(&clock(0, 256)), Some((255, 0)));
-        // Nothing to bump when no quantum is known.
+        assert_eq!(reprepare_bump(&clock(0, 256)), Some((257, 0)));
         assert_eq!(reprepare_bump(&clock(0, 0)), None);
+        // The interrupt transport keeps the bump on a whole period step, so
+        // the driver accepts it: 96 at 96k steps to 128, not to 95.
+        assert_eq!(reprepare_bump_at(96, 0, 32, 32, 2048), Some((128, 0)));
+        assert_eq!(reprepare_bump_at(384, 0, 64, 64, 2048), Some((448, 0)));
+        // At the ceiling, step down to force the re-prepare instead.
+        assert_eq!(reprepare_bump_at(2048, 0, 16, 16, 2048), Some((2032, 0)));
     }
 
     #[test]
@@ -1165,6 +1469,12 @@ update: id:0 key:'clock.force-rate' value:'0' type:''
         assert!(!period_confirms_quantum(128, 512));
         assert!(!period_confirms_quantum(256, 192));
         assert!(!period_confirms_quantum(0, 256));
+        // A period below the target is low unless it is the timer half.
+        assert!(period_below_quantum(128, 512));
+        assert!(period_below_quantum(300, 512));
+        assert!(!period_below_quantum(256, 512));
+        assert!(!period_below_quantum(512, 512));
+        assert!(!period_below_quantum(1024, 512));
     }
 
     /// Against the live PipeWire: run by hand (`--ignored`). Only ever
@@ -1453,6 +1763,31 @@ R   71      0      0   4.8us   5.7us  + alsa_output.usb-RME_Fireface_UCX__x-00.p
     }
 
     #[test]
+    fn the_pro_node_pair_for_one_card_ignores_the_other_fireface() {
+        // Two units connected: card 2 running, card 3 suspended. The served
+        // card's pair is selected by alsa.card, not by dump order.
+        let json = r#"[
+          { "id": 122, "info": { "state": "running", "props": { "node.name": "alsa_output.usb-RME_Fireface_UCX-05.pro-output-0", "alsa.card": 2 } } },
+          { "id": 121, "info": { "state": "running", "props": { "node.name": "alsa_input.usb-RME_Fireface_UCX-05.pro-input-0", "alsa.card": 2 } } },
+          { "id": 182, "info": { "state": "suspended", "props": { "node.name": "alsa_output.usb-RME_Fireface_UC-00.pro-output-0", "alsa.card": 3 } } },
+          { "id": 185, "info": { "state": "suspended", "props": { "node.name": "alsa_input.usb-RME_Fireface_UC-00.pro-input-0", "alsa.card": 3 } } }
+        ]"#;
+        assert_eq!(parse_pro_node_ids_for_card(json, 2), Some((122, 121)));
+        assert_eq!(parse_pro_node_ids_for_card(json, 3), Some((182, 185)));
+        assert_eq!(parse_pro_node_ids_for_card(json, 9), None);
+        // The legacy form prefers the running pair.
+        assert_eq!(parse_pro_node_ids(json), Some((122, 121)));
+        assert_eq!(
+            parse_source_name_for_card(json, 2).as_deref(),
+            Some("alsa_input.usb-RME_Fireface_UCX-05.pro-input-0")
+        );
+        assert_eq!(
+            parse_source_name_for_card(json, 3).as_deref(),
+            Some("alsa_input.usb-RME_Fireface_UC-00.pro-input-0")
+        );
+    }
+
+    #[test]
     fn parses_the_headroom_from_enum_params() {
         let text = "Object: size 1512, type Spa:Pod:Object:Param:Props (262146)\n\
     Prop: key Spa:Pod:Object:Param:Props:params (524289), flags 00000000\n\
@@ -1468,16 +1803,66 @@ R   71      0      0   4.8us   5.7us  + alsa_output.usb-RME_Fireface_UCX__x-00.p
     }
 
     #[test]
-    fn builds_the_sched_policy_pod() {
+    fn the_sched_policy_uses_the_one_key_form() {
         let irq = SchedPolicy { disable_tsched: true, headroom: 96, start_delay: 0, period_num: 32, period_size: 48 };
+        let entries = sched_policy_entries(&irq);
         assert_eq!(
-            sched_policy_pod(&irq),
-            "{ \"params\": [ \"api.alsa.disable-tsched\", true, \"api.alsa.headroom\", 96, \
-             \"api.alsa.start-delay\", 0, \"api.alsa.period-num\", 32, \
-             \"api.alsa.period-size\", 48 ] }"
+            entries,
+            vec![
+                ("api.alsa.disable-tsched", "true".into()),
+                ("api.alsa.headroom", "96".into()),
+                ("api.alsa.start-delay", "0".into()),
+                ("api.alsa.period-num", "32".into()),
+                ("api.alsa.period-size", "48".into()),
+            ]
         );
         let timer = SchedPolicy { disable_tsched: false, headroom: 336, start_delay: 144, period_num: 16, period_size: 0 };
-        assert!(sched_policy_pod(&timer).contains("\"api.alsa.disable-tsched\", false"));
-        assert!(sched_policy_pod(&timer).contains("\"api.alsa.start-delay\", 144"));
+        let entries = sched_policy_entries(&timer);
+        assert!(entries.contains(&("api.alsa.disable-tsched", "false".into())));
+        assert!(entries.contains(&("api.alsa.start-delay", "144".into())));
+    }
+
+    #[test]
+    fn parses_the_active_playback_sources_from_pw_dump() {
+        let json = r#"[
+          { "id": 135, "type": "PipeWire:Interface:Node",
+            "info": { "props": { "media.class": "Stream/Output/Audio",
+              "object.serial": 9,
+              "application.name": "DeaDBeeF Music Player", "node.rate": "1/96000" } } },
+          { "id": 136, "type": "PipeWire:Interface:Node",
+            "info": { "state": "running", "props": { "media.class": "Stream/Output/Audio",
+              "object.serial": 10,
+              "application.name": "DeaDBeeF Music Player", "node.rate": "1/192000" } } },
+          { "id": 140, "type": "PipeWire:Interface:Node",
+            "info": { "state": "running", "props": { "media.class": "Stream/Input/Audio",
+              "object.serial": 8,
+              "application.name": "A capture client", "node.rate": "1/48000" } } },
+          { "id": 141, "type": "PipeWire:Interface:Node",
+            "info": { "state": "running", "props": { "media.class": "Stream/Output/Audio",
+              "object.serial": 11,
+              "node.name": "pw-cat", "node.rate": 44100, "node.quantum": 1024 } } }
+        ]"#;
+        let sources = parse_playback_sources(json).expect("sources");
+        assert_eq!(sources.len(), 3);
+        assert_eq!(sources[0].name, "DeaDBeeF Music Player");
+        assert_eq!(sources[0].rate, 96_000);
+        assert_eq!(sources[0].quantum, 0);
+        assert!(!sources[0].running);
+        assert_eq!(sources[1].rate, 192_000);
+        assert!(sources[1].running);
+        assert_eq!(sources[2].name, "pw-cat");
+        assert_eq!(sources[2].rate, 44_100);
+        assert_eq!(sources[2].quantum, 1024);
+        // The newest running node that reports a rate wins; the idle older
+        // node and the capture stream are ignored.
+        let active = select_playback_source(&sources).expect("active source");
+        assert_eq!(active.node_id, 141);
+        assert_eq!(active.rate, 44_100);
+        // Nothing running: no active source, so the lock releases.
+        let mut idle = sources[0].clone();
+        idle.running = false;
+        assert_eq!(select_playback_source(&[idle]), None);
+        assert_eq!(select_playback_source(&[]), None);
+        assert_eq!(parse_playback_sources("not json"), None);
     }
 }

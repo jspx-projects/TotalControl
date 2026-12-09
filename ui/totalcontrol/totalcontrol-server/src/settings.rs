@@ -37,6 +37,8 @@ use crate::backend::Backend;
 use crate::mismatch::{Answer, Slot as MismatchSlot};
 use crate::remote_session::RemoteSessions;
 use crate::tcs_settings::{Settings as TcsSettings, StartupSync};
+use totalcontrol_core::audio_path::{self, PcmOwner};
+use totalcontrol_core::pw_clock;
 
 /// `$XDG_RUNTIME_DIR/totalcontrol/settings.sock`, next to the other
 /// per-session TotalControl files.
@@ -207,6 +209,273 @@ fn no_device_error(last_error: &Arc<Mutex<Option<String>>>) -> String {
         .unwrap_or_else(|| "this server has no device".to_string())
 }
 
+/// The served unit's ALSA card id, when the device reports one.
+pub fn served_card_id(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Option<String> {
+    backend
+        .lock()
+        .ok()
+        .and_then(|backend| backend.audio_snapshot())
+        .and_then(|snapshot| {
+            snapshot
+                .get("card_id")
+                .and_then(Value::as_str)
+                .filter(|card| !card.is_empty())
+                .map(str::to_string)
+        })
+}
+
+/// Land a desired quantum by activating the graph at the target.
+///
+/// The caller writes `clock.quantum` first and calls this only while no
+/// stream runs (idle changes only). A conductor, a global force, a source
+/// that sets its own `node.quantum`, or an external owner keeps the quantum;
+/// the stored value then applies at the next start. Returns true only when
+/// the PCM confirmed the new period.
+pub fn apply_quantum_transfer(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    quantum: u32,
+) -> bool {
+    let Some(card_id) = served_card_id(backend) else {
+        return false;
+    };
+    let owner = pw_clock::card_pcm_status(&card_id)
+        .and_then(|status| status.owner_pid)
+        .and_then(pw_clock::process_comm);
+    let path = audio_path::classify(PcmOwner::from_comm(owner.as_deref()), None);
+    if path.is_external() {
+        return false;
+    }
+    let clock = pw_clock::read();
+    let source_quantum = pw_clock::playback_sources()
+        .is_some_and(|list| list.iter().any(|source| source.quantum > 0));
+    let conducting = source_quantum
+        || clock.as_ref().is_some_and(|clock| clock.force_quantum > 0)
+        || pw_clock::conductors()
+            .unwrap_or_default()
+            .iter()
+            .any(|conductor| conductor.forces_quantum() || conductor.lock_quantum);
+    if conducting {
+        return false;
+    }
+    let confirmed = pw_clock::capture_reprepare_with_period(&card_id, Some(quantum));
+    if !confirmed {
+        log::warn!("the quantum transfer did not confirm {quantum} samples");
+    }
+    confirmed
+}
+
+/// The default desired quantum when the user has stored none: 512 frames
+/// when the driver accepts it at `rate`, else the stability minimum.
+fn default_quantum(caps: &audio_path::RateCaps, rate: u32) -> u32 {
+    if caps.quantum_allowed(rate, 512) {
+        512
+    } else {
+        caps.stability_minimum(rate)
+    }
+}
+
+/// Raise the stored desired quantum to the stability minimum for `rate` when
+/// TCS owns the quantum. Returns the quantum the running PCM must adopt.
+///
+/// A conductor, a global quantum force or a source that sets `node.quantum`
+/// keeps its own value. The stored desired value is raised and persisted, so
+/// the picker and the next graph agree. With nothing stored, the target is
+/// the 512-frame default.
+pub fn ensure_safe_quantum(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    settings: &mut TcsSettings,
+    rate: u32,
+    rate_changed: bool,
+) -> Option<u32> {
+    if rate == 0 {
+        return None;
+    }
+    let clock = pw_clock::read()?;
+    if clock.force_quantum > 0 {
+        return None;
+    }
+    if pw_clock::conductors()
+        .unwrap_or_default()
+        .iter()
+        .any(|conductor| conductor.forces_quantum() || conductor.lock_quantum)
+    {
+        return None;
+    }
+    if pw_clock::playback_sources()
+        .is_some_and(|list| list.iter().any(|source| source.quantum > 0))
+    {
+        return None;
+    }
+    let card_id = served_card_id(backend)?;
+    let caps = audio_path::RateCaps::for_card(&card_id)?;
+    let desired = settings.desired_quantum();
+    let floor = caps.stability_minimum(rate);
+    let target_candidate = desired
+        .filter(|q| *q >= floor)
+        .unwrap_or_else(|| default_quantum(&caps, rate));
+    let running_low = pw_clock::card_stream(&card_id)
+        .is_some_and(|stream| stream.period != target_candidate);
+    if !rate_changed && desired.is_some_and(|q| q >= floor) && !running_low {
+        return None;
+    }
+    let target = match desired {
+        Some(q) if q >= floor => q,
+        Some(_) => floor,
+        None => default_quantum(&caps, rate),
+    };
+    if desired != Some(target) {
+        settings.set_desired_quantum(Some(target));
+        if let Err(error) = settings.save() {
+            log::warn!("tcs settings write failed: {error}");
+        }
+    }
+    if let Err(error) = pw_clock::set_default_quantum(target) {
+        log::warn!("the engine service could not raise the quantum: {error}");
+        return None;
+    }
+    Some(target)
+}
+
+/// Adopt a running rate change into the stored defaults (Option 1: a source
+/// rate switch never bumps the running graph).
+///
+/// The running rate becomes the desired rate and the graph default. The
+/// stored desired quantum is raised to the new stability minimum when TCS
+/// owns the quantum; the raised value is persisted but the `clock.quantum`
+/// default is written only while no stream runs, so the running target
+/// quantum is not disturbed mid-playback. The scheduling policy props are
+/// left for the caller's policy pass, which sizes the next re-prepare.
+/// Returns the stored desired quantum after adoption.
+pub fn adopt_running_rate(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    settings: &mut TcsSettings,
+    rate: u32,
+) -> Option<u32> {
+    if rate == 0 {
+        return None;
+    }
+    let external_clock = backend
+        .lock()
+        .ok()
+        .and_then(|backend| backend.audio_snapshot())
+        .and_then(|snapshot| {
+            snapshot
+                .get("clock_source")
+                .and_then(Value::as_str)
+                .map(|source| source != "Internal")
+        })
+        .unwrap_or(false);
+    if external_clock {
+        return None;
+    }
+    settings.set_desired_rate(Some(rate));
+    if let Err(error) = pw_clock::set_default_rate(rate) {
+        log::warn!("adopting the running rate as the default failed: {error}");
+    }
+    let card_id = served_card_id(backend)?;
+    let running = pw_clock::card_stream(&card_id).is_some();
+    let owns_quantum = pw_clock::read().is_some_and(|clock| clock.force_quantum == 0)
+        && !pw_clock::conductors()
+            .unwrap_or_default()
+            .iter()
+            .any(|conductor| conductor.forces_quantum() || conductor.lock_quantum)
+        && !pw_clock::playback_sources()
+            .is_some_and(|list| list.iter().any(|source| source.quantum > 0));
+    if !owns_quantum {
+        if let Err(error) = settings.save() {
+            log::warn!("tcs settings write failed: {error}");
+        }
+        return settings.desired_quantum();
+    }
+    let caps = audio_path::RateCaps::for_card(&card_id)?;
+    let floor = caps.stability_minimum(rate);
+    let stored = settings.desired_quantum();
+    let target = match stored {
+        Some(q) if q >= floor => q,
+        Some(_) => floor,
+        None => default_quantum(&caps, rate),
+    };
+    if stored != Some(target) {
+        settings.set_desired_quantum(Some(target));
+    }
+    if let Err(error) = settings.save() {
+        log::warn!("tcs settings write failed: {error}");
+    }
+    if !running {
+        if let Err(error) = pw_clock::set_default_quantum(target) {
+            log::warn!("writing the adopted quantum default failed: {error}");
+        }
+    }
+    Some(target)
+}
+
+/// Apply a desired/default rate on the detected path.
+///
+/// With PipeWire present the rate is the graph default. With no sound server
+/// on the internal clock it is the device `SET_RATE`. While an owner holds
+/// the PCM, or a node conducts the rate, the value is stored and the owner
+/// keeps the actual rate.
+pub fn apply_desired_rate(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    rate: u32,
+) -> Result<(), String> {
+    if rate == 0 {
+        return Ok(());
+    }
+    let external_clock = backend
+        .lock()
+        .ok()
+        .and_then(|backend| backend.audio_snapshot())
+        .and_then(|snapshot| {
+            snapshot
+                .get("clock_source")
+                .and_then(Value::as_str)
+                .map(|source| source != "Internal")
+        })
+        .unwrap_or(false);
+    if external_clock {
+        return Ok(());
+    }
+    let card_id = served_card_id(backend);
+    let owner = card_id
+        .as_deref()
+        .and_then(pw_clock::card_pcm_status)
+        .and_then(|status| status.owner_pid)
+        .and_then(pw_clock::process_comm);
+    let owner = PcmOwner::from_comm(owner.as_deref());
+    let conducting = pw_clock::conductors()
+        .unwrap_or_default()
+        .iter()
+        .any(|conductor| conductor.forces_rate() || conductor.lock_rate);
+    let running = card_id.as_deref().and_then(pw_clock::card_stream).is_some();
+    if owner != PcmOwner::Idle || running || conducting {
+        return Ok(());
+    }
+    if pw_clock::read().is_some() {
+        pw_clock::set_default_rate(rate)
+            .map_err(|error| format!("setting the graph default rate failed: {error}"))?;
+        if pw_clock::read().map(|clock| clock.rate) != Some(rate) {
+            return Err(format!("the graph default rate did not confirm {rate} Hz"));
+        }
+        return Ok(());
+    }
+    // No sound server: the idle device write on the internal clock.
+    backend
+        .lock()
+        .map_err(|_| "the device lock is poisoned".to_string())?
+        .apply_audio(&serde_json::json!({ "sample_rate": rate }))
+        .map(|_| ())
+}
+
+/// The active source rate, else the current graph rate.
+fn source_or_graph_rate() -> u32 {
+    pw_clock::playback_sources()
+        .and_then(|list| pw_clock::select_playback_source(&list))
+        .map(|source| source.rate)
+        .or_else(|| pw_clock::read().map(|clock| clock.effective_rate()))
+        .unwrap_or(0)
+}
+
 /// The current device, or why there is none.
 fn device_answer(
     backend: &Arc<Mutex<Box<dyn Backend>>>,
@@ -302,6 +571,62 @@ fn respond(
             }
             _ => json!({"ok": false, "error": "unknown operation"}),
         }
+    } else if op == Some("engine") {
+        let change = request.get("change").cloned().unwrap_or(Value::Null);
+        let mut state = match settings.lock() {
+            Ok(state) => state,
+            Err(_) => return json!({"ok": false, "error": "the settings lock is poisoned"}),
+        };
+        if let Some(rate) = change.get("desired_rate") {
+            let rate = rate.as_u64().map(|value| value as u32).filter(|value| *value > 0);
+            state.set_desired_rate(rate);
+            if let Some(rate) = rate {
+                if let Err(error) = apply_desired_rate(backend, rate) {
+                    log::warn!("desired rate not confirmed: {error}");
+                }
+            }
+        }
+        // Quantum changes land only while idle. While a stream runs the
+        // value is stored and applies at the next start; writing the graph
+        // default or forcing a re-prepare mid-playback would renegotiate the
+        // running graph.
+        let stream_running = served_card_id(backend)
+            .and_then(|card_id| pw_clock::card_stream(&card_id))
+            .is_some();
+        let mut quantum_to_apply = None;
+        if let Some(quantum) = change.get("desired_quantum") {
+            let quantum = quantum
+                .as_u64()
+                .map(|value| value as u32)
+                .filter(|value| *value > 0);
+            state.set_desired_quantum(quantum);
+            if let Some(quantum) = quantum {
+                if !stream_running {
+                    if let Err(error) = pw_clock::set_default_quantum(quantum) {
+                        log::warn!("setting the graph default quantum failed: {error}");
+                    }
+                    quantum_to_apply = Some(quantum);
+                }
+            }
+        }
+        if let Some(enabled) = change.get("source_rate_lock").and_then(Value::as_bool) {
+            state.set_source_rate_lock(enabled);
+            if enabled && !stream_running {
+                if let Some(safe) =
+                    ensure_safe_quantum(backend, &mut state, source_or_graph_rate(), false)
+                {
+                    quantum_to_apply = Some(safe);
+                }
+            }
+        }
+        if let Err(error) = state.save() {
+            log::warn!("tcs settings write failed: {error}");
+        }
+        drop(state);
+        if let Some(quantum) = quantum_to_apply {
+            let _ = apply_quantum_transfer(backend, quantum);
+        }
+        device_answer(backend, present, last_error)
     } else if op == Some("switch") {
         let model = request.get("model").and_then(Value::as_str).unwrap_or("");
         let serial = request.get("serial").and_then(Value::as_str);
@@ -341,6 +666,16 @@ fn respond(
         map.insert("remote".into(), remote_answer(endpoint, remote));
         if let Some(error) = sync_error.lock().ok().and_then(|error| error.clone()) {
             map.insert("sync_error".into(), json!(error));
+        }
+        if let Ok(state) = settings.lock() {
+            map.insert(
+                "engine".into(),
+                json!({
+                    "desired_rate": state.desired_rate(),
+                    "desired_quantum": state.desired_quantum(),
+                    "source_rate_lock": state.source_rate_lock(),
+                }),
+            );
         }
     }
     answer

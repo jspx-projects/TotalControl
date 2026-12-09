@@ -350,7 +350,8 @@ and a Close action. The page body does not repeat the name.
 - **Audio Config** has two columns. The left column holds **DEVICE SETTINGS**
   and the live **AUDIO ENGINE** group: clock source, sample rate, current rate,
   optical and S/PDIF format, word clock, pitch, and the engine in use with its
-  graph rate, quantum, latency, card stream and owner. The UC adds the Line In,
+  graph rate, quantum, latency out and latency in, card stream, playing source
+  and source rate. The UC adds the Line In,
   Line Out and Phones reference pickers. The UCX exposes those references on
   its channel panels instead: inputs 3/4 individually, inputs 5-8 as one
   shared group, outputs 1-6 as one shared group and Phones separately. The right column starts with **DEVICE INFO** (model,
@@ -613,12 +614,12 @@ becomes active, so the panel below it moves down; the row disappears when the
 signal goes away.
 
 TCS has one playback policy: interrupt scheduling with a period-aligned
-safety cushion. There is no scheduling mode to choose. The quantum is the buffer
-control.
+safety cushion. There is no scheduling mode to choose. The quantum sets the
+host cycle and the latency.
 
 The host stream is the rate authority on every path: a PipeWire client, a JACK
 client or a direct-ALSA DAW sets the rate, and the quantum where it supports it.
-TCS follows it and names the owner. When the stream stops, the device
+TCS follows it and names the source. When the stream stops, the device
 keeps the last rate and quantum; the next start uses the last value. While
 nothing is playing you can set the rate and quantum; those values are the
 defaults a later non-conducting stream uses.
@@ -628,60 +629,111 @@ properties is the conductor. A client that only follows the graph runs at the
 graph's current rate; a second stream at another rate is resampled, because the
 device has one clock.
 
+**Following the source rate.** Some players request a rate for each track.
+DeaDBeeF re-links its stream on a track change and requests the file rate. When
+DeaDBeeF is the only active stream, PipeWire may move the card to that rate on
+its own; if another stream already holds the graph at a different rate,
+PipeWire keeps its rate and resamples the new track. Tick **Force graph to
+source rate** under the **Source** row to follow the playing source. TCS reads
+the active source's rate and writes it as the graph default. If the running
+card stays at another rate for 300 ms and no client forces or locks the rate,
+TCS applies a fallback force and confirms the card reached the rate. It releases
+that force on the next track change, when the source stops, when you clear the
+checkbox, or when a client forces the rate itself. A client that sets a force or
+lock is the authority and the checkbox has no effect, even while it stays
+checked. If several sources play at once, TCS follows the most recently started
+one. The checkbox is off by default. It is intended for a player that selects
+the bitrate per track on an RME unit whose rate follows the host (auto bitrate
+select). Leave it off when the source is a DAW: a DAW conducts its own
+graph and must win.
+
+The quantum is separate. The picker offers only values that work at the rate
+and leave one graph cycle of slack for pitch; a rate change raises the stored
+value to the new pitch-safe minimum. A player that sets its own quantum keeps
+that value; TCS does not override it.
+
 **Choosing the quantum.** A larger quantum raises the period, the period-aligned
 cushion and the queued audio. It gives more margin against scheduling jitter and
 host stalls at the cost of latency. For listening or video where uninterrupted
 playback matters more than latency, choose a larger value — for example 256 or
-512 at 48 kHz. For DAW monitoring choose a small value near the rate floor. For
-the lowest latency use JACK, which opens the device directly and does not use
-the PipeWire scheduling or cushion (see [Latency](#14-latency)). A host stream
-that sets the buffer wins; the quantum picker then reports that value.
+512 at 48 kHz. For DAW monitoring the picker's lowest value is already the
+pitch-safe minimum; below it, pitch would stutter. For the lowest latency use
+JACK, which opens the device directly and does not use the PipeWire scheduling
+or cushion (see [Latency](#14-latency)). A host stream that sets the quantum
+wins; the `Buffer` picker then reports that value and stores your choice as the
+pending default for the next graph.
 
 The device has one clock, so the graph has one rate. While a stream is already
 playing, a new stream at a different rate is resampled to the graph rate — two
-applications cannot play at different native rates at the same time. PipeWire
-switches the graph rate when the device is idle (between tracks); it does not
-interrupt a live stream to change rate. If a browser or another application
-holds a live stream at one rate, a new track at another rate is resampled until
-that stream stops. The interface publishes its supported rates to PipeWire, so a
-DAW's device rate list shows the rates the interface runs.
+applications cannot play at different native rates at the same time. A player
+that recreates its stream on each track requests the new rate. When it is the
+only active stream, PipeWire may move the card by itself; when another stream
+holds the graph, the new track is resampled until that stream stops. With the
+source-rate lock on, TCS writes the track rate as the graph default and, if the
+running card stays elsewhere for 300 ms, applies a fallback force until the
+next track change. The interface publishes its supported rates to PipeWire, so
+a DAW's device rate list shows the rates the interface runs.
 
 The **host stream is the hub**. It sets the device rate, and the graph rate and
 the available quantum both derive from it:
 
 ```text
-host stream -> device rate -> graph rate + quantum
+source rate (lock on) or host stream -> device rate -> graph rate + quantum
 ```
 
 The device clock and the stream run at the same nominal rate. While no stream
 runs, the pickers set the graph defaults and the device keeps the last value
-after a stream stops. The quantum picker offers every quantum at or above the
-running rate's period floor (one URB), plus the exact floor. On the UC PC and
-UCX IF5 interrupt transports the quantum must also be a whole multiple of the
-floor; the picker omits the values that are not. The safe default — the highest
-period floor across the device's rates — applies when no quantum is stored; a
-chosen quantum may be lower, down to the floor. A quantum at the floor is the
-zero-slack corner: clean at nominal speed, but varispeed needs one period of
-slack at any rate (section 14). While a stream runs, the picker is a grayed
-report of the stream's quantum. The panel shows "Audio stream can stutter
-below N samples." when the selected quantum is below twice the rate floor,
-where N is twice the rate floor; applying pitch there raises a notice to
-double the quantum. The `Sample rate` row shows the device rate, and the `Graph` row
-shows the graph rate that follows it.
+after a stream stops. The `Buffer` picker offers values from the 1 ms stability minimum upward:
+48 frames at 48 kHz, 96 at 96 kHz and 192 at 192 kHz. With nothing stored
+the default is 512 frames at every rate. Two milliseconds (96, 192 and 384
+frames) is the pitch-safe value: it leaves one graph cycle of slack for the
+pitch slider. On the UC PC and UCX IF5
+interrupt transports the value must also be a whole multiple of the period
+floor; the picker omits the values that are not. A rate change raises a stored value below the new stability minimum to
+that minimum. While a stream runs the picker is a report of the running
+buffer; changes apply at the next stream start, where the graph re-prepares
+with the new period and the driver prefill gate covers the transient. A
+DAW or client that sets its own quantum (a PipeWire node force or lock, or
+its own stream quantum) overrules this setting while it runs. Under a JACK
+or direct-ALSA owner the picker is a grayed report of the owner's period. The panel shows
+"Pitch needs N+ samples at this rate; raise the buffer." only when a value
+stored before the rule is still below the minimum while pitch is active.
+
+The `Rate` row is the desired/default rate. It is editable while no playback
+stream runs and no client conducts the rate; it is a grayed report while a
+stream or an external owner sets the rate. `Actual rate` is the rate the unit
+is actually clocking: the open PCM rate while a stream runs, else the device
+readback. `Graph rate` is the graph rate; while a stream plays it is the same
+as the running PCM rate. The `Period` and `Ring buffer` rows show the ALSA
+geometry PipeWire opened the card with. The unit's converters follow that
+rate.
+
+The AUDIO ENGINE group also shows `Latency out` and `Latency in`. `Latency out`
+is the queued playback audio plus the device output path; while idle the graph
+quantum is the host term. `Latency in` is the capture queue plus the device
+input path; it shows `—` when nothing captures. Section [Latency](#14-latency)
+has the full model and the per-rate tables.
 
 Rate and quantum changes apply whether or not audio is playing. While a stream
-plays, the change applies over a few seconds and the player keeps running. When
-nothing is playing, TCS briefly activates the device to apply the
-change, so the device already runs at the requested rate and quantum before the
-next stream starts. Until a change takes effect, the affected value is
+plays, TCS writes the new default and asks the graph to re-prepare the running
+PCM; the player keeps running. If the running stream keeps its period, the
+selected value is shown as pending and the `Period` row carries the running
+period. A rate change follows the source: TCS adopts the new rate
+as the default for the next start and does not interrupt the playing stream;
+with the source-rate lock on, the fallback force applies as described above.
+When nothing is
+playing, TCS writes the graph defaults; the suspended device keeps its last rate
+until the next stream opens, and that stream uses the default or its own
+request. On the internal clock with no sound server, the rate change is written
+to the device directly. Until a change takes effect, the affected value is
 orange, and a toast at the bottom of the window announces the change when it is
-requested. The `Sample rate` row confirms against the rate the unit itself
-reports; the `Graph` row confirms against the running stream; the quantum
-listbox's selected value is orange until the graph runs at the requested
-quantum and then returns to its normal colour. There is no separate "applying"
-message to wait on. The graph quantum is one ALSA period under interrupt
-scheduling, so a request of 128 is confirmed when the card runs 128-frame
-periods.
+requested. The `Rate` row confirms the desired/default value; `Actual
+rate` confirms the unit's readback; the `Graph rate` row confirms against the
+running stream; the buffer listbox's selected value is orange until the graph
+runs at the requested buffer and then returns to its normal colour. There is
+no separate "applying" message to wait on. A request of 128 is confirmed when
+the card runs 128-frame periods (one period per graph cycle) or 64-frame
+periods (two periods per graph cycle).
 
 When the device is slaved to an external clock, the rate is determined by the
 device and the rate picker is a grayed report. TCS writes the rate the
@@ -693,9 +745,9 @@ the external rate in that host.
 When another process owns the device — `jackd` (JACK) or a DAW opening the card
 directly (ALSA) — TCS detects the owner from the kernel and steps
 aside: the engine heading names the owner (`JACK` or `ALSA`), and the rate and
-quantum belong to the owner. The `Sample rate` and `Quantum` pickers stay
-visible but grayed, showing the rate and period the owner is actually running;
-their tooltips name the owner. TCS writes nothing to the clock while
+buffer belong to the owner. The `Rate` and `Buffer` pickers stay visible but
+grayed, showing the rate and period the owner is actually running; their
+tooltips name the owner. TCS writes nothing to the clock while
 the owner runs. The mixer and meters keep working, and the mixer scene is
 reapplied when the owner's stream starts or changes rate.
 
@@ -704,10 +756,11 @@ device moves to that rate and TCS reports it (the device follows the
 DAW, so nothing is resampled). This is why you set the rate in your DAW for
 direct-ALSA work, and in `jackd` for JACK work.
 
-**Setting the rate while idle.** With no owner holding the device, the
-`Sample rate` picker is active and writes the device clock directly — no
-sound server is needed. Use it to preset the rate before you start `jackd` or
-the DAW. The device confirms the rate from its own clock readback.
+**Setting the rate while idle.** With no playback stream and no client
+conducting the rate, the `Rate` picker is active. With PipeWire running
+it writes the graph default; with no sound server it writes the device clock
+directly. Use it to preset the rate before you start `jackd` or the DAW. The
+device confirms the rate from its own clock readback.
 
 **The JACK / direct-ALSA workflow.**
 
@@ -727,21 +780,21 @@ the DAW. The device confirms the rate from its own clock readback.
    (number of periods) keeps latency low; the default couples the buffer fill to
    the capacity and adds latency.
 4. For direct ALSA, open the card as `hw:` in the DAW (not `plughw:`, which can
-   resample above the driver) and set the project rate, block size and periods
-   there.
+   resample above the driver) and set the project rate, period size and period
+   count there.
 
-**Block size and buffer limits.** The driver accepts a block (period) at or
+**Period and buffer limits.** The driver accepts a period at or
 above the rate's period floor — one USB transfer. On the UC PC and UCX IF5
 interrupt transports the transfer is 16/32/64 frames at 32–48/64–96/128–192
-kHz, and the block must be a whole multiple of it. On ISO the transfer is
-24/48/96 frames at the same bands by default, and any block at or above it is
+kHz, and the period must be a whole multiple of it. On ISO the transfer is
+24/48/96 frames at the same bands by default, and any period at or above it is
 accepted. The ISO URB is the driver parameter `iso_packets` (1..8, default 4 =
 0.5 ms); a lower value lowers the period floor and the buffer minimum, and the
-picker reports the result. A buffer (block × periods) must cover the
+picker reports the result. A buffer (period × period count) must cover the
 transfers in flight plus margin. A
-block below the floor, a non-multiple on the interrupt transport, or a buffer
+period below the floor, a non-multiple on the interrupt transport, or a buffer
 below the minimum is refused when the DAW opens the device. REAPER's defaults
-(512-frame block, 3 periods, 32-bit) are valid at every device rate. Use 32-bit
+(512-frame period, 3 periods, 32-bit) are valid at every device rate. Use 32-bit
 output: the driver accepts 32-bit float and 32-bit integer; a 16/24-bit request
 fails to open.
 
@@ -2412,8 +2465,8 @@ scheduling with the 18-channel Pro Audio profile (`api.alsa.disable-tsched =
 true`). PipeWire wakes the audio thread on the device's period interrupts,
 and the driver's fill lock holds the playback ring at a small, deterministic
 level (about 1.7 URBs, ≈1.7 ms) with no server level loop on the device
-stream. The device conducts and the host follows; reliability at this small
-fill costs no extra latency margin. The driver's startup prefill gate mutes
+stream. The device clock is the master and the host follows it; reliability at
+this small fill costs no extra latency margin. The driver's startup prefill gate mutes
 the outputs from trigger until delivery is stable, so the smallest fill
 starts clean (see [section 14](#14-latency)).
 
@@ -2422,14 +2475,16 @@ a user setting. It wakes PipeWire on its own timer, lets a delay-locked loop
 hold the queued level, and needs a rate-scaled `api.alsa.start-delay` of about
 three URBs. Interrupt scheduling is the shipped policy.
 
-At 96 kHz and 192 kHz use at least two milliseconds of quantum for
-low-latency recording: 192 frames at 96 kHz, 384 at 192 kHz. The period
-floor (48 at 48 kHz, 96 at 96 kHz, 192 at 192 kHz) stays selectable and
-plays cleanly at nominal speed. It is the zero-slack corner of the
-PipeWire duplex wake: under varispeed it can miss cycles — from occasional
-dropouts to complete silence — and collapses at 192 kHz. For pitch work at
-any rate, keep one period of slack (double the floor). For floor-quantum
-low latency, use the JACK or direct-ALSA path.
+At every rate, use at least two graph cycles of quantum for pitch work:
+96 frames at 48 kHz, 192 at 96 kHz, 384 at 192 kHz. One 1 ms cycle (48, 96,
+192 frames) is the zero-slack corner of the PipeWire duplex wake: under
+varispeed it can miss cycles — from occasional dropouts to complete silence —
+and collapses at 192 kHz. One further cycle of slack removes the penalty.
+The picker offers only values from that pitch-safe minimum upward. The driver
+period floor is lower (16 at 1x, 32 at 2x, 64 at 4x) and remains valid for the
+driver and for JACK or a direct-ALSA owner; TCS does not offer it as a
+PipeWire default on a pitch-capable unit. For the lowest quantum without
+pitch, use the JACK or direct-ALSA path.
 
 The unit is the clock master: its converters run on the device's own clock
 (SteadyClock) and the host mirrors the stream rate to it. The computer's

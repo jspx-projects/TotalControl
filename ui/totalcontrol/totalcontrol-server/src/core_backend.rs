@@ -7,8 +7,10 @@ use std::collections::HashMap;
 use std::io;
 use std::time::{Duration, Instant};
 
+use totalcontrol_core::audio_path::PcmOwner;
 use totalcontrol_core::channel::InputLevel;
 use totalcontrol_core::fireface::{dump::output_pair_label, protocol::ucx, UcxDump};
+use totalcontrol_core::pw_clock;
 use totalcontrol_core::{mock::MockDevice, ChannelId, MeterReading, RmeDevice, TalkbackConfig};
 use totalcontrol_mixer::laws::{
     compile_row, plan, resolve, Change, ChangeSet, Direction, LawContext, LawId, TransitionKind,
@@ -6682,6 +6684,38 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 .map_err(|error| error.to_string())?;
         }
         if let Some(value) = change.get("sample_rate").and_then(|v| v.as_u64()) {
+            // The device rate is written only while the clock is internal and
+            // no host stream or external owner holds the PCM.  A running
+            // graph or an external owner is the rate authority.
+            if self.device.settings().clock_source != "Internal" {
+                return Err(
+                    "the device clock is external; the rate follows the external input".into(),
+                );
+            }
+            let owner_name = self
+                .device
+                .card_id()
+                .as_deref()
+                .and_then(pw_clock::card_pcm_status)
+                .and_then(|status| status.owner_pid)
+                .and_then(pw_clock::process_comm);
+            let owner = PcmOwner::from_comm(owner_name.as_deref());
+            if !matches!(owner, PcmOwner::Idle) {
+                let label = match owner {
+                    PcmOwner::PipeWire => "PipeWire".to_string(),
+                    PcmOwner::Jack => "JACK".to_string(),
+                    PcmOwner::DirectAlsa => {
+                        owner_name.unwrap_or_else(|| "direct ALSA".to_string())
+                    }
+                    PcmOwner::Unknown => {
+                        owner_name.unwrap_or_else(|| "another process".to_string())
+                    }
+                    PcmOwner::Idle => unreachable!(),
+                };
+                return Err(format!(
+                    "the device rate is owned by {label}; stop audio before changing it"
+                ));
+            }
             self.device
                 .set_sample_rate(value as u32)
                 .map_err(|error| error.to_string())?;
@@ -12324,6 +12358,7 @@ fn audio_snapshot<D: RmeDevice>(device: &D) -> serde_json::Value {
         "model": device.model_name(),
         "serial": device.serial_number(),
         "firmware": device.firmware_version(),
+        "personality": device.personality_label(),
         "card_id": device.card_id(),
         "clock_source": settings.clock_source,
         "clock_sources": settings.clock_sources,

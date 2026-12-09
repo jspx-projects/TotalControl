@@ -2,12 +2,13 @@
 //! authority on it.
 //!
 //! Three paths share one device-centric model. PipeWire owns the PCM and
-//! TotalControl either forces the rate (the Device pro path) or lets the graph
-//! conduct (the convenience path). JACK (`jackd`) or a DAW opening `hw:`
-//! directly owns the PCM instead; TotalControl reads the rate and never writes
-//! it. With nobody holding the PCM the path is idle. The path is *detected*
-//! from kernel facts (the PCM owner, `hw_params`, the stream epoch), never
-//! configured: a setting expresses intent, reality is read back.
+//! TotalControl follows the graph: it reads the actual rate and quantum and
+//! writes only graph defaults or requests, never a force. JACK (`jackd`) or a
+//! DAW opening `hw:` directly owns the PCM instead; TotalControl reads the
+//! rate and never writes it. With nobody holding the PCM the path is idle.
+//! The path is *detected* from kernel facts (the PCM owner, `hw_params`, the
+//! stream epoch), never configured: a setting expresses intent, reality is
+//! read back.
 //!
 //! This module is the pure heart of that model. It holds the fact snapshot,
 //! the owner→path classification, the clock-authority decisions and the
@@ -22,7 +23,9 @@
 //! Ownership (server/DAW), control (TotalControl hwdep) and observation
 //! (TotalControl procfs) stay separate.
 
-use crate::pw_clock::{CardStream, Conductor, PwClock, SchedPolicy, DEVICE_SAMPLE_RATES};
+use crate::pw_clock::{
+    CardStream, Conductor, PlaybackSource, PwClock, SchedPolicy, DEVICE_SAMPLE_RATES,
+};
 
 /// The retired playback-mode setting. It is read from older preferences and
 /// written back unchanged. The application ignores it and always applies
@@ -208,6 +211,26 @@ impl RateCaps {
         }
     }
 
+    /// The device's rate envelope from the driver, when the card is present
+    /// and reports one.
+    pub fn for_card(card_id: &str) -> Option<Self> {
+        let card = crate::pw_clock::card_number(card_id)?;
+        let envelope = crate::fireface::hwdep::query_rate_envelope(card)?;
+        Some(
+            Self::new(
+                envelope.rate_list(),
+                envelope
+                    .rates
+                    .iter()
+                    .map(|rate| (rate.rate, rate.period_floor))
+                    .collect(),
+                envelope.urb_frames,
+            )
+            .with_iso(envelope.iso)
+            .with_iso_packets(envelope.iso_packets),
+        )
+    }
+
     /// Mark the transport ISO (the driver-reported envelope carries the flag).
     pub fn with_iso(mut self, iso: bool) -> Self {
         self.iso = iso;
@@ -240,6 +263,82 @@ impl RateCaps {
             .map(|(_, f)| *f)
             .unwrap_or(self.fallback_floor)
             .max(1)
+    }
+
+    /// The increment the driver accepts above the floor. The interrupt
+    /// transport accepts whole multiples of the floor; the ISO transport
+    /// accepts every whole frame at or above the floor.
+    pub fn period_step(&self, rate: u32) -> u32 {
+        if self.iso {
+            1
+        } else {
+            self.period_floor(rate)
+        }
+    }
+
+    /// The listening stability minimum at `rate`: 1 ms, rounded up to the
+    /// driver's accepted step, and never below the driver floor.
+    pub fn stability_minimum(&self, rate: u32) -> u32 {
+        if rate == 0 {
+            return 1;
+        }
+        let one_ms = rate.div_ceil(1000);
+        let step = self.period_step(rate).max(1);
+        let rounded = one_ms.div_ceil(step) * step;
+        rounded.max(self.period_floor(rate)).max(1)
+    }
+
+    /// The smallest quantum that keeps one graph cycle of slack for pitch.
+    ///
+    /// The graph follower's wake deadline is about one 1 ms USB period behind
+    /// the driver. A quantum equal to that one period is the zero-slack corner;
+    /// one further period of slack is required. The stability minimum is that
+    /// 1 ms cycle rounded up to the driver's step, so the pitch-safe minimum is
+    /// twice it: 96 at 48 kHz, 192 at 96 kHz and 384 at 192 kHz. Below this
+    /// value varispeed can miss follower cycles and drop out.
+    pub fn pitch_safe_quantum(&self, rate: u32) -> u32 {
+        self.stability_minimum(rate).saturating_mul(2)
+    }
+
+    /// Whether a quantum is achievable at `rate`: at or above the driver
+    /// floor and on an accepted step.
+    pub fn quantum_allowed(&self, rate: u32, quantum: u32) -> bool {
+        if quantum < self.period_floor(rate) {
+            return false;
+        }
+        let step = self.period_step(rate).max(1);
+        step == 1 || quantum % step == 0
+    }
+
+    /// The picker values at `rate`: the standard listening steps that the
+    /// driver accepts, from the stability minimum (1 ms) upward. The
+    /// pitch-safe minimum (2 ms) is included as a value but is not the
+    /// floor: a user may choose the 1 ms minimum and accept the pitch
+    /// warning. `policy_min`/`policy_max` are the host policy bounds;
+    /// zero means no bound.
+    pub fn quantum_values(&self, rate: u32, policy_min: u32, policy_max: u32) -> Vec<u32> {
+        const STANDARD: [u32; 11] =
+            [16, 24, 32, 48, 64, 96, 128, 256, 512, 1024, 2048];
+        let floor = self.stability_minimum(rate);
+        let pitch_safe = self.pitch_safe_quantum(rate);
+        let in_policy = |q: u32| {
+            self.quantum_allowed(rate, q)
+                && q >= policy_min.max(floor)
+                && (policy_max == 0 || q <= policy_max)
+        };
+        let mut values: Vec<u32> = STANDARD
+            .iter()
+            .copied()
+            .filter(|q| in_policy(*q))
+            .collect();
+        for q in [floor, pitch_safe] {
+            if in_policy(q) && !values.contains(&q) {
+                values.push(q);
+            }
+        }
+        values.sort_unstable();
+        values.dedup();
+        values
     }
 }
 
@@ -327,6 +426,37 @@ impl ClockFacts {
             .max(1)
     }
 
+    /// The listening stability minimum at `rate`: 1 ms, rounded up to the
+    /// driver's accepted step, and never below the driver floor.
+    pub fn stability_minimum(&self, rate: u32) -> u32 {
+        self.caps.stability_minimum(rate)
+    }
+
+    /// The value below which the listening warning is shown.
+    pub fn stability_warning_below(&self, rate: u32) -> u32 {
+        self.stability_minimum(rate)
+    }
+
+    /// The smallest quantum that keeps one graph cycle of slack for pitch.
+    pub fn pitch_safe_quantum(&self, rate: u32) -> u32 {
+        self.caps.pitch_safe_quantum(rate)
+    }
+
+    /// Whether a quantum is achievable at `rate`.
+    pub fn quantum_allowed(&self, rate: u32, quantum: u32) -> bool {
+        self.caps.quantum_allowed(rate, quantum)
+    }
+
+    /// The picker values at `rate`.
+    pub fn quantum_values(
+        &self,
+        rate: u32,
+        policy_min: u32,
+        policy_max: u32,
+    ) -> Vec<u32> {
+        self.caps.quantum_values(rate, policy_min, policy_max)
+    }
+
     /// The pitch envelope: the highest varispeed percent the transport carries
     /// at `rate`. The ISO endpoint delivers at most `max_frames` frames per
     /// microframe packet — the band's per-URB period floor divided by the URB's
@@ -356,17 +486,17 @@ impl ClockFacts {
         (max.min(5.0).max(0.0)) as f32
     }
 
-    /// The zero-slack zone: the effective quantum below twice the rate floor.
-    /// Nominal playback is clean there; varispeed can miss every follower
-    /// cycle and silence playback. One period of slack (twice the floor)
-    /// removes the penalty.
+    /// The zero-slack zone: the effective quantum is below the pitch-safe
+    /// minimum. Nominal playback can be clean there; varispeed can miss
+    /// follower cycles and silence playback. One graph cycle of slack above
+    /// the 1 ms corner removes the penalty.
     pub fn zero_slack(&self, rate: u32) -> bool {
         let q = if self.force_quantum > 0 {
             self.force_quantum
         } else {
             self.graph_quantum.unwrap_or(0)
         };
-        q > 0 && q < 2 * self.quantum_floor(rate)
+        q > 0 && q < self.pitch_safe_quantum(rate)
     }
 
     /// The lowest quantum at `rate`: the rate's period floor. The safe default
@@ -535,6 +665,102 @@ pub fn first_rate_needs_reapply(last: Option<u32>, current: Option<u32>, model_r
 /// Whether an observed card-rate transition needs a mixer scene reapply.
 pub fn rate_needs_mixer_reapply(last: Option<u32>, current: Option<u32>, model_rate: u32) -> bool {
     card_rate_changed(last, current) || first_rate_needs_reapply(last, current, model_rate)
+}
+
+/// What an engine quantum change does on the detected path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuantumApply {
+    /// No stream runs: write the default; the next graph start uses it.
+    Default,
+    /// A stream runs and TCS owns the path: run the bounded transfer now.
+    Transfer,
+    /// A conductor or an external owner holds the quantum: report it pending.
+    Pending,
+}
+
+/// Decide how a desired quantum applies. The bounded transfer runs only for a
+/// running PipeWire graph that no conductor owns; under a conductor or an
+/// external owner the quantum is read-only.
+pub fn quantum_apply(
+    path: AudioPath,
+    stream_active: bool,
+    conductor_forces_quantum: bool,
+) -> QuantumApply {
+    if path.is_external() || conductor_forces_quantum {
+        QuantumApply::Pending
+    } else if stream_active {
+        QuantumApply::Transfer
+    } else {
+        QuantumApply::Default
+    }
+}
+
+/// The rate the source-rate lock forces. The lock is for a source that does not
+/// conduct: a node that forces or locks the rate wins and the lock releases.
+/// `None` means release.
+pub fn source_lock_rate(
+    enabled: bool,
+    source: Option<&PlaybackSource>,
+    conductors: &[Conductor],
+) -> Option<u32> {
+    if !enabled {
+        return None;
+    }
+    if conductors.iter().any(|c| c.forces_rate() || c.lock_rate) {
+        return None;
+    }
+    source.map(|source| source.rate).filter(|rate| *rate > 0)
+}
+
+/// Whether the source-rate lock must apply a global rate force.
+///
+/// The lock writes the source rate as the graph default. A force is needed
+/// only when a running PCM is actually at another rate and TCS is not already
+/// holding its own force. With no running PCM the default is enough; the next
+/// stream opens at the source rate or at its own request.
+pub fn source_force_needed(
+    desired: u32,
+    card_rate: Option<u32>,
+    forced: Option<u32>,
+) -> bool {
+    desired > 0
+        && card_rate.is_some_and(|rate| rate != desired)
+        && forced != Some(desired)
+}
+
+/// The pitch-safe minimum for `rate` that a stored desired quantum must reach.
+/// `None` when the stored value is already at or above it. The picker offers
+/// only values at or above this minimum; a value stored before the rule, or
+/// inherited from another rate, is raised when the rate changes.
+pub fn raised_quantum(caps: &RateCaps, rate: u32, current: Option<u32>) -> Option<u32> {
+    if rate == 0 {
+        return None;
+    }
+    let floor = caps.stability_minimum(rate);
+    match current {
+        Some(current) if current >= floor => None,
+        _ => Some(floor),
+    }
+}
+
+/// The stored quantum a rate change must keep.
+///
+/// `floor` is the stability minimum at the new rate. A stored value below it
+/// is raised to it; a stored value at or above it is kept, including values
+/// below the pitch-safe minimum that the user chose explicitly. `force`
+/// requests the target regardless (used by the source-rate lock path);
+/// `running_low` reports a running period that differs from the target.
+pub fn quantum_target_for_rate_change(
+    floor: u32,
+    desired: Option<u32>,
+    running_low: bool,
+    force: bool,
+) -> Option<u32> {
+    let below = desired.is_none_or(|q| q < floor);
+    if !force && !below && !running_low {
+        return None;
+    }
+    Some(desired.filter(|q| *q >= floor).unwrap_or(floor))
 }
 
 #[cfg(test)]
@@ -767,9 +993,68 @@ mod tests {
     }
 
     #[test]
-    fn zero_slack_is_below_twice_the_floor() {
+    fn stability_minimum_is_one_ms_step_rounded() {
         let mut f = facts();
-        // 48k floor 48: the floor itself is zero-slack, 96 is safe.
+        f.caps = RateCaps::new(
+            DEVICE_SAMPLE_RATES.to_vec(),
+            vec![
+                (32_000, 16), (44_100, 16), (48_000, 16),
+                (64_000, 32), (88_200, 32), (96_000, 32),
+                (128_000, 64), (176_400, 64), (192_000, 64),
+            ],
+            16,
+        );
+        assert_eq!(f.stability_minimum(48_000), 48);
+        assert_eq!(f.stability_minimum(96_000), 96);
+        assert_eq!(f.stability_minimum(192_000), 192);
+        // 1 ms at 44.1k is 45 frames, rounded up to the 16-frame step.
+        assert_eq!(f.stability_minimum(44_100), 48);
+        // The UCX ISO floor is 48 at 48k, so the 1 ms value is the floor.
+        let iso = facts();
+        assert_eq!(iso.stability_minimum(48_000), 48);
+        assert_eq!(iso.stability_minimum(96_000), 96);
+        assert_eq!(iso.stability_minimum(192_000), 192);
+    }
+
+    #[test]
+    fn quantum_values_start_at_the_stability_minimum() {
+        let mut f = facts();
+        f.caps = RateCaps::new(
+            DEVICE_SAMPLE_RATES.to_vec(),
+            vec![
+                (32_000, 16), (44_100, 16), (48_000, 16),
+                (64_000, 32), (88_200, 32), (96_000, 32),
+                (128_000, 64), (176_400, 64), (192_000, 64),
+            ],
+            16,
+        );
+        // The floor is the 1 ms stability minimum; the driver floor below
+        // it is not offered, but the pitch-safe 2 ms value is included.
+        let at_48 = f.quantum_values(48_000, 0, 2048);
+        assert_eq!(at_48.first(), Some(&48), "the 1 ms minimum: {at_48:?}");
+        assert!(at_48.contains(&96), "the pitch-safe value: {at_48:?}");
+        assert!(!at_48.contains(&32), "below the stability minimum: {at_48:?}");
+        let at_96 = f.quantum_values(96_000, 0, 2048);
+        assert_eq!(at_96.first(), Some(&96), "the 1 ms minimum: {at_96:?}");
+        assert!(at_96.contains(&192), "the pitch-safe value: {at_96:?}");
+        assert!(at_96.contains(&512), "the default 512: {at_96:?}");
+        assert!(at_96.iter().all(|q| q % 32 == 0));
+        let at_192 = f.quantum_values(192_000, 0, 2048);
+        assert_eq!(at_192.first(), Some(&192), "the 1 ms minimum: {at_192:?}");
+        assert!(at_192.contains(&384), "the pitch-safe value: {at_192:?}");
+        assert!(at_192.contains(&256), "a legal step above the floor: {at_192:?}");
+        // The driver floor itself is still a valid driver value; the picker
+        // floor is host policy, not the driver limit.
+        assert!(f.quantum_allowed(96_000, 32));
+        assert!(!f.quantum_allowed(96_000, 48));
+        // A policy maximum below the stability minimum yields no values.
+        assert!(f.quantum_values(192_000, 0, 128).is_empty());
+    }
+
+    #[test]
+    fn zero_slack_is_below_the_pitch_safe_minimum() {
+        let mut f = facts();
+        // 48k floor 48: the 1 ms corner is zero-slack, 96 is safe.
         f.force_quantum = 48;
         assert!(f.zero_slack(48_000));
         f.force_quantum = 96;
@@ -969,5 +1254,173 @@ mod tests {
         assert!(rate_needs_mixer_reapply(None, Some(44_100), 48_000));
         assert!(!rate_needs_mixer_reapply(None, Some(48_000), 48_000));
         assert!(!rate_needs_mixer_reapply(None, None, 48_000));
+    }
+
+    // ── Source-rate lock / quantum transfer ─────────────────────────
+
+    fn source(rate: u32) -> PlaybackSource {
+        PlaybackSource {
+            node_id: 136,
+            serial: 11,
+            name: "DeaDBeeF Music Player".into(),
+            rate,
+            quantum: 0,
+            running: true,
+        }
+    }
+
+    fn rate_conductor(force_rate: u32, lock_rate: bool) -> Conductor {
+        Conductor {
+            node_id: 7,
+            name: "Bitwig Studio".into(),
+            force_rate,
+            force_quantum: 0,
+            lock_rate,
+            lock_quantum: false,
+        }
+    }
+
+    #[test]
+    fn the_source_lock_forces_the_active_source_rate() {
+        let playing = source(44_100);
+        assert_eq!(source_lock_rate(true, Some(&playing), &[]), Some(44_100));
+        // The lock is opt-in.
+        assert_eq!(source_lock_rate(false, Some(&playing), &[]), None);
+        // No source or no rate: release.
+        assert_eq!(source_lock_rate(true, None, &[]), None);
+        let unknown = source(0);
+        assert_eq!(source_lock_rate(true, Some(&unknown), &[]), None);
+    }
+
+    #[test]
+    fn a_rate_conductor_wins_over_the_source_lock() {
+        let playing = source(44_100);
+        let force = rate_conductor(96_000, false);
+        assert_eq!(source_lock_rate(true, Some(&playing), &[force]), None);
+        let lock = rate_conductor(0, true);
+        assert_eq!(source_lock_rate(true, Some(&playing), &[lock]), None);
+        // A node that only conducts the quantum does not own the rate.
+        let quantum = Conductor {
+            node_id: 8,
+            name: "A quantum client".into(),
+            force_rate: 0,
+            force_quantum: 256,
+            lock_rate: false,
+            lock_quantum: false,
+        };
+        assert_eq!(
+            source_lock_rate(true, Some(&playing), &[quantum]),
+            Some(44_100)
+        );
+    }
+
+    #[test]
+    fn a_running_stream_without_a_conductor_gets_the_quantum_transfer() {
+        assert_eq!(
+            quantum_apply(AudioPath::PipeWire, true, false),
+            QuantumApply::Transfer
+        );
+        assert_eq!(
+            quantum_apply(AudioPath::PipeWire, false, false),
+            QuantumApply::Default
+        );
+        // A conductor owns the quantum.
+        assert_eq!(
+            quantum_apply(AudioPath::PipeWire, true, true),
+            QuantumApply::Pending
+        );
+        // An external owner owns the period.
+        assert_eq!(
+            quantum_apply(AudioPath::External(ExternalOwner::Jack), false, false),
+            QuantumApply::Pending
+        );
+        assert_eq!(
+            quantum_apply(AudioPath::External(ExternalOwner::Alsa), true, false),
+            QuantumApply::Pending
+        );
+    }
+
+    #[test]
+    fn the_pitch_safe_quantum_is_two_graph_cycles() {
+        let caps = caps_ucx();
+        // The 1 ms cycle is 48/96/192; one cycle of slack doubles it.
+        assert_eq!(caps.stability_minimum(48_000), 48);
+        assert_eq!(caps.stability_minimum(96_000), 96);
+        assert_eq!(caps.stability_minimum(192_000), 192);
+        assert_eq!(caps.pitch_safe_quantum(48_000), 96);
+        assert_eq!(caps.pitch_safe_quantum(96_000), 192);
+        assert_eq!(caps.pitch_safe_quantum(192_000), 384);
+        // The pitch-safe value is valid at every supported rate.
+        for rate in DEVICE_SAMPLE_RATES {
+            let safe = caps.pitch_safe_quantum(rate);
+            assert!(caps.quantum_allowed(rate, safe), "{rate}: {safe}");
+        }
+    }
+
+    #[test]
+    fn a_rate_change_raises_a_below_safe_desired_quantum() {
+        let caps = caps_ucx();
+        // 96 at 48k is the 2 ms minimum; at 192k it must become 384.
+        assert_eq!(raised_quantum(&caps, 48_000, Some(96)), None);
+        assert_eq!(raised_quantum(&caps, 192_000, Some(96)), Some(192));
+        // A quantum stored for another device rate is kept when it clears
+        // the new rate's stability floor.
+        assert_eq!(raised_quantum(&caps, 192_000, Some(256)), None);
+        // Nothing stored: the stability minimum.
+        assert_eq!(raised_quantum(&caps, 96_000, None), Some(96));
+        // Already safe values are kept.
+        assert_eq!(raised_quantum(&caps, 192_000, Some(512)), None);
+        assert_eq!(raised_quantum(&caps, 0, Some(96)), None);
+    }
+
+    #[test]
+    fn a_rate_change_reprepares_even_at_an_unchanged_quantum() {
+        // Down-switch 192k -> 96k: the carried-over 384 already satisfies the
+        // 192 minimum, but the transfer must run at the unchanged value to
+        // reset the stream converters. Without it the audio arrived chopped.
+        assert_eq!(
+            quantum_target_for_rate_change(192, Some(384), false, true),
+            Some(384)
+        );
+        // No rate change, nothing below the minimum, period healthy: settle.
+        assert_eq!(
+            quantum_target_for_rate_change(192, Some(384), false, false),
+            None
+        );
+        // Below the minimum: raise with or without a rate change.
+        assert_eq!(
+            quantum_target_for_rate_change(384, Some(192), false, false),
+            Some(384)
+        );
+        assert_eq!(
+            quantum_target_for_rate_change(384, Some(192), false, true),
+            Some(384)
+        );
+        // A running period below the minimum re-prepares at the stored value.
+        assert_eq!(
+            quantum_target_for_rate_change(192, Some(256), true, false),
+            Some(256)
+        );
+        // Nothing stored: the pitch-safe minimum.
+        assert_eq!(
+            quantum_target_for_rate_change(192, None, false, false),
+            Some(192)
+        );
+    }
+
+    #[test]
+    fn the_source_lock_forces_only_a_running_pcm_at_another_rate() {
+        // A running PCM at another rate, no force yet: force it.
+        assert!(source_force_needed(44_100, Some(48_000), None));
+        // The card already runs at the source rate: no force.
+        assert!(!source_force_needed(44_100, Some(44_100), None));
+        // No running PCM: the default is enough; a force cannot act.
+        assert!(!source_force_needed(44_100, None, None));
+        // TCS already holds the force for this rate.
+        assert!(!source_force_needed(44_100, Some(48_000), Some(44_100)));
+        // A force for an older source rate is replaced.
+        assert!(source_force_needed(44_100, Some(48_000), Some(96_000)));
+        // No source rate: nothing to force.
+        assert!(!source_force_needed(0, Some(48_000), None));
     }
 }

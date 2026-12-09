@@ -41,6 +41,21 @@ impl StartupSync {
     }
 }
 
+/// The installation-wide host engine preference.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EngineSettings {
+    /// The desired idle/default rate. `None` means the device or graph rate.
+    #[serde(default)]
+    pub desired_rate: Option<u32>,
+    /// The desired quantum or period. `None` means the 1 ms stability default.
+    #[serde(default)]
+    pub desired_quantum: Option<u32>,
+    /// Force the graph rate to the active playback source's rate. Off by
+    /// default; a conducting client wins.
+    #[serde(default)]
+    pub source_rate_lock: bool,
+}
+
 /// The per-unit settings this module owns.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UnitSettings {
@@ -58,6 +73,9 @@ pub struct Settings {
     pub schema: u32,
     #[serde(default)]
     pub units: BTreeMap<String, UnitSettings>,
+    /// Host engine preferences shared by every unit.
+    #[serde(default)]
+    pub engine: EngineSettings,
     /// Keys this module does not model, carried through unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -72,6 +90,7 @@ impl Default for Settings {
         Self {
             schema: SCHEMA,
             units: BTreeMap::new(),
+            engine: EngineSettings::default(),
             extra: Map::new(),
         }
     }
@@ -112,6 +131,33 @@ impl Settings {
             .entry(unit_key.to_string())
             .or_default()
             .startup_sync = policy;
+    }
+
+    /// The desired idle/default rate.
+    pub fn desired_rate(&self) -> Option<u32> {
+        self.engine.desired_rate.filter(|rate| *rate > 0)
+    }
+
+    /// The desired quantum or period.
+    pub fn desired_quantum(&self) -> Option<u32> {
+        self.engine.desired_quantum.filter(|quantum| *quantum > 0)
+    }
+
+    pub fn set_desired_rate(&mut self, rate: Option<u32>) {
+        self.engine.desired_rate = rate.filter(|rate| *rate > 0);
+    }
+
+    pub fn set_desired_quantum(&mut self, quantum: Option<u32>) {
+        self.engine.desired_quantum = quantum.filter(|quantum| *quantum > 0);
+    }
+
+    /// Whether the graph follows the active playback source's rate.
+    pub fn source_rate_lock(&self) -> bool {
+        self.engine.source_rate_lock
+    }
+
+    pub fn set_source_rate_lock(&mut self, enabled: bool) {
+        self.engine.source_rate_lock = enabled;
     }
 
     /// Write the document atomically.  A missing parent is created.
@@ -193,6 +239,26 @@ mod tests {
         let loaded = Settings::load_from(&temp.path());
         assert_eq!(loaded.policy("unit"), StartupSync::TotalControl);
         assert_eq!(loaded.policy("other"), StartupSync::Ask);
+    }
+
+    #[test]
+    fn engine_preferences_round_trip() {
+        let temp = TempEnv::new("engine");
+        let mut settings = Settings::default();
+        settings.set_desired_rate(Some(96_000));
+        settings.set_desired_quantum(Some(256));
+        settings.set_source_rate_lock(true);
+        settings.save_to(&temp.path()).expect("save");
+        let loaded = Settings::load_from(&temp.path());
+        assert_eq!(loaded.desired_rate(), Some(96_000));
+        assert_eq!(loaded.desired_quantum(), Some(256));
+        assert!(loaded.source_rate_lock());
+        settings.set_desired_rate(None);
+        settings.set_desired_quantum(None);
+        settings.set_source_rate_lock(false);
+        assert_eq!(settings.desired_rate(), None);
+        assert_eq!(settings.desired_quantum(), None);
+        assert!(!settings.source_rate_lock());
     }
 
     #[test]

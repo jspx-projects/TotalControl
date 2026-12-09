@@ -22,6 +22,7 @@ pub mod device;
 pub mod error;
 #[cfg(feature = "alsa")]
 pub mod fireface;
+pub mod latency;
 pub mod mock;
 pub mod panel;
 pub mod tray_config;

@@ -15,7 +15,7 @@ case "$PROFILE" in
     *) OUT_DIR="$PROFILE" ;;
 esac
 SETTINGS="$WORKSPACE/target/$OUT_DIR/totaldaemon-settings"
-DAEMON="$WORKSPACE/target/$OUT_DIR/totaldaemon"
+TRAY="$WORKSPACE/target/$OUT_DIR/totaldaemon"
 
 CARGO="${CARGO:-}"
 if [ -z "$CARGO" ]; then
@@ -36,4 +36,4 @@ if ! "$CARGO" build -p totalcontrol-server -p totalcontrol-settings -p totaldaem
 fi
 
 export TOTALDAEMON_SETTINGS="$SETTINGS"
-exec "$DAEMON" "$@"
+exec "$TRAY" "$@"
