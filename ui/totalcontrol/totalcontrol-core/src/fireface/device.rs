@@ -2521,54 +2521,13 @@ impl Fireface {
         // External Input replaces both monitor mixes, Main Out and Speaker B,
         // so the replacement stays in effect when the engineer switches
         // between them.  Phones and the other outputs keep their submixes.
-        let gain = 10f32.powf(gain_db.clamp(-65.0, 0.0) / 20.0).clamp(0.0, 1.0);
-        let mut writes = Vec::new();
-        let mut fx_saved = Vec::new();
-        for pair in &pairs {
-            let dsp = ucx::output_pair_dsp(*pair)
-                .ok_or_else(|| Error::InvalidChannel(format!("output pair {pair}")))?;
-            let sources = self.inputs.len() + self.playbacks.len();
-            for source in 0..sources {
-                let Some(channel) = Self::matrix_source_channel(source) else {
-                    continue;
-                };
-                let source = match channel {
-                    ChannelId::Input(i) => Source::Input(i),
-                    ChannelId::Playback(p) => Source::Playback(p),
-                    ChannelId::Output(_) => continue,
-                };
-                for block in [dsp, dsp + 1] {
-                    writes.push((ucx::matrix_reg(block as u8, source), 0));
-                }
-            }
-            writes.push((
-                ucx::matrix_reg(dsp as u8, Source::Input(left)),
-                ucx::matrix_gain(gain as f64),
-            ));
-            writes.push((
-                ucx::matrix_reg((dsp + 1) as u8, Source::Input(right)),
-                ucx::matrix_gain(gain as f64),
-            ));
-            for side in 0..2 {
-                let idx = pair * 2 + side;
-                if let Some(out) = self.outputs.get(idx) {
-                    fx_saved.push((idx, out.fx_return_db));
-                }
-            }
-        }
-        for (idx, _) in &fx_saved {
-            let dsp = ucx::output_pair_dsp(idx / 2)
-                .ok_or_else(|| Error::InvalidChannel(format!("output {idx}")))?;
-            writes.push((
-                ucx::channel_reg(ucx::output_channel(dsp + idx % 2), ucx::offset::FX_RETURN),
-                0xfd76,
-            ));
-        }
-        self.settings.external_input = true;
-        writes.push((0x3f9e, self.monitor_flags()));
-        self.write_words(&writes)?;
-        self.external_input_saved = Some((pairs, fx_saved));
-        Ok(())
+        self.execute_external_steps(
+            &totalcontrol_protocol::UCX_EXTERNAL_ON.steps,
+            source,
+            gain_db,
+            &pairs,
+            &[],
+        )
     }
 
     /// Rewrite every cell routed to one output after its phase changes.
@@ -5883,14 +5842,110 @@ impl Fireface {
             self.settings.external_input = false;
             return Ok(());
         };
-        for pair in pairs {
-            self.restore_pair_from_model(pair)?;
+        self.execute_external_steps(
+            &totalcontrol_protocol::UCX_EXTERNAL_OFF.steps,
+            0,
+            0.0,
+            &pairs,
+            &fx,
+        )
+    }
+
+    /// Execute an External Input sequence's steps (UCX class). Guards
+    /// and the write batch live in `set_external_input_inner`; this
+    /// runs the engage assembly or the release steps.
+    fn execute_external_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        source_pair: usize,
+        gain_db: f32,
+        pairs: &[usize],
+        fx: &[(usize, f32)],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        let mut writes: Vec<(u16, u16)> = Vec::new();
+        let mut fx_saved: Vec<(usize, f32)> = Vec::new();
+        for step in steps {
+            match step {
+                Step::ReplaceMonitorMixes => {
+                    let gain = 10f32.powf(gain_db.clamp(-65.0, 0.0) / 20.0).clamp(0.0, 1.0);
+                    let left = source_pair * 2;
+                    let right = left + 1;
+                    for pair in pairs {
+                        let dsp = ucx::output_pair_dsp(*pair).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output pair {pair}"))
+                        })?;
+                        let sources = self.inputs.len() + self.playbacks.len();
+                        for source in 0..sources {
+                            let Some(channel) = Self::matrix_source_channel(source) else {
+                                continue;
+                            };
+                            let source = match channel {
+                                ChannelId::Input(i) => Source::Input(i),
+                                ChannelId::Playback(p) => Source::Playback(p),
+                                ChannelId::Output(_) => continue,
+                            };
+                            for block in [dsp, dsp + 1] {
+                                writes.push((ucx::matrix_reg(block as u8, source), 0));
+                            }
+                        }
+                        writes.push((
+                            ucx::matrix_reg(dsp as u8, Source::Input(left)),
+                            ucx::matrix_gain(gain as f64),
+                        ));
+                        writes.push((
+                            ucx::matrix_reg((dsp + 1) as u8, Source::Input(right)),
+                            ucx::matrix_gain(gain as f64),
+                        ));
+                        for side in 0..2 {
+                            let idx = pair * 2 + side;
+                            if let Some(out) = self.outputs.get(idx) {
+                                fx_saved.push((idx, out.fx_return_db));
+                            }
+                        }
+                    }
+                }
+                Step::MuteFxReturnWrites => {
+                    for (idx, _) in &fx_saved {
+                        let dsp = ucx::output_pair_dsp(idx / 2).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output {idx}"))
+                        })?;
+                        writes.push((
+                            ucx::channel_reg(
+                                ucx::output_channel(dsp + idx % 2),
+                                ucx::offset::FX_RETURN,
+                            ),
+                            0xfd76,
+                        ));
+                    }
+                }
+                Step::SubmitExternalBurst => {
+                    self.settings.external_input = true;
+                    writes.push((0x3f9e, self.monitor_flags()));
+                    self.write_words(&writes)?;
+                    self.external_input_saved = Some((pairs.to_vec(), fx_saved.clone()));
+                }
+                Step::RestoreMonitorPairs => {
+                    for pair in pairs {
+                        self.restore_pair_from_model(*pair)?;
+                    }
+                }
+                Step::RestoreFxReturns => {
+                    for (idx, db) in fx {
+                        self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                }
+                Step::ReleaseExternalFlags => {
+                    self.settings.external_input = false;
+                    self.write_monitor_flags()?;
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an external-input sequence"
+                    )))
+                }
+            }
         }
-        for (idx, db) in fx {
-            self.ucx_write_fx_return(idx, db)?;
-        }
-        self.settings.external_input = false;
-        self.write_monitor_flags()?;
         Ok(())
     }
 

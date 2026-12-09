@@ -615,6 +615,22 @@ pub enum Step {
     RestoreFxReturns,
     /// Cue release: clear every output cue flag.
     ClearCueFlags,
+    /// External Input engage, per monitor pair: zero every send, then
+    /// insert the source pair. Interleaving is load-bearing because the
+    /// insert addresses were just zeroed.
+    ReplaceMonitorMixes,
+    /// External Input engage: append FX-return mute writes for the
+    /// captured monitor outputs.
+    MuteFxReturnWrites,
+    /// External Input engage: set the external flag, append the flags
+    /// word, submit the burst and store the undo capture.
+    SubmitExternalBurst,
+    /// External Input release: restore every saved monitor pair from
+    /// the model.
+    RestoreMonitorPairs,
+    /// External Input release: clear the external flag in settings and
+    /// write the monitor flags word.
+    ReleaseExternalFlags,
     /// Cue release: write the idle monitor mask.
     WriteIdleMask,
 }
@@ -626,6 +642,8 @@ pub enum SequenceId {
     TalkbackOff,
     CueOn,
     CueOff,
+    ExternalOn,
+    ExternalOff,
 }
 
 /// One named write sequence for one protocol class.
@@ -688,5 +706,27 @@ pub static UCX_CUE_OFF: Sequence = Sequence {
         Step::RestoreFxReturns,
         Step::ClearCueFlags,
         Step::WriteIdleMask,
+    ],
+};
+
+/// The UCX External Input engage sequence.
+pub static UCX_EXTERNAL_ON: Sequence = Sequence {
+    id: SequenceId::ExternalOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::ReplaceMonitorMixes,
+        Step::MuteFxReturnWrites,
+        Step::SubmitExternalBurst,
+    ],
+};
+
+/// The UCX External Input release sequence.
+pub static UCX_EXTERNAL_OFF: Sequence = Sequence {
+    id: SequenceId::ExternalOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::RestoreMonitorPairs,
+        Step::RestoreFxReturns,
+        Step::ReleaseExternalFlags,
     ],
 };
