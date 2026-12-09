@@ -356,8 +356,7 @@ Output channel indices are:
 | SPDIF | 12, 13 |
 | ADAT 1/2 … 7/8 | 14 … 21 |
 
-The `0x12` master for block `n` is `992 + n`; the four submix banks are
-selected by `wIndex` bits 14:15.
+The `0x12` master for block `n` is `992 + n`.
 
 An output pair carries balance as two distinct channel levels.  The linked
 fader is the pair level: moving it applies one common dB offset to both
@@ -371,7 +370,7 @@ sets both levels to the same value, so the derived balance returns to centre.
 A balance change writes:
 
 - the two `0x1a` output codes, and
-- the corresponding left/right `0x12` output masters in the four banks.
+- the corresponding left/right `0x12` output masters, one write per side.
 
 The mixer represents input and playback pan/balance with the two source
 levels for the selected output pair.
