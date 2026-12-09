@@ -1398,6 +1398,10 @@ impl RmeDevice for MockDevice {
             (FieldId::ReferenceLevel, Scalar::Index(raw)) => {
                 self.set_ref_level(input, raw.min(u16::MAX as u32) as u16)
             }
+            (FieldId::PreampGain, Scalar::Index(gain)) => self.set_input_gain(input, gain),
+            (FieldId::FxSend, Scalar::Number(db)) => {
+                self.set_channel_fx_send(ChannelId::Input(input), db)
+            }
             (other, _) => Err(Error::InvalidChannel(format!(
                 "no mock machine update for field {other:?}"
             ))),

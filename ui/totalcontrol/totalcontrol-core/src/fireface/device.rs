@@ -3334,10 +3334,9 @@ impl Fireface {
         };
         let on = match (binding.codec, scalar) {
             (Codec::BoolWord, Scalar::Bool(on)) => Some(on),
-            (Codec::LevelCodeWord, Scalar::Index(raw)) => {
-                let _ = raw;
-                None
-            }
+            (Codec::LevelCodeWord, Scalar::Index(_))
+            | (Codec::IndexWord, Scalar::Index(_))
+            | (Codec::DbTenthsWord, Scalar::Number(_)) => None,
             _ => {
                 return Err(Error::InvalidChannel(format!(
                     "codec {:?} does not accept scalar {:?}",
@@ -3422,6 +3421,44 @@ impl Fireface {
                 }
                 self.inputs[input].ref_level = raw;
                 self.inputs[input].level = InputLevel::from_code(raw);
+            }
+            FieldId::PreampGain => {
+                let Scalar::Index(gain) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "IndexWord binding requires an index scalar".into(),
+                    ));
+                };
+                if input >= 4 {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no preamp"
+                    )));
+                }
+                let max = if input < 2 { 65 } else { 24 };
+                let gain = gain.min(max);
+                let tenths = if input < 2 { gain * 10 } else { gain * 5 };
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    tenths.min(0xffff) as u16,
+                )?;
+                self.inputs[input].gain = Some(gain);
+            }
+            FieldId::FxSend => {
+                let Scalar::Number(db) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "DbTenthsWord binding requires a number scalar".into(),
+                    ));
+                };
+                let stored = if db <= -300.0 {
+                    -300.0
+                } else {
+                    db.clamp(-65.0, 0.0)
+                };
+                let word_db = stored.clamp(-65.0, 0.0);
+                self.write_word(
+                    ucx::channel_reg(ucx::input_channel(input), offset),
+                    (word_db * 10.0).round() as i16 as u16,
+                )?;
+                self.inputs[input].fx_send_db = stored;
             }
             other => {
                 return Err(Error::InvalidChannel(format!(
@@ -13510,6 +13547,41 @@ mod tests {
             assert_eq!(setter_writes, *machine_writes.lock().unwrap());
             assert_eq!(dev.inputs()[idx].ref_level, machine.inputs()[idx].ref_level);
             assert_eq!(dev.inputs()[idx].level, machine.inputs()[idx].level);
+        }
+    }
+
+    #[test]
+    fn machine_gain_and_fx_send_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        for (idx, gain) in [(0usize, 10u32), (3, 30), (5, 1)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_input_gain(idx, gain);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::PreampGain).expect("gain binding");
+            let machine_result =
+                machine.apply_binding(binding, idx, Scalar::Index(gain));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            assert_eq!(dev.inputs()[idx].gain, machine.inputs()[idx].gain);
+        }
+        for (idx, db) in [(1usize, -6.5f32), (2, -400.0), (99, -1.0)] {
+            let (mut dev, writes) = open(Model::Ucx);
+            writes.lock().unwrap().clear();
+            let setter_result = dev.set_channel_fx_send(ChannelId::Input(idx), db);
+            let setter_writes = writes.lock().unwrap().clone();
+            let (mut machine, machine_writes) = open(Model::Ucx);
+            machine_writes.lock().unwrap().clear();
+            let binding = ucx_input_binding(FieldId::FxSend).expect("fx send binding");
+            let machine_result =
+                machine.apply_binding(binding, idx, Scalar::Number(db));
+            assert_eq!(setter_result.is_err(), machine_result.is_err());
+            assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+            if idx < machine.inputs().len() {
+                assert_eq!(dev.inputs()[idx].fx_send_db, machine.inputs()[idx].fx_send_db);
+            }
         }
     }
 

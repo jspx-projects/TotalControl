@@ -202,6 +202,11 @@ pub enum Codec {
     /// with no level mapping encodes as the +4 dBu code, mirroring the
     /// input level setter's fallback.
     LevelCodeWord,
+    /// Encode an index scalar as a plain word. Range clamping and any
+    /// per-index scaling are the field arm's mapping in the machine.
+    IndexWord,
+    /// Encode a dB number as a signed tenths-of-dB word.
+    DbTenthsWord,
 }
 
 /// The UCX-class atomic input bool bindings: one channel word per
@@ -240,6 +245,24 @@ pub static UCX_INPUT_BINDINGS: &[FieldBinding] = &[
         field: FieldId::ReferenceLevel,
         wire: WireWrite::UcxChannelWord { offset: 0x08 },
         codec: Codec::LevelCodeWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UCX"],
+        spec: "FIREFFACE-UCX-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::PreampGain,
+        wire: WireWrite::UcxChannelWord { offset: 0x07 },
+        codec: Codec::IndexWord,
+        readback: Readback::Device,
+        verified_for: &["Fireface UCX"],
+        spec: "FIREFFACE-UCX-PROTOCOL-SPEC",
+    },
+    FieldBinding {
+        family: Family::Input,
+        field: FieldId::FxSend,
+        wire: WireWrite::UcxChannelWord { offset: 0x01 },
+        codec: Codec::DbTenthsWord,
         readback: Readback::Device,
         verified_for: &["Fireface UCX"],
         spec: "FIREFFACE-UCX-PROTOCOL-SPEC",

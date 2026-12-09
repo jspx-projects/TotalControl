@@ -359,7 +359,13 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
-                match device.set_input_gain(index, gain.round().max(0.0) as u32) {
+                let gain = gain.round().max(0.0) as u32;
+                if let Some(outcome) =
+                    self.execute_binding(device, channel, Scalar::Index(gain))
+                {
+                    return outcome;
+                }
+                match device.set_input_gain(index, gain) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
                         log::warn!("input {index} gain write failed: {error}");
@@ -395,6 +401,10 @@ impl DriverRow {
                 let ChannelId::Input(index) = channel else {
                     return WriteOutcome::Rejected;
                 };
+                if let Some(outcome) = self.execute_binding(device, channel, Scalar::Number(db))
+                {
+                    return outcome;
+                }
                 match device.set_channel_fx_send(channel, db) {
                     Ok(()) => WriteOutcome::Acked,
                     Err(error) => {
