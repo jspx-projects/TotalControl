@@ -667,6 +667,8 @@ pub enum SequenceId {
     ExternalOff,
     LinkOn,
     LinkOff,
+    InputLinkOn,
+    InputLinkOff,
     FullMixerUc,
 }
 
@@ -794,4 +796,40 @@ pub static UC_FULL_MIXER: Sequence = Sequence {
     id: SequenceId::FullMixerUc,
     class: ProtocolClass::Uc,
     steps: &[Step::WriteLoopbackBank, Step::WriteFullMatrixUc],
+};
+
+/// The UCX input-pair join sequence.
+pub static UCX_INPUT_LINK_ON: Sequence = Sequence {
+    id: SequenceId::InputLinkOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::WriteStereoWords {
+            family: Family::Input,
+        },
+        Step::StoreLinkLeaf {
+            family: Family::Input,
+        },
+        Step::CopyInputStripToPartner,
+        Step::MirrorInputStrip,
+        Step::RefreshSourcePans {
+            family: Family::Input,
+        },
+    ],
+};
+
+/// The UCX input-pair split sequence.
+pub static UCX_INPUT_LINK_OFF: Sequence = Sequence {
+    id: SequenceId::InputLinkOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::WriteStereoWords {
+            family: Family::Input,
+        },
+        Step::StoreLinkLeaf {
+            family: Family::Input,
+        },
+        Step::RefreshSourcePans {
+            family: Family::Input,
+        },
+    ],
 };

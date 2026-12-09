@@ -5774,6 +5774,95 @@ impl Fireface {
         Ok(())
     }
 
+    /// Execute an input link sequence's steps (UCX class). The UC
+    /// branch of `set_input_pair_linked` keeps its inline body.
+    fn execute_input_link_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pair: usize,
+        linked: bool,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{Family, Step};
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        for step in steps {
+            match step {
+                Step::WriteStereoWords { family: Family::Input } => {
+                    self.ucx_write_input_stereo(left, linked)?;
+                    self.ucx_write_input_stereo(right, linked)?;
+                }
+                Step::StoreLinkLeaf { family: Family::Input } => {
+                    let v = &mut self.settings.input_pair_link;
+                    if v.len() <= pair {
+                        v.resize(pair + 1, true);
+                    }
+                    v[pair] = linked;
+                }
+                Step::CopyInputStripToPartner => {
+                    if linked {
+                        let saved = self.inputs.get(left).cloned();
+                        if let Some(saved) = saved {
+                            // Write the odd channel's device registers on
+                            // the link transition.  The strip copy below
+                            // then makes the model match the host on both
+                            // link and split.
+                            let _ = self.set_mute(ChannelId::Input(right), saved.mute);
+                            let _ = self.set_solo(ChannelId::Input(right), saved.solo);
+                            if saved.channel_type == ChannelType::Mic {
+                                let _ = self.set_input_phantom(left, saved.phantom);
+                            }
+                            if saved.has_pad {
+                                let _ = self.set_input_pad(left, saved.pad);
+                            }
+                            if saved.has_instrument {
+                                let _ = self.set_input_instrument(left, saved.instrument);
+                            }
+                            if let Some(gain) = saved.gain {
+                                let _ = self.set_input_gain(left, gain);
+                            }
+                            if let Some(level) = saved.level {
+                                let _ = self.set_input_level(right, level);
+                                let _ = self.set_input_level(left, level);
+                            }
+                            if left < 2 {
+                                let _ = self.set_autoset(right, saved.autoset);
+                                let _ = self.set_autoset(left, saved.autoset);
+                            }
+                            if let Some(eq) = saved.eq {
+                                let _ = self.apply_input_eq(right, &eq);
+                            }
+                            if let Some(dynamics) = saved.dynamics {
+                                let _ = self.set_dynamics(ChannelId::Input(right), &dynamics);
+                            }
+                            let _ =
+                                self.set_channel_fx_send(ChannelId::Input(right), saved.fx_send_db);
+                        }
+                    }
+                }
+                Step::MirrorInputStrip => {
+                    if linked {
+                        // A re-link keeps the even channel's pair-shared
+                        // strip and discards the odd channel's edits.  A
+                        // split reveals each channel's own strip.
+                        mirror_input_strip(self.inputs_mut(), pair);
+                    }
+                }
+                Step::RefreshSourcePans { family: Family::Input } => {
+                    self.refresh_source_pans(
+                        ChannelId::Input(left),
+                        ChannelId::Input(right),
+                        linked,
+                    );
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an input link sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_cue(&mut self, source: usize, target: usize) -> Result<(), Error> {
         let source_pair = source / 2;
         let source_side = source % 2;
@@ -6893,6 +6982,14 @@ impl RmeDevice for Fireface {
     }
 
     fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        if !self.is_uc() {
+            let steps = if linked {
+                totalcontrol_protocol::UCX_INPUT_LINK_ON.steps
+            } else {
+                totalcontrol_protocol::UCX_INPUT_LINK_OFF.steps
+            };
+            return self.execute_input_link_steps(steps, pair, linked);
+        }
         let (left, right) = (pair * 2, pair * 2 + 1);
         if !self.is_uc() {
             self.ucx_write_input_stereo(left, linked)?;
