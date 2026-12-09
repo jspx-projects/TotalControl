@@ -638,6 +638,32 @@ pub enum Step {
     RecallMainPair,
     /// Recall: follow the linked Speaker B by the same dB delta.
     RecallLinkedB,
+    /// Assignment: release Mute FX when it is active.
+    ReleaseMutefxIfActive,
+    /// Assignment: release External Input when it is active.
+    ReleaseExternalIfActive,
+    /// Assignment: release Speaker B when it is active.
+    ReleaseSpeakerBIfActive,
+    /// Assignment: release Dim when it is active.
+    ReleaseDimIfActive,
+    /// Main B assignment: unmute the previous monitor pair.
+    UnmuteOldMonitorPair,
+    /// Assignment: store the Main Out assignment.
+    StoreMainOutAssignment,
+    /// Assignment: store the Main Out B assignment.
+    StoreMainBAssignment,
+    /// Main B assignment: clear Speaker B when unassigning.
+    ClearSpeakerBIfNone,
+    /// Main B assignment: write the Speaker B state word.
+    WriteSpeakerBState,
+    /// Assignment: write the monitor flags word.
+    WriteMonitorFlags,
+    /// Assignment: reconcile the control-room monitor invariant.
+    ReconcileControlRoom,
+    /// Mute FX engage: capture FX returns, mute them, mark active.
+    CaptureAndMuteFxReturns,
+    /// Mute FX release: clear the mute-FX flag in settings.
+    ClearMutefx,
     /// Write both members' stereo words for a link transition.
     WriteStereoWords { family: Family },
     /// Store the link leaf in the settings model.
@@ -692,6 +718,10 @@ pub enum SequenceId {
     DimOff,
     DimAdjust,
     Recall,
+    MainAssign,
+    MainBAssign,
+    MuteFxOn,
+    MuteFxOff,
 }
 
 /// One named write sequence for one protocol class.
@@ -892,4 +922,50 @@ pub static RECALL: Sequence = Sequence {
     id: SequenceId::Recall,
     class: ProtocolClass::UcxUfx,
     steps: &[Step::RecallMainPair, Step::RecallLinkedB],
+};
+
+/// The UCX Main Out assignment sequence.
+pub static UCX_MAIN_ASSIGN: Sequence = Sequence {
+    id: SequenceId::MainAssign,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::ReleaseMutefxIfActive,
+        Step::ReleaseExternalIfActive,
+        Step::ReleaseSpeakerBIfActive,
+        Step::ReleaseDimIfActive,
+        Step::StoreMainOutAssignment,
+        Step::WriteMonitorFlags,
+        Step::ReconcileControlRoom,
+    ],
+};
+
+/// The UCX Main Out B assignment sequence.
+pub static UCX_MAINB_ASSIGN: Sequence = Sequence {
+    id: SequenceId::MainBAssign,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::ReleaseMutefxIfActive,
+        Step::ReleaseExternalIfActive,
+        Step::ReleaseSpeakerBIfActive,
+        Step::ReleaseDimIfActive,
+        Step::UnmuteOldMonitorPair,
+        Step::StoreMainBAssignment,
+        Step::ClearSpeakerBIfNone,
+        Step::WriteSpeakerBState,
+        Step::ReconcileControlRoom,
+    ],
+};
+
+/// The Mute FX engage sequence.
+pub static MUTEFX_ON: Sequence = Sequence {
+    id: SequenceId::MuteFxOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::CaptureAndMuteFxReturns],
+};
+
+/// The Mute FX release sequence.
+pub static MUTEFX_OFF: Sequence = Sequence {
+    id: SequenceId::MuteFxOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::RestoreFxReturns, Step::ClearMutefx],
 };

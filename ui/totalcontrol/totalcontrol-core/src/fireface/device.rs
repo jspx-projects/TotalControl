@@ -6054,6 +6054,129 @@ impl Fireface {
         Ok(())
     }
 
+    /// Execute a monitor assignment sequence's steps (UCX class).
+    /// Conditional releases check the previous assignment in the
+    /// wrapper, exactly as the inline bodies did.
+    fn execute_assignment_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pair: Option<usize>,
+        previous: Option<usize>,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        for step in steps {
+            match step {
+                Step::ReleaseMutefxIfActive => {
+                    if previous.is_some() && self.settings.mute_fx {
+                        self.set_mute_fx(false)?;
+                    }
+                }
+                Step::ReleaseExternalIfActive => {
+                    if previous.is_some() && self.settings.external_input {
+                        self.release_external_input()?;
+                    }
+                }
+                Step::ReleaseSpeakerBIfActive => {
+                    if previous.is_some() && self.settings.speaker_b {
+                        self.set_speaker_b(false)?;
+                    }
+                }
+                Step::ReleaseDimIfActive => {
+                    if previous.is_some() && self.settings.dim {
+                        self.set_dim(false)?;
+                    }
+                }
+                Step::UnmuteOldMonitorPair => {
+                    if previous.is_some() {
+                        if let Some(old) = previous {
+                            self.control_room_set_monitor_muted(old, false)?;
+                        }
+                    }
+                }
+                Step::StoreMainOutAssignment => {
+                    self.settings.main_out = pair;
+                }
+                Step::StoreMainBAssignment => {
+                    self.settings.main_b_out = pair;
+                }
+                Step::ClearSpeakerBIfNone => {
+                    if pair.is_none() {
+                        self.settings.speaker_b = false;
+                    }
+                }
+                Step::WriteSpeakerBState => {
+                    self.control_room_write_speaker_b_state(self.settings.speaker_b)?;
+                }
+                Step::WriteMonitorFlags => {
+                    self.write_monitor_flags()?;
+                }
+                Step::ReconcileControlRoom => {
+                    self.reconcile_control_room();
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an assignment sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Execute a Mute FX sequence's steps (UCX class).
+    fn execute_mutefx_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        pairs: &[usize],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        for step in steps {
+            match step {
+                Step::CaptureAndMuteFxReturns => {
+                    let mut saved = Vec::with_capacity(pairs.len() * 2);
+                    for pair in pairs {
+                        for side in 0..2 {
+                            let idx = pair * 2 + side;
+                            let Some(output) = self.outputs.get(idx) else {
+                                continue;
+                            };
+                            saved.push((idx, output.fx_return_db));
+                        }
+                    }
+                    self.mute_fx_saved = Some(saved);
+                    let saved = self.mute_fx_saved.clone().unwrap_or_default();
+                    for (idx, _) in saved {
+                        self.ucx_write_fx_return(idx, -65.0)?;
+                    }
+                    self.settings.mute_fx = true;
+                }
+                Step::RestoreFxReturns => {
+                    let saved = self.mute_fx_saved.take().unwrap_or_else(|| {
+                        pairs
+                            .iter()
+                            .flat_map(|pair| [pair * 2, pair * 2 + 1])
+                            .filter_map(|idx| {
+                                self.outputs.get(idx).map(|out| (idx, out.fx_return_db))
+                            })
+                            .collect()
+                    });
+                    for (idx, db) in saved {
+                        self.ucx_write_fx_return(idx, db)?;
+                    }
+                }
+                Step::ClearMutefx => {
+                    self.settings.mute_fx = false;
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a mute-FX sequence"
+                    )))
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn apply_cue(&mut self, source: usize, target: usize) -> Result<(), Error> {
         let source_pair = source / 2;
         let source_side = source % 2;
@@ -8038,31 +8161,11 @@ impl RmeDevice for Fireface {
             self.reconcile_control_room();
             return Ok(());
         }
-        // Mute FX and External Input saved the old target levels; restore
-        // them before the assignment moves. Dim saved the levels of the old
-        // Main and Speaker B pairs. Release these only for a real old
-        // assignment; establishing the first assignment skips the release.
-        if previous.is_some() {
-            if self.settings.mute_fx {
-                self.set_mute_fx(false)?;
-            }
-            if self.settings.external_input {
-                self.release_external_input()?;
-            }
-            if self.settings.speaker_b {
-                self.set_speaker_b(false)?;
-            }
-            if self.settings.dim {
-                self.set_dim(false)?;
-            }
-        }
-        self.settings.main_out = pair;
-        // Assigning Main is host-side monitor bookkeeping on the UCX.  The
-        // physical output keeps its normal submix; writing the output mode
-        // word here would set bit 1 and mute the newly selected pair.
-        self.write_monitor_flags()?;
-        self.reconcile_control_room();
-        Ok(())
+        self.execute_assignment_steps(
+            &totalcontrol_protocol::UCX_MAIN_ASSIGN.steps,
+            pair,
+            previous,
+        )
     }
 
     /// Assign Speaker B: the pair is host-side monitor bookkeeping.  The
@@ -8098,30 +8201,11 @@ impl RmeDevice for Fireface {
             self.reconcile_control_room();
             return Ok(());
         }
-        if previous.is_some() {
-            if self.settings.mute_fx {
-                self.set_mute_fx(false)?;
-            }
-            if self.settings.external_input {
-                self.release_external_input()?;
-            }
-            if self.settings.speaker_b {
-                self.set_speaker_b(false)?;
-            }
-            if self.settings.dim {
-                self.set_dim(false)?;
-            }
-            if let Some(old) = previous {
-                self.control_room_set_monitor_muted(old, false)?;
-            }
-        }
-        self.settings.main_b_out = pair;
-        if pair.is_none() {
-            self.settings.speaker_b = false;
-        }
-        self.control_room_write_speaker_b_state(self.settings.speaker_b)?;
-        self.reconcile_control_room();
-        Ok(())
+        self.execute_assignment_steps(
+            &totalcontrol_protocol::UCX_MAINB_ASSIGN.steps,
+            pair,
+            previous,
+        )
     }
 
     /// Control Room Mute FX: the assigned Main Out and Speaker B FX returns
@@ -8148,37 +8232,13 @@ impl RmeDevice for Fireface {
             return Ok(());
         }
         if on {
-            let mut saved = Vec::with_capacity(pairs.len() * 2);
-            for pair in pairs {
-                for side in 0..2 {
-                    let idx = pair * 2 + side;
-                    let Some(output) = self.outputs.get(idx) else {
-                        continue;
-                    };
-                    saved.push((idx, output.fx_return_db));
-                }
-            }
-            self.mute_fx_saved = Some(saved);
-            let saved = self.mute_fx_saved.clone().unwrap_or_default();
-            for (idx, _) in saved {
-                self.ucx_write_fx_return(idx, -65.0)?;
-            }
-            self.settings.mute_fx = true;
-            return Ok(());
+            return self.execute_mutefx_steps(
+                &totalcontrol_protocol::MUTEFX_ON.steps,
+                &pairs,
+            );
         }
 
-        let saved = self.mute_fx_saved.take().unwrap_or_else(|| {
-            pairs
-                .iter()
-                .flat_map(|pair| [pair * 2, pair * 2 + 1])
-                .filter_map(|idx| self.outputs.get(idx).map(|out| (idx, out.fx_return_db)))
-                .collect()
-        });
-        for (idx, db) in saved {
-            self.ucx_write_fx_return(idx, db)?;
-        }
-        self.settings.mute_fx = false;
-        Ok(())
+        self.execute_mutefx_steps(&totalcontrol_protocol::MUTEFX_OFF.steps, &pairs)
     }
 
     /// Control Room External Input: route the selected hardware input pair
