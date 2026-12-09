@@ -2841,17 +2841,13 @@ impl Fireface {
         self.uc_write_master(block, volume)
     }
 
-    /// TotalMix repeats an output master into four submix banks when the
-    /// output balance changes (captured 0x12 indices 1001/17385/33769/50153
-    /// for SPDIF, and their +1).  Bank bits live in `wIndex` 14–15; the
-    /// output-master low level bits are zero for these levels.
+    /// Write one output master.  A balance change writes one master
+    /// per side (TMFX capture 2026-12-09: single `0x12` write per side
+    /// at balance -0.5 and +0.5, bank bits 00 in both).  The name keeps
+    /// the historical four-bank shape only; the write is single.
     fn uc_write_output_master_banks(&self, idx: usize, volume: f32) -> Result<(), Error> {
         let block = uc::matrix_block(idx, self.output_order());
-        let (value, index) = uc::matrix_word(volume, uc::MIX_MASTER + block as u16);
-        for bank in [0x0000u16, 0x4000, 0x8000, 0xc000] {
-            self.vendor_out(protocol::req::MIXER, value, index | bank)?;
-        }
-        Ok(())
+        self.uc_write_master(block, volume)
     }
 
     fn uc_write_switch(&mut self, mask: u16, on: bool) -> Result<(), Error> {
