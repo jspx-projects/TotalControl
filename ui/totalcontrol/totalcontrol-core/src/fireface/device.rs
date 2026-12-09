@@ -2521,54 +2521,13 @@ impl Fireface {
         // External Input replaces both monitor mixes, Main Out and Speaker B,
         // so the replacement stays in effect when the engineer switches
         // between them.  Phones and the other outputs keep their submixes.
-        let gain = 10f32.powf(gain_db.clamp(-65.0, 0.0) / 20.0).clamp(0.0, 1.0);
-        let mut writes = Vec::new();
-        let mut fx_saved = Vec::new();
-        for pair in &pairs {
-            let dsp = ucx::output_pair_dsp(*pair)
-                .ok_or_else(|| Error::InvalidChannel(format!("output pair {pair}")))?;
-            let sources = self.inputs.len() + self.playbacks.len();
-            for source in 0..sources {
-                let Some(channel) = Self::matrix_source_channel(source) else {
-                    continue;
-                };
-                let source = match channel {
-                    ChannelId::Input(i) => Source::Input(i),
-                    ChannelId::Playback(p) => Source::Playback(p),
-                    ChannelId::Output(_) => continue,
-                };
-                for block in [dsp, dsp + 1] {
-                    writes.push((ucx::matrix_reg(block as u8, source), 0));
-                }
-            }
-            writes.push((
-                ucx::matrix_reg(dsp as u8, Source::Input(left)),
-                ucx::matrix_gain(gain as f64),
-            ));
-            writes.push((
-                ucx::matrix_reg((dsp + 1) as u8, Source::Input(right)),
-                ucx::matrix_gain(gain as f64),
-            ));
-            for side in 0..2 {
-                let idx = pair * 2 + side;
-                if let Some(out) = self.outputs.get(idx) {
-                    fx_saved.push((idx, out.fx_return_db));
-                }
-            }
-        }
-        for (idx, _) in &fx_saved {
-            let dsp = ucx::output_pair_dsp(idx / 2)
-                .ok_or_else(|| Error::InvalidChannel(format!("output {idx}")))?;
-            writes.push((
-                ucx::channel_reg(ucx::output_channel(dsp + idx % 2), ucx::offset::FX_RETURN),
-                0xfd76,
-            ));
-        }
-        self.settings.external_input = true;
-        writes.push((0x3f9e, self.monitor_flags()));
-        self.write_words(&writes)?;
-        self.external_input_saved = Some((pairs, fx_saved));
-        Ok(())
+        self.execute_external_steps(
+            &totalcontrol_protocol::UCX_EXTERNAL_ON.steps,
+            source,
+            gain_db,
+            &pairs,
+            &[],
+        )
     }
 
     /// Rewrite every cell routed to one output after its phase changes.
@@ -4444,9 +4403,7 @@ impl Fireface {
             return Ok(());
         }
         if !on {
-            if let Some(saved) = self.talkback_saved.take() {
-                self.write_words(&saved)?;
-            }
+            self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_OFF.steps, config)?;
             self.talkback_active = false;
             return Ok(());
         }
@@ -4463,18 +4420,19 @@ impl Fireface {
         if source >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("talkback input {source}")));
         }
-        let main_pair = self.settings.main_out;
-        let receivers: Vec<usize> = (0..BLOCKS)
-            .filter(|&output| self.outputs.get(output).is_some_and(|out| out.talkback))
-            .collect();
-        let main_outputs: Vec<usize> = main_pair
-            .map(|pair| vec![pair * 2, pair * 2 + 1])
-            .unwrap_or_default();
+        self.execute_talkback_steps(&totalcontrol_protocol::UCX_TALKBACK_ON.steps, config)
+    }
 
-        // (address, previous value, activation value), de-duplicated by
-        // address in case a source route and a normal send share a cell.
+    /// Execute a talkback sequence's steps (UCX class). Guards and the
+    /// no-burst cases live in `set_talkback_with`; this runs only the
+    /// burst assembly and restore steps of `UCX_TALKBACK_ON`/`OFF`.
+    fn execute_talkback_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        config: &TalkbackConfig,
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::{DimSource, Step};
         let mut edits: Vec<(u16, u16, u16)> = Vec::new();
-
         fn push_edit(edits: &mut Vec<(u16, u16, u16)>, addr: u16, old: u16, new: u16) {
             // Fader records deliberately use the same address twice (level
             // then pan), so do not coalesce by address.
@@ -4568,60 +4526,91 @@ impl Fireface {
             }
         }
 
-        for &output in &receivers {
-            add_sends(self, &mut edits, output, config.dim_db);
-        }
-        for &output in &main_outputs {
-            add_sends(self, &mut edits, output, config.listenback_dim_db);
-        }
-
-        // Source routes are written after the attenuated normal sends so a
-        // source that is also a normal send cannot overwrite the talkback
-        // route with the dimmed value.  The reference app omits the source
-        // block when Listenback uses the same input: the captured form is
-        // the short 36-byte burst.
-        if config.listenback != Some(source) {
-            for &output in &receivers {
-                source_block(self, &mut edits, output, source);
-            }
-        }
-        if let Some(listen) = config.listenback {
-            if listen != source {
-                for &output in &main_outputs {
-                    source_block(self, &mut edits, output, listen);
+        let source = config.source.unwrap_or(0);
+        let main_pair = self.settings.main_out;
+        let receivers: Vec<usize> = (0..BLOCKS)
+            .filter(|&output| self.outputs.get(output).is_some_and(|out| out.talkback))
+            .collect();
+        let main_outputs: Vec<usize> = main_pair
+            .map(|pair| vec![pair * 2, pair * 2 + 1])
+            .unwrap_or_default();
+        for step in steps {
+            match step {
+                Step::CaptureUndo => edits.clear(),
+                Step::DimActiveSends { receivers: is_receivers, dim } => {
+                    let dim_db = match dim {
+                        DimSource::Talkback => config.dim_db,
+                        DimSource::Listenback => config.listenback_dim_db,
+                    };
+                    let targets = if *is_receivers { &receivers } else { &main_outputs };
+                    for &output in targets {
+                        add_sends(self, &mut edits, output, dim_db);
+                    }
+                }
+                Step::RouteSource { receivers: is_receivers } => {
+                    if *is_receivers {
+                        if config.listenback != Some(source) {
+                            for &output in &receivers {
+                                source_block(self, &mut edits, output, source);
+                            }
+                        }
+                    } else if let Some(listen) = config.listenback {
+                        if listen != source {
+                            for &output in &main_outputs {
+                                source_block(self, &mut edits, output, listen);
+                            }
+                        }
+                    }
+                }
+                Step::MuteFxReturns => {
+                    let mut fx_outputs = receivers.clone();
+                    fx_outputs.extend(main_outputs.iter().copied());
+                    fx_outputs.sort_unstable();
+                    fx_outputs.dedup();
+                    for output in fx_outputs {
+                        let Some(out) = self.outputs.get(output) else {
+                            continue;
+                        };
+                        let old =
+                            (out.fx_return_db.clamp(-65.0, 6.0) * 10.0).round() as i16 as u16;
+                        let pair = output / 2;
+                        let dsp = ucx::output_pair_dsp(pair).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output {output}"))
+                        })?;
+                        let addr = ucx::channel_reg(
+                            ucx::output_channel(dsp + output % 2),
+                            ucx::offset::FX_RETURN,
+                        );
+                        push_edit(&mut edits, addr, old, 0xfd76);
+                    }
+                }
+                Step::SetMonitorFlag(bit) => {
+                    let old_flag = (self.settings.mono as u16) << 1
+                        | ((self.settings.external_input as u16) << 5);
+                    push_edit(&mut edits, 0x3f9e, old_flag, old_flag | bit);
+                }
+                Step::SubmitBurst => {
+                    let old: Vec<(u16, u16)> =
+                        edits.iter().map(|(a, o, _)| (*a, *o)).collect();
+                    let new: Vec<(u16, u16)> =
+                        edits.iter().map(|(a, _, n)| (*a, *n)).collect();
+                    self.talkback_saved = Some(old);
+                    self.talkback_active = true;
+                    self.write_words(&new)?;
+                }
+                Step::RestoreUndo => {
+                    if let Some(saved) = self.talkback_saved.take() {
+                        self.write_words(&saved)?;
+                    }
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a talkback sequence"
+                    )))
                 }
             }
         }
-
-        let mut fx_outputs = receivers.clone();
-        fx_outputs.extend(main_outputs);
-        fx_outputs.sort_unstable();
-        fx_outputs.dedup();
-        for output in fx_outputs {
-            let Some(out) = self.outputs.get(output) else {
-                continue;
-            };
-            let old = (out.fx_return_db.clamp(-65.0, 6.0) * 10.0).round() as i16 as u16;
-            let pair = output / 2;
-            let dsp = ucx::output_pair_dsp(pair)
-                .ok_or_else(|| Error::InvalidChannel(format!("output {output}")))?;
-            let addr = ucx::channel_reg(
-                ucx::output_channel(dsp + output % 2),
-                ucx::offset::FX_RETURN,
-            );
-            push_edit(&mut edits, addr, old, 0xfd76);
-        }
-
-        let old_flag =
-            (self.settings.mono as u16) << 1 | ((self.settings.external_input as u16) << 5);
-        let flag_addr = 0x3f9e;
-        push_edit(&mut edits, flag_addr, old_flag, old_flag | 1);
-
-        let old: Vec<(u16, u16)> = edits.iter().map(|(a, o, _)| (*a, *o)).collect();
-        let new: Vec<(u16, u16)> = edits.iter().map(|(a, _, n)| (*a, *n)).collect();
-        self.talkback_saved = Some(old);
-        self.talkback_active = true;
-        self.write_words(&new)
+        Ok(())
     }
 
     /// Compatibility entry point for callers that have no Control Room
@@ -5635,6 +5624,24 @@ impl Fireface {
             | ((self.settings.external_input as u16) << 5)
     }
 
+    /// Write the monitor mask word (`0x3f98`) alone.
+    fn write_monitor_mask(&mut self, mask: u16) -> Result<(), Error> {
+        self.write_word(0x3f98, mask)
+    }
+
+    /// Write the current monitor flags word (`0x3f9e`) alone.
+    fn write_monitor_flags(&mut self) -> Result<(), Error> {
+        self.write_word(0x3f9e, self.monitor_flags())
+    }
+
+    /// Write flags then mask as one burst, the order the mono switch
+    /// uses. Burst-assembly sites (talkback, external-input engage)
+    /// keep building their own word lists because the flags word must
+    /// land inside their atomic burst.
+    fn write_monitor_words(&mut self, flags: u16, mask: u16) -> Result<(), Error> {
+        self.write_words(&[(0x3f9e, flags), (0x3f98, mask)])
+    }
+
     /// Write the model's normal sends back into one output pair.
     fn restore_pair_from_model(&mut self, pair: usize) -> Result<(), Error> {
         for idx in 0..self.inputs.len() {
@@ -5749,14 +5756,77 @@ impl Fireface {
         let Some((_, target, fx)) = self.cue_state.take() else {
             return Ok(());
         };
-        self.restore_pair_from_model(target)?;
-        for (idx, db) in fx {
-            self.ucx_write_fx_return(idx, db)?;
+        self.execute_cue_steps(&totalcontrol_protocol::UCX_CUE_OFF.steps, 0, target, &fx)
+    }
+
+    /// Execute a cue sequence's steps (UCX class). Guards live in
+    /// `set_cue`/`release_cue`; this runs the engage/release steps.
+    /// `fx` carries the release path's captured FX return levels.
+    fn execute_cue_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        channel: usize,
+        target: usize,
+        fx: &[(usize, f32)],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        let pair = channel / 2;
+        for step in steps {
+            match step {
+                Step::CaptureFxMuteTarget => {
+                    let mut captured = Vec::new();
+                    for side in 0..2 {
+                        let out = target * 2 + side;
+                        if let Some(output) = self.outputs.get(out) {
+                            captured.push((out, output.fx_return_db));
+                        }
+                    }
+                    for (out, _) in &captured {
+                        self.ucx_write_fx_return(*out, -65.0)?;
+                    }
+                    self.cue_state = Some((channel, target, captured));
+                }
+                Step::ApplyCueCopy => self.apply_cue(channel, target)?,
+                Step::MarkCuedOutputs => {
+                    for output in &mut self.outputs {
+                        output.cue = false;
+                    }
+                    if self.output_linked(pair) {
+                        // A linked pair is one output.  The strip is on its base
+                        // channel and both DSP sides are cued.
+                        for side in 0..2 {
+                            if let Some(output) = self.outputs.get_mut(pair * 2 + side) {
+                                output.cue = true;
+                            }
+                        }
+                    } else if let Some(output) = self.outputs.get_mut(channel) {
+                        output.cue = true;
+                    }
+                }
+                Step::WriteCueMask => {
+                    self.write_monitor_mask(self.cue_monitor_mask(channel, target))?
+                }
+                Step::RestorePairFromModel => self.restore_pair_from_model(target)?,
+                Step::RestoreFxReturns => {
+                    for (idx, db) in fx {
+                        self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                }
+                Step::ClearCueFlags => {
+                    for output in &mut self.outputs {
+                        output.cue = false;
+                    }
+                }
+                Step::WriteIdleMask => {
+                    self.write_monitor_mask(self.idle_monitor_mask())?
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in a cue sequence"
+                    )))
+                }
+            }
         }
-        for output in &mut self.outputs {
-            output.cue = false;
-        }
-        self.write_word(0x3f98, self.idle_monitor_mask())?;
         Ok(())
     }
 
@@ -5772,14 +5842,110 @@ impl Fireface {
             self.settings.external_input = false;
             return Ok(());
         };
-        for pair in pairs {
-            self.restore_pair_from_model(pair)?;
+        self.execute_external_steps(
+            &totalcontrol_protocol::UCX_EXTERNAL_OFF.steps,
+            0,
+            0.0,
+            &pairs,
+            &fx,
+        )
+    }
+
+    /// Execute an External Input sequence's steps (UCX class). Guards
+    /// and the write batch live in `set_external_input_inner`; this
+    /// runs the engage assembly or the release steps.
+    fn execute_external_steps(
+        &mut self,
+        steps: &[totalcontrol_protocol::Step],
+        source_pair: usize,
+        gain_db: f32,
+        pairs: &[usize],
+        fx: &[(usize, f32)],
+    ) -> Result<(), Error> {
+        use totalcontrol_protocol::Step;
+        let mut writes: Vec<(u16, u16)> = Vec::new();
+        let mut fx_saved: Vec<(usize, f32)> = Vec::new();
+        for step in steps {
+            match step {
+                Step::ReplaceMonitorMixes => {
+                    let gain = 10f32.powf(gain_db.clamp(-65.0, 0.0) / 20.0).clamp(0.0, 1.0);
+                    let left = source_pair * 2;
+                    let right = left + 1;
+                    for pair in pairs {
+                        let dsp = ucx::output_pair_dsp(*pair).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output pair {pair}"))
+                        })?;
+                        let sources = self.inputs.len() + self.playbacks.len();
+                        for source in 0..sources {
+                            let Some(channel) = Self::matrix_source_channel(source) else {
+                                continue;
+                            };
+                            let source = match channel {
+                                ChannelId::Input(i) => Source::Input(i),
+                                ChannelId::Playback(p) => Source::Playback(p),
+                                ChannelId::Output(_) => continue,
+                            };
+                            for block in [dsp, dsp + 1] {
+                                writes.push((ucx::matrix_reg(block as u8, source), 0));
+                            }
+                        }
+                        writes.push((
+                            ucx::matrix_reg(dsp as u8, Source::Input(left)),
+                            ucx::matrix_gain(gain as f64),
+                        ));
+                        writes.push((
+                            ucx::matrix_reg((dsp + 1) as u8, Source::Input(right)),
+                            ucx::matrix_gain(gain as f64),
+                        ));
+                        for side in 0..2 {
+                            let idx = pair * 2 + side;
+                            if let Some(out) = self.outputs.get(idx) {
+                                fx_saved.push((idx, out.fx_return_db));
+                            }
+                        }
+                    }
+                }
+                Step::MuteFxReturnWrites => {
+                    for (idx, _) in &fx_saved {
+                        let dsp = ucx::output_pair_dsp(idx / 2).ok_or_else(|| {
+                            Error::InvalidChannel(format!("output {idx}"))
+                        })?;
+                        writes.push((
+                            ucx::channel_reg(
+                                ucx::output_channel(dsp + idx % 2),
+                                ucx::offset::FX_RETURN,
+                            ),
+                            0xfd76,
+                        ));
+                    }
+                }
+                Step::SubmitExternalBurst => {
+                    self.settings.external_input = true;
+                    writes.push((0x3f9e, self.monitor_flags()));
+                    self.write_words(&writes)?;
+                    self.external_input_saved = Some((pairs.to_vec(), fx_saved.clone()));
+                }
+                Step::RestoreMonitorPairs => {
+                    for pair in pairs {
+                        self.restore_pair_from_model(*pair)?;
+                    }
+                }
+                Step::RestoreFxReturns => {
+                    for (idx, db) in fx {
+                        self.ucx_write_fx_return(*idx, *db)?;
+                    }
+                }
+                Step::ReleaseExternalFlags => {
+                    self.settings.external_input = false;
+                    self.write_monitor_flags()?;
+                }
+                other => {
+                    return Err(Error::InvalidChannel(format!(
+                        "step {other:?} is not in an external-input sequence"
+                    )))
+                }
+            }
         }
-        for (idx, db) in fx {
-            self.ucx_write_fx_return(idx, db)?;
-        }
-        self.settings.external_input = false;
-        self.write_word(0x3f9e, self.monitor_flags())?;
         Ok(())
     }
 
@@ -6841,7 +7007,7 @@ impl RmeDevice for Fireface {
                 }
                 self.outputs[idx].mute = mute;
                 if !self.is_uc() && self.settings.main_out == Some(idx / 2) {
-                    self.write_word(0x3f9e, self.monitor_flags())?;
+                    self.write_monitor_flags()?;
                 }
             }
             ChannelId::Input(idx) => {
@@ -7603,7 +7769,7 @@ impl RmeDevice for Fireface {
         // Assigning Main is host-side monitor bookkeeping on the UCX.  The
         // physical output keeps its normal submix; writing the output mode
         // word here would set bit 1 and mute the newly selected pair.
-        self.write_word(0x3f9e, self.monitor_flags())?;
+        self.write_monitor_flags()?;
         self.reconcile_control_room();
         Ok(())
     }
@@ -7949,7 +8115,7 @@ impl RmeDevice for Fireface {
         self.settings.mono = on;
         let flags = self.monitor_flags() & !2 | ((on as u16) << 1);
         let mask = if on { 0x83ff } else { self.idle_monitor_mask() };
-        self.write_words(&[(0x3f9e, flags), (0x3f98, mask)])?;
+        self.write_monitor_words(flags, mask)?;
         Ok(())
     }
 
@@ -8033,34 +8199,7 @@ impl RmeDevice for Fireface {
             }
             return Ok(());
         }
-        let mut fx = Vec::new();
-        for side in 0..2 {
-            let out = target * 2 + side;
-            if let Some(output) = self.outputs.get(out) {
-                fx.push((out, output.fx_return_db));
-            }
-        }
-        for (out, _) in &fx {
-            self.ucx_write_fx_return(*out, -65.0)?;
-        }
-        self.cue_state = Some((channel, target, fx));
-        self.apply_cue(channel, target)?;
-        for output in &mut self.outputs {
-            output.cue = false;
-        }
-        if self.output_linked(pair) {
-            // A linked pair is one output.  The strip is on its base
-            // channel and both DSP sides are cued.
-            for side in 0..2 {
-                if let Some(output) = self.outputs.get_mut(pair * 2 + side) {
-                    output.cue = true;
-                }
-            }
-        } else if let Some(output) = self.outputs.get_mut(channel) {
-            output.cue = true;
-        }
-        self.write_word(0x3f98, self.cue_monitor_mask(channel, target))?;
-        Ok(())
+        self.execute_cue_steps(&totalcontrol_protocol::UCX_CUE_ON.steps, channel, target, &[])
     }
 
     fn cue(&self) -> Option<usize> {
@@ -9128,7 +9267,7 @@ impl RmeDevice for Fireface {
             self.write_word(ucx::global::MUTE_ENABLE, 1)?;
             // Refresh the monitor flags too; this clears a stale Main Out
             // mute bit left by an earlier session.
-            self.write_word(0x3f9e, self.monitor_flags())?;
+            self.write_monitor_flags()?;
             // Balance and stereo mode are separate registers from volume.
             for pair in 0..PAIRS {
                 let linked = self.output_linked(pair);

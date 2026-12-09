@@ -560,3 +560,173 @@ pub struct FieldBinding {
     /// The protocol specification section that owns this binding.
     pub spec: &'static str,
 }
+
+/// Which dim amount a send-dimming step applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DimSource {
+    /// The talkback dim for receiver outputs.
+    Talkback,
+    /// The listenback dim for the Main output.
+    Listenback,
+}
+
+/// One step of a named write sequence. Closed set: a sequence that
+/// needs a new primitive gains a variant here with specification
+/// evidence, not a new code path in the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Begin capturing replaced words for a later restore.
+    CaptureUndo,
+    /// Dim every active send of the targeted outputs by the chosen
+    /// dim amount, recording replaced words for undo.
+    DimActiveSends {
+        /// `true`: talkback receiver outputs. `false`: Main outputs.
+        receivers: bool,
+        dim: DimSource,
+    },
+    /// Route the talkback (or listenback) source into the targeted
+    /// outputs at the measured split. Guard rules live in the machine.
+    RouteSource {
+        /// `true`: receivers with the talkback source. `false`: Main
+        /// outputs with the listenback source.
+        receivers: bool,
+    },
+    /// Mute the FX returns of receivers and Main, recording replaced
+    /// words for undo.
+    MuteFxReturns,
+    /// Set bits in the monitor flags word, recording the replaced word.
+    SetMonitorFlag(u16),
+    /// Write the assembled burst and store the undo capture.
+    SubmitBurst,
+    /// Write the stored undo capture back verbatim.
+    RestoreUndo,
+    /// Cue engage: capture the target pair's FX returns, mute them,
+    /// and store the cue state.
+    CaptureFxMuteTarget,
+    /// Cue engage: copy the source submix into the target pair.
+    ApplyCueCopy,
+    /// Cue engage: mark the cued output strip(s), clearing others.
+    MarkCuedOutputs,
+    /// Cue engage: write the cue monitor mask.
+    WriteCueMask,
+    /// Cue release: restore the target pair's sends from the model.
+    RestorePairFromModel,
+    /// Cue release: restore the captured FX return levels.
+    RestoreFxReturns,
+    /// Cue release: clear every output cue flag.
+    ClearCueFlags,
+    /// External Input engage, per monitor pair: zero every send, then
+    /// insert the source pair. Interleaving is load-bearing because the
+    /// insert addresses were just zeroed.
+    ReplaceMonitorMixes,
+    /// External Input engage: append FX-return mute writes for the
+    /// captured monitor outputs.
+    MuteFxReturnWrites,
+    /// External Input engage: set the external flag, append the flags
+    /// word, submit the burst and store the undo capture.
+    SubmitExternalBurst,
+    /// External Input release: restore every saved monitor pair from
+    /// the model.
+    RestoreMonitorPairs,
+    /// External Input release: clear the external flag in settings and
+    /// write the monitor flags word.
+    ReleaseExternalFlags,
+    /// Cue release: write the idle monitor mask.
+    WriteIdleMask,
+}
+
+/// Identity of a named write sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SequenceId {
+    TalkbackOn,
+    TalkbackOff,
+    CueOn,
+    CueOff,
+    ExternalOn,
+    ExternalOff,
+}
+
+/// One named write sequence for one protocol class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sequence {
+    pub id: SequenceId,
+    pub class: ProtocolClass,
+    pub steps: &'static [Step],
+}
+
+/// The UCX talkback engage sequence: capture, dim receiver and Main
+/// sends, route the talkback and listenback sources, mute FX returns,
+/// set the monitor flag bit, submit one burst.
+pub static UCX_TALKBACK_ON: Sequence = Sequence {
+    id: SequenceId::TalkbackOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::CaptureUndo,
+        Step::DimActiveSends {
+            receivers: true,
+            dim: DimSource::Talkback,
+        },
+        Step::DimActiveSends {
+            receivers: false,
+            dim: DimSource::Listenback,
+        },
+        Step::RouteSource { receivers: true },
+        Step::RouteSource { receivers: false },
+        Step::MuteFxReturns,
+        Step::SetMonitorFlag(0x0001),
+        Step::SubmitBurst,
+    ],
+};
+
+/// The UCX talkback release sequence: restore the captured words.
+pub static UCX_TALKBACK_OFF: Sequence = Sequence {
+    id: SequenceId::TalkbackOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::RestoreUndo],
+};
+
+/// The UCX cue engage sequence.
+pub static UCX_CUE_ON: Sequence = Sequence {
+    id: SequenceId::CueOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::CaptureFxMuteTarget,
+        Step::ApplyCueCopy,
+        Step::MarkCuedOutputs,
+        Step::WriteCueMask,
+    ],
+};
+
+/// The UCX cue release sequence.
+pub static UCX_CUE_OFF: Sequence = Sequence {
+    id: SequenceId::CueOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::RestorePairFromModel,
+        Step::RestoreFxReturns,
+        Step::ClearCueFlags,
+        Step::WriteIdleMask,
+    ],
+};
+
+/// The UCX External Input engage sequence.
+pub static UCX_EXTERNAL_ON: Sequence = Sequence {
+    id: SequenceId::ExternalOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::ReplaceMonitorMixes,
+        Step::MuteFxReturnWrites,
+        Step::SubmitExternalBurst,
+    ],
+};
+
+/// The UCX External Input release sequence.
+pub static UCX_EXTERNAL_OFF: Sequence = Sequence {
+    id: SequenceId::ExternalOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::RestoreMonitorPairs,
+        Step::RestoreFxReturns,
+        Step::ReleaseExternalFlags,
+    ],
+};
