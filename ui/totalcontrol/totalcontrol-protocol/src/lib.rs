@@ -633,6 +633,37 @@ pub enum Step {
     ReleaseExternalFlags,
     /// Cue release: write the idle monitor mask.
     WriteIdleMask,
+    /// Recall: move the Main Out pair to the recall level (through the
+    /// dim saved levels when dimmed).
+    RecallMainPair,
+    /// Recall: follow the linked Speaker B by the same dB delta.
+    RecallLinkedB,
+    /// Assignment: release Mute FX when it is active.
+    ReleaseMutefxIfActive,
+    /// Assignment: release External Input when it is active.
+    ReleaseExternalIfActive,
+    /// Assignment: release Speaker B when it is active.
+    ReleaseSpeakerBIfActive,
+    /// Assignment: release Dim when it is active.
+    ReleaseDimIfActive,
+    /// Main B assignment: unmute the previous monitor pair.
+    UnmuteOldMonitorPair,
+    /// Assignment: store the Main Out assignment.
+    StoreMainOutAssignment,
+    /// Assignment: store the Main Out B assignment.
+    StoreMainBAssignment,
+    /// Main B assignment: clear Speaker B when unassigning.
+    ClearSpeakerBIfNone,
+    /// Main B assignment: write the Speaker B state word.
+    WriteSpeakerBState,
+    /// Assignment: write the monitor flags word.
+    WriteMonitorFlags,
+    /// Assignment: reconcile the control-room monitor invariant.
+    ReconcileControlRoom,
+    /// Mute FX engage: capture FX returns, mute them, mark active.
+    CaptureAndMuteFxReturns,
+    /// Mute FX release: clear the mute-FX flag in settings.
+    ClearMutefx,
     /// Write both members' stereo words for a link transition.
     WriteStereoWords { family: Family },
     /// Store the link leaf in the settings model.
@@ -654,6 +685,19 @@ pub enum Step {
     WriteLoopbackBank,
     /// Write the UC full matrix (all sources, reverse pair order).
     WriteFullMatrixUc,
+    /// Dim engage: capture the monitor pairs' levels for restore.
+    CaptureDimVolumes,
+    /// Dim engage/adjust: write the saved levels scaled by the dim
+    /// amount.
+    ScaleSavedVolumes,
+    /// Dim release: write the saved levels back.
+    RestoreSavedVolumes,
+    /// Write the UCX DIM global word.
+    WriteDimWord(u16),
+    /// Dim engage: mark dim active in settings.
+    MarkDimOn,
+    /// Dim release: clear dim state in settings.
+    ClearDimState,
 }
 
 /// Identity of a named write sequence.
@@ -670,6 +714,14 @@ pub enum SequenceId {
     InputLinkOn,
     InputLinkOff,
     FullMixerUc,
+    DimOn,
+    DimOff,
+    DimAdjust,
+    Recall,
+    MainAssign,
+    MainBAssign,
+    MuteFxOn,
+    MuteFxOff,
 }
 
 /// One named write sequence for one protocol class.
@@ -832,4 +884,88 @@ pub static UCX_INPUT_LINK_OFF: Sequence = Sequence {
             family: Family::Input,
         },
     ],
+};
+
+/// The dim engage sequence.
+pub static DIM_ON: Sequence = Sequence {
+    id: SequenceId::DimOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::CaptureDimVolumes,
+        Step::ScaleSavedVolumes,
+        Step::WriteDimWord(1),
+        Step::MarkDimOn,
+    ],
+};
+
+/// The dim release sequence.
+pub static DIM_OFF: Sequence = Sequence {
+    id: SequenceId::DimOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::RestoreSavedVolumes,
+        Step::WriteDimWord(0),
+        Step::ClearDimState,
+    ],
+};
+
+/// The dim amount-change sequence (dim already engaged).
+pub static DIM_ADJUST: Sequence = Sequence {
+    id: SequenceId::DimAdjust,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::ScaleSavedVolumes],
+};
+
+/// The Main Out recall sequence. Speaker-B coupling suppression is
+/// scoped by the wrapper, not a step, so it resets on error paths.
+pub static RECALL: Sequence = Sequence {
+    id: SequenceId::Recall,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::RecallMainPair, Step::RecallLinkedB],
+};
+
+/// The UCX Main Out assignment sequence.
+pub static UCX_MAIN_ASSIGN: Sequence = Sequence {
+    id: SequenceId::MainAssign,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::ReleaseMutefxIfActive,
+        Step::ReleaseExternalIfActive,
+        Step::ReleaseSpeakerBIfActive,
+        Step::ReleaseDimIfActive,
+        Step::StoreMainOutAssignment,
+        Step::WriteMonitorFlags,
+        Step::ReconcileControlRoom,
+    ],
+};
+
+/// The UCX Main Out B assignment sequence.
+pub static UCX_MAINB_ASSIGN: Sequence = Sequence {
+    id: SequenceId::MainBAssign,
+    class: ProtocolClass::UcxUfx,
+    steps: &[
+        Step::ReleaseMutefxIfActive,
+        Step::ReleaseExternalIfActive,
+        Step::ReleaseSpeakerBIfActive,
+        Step::ReleaseDimIfActive,
+        Step::UnmuteOldMonitorPair,
+        Step::StoreMainBAssignment,
+        Step::ClearSpeakerBIfNone,
+        Step::WriteSpeakerBState,
+        Step::ReconcileControlRoom,
+    ],
+};
+
+/// The Mute FX engage sequence.
+pub static MUTEFX_ON: Sequence = Sequence {
+    id: SequenceId::MuteFxOn,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::CaptureAndMuteFxReturns],
+};
+
+/// The Mute FX release sequence.
+pub static MUTEFX_OFF: Sequence = Sequence {
+    id: SequenceId::MuteFxOff,
+    class: ProtocolClass::UcxUfx,
+    steps: &[Step::RestoreFxReturns, Step::ClearMutefx],
 };
