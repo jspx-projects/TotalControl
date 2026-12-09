@@ -432,7 +432,7 @@ impl DriverRow {
                 execute_input_eq(self, device, channel, field, value)
             }
             (Family::Input, field) if is_input_dynamics_field(field) => {
-                execute_input_dynamics(device, channel, field, value)
+                execute_input_dynamics(self, device, channel, field, value)
             }
             (Family::Playback, FieldId::Mute) => {
                 let Value::Bool(on) = value else {
@@ -760,6 +760,7 @@ fn is_input_dynamics_field(field: FieldId) -> bool {
 
 /// Execute one input dynamics write through the whole-struct device setter.
 fn execute_input_dynamics<D: RmeDevice>(
+    row: &DriverRow,
     device: &mut D,
     channel: ChannelId,
     field: FieldId,
@@ -782,6 +783,17 @@ fn execute_input_dynamics<D: RmeDevice>(
     let Some(property) = crate::remote_map::channel_property(Family::Input, field) else {
         return WriteOutcome::Rejected;
     };
+    // Binding first when a dynamics block exists to mutate. Without
+    // one the setter path below rejects, as before.
+    let has_dynamics = device
+        .inputs()
+        .get(index)
+        .is_some_and(|input| input.dynamics.is_some());
+    if has_dynamics {
+        if let Some(outcome) = row.execute_binding(device, channel, Scalar::Number(number)) {
+            return outcome;
+        }
+    }
     let dynamics = {
         let Some(input) = device.inputs_mut().get_mut(index) else {
             return WriteOutcome::Rejected;

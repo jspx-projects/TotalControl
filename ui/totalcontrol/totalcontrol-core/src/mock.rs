@@ -77,6 +77,24 @@ pub struct MockDevice {
 }
 
 impl MockDevice {
+    fn mock_dynamics_field(
+        &mut self,
+        input: usize,
+        mutate: impl Fn(&mut Dynamics),
+    ) -> Result<(), Error> {
+        let Some(d) = self
+            .inputs
+            .get_mut(input)
+            .and_then(|channel| channel.dynamics.as_mut())
+        else {
+            return Err(Error::InvalidChannel(format!(
+                "input {input} has no dynamics"
+            )));
+        };
+        mutate(d);
+        let copy = *d;
+        self.set_dynamics(ChannelId::Input(input), &copy)
+    }
     /// Whether this in-memory device is the UCX rather than the UC.
     pub fn is_ucx(&self) -> bool {
         std::ptr::eq(self.profile, &UCX_PROFILE)
@@ -1448,6 +1466,46 @@ impl RmeDevice for MockDevice {
             }
             (FieldId::EqBand3Type, Scalar::Index(code)) => {
                 self.set_eq_band_type(input, 2, mock_band_type(2, code))
+            }
+            (FieldId::DynamicsEnabled, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.on = v >= 0.5)
+            }
+            (FieldId::AutoLevelEnabled, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_level = v >= 0.5)
+            }
+            (FieldId::AutoMaxGain, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_max_gain_db = v.clamp(0.0, 18.0))
+            }
+            (FieldId::AutoHeadroom, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_headroom_db = v.clamp(3.0, 12.0))
+            }
+            (FieldId::AutoRise, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.auto_rise_s = v.clamp(0.1, 9.9))
+            }
+            (FieldId::CompGain, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.gain_db = v.clamp(-30.0, 30.0))
+            }
+            (FieldId::CompAttack, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| {
+                    d.attack_ms = v.round().clamp(0.0, 200.0) as u16
+                })
+            }
+            (FieldId::CompRelease, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| {
+                    d.release_ms = v.round().clamp(100.0, 999.0) as u16
+                })
+            }
+            (FieldId::CompThreshold, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.comp_threshold_db = v.clamp(-60.0, 0.0))
+            }
+            (FieldId::CompRatio, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.comp_ratio = v.clamp(1.0, 10.0))
+            }
+            (FieldId::ExpThreshold, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.exp_threshold_db = v.clamp(-99.0, -20.0))
+            }
+            (FieldId::ExpRatio, Scalar::Number(v)) => {
+                self.mock_dynamics_field(input, |d| d.exp_ratio = v.clamp(1.0, 10.0))
             }
             (other, _) => Err(Error::InvalidChannel(format!(
                 "no mock machine update for field {other:?}"

@@ -3337,7 +3337,8 @@ impl Fireface {
             (Codec::LevelCodeWord, Scalar::Index(_))
             | (Codec::IndexWord, Scalar::Index(_))
             | (Codec::DbTenthsWord, Scalar::Number(_))
-            | (Codec::EqFieldWord, _) => None,
+            | (Codec::EqFieldWord, _)
+            | (Codec::DynamicsFieldWord, _) => None,
             _ => {
                 return Err(Error::InvalidChannel(format!(
                     "codec {:?} does not accept scalar {:?}",
@@ -3572,6 +3573,55 @@ impl Fireface {
                 self.sync_input_eq(input);
                 let settings = self.input_settings[input];
                 self.ucx_write_channel_settings(input, false, &settings)?;
+            }
+            FieldId::AutoLevelEnabled
+            | FieldId::DynamicsEnabled
+            | FieldId::AutoMaxGain
+            | FieldId::AutoHeadroom
+            | FieldId::AutoRise
+            | FieldId::CompGain
+            | FieldId::CompAttack
+            | FieldId::CompRelease
+            | FieldId::CompThreshold
+            | FieldId::CompRatio
+            | FieldId::ExpThreshold
+            | FieldId::ExpRatio => {
+                let Scalar::Number(value) = scalar else {
+                    return Err(Error::InvalidChannel(
+                        "dynamics binding requires a number scalar".into(),
+                    ));
+                };
+                let on = value >= 0.5;
+                let Some(dynamics) = self.inputs[input].dynamics.as_mut() else {
+                    return Err(Error::InvalidChannel(format!(
+                        "input {input} has no dynamics"
+                    )));
+                };
+                match binding.field {
+                    FieldId::AutoLevelEnabled => dynamics.auto_level = on,
+                    FieldId::DynamicsEnabled => dynamics.on = on,
+                    FieldId::AutoMaxGain => dynamics.auto_max_gain_db = value.clamp(0.0, 18.0),
+                    FieldId::AutoHeadroom => dynamics.auto_headroom_db = value.clamp(3.0, 12.0),
+                    FieldId::AutoRise => dynamics.auto_rise_s = value.clamp(0.1, 9.9),
+                    FieldId::CompGain => dynamics.gain_db = value.clamp(-30.0, 30.0),
+                    FieldId::CompAttack => {
+                        dynamics.attack_ms = value.round().clamp(0.0, 200.0) as u16
+                    }
+                    FieldId::CompRelease => {
+                        dynamics.release_ms = value.round().clamp(100.0, 999.0) as u16
+                    }
+                    FieldId::CompThreshold => {
+                        dynamics.comp_threshold_db = value.clamp(-60.0, 0.0)
+                    }
+                    FieldId::CompRatio => dynamics.comp_ratio = value.clamp(1.0, 10.0),
+                    FieldId::ExpThreshold => {
+                        dynamics.exp_threshold_db = value.clamp(-99.0, -20.0)
+                    }
+                    _ => dynamics.exp_ratio = value.clamp(1.0, 10.0),
+                }
+                let mutated = *dynamics;
+                self.ucx_write_dynamics(ChannelId::Input(input), &mutated)?;
+                self.inputs[input].dynamics = Some(mutated.clamped());
             }
             other => {
                 return Err(Error::InvalidChannel(format!(
@@ -13783,6 +13833,48 @@ mod tests {
         assert_eq!(setter_writes, *machine_writes.lock().unwrap());
         assert_eq!(dev.inputs()[3].eq, machine.inputs()[3].eq);
         assert_eq!(dev.input_settings[3], machine.input_settings[3]);
+    }
+
+    #[test]
+    fn machine_dynamics_fields_match_setter_frames() {
+        use totalcontrol_protocol::{ucx_input_binding, FieldId, Scalar};
+        // CompGain through the whole-struct setter vs the machine.
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        let mut dynamics = dev.inputs()[0].dynamics.expect("dynamics present");
+        dynamics.gain_db = (-6.0f32).clamp(-30.0, 30.0);
+        dev.set_dynamics(ChannelId::Input(0), &dynamics).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::CompGain).unwrap(),
+                0,
+                Scalar::Number(-6.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[0].dynamics, machine.inputs()[0].dynamics);
+
+        // DynamicsEnabled via the 0/1 number form the server sends.
+        let (mut dev, writes) = open(Model::Ucx);
+        writes.lock().unwrap().clear();
+        let mut dynamics = dev.inputs()[1].dynamics.expect("dynamics present");
+        dynamics.on = true;
+        dev.set_dynamics(ChannelId::Input(1), &dynamics).unwrap();
+        let setter_writes = writes.lock().unwrap().clone();
+        let (mut machine, machine_writes) = open(Model::Ucx);
+        machine_writes.lock().unwrap().clear();
+        machine
+            .apply_binding(
+                ucx_input_binding(FieldId::DynamicsEnabled).unwrap(),
+                1,
+                Scalar::Number(1.0),
+            )
+            .unwrap();
+        assert_eq!(setter_writes, *machine_writes.lock().unwrap());
+        assert_eq!(dev.inputs()[1].dynamics, machine.inputs()[1].dynamics);
     }
 
     #[test]
