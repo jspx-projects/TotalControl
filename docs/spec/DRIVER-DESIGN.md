@@ -108,6 +108,13 @@ engine (§4).
 The kernel module is a transport driver. The host owns the device model and
 policy.
 
+The driver writes only the words that start, stop and clock the stream: the
+channel format, the DDS words, the rate family, start-at, stream mute and the
+interrupt-transport init group. It does not write device settings. The
+options word (`0x10/0x05cf`), the gain-reference/level word (`0x17/0x0fc0`),
+loopback, monitor and scene words belong to the host application; the TCS
+device section is their single writer.
+
 | Layer | Owns |
 |---|---|
 | `kernel/ff.c` | USB probe, descriptor table, alt/rate selection, URB engines, ALSA PCM, status/latch watchdog, recovery, suspend/resume |
@@ -1105,7 +1112,6 @@ The UC interrupt form keeps the generic Windows-derived sequence:
 |---|---|---|---|
 | 1 | `0x1b` | high16(p1) | (p1 & 0xff00) \| family |
 | 2 | `0x10` | family << 4 | 0x0030 |
-| 3 | `0x10` | current options word | 0x05cf (1487) |
 
 p1 = 0x5f5e10000000 / rate, shifted left 1 above 57000 Hz and left 2
 above 114000 Hz. family: 0 = 32/64/128 kHz, 1 = 44.1/88.2/176.4 kHz,
@@ -1125,11 +1131,11 @@ stored for later rates. The ISO form does not write the options word; the
 settings path owns it.
 
 The UCX interrupt form writes only the family word; the DDS quad is already
-programmed at connect. The UC interrupt form writes the nominal DDS word
-and then the options commit: it reads the options word the device holds
-(`0x10` in) and rewrites it under the mask. The kext analysis does not
-change the interrupt forms; their reference is the Windows driver binary
-and VM capture.
+programmed at connect. The UC interrupt form writes the nominal DDS word and
+the family word. Neither form writes the options word: the host application
+owns it and writes it under `0x05cf` when a device setting changes. The kext
+analysis does not change the interrupt forms; their reference is the Windows
+driver binary and VM capture.
 
 Engine start selects the alternate setting, commits the rate, sends the
 session-open words where required, and sets up URBs. The ISO path waits

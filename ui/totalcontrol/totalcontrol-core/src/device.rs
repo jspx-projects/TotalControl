@@ -146,6 +146,10 @@ pub(crate) fn linked_output_volumes(
 }
 
 /// Global device-level settings.
+///
+/// On the UCX the options word maps these fields to bits 0–3, 6, 7, 8 and 10.
+/// Bits 9, 11, 12–13, 14 and 15 are transport or fixed device state (MIDI,
+/// stream/interface mode, large buffer) and are not represented here.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceSettings {
     /// Current clock source (e.g. "Internal", "AutoSync").

@@ -129,6 +129,8 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[Operation::Volume, Operation::Balance],
 );
 
+// User-operable device settings. The options-word transport bits (MIDI,
+// stream/interface mode, large buffer) are not controls.
 const GLOBALS: GlobalSet = GlobalSet::new(
     &[
         GlobalControl::ClockSource,
