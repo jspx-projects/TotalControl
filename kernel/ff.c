@@ -951,7 +951,8 @@ static const struct ff_device_desc ff_devices[] = {
 		.transport = FF_XPORT_INTERRUPT,
 		.quirks = FF_QUIRK_ALT_RESELECT |
 			  FF_QUIRK_IF5_PRE_START |
-			  FF_QUIRK_IF5_PLAYBACK_MASK,
+			  FF_QUIRK_IF5_PLAYBACK_MASK |
+			  FF_QUIRK_STATUS_LATCH,
 		.modes = ff_ucx_if5_modes,
 		.n_modes = ARRAY_SIZE(ff_ucx_if5_modes),
 		.audio_iface = 5,
@@ -1007,7 +1008,8 @@ static const struct ff_device_desc ff_devices[] = {
 		.transport = FF_XPORT_INTERRUPT,
 		.quirks = FF_QUIRK_ALT_RESELECT |
 			  FF_QUIRK_IF5_PRE_START |
-			  FF_QUIRK_IF5_PLAYBACK_MASK,
+			  FF_QUIRK_IF5_PLAYBACK_MASK |
+			  FF_QUIRK_STATUS_LATCH,
 		.modes = ff_ucx_if5_modes,
 		.n_modes = ARRAY_SIZE(ff_ucx_if5_modes),
 		.audio_iface = 5,
@@ -3873,6 +3875,30 @@ static int ff_pcm_prepare(struct snd_pcm_substream *subs)
 	return 0;
 }
 
+/* Arm the startup prefill gate for a playback start/resume.  The
+ * window constants are milliseconds; convert with exact frame math
+ * (ceil(ms * rate / (urb_frames * 1000))) so the minimum window is
+ * 64 ms on every transport.  The old integer urb_ms scale floored a
+ * 0.33 ms interrupt URB at 48 kHz to 1 ms, shrinking the window to
+ * roughly 21 ms — inside the 30 ms startup dip the gate exists to
+ * cover. */
+static void ff_prefill_arm(struct ff *chip, struct ff_stream *s)
+{
+	unsigned int denom = chip->urb_frames * 1000;
+
+	s->out_prefill_pending = true;
+	s->out_prefill_stable = 0;
+	s->out_prefill_need =
+		max(1u, DIV_ROUND_UP(FF_PREFILL_STABLE_MS * chip->rate, denom));
+	s->out_prefill_min =
+		max(1u, DIV_ROUND_UP(FF_PREFILL_MIN_MS * chip->rate, denom));
+	s->out_prefill_max =
+		max(s->out_prefill_min + 1,
+		    DIV_ROUND_UP(FF_PREFILL_MAX_MS * chip->rate, denom));
+	s->out_prefill_bound = s->out_prefill_max;
+	queue_work(system_unbound_wq, &chip->prefill_work);
+}
+
 static int ff_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 {
 	struct ff *chip = snd_pcm_substream_chip(subs);
@@ -3899,22 +3925,8 @@ static int ff_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 		s->out_counter_valid = false;
 		s->running = true;
 		if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK && prefill &&
-		    chip->desc->ops->hw_mute) {
-			unsigned int urb_ms =
-				max(1u, chip->urb_frames * 1000 / chip->rate);
-
-			s->out_prefill_pending = true;
-			s->out_prefill_stable = 0;
-			s->out_prefill_need =
-				max(1u, FF_PREFILL_STABLE_MS / urb_ms);
-			s->out_prefill_min =
-				max(1u, FF_PREFILL_MIN_MS / urb_ms);
-			s->out_prefill_max =
-				max(s->out_prefill_min + 1,
-				    FF_PREFILL_MAX_MS / urb_ms);
-			s->out_prefill_bound = s->out_prefill_max;
-			queue_work(system_unbound_wq, &chip->prefill_work);
-		}
+		    chip->desc->ops->hw_mute)
+			ff_prefill_arm(chip, s);
 		/* q48 diagnostics: log the negotiated geometry once per
 		 * start so a capture session can be matched to it. */
 		dev_dbg(&chip->dev->dev,
@@ -3950,26 +3962,15 @@ static int ff_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 		s->out_counter_valid = false;
 		s->running = true;
 		if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK && prefill &&
-		    chip->desc->ops->hw_mute) {
-			unsigned int urb_ms =
-				max(1u, chip->urb_frames * 1000 / chip->rate);
-
-			s->out_prefill_pending = true;
-			s->out_prefill_stable = 0;
-			s->out_prefill_need =
-				max(1u, FF_PREFILL_STABLE_MS / urb_ms);
-			s->out_prefill_min =
-				max(1u, FF_PREFILL_MIN_MS / urb_ms);
-			s->out_prefill_max =
-				max(s->out_prefill_min + 1,
-				    FF_PREFILL_MAX_MS / urb_ms);
-			s->out_prefill_bound = s->out_prefill_max;
-			queue_work(system_unbound_wq, &chip->prefill_work);
-		}
+		    chip->desc->ops->hw_mute)
+			ff_prefill_arm(chip, s);
 		return 0;
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 		s->running = false;
+		/* A queued prefill clear must not unmute a stopped stream;
+		 * the next start re-arms the gate. */
+		s->out_prefill_pending = false;
 		/* Gate proof, visible without root: the number of signals
 		 * that would have announced zero completed periods, the
 		 * published-pointer divergences, and the ring anomalies. */

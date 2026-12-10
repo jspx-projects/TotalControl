@@ -105,8 +105,8 @@
  * timer mode and 0-30 ms in IRQ mode, with gaps between clusters — a
  * stability-only gate clears between clusters.  The minimum window covers
  * the whole transient (2x the worst observed); the bound keeps a dead
- * host from sticking muted.  Milliseconds, not URBs: an interrupt URB is
- * ~21 ms at 48 kHz, an ISO URB is 1 ms at every rate. */
+ * host from sticking muted.  Milliseconds, not URBs: the constants
+ * convert by exact frame math at arm time (ff_prefill_arm). */
 #define FF_PREFILL_MIN_MS	64
 #define FF_PREFILL_MAX_MS	256
 #define FF_PREFILL_STABLE_MS	4
