@@ -300,7 +300,7 @@ demand (§5).
 
 ### 4.1 URB and buffer geometry
 
-Module parameters: `urb_frames` (default 48), `iso_packets` (default 4),
+Module parameters: `iso_packets` (default 4),
 `nurbs` (default 2), `uc_pc_frames` (default 16), `ucx_if5_frames` (default
 16), `fixed_rate`.
 
@@ -308,8 +308,8 @@ Module parameters: `urb_frames` (default 48), `iso_packets` (default 4),
   (1x/2x/4x). The UC PC base is `uc_pc_frames`; the UCX IF5 base is
   `ucx_if5_frames`; both default to two 8-frame blocks. Two URBs are queued,
   so the host queue is 32/64/128 frames. The PCM buffer covers
-  `(nurbs + 2) * urb_frames`, rounded up to whole periods. `urb_frames`
-  applies to the interrupt transport.
+  `(nurbs + 2) * urb_frames`, rounded up to whole periods, where
+  `urb_frames` is the per-rate URB size the engine computes.
 - The interrupt engine is one implementation for the UC PC and UCX IF5. The
   model supplies the frame base, the caps and the transport setup; the ISO
   engine separately serves UC AP and UCX IF0.
@@ -354,8 +354,8 @@ period floor is a host policy, defined in
 | pitch envelope | driver | the varispeed range the transport carries at a rate; the programmed clock stays at or below the band's packet capacity |
 
 With `api.alsa.disable-tsched` the quantum equals the period; the period floor
-is therefore the minimum quantum. `urb_frames` sets the period floor; `nurbs`
-sets the buffer.
+is therefore the minimum quantum. The per-rate URB size sets the period
+floor; `nurbs` sets the buffer.
 
 USB high-speed carries 8000 microframes per second (125 µs each). At rate R a
 microframe carries R/8000 frames. The ISO engine bundles `iso_packets`
@@ -464,7 +464,7 @@ The envelope ioctl reply (`struct ff_hwdep_envelope`):
 | Field | Type | Meaning |
 |---|---|---|
 | count | u32 | valid rate entries |
-| urb_frames | u32 | base URB frames (loaded parameter) |
+| urb_frames | u32 | base URB frames at 1x |
 | nurbs | u32 | URBs in flight per endpoint |
 | iso | u32 | 1 ISO, 0 interrupt |
 | rates[16] | u32×3 each | `{rate, period_floor, buffer_min}` per supported rate |
@@ -539,9 +539,9 @@ buffer is latency-neutral: the delay target is `period + headroom` and the
 start prefill is `start-delay + period + headroom`; neither depends on the
 buffer size.
 
-Lower `urb_frames` shortens the URB and lowers the period floor (lower
-latency). Raising `nurbs` enlarges the buffer (more margin); the period floor
-is unchanged.
+Lower interrupt frame bases (`uc_pc_frames`/`ucx_if5_frames`) shorten the
+URB and lower the period floor (lower latency). Raising `nurbs` enlarges
+the buffer (more margin); the period floor is unchanged.
 
 The period floor bounds the quantum from below. On ISO the driver accepts any
 period at or above the floor; on the interrupt transport the period is a whole
@@ -661,9 +661,8 @@ startup mechanism: steady-state delivery and latency are unchanged.
 | `prefill` | module param, bool, default on | enables the gate; off clears an armed gate at the next fill |
 
 The constants are milliseconds. At arm time they scale to completion
-counts by the URB duration (`urb_frames * 1000 / rate`, minimum 1 ms): the
-default 4-packet ISO URB is 0.5 ms and uses the 1 ms floor, an 8-packet
-ISO URB is 1 ms, and an interrupt URB is rate-dependent. The
+counts by exact frame math (`ceil(ms * rate / (urb_frames * 1000))`):
+the 64 ms minimum window is 64 ms on every transport. The
 minimum window is at least one completion; the bound exceeds the minimum.
 
 The gate arms in the common playback trigger and is evaluated at each
@@ -922,9 +921,11 @@ Status and watchdog:
 - The UC PC status ticker (interrupt, IF5) stays open while the card is
   bound; it carries front-panel events. The UCX IF5 ticker reports
   stream-period ticks and stops with the engine.
-- On `STATUS_LATCH` personalities, status byte 3 bit 7 is the output-latch
-  watchdog. A latched output while playback runs, after the
-  `FF_STATUS_GRACE_MS` grace, marks the engine broken (§4.6).
+- On `STATUS_LATCH` personalities, status byte 3 bit 7 in a non-tick
+  status packet (byte 3 bit 5 clear) is the output-latch watchdog. Tick
+  packets carry tick data in the top bits and never latch. A latched
+  output while playback runs, after the `FF_STATUS_GRACE_MS` grace,
+  marks the engine broken (§4.6).
 
 ### 4.5 Transport comparison
 
@@ -950,7 +951,7 @@ the engine. The host sees an xrun and re-prepares.
 |---|---|
 | URB error burst above `FF_MAX_URB_ERRORS`, or a failed resubmit | all personalities |
 | ISO URB queue discontinuity (`ff_iso_contiguous`) | ISO personalities |
-| Output latch while playback runs, after the `FF_STATUS_GRACE_MS` grace | `STATUS_LATCH` personalities (UC PC, UCX IF5) |
+| Output latch (non-tick packet) while playback runs, after the `FF_STATUS_GRACE_MS` grace | `STATUS_LATCH` personalities (UC PC, UCX IF5) |
 
 ## 5. Control transports and hwdep ABI
 
@@ -1359,11 +1360,8 @@ Terms used here are defined in the sections referenced.
 - **[all]** The **PCM trigger stop** path (§4) emits verbose diagnostic
   logs on every stop. These belong in debugfs, ratelimited, or behind a
   diagnostic parameter.
-- **[all]** **Buffer poison** (`ff_poison`) memsets the whole PCM buffer
-  on every prepare (§4.1). It is a diagnostic; production should make it
-  optional.
-- **[status]** The **DIAGNOSTICS** ioctl (§5) reports `status_urbs` as zero;
-  the status URB counter is unexposed.
+- **[all]** **Buffer poison** (`ff_poison`, default off) memsets the whole
+  PCM buffer on every prepare when enabled (§4.1). It is a diagnostic.
 - **[Babyface-classic]** The **INFO** ioctl (§5) reports `outputs` as the
   playback channel count. On Babyface-classic the hardware output count
   differs. Verify the ABI field semantics.
@@ -1414,9 +1412,7 @@ Scope labels are defined in §10.
 | Identify the UC session-readiness condition before replacing the `WIN_SESSION` gaps: `0x19` is not a rate word on the UC and its bits 0–1 never assert (UC spec §9.1). A state-word (`0x11`) rate-index effectiveness poll is the proposed enhancement; it is not reference behavior | UC |
 | Move ISO continuity logging to per-endpoint state | ISO |
 | Preallocate the hwdep read buffer per reader | all |
-| Make buffer poison and verbose stop diagnostics optional module parameters | all |
 | Resubmit meter/state URBs from completion where backpressure allows, instead of a fixed 4 ms delayed work; preserve the UC pair-boundary pause | all |
-| Expose the status URB counter | status |
 | Verify the INFO output/playback field semantics | Babyface-classic |
 | Run `sparse` (`make C=1`) and lockdep/UBSAN on the module; fix warnings | all |
 | Reduce checkpatch block-comment warnings to meet kernel style | all |

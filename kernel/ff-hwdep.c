@@ -238,6 +238,8 @@ static int ff_hwdep_vendor(struct ff *chip,
 		return -EFAULT;
 	if (v.direction > 1)
 		return -EINVAL;
+	if (v.flags)
+		return -EINVAL;
 	if (v.length > FF_HWDEP_MAX_DATA)
 		return -EINVAL;
 	/* Flash programming on the guarded families.  The UC keeps 0x18 for
@@ -248,7 +250,10 @@ static int ff_hwdep_vendor(struct ff *chip,
 		return -EPERM;
 
 	if (v.length) {
-		data = kmalloc(v.length, GFP_KERNEL);
+		/* Zeroed: a short vendor read reports fewer bytes than
+		 * requested, and the tail handed back must never be
+		 * uninitialized heap. */
+		data = kzalloc(v.length, GFP_KERNEL);
 		if (!data)
 			return -ENOMEM;
 		if (!v.direction)
@@ -285,8 +290,14 @@ static int ff_hwdep_vendor(struct ff *chip,
 	}
 	mutex_unlock(&chip->ctl_lock);
 
-	if (ret >= 0 && v.direction && v.length)
+	if (ret >= 0 && v.direction && v.length) {
+		/* usb_control_msg_recv returns the byte count.  A short
+		 * read reports its actual length; only that many bytes
+		 * are valid in v.data. */
+		if (ret < v.length)
+			v.length = ret;
 		memcpy(v.data, data, v.length);
+	}
 	kfree(data);
 	if (ret < 0)
 		return ret;
@@ -423,7 +434,7 @@ static int ff_hwdep_diagnostics(struct ff *chip,
 	c.events_dropped = atomic_read(&chip->events_dropped);
 	c.meter_urbs = atomic_read(&chip->meter_urbs);
 	c.state_urbs = atomic_read(&chip->state_urbs);
-	c.status_urbs = 0;
+	c.status_urbs = atomic_read(&chip->status_urbs);
 	c.in_urbs = atomic_read(&chip->in_urbs);
 	c.in_gaps = atomic_read(&chip->in_gaps);
 	c.in_shorts = atomic_read(&chip->in_shorts);
@@ -483,12 +494,13 @@ static int ff_hwdep_set_rate(struct ff *chip,
 	if (r.flags)
 		return -EINVAL;
 	ret = ff_set_rate_idle(chip, r.rate, &confirmed);
-	if (ret < 0)
-		return ret;
+	/* confirmed is valid on the -EIO readback-mismatch path too
+	 * (the last rate read from the device): hand it back before
+	 * reporting the error, as the ABI contract states. */
 	r.confirmed = confirmed;
 	if (copy_to_user(arg, &r, sizeof(r)))
 		return -EFAULT;
-	return 0;
+	return ret;
 }
 
 static int ff_hwdep_ioctl(struct snd_hwdep *hwdep, struct file *file,
@@ -828,6 +840,13 @@ int ff_transport_start(struct ff *chip)
 	 * owned by the ALSA/PipeWire stream.
 	 */
 	if (chip->caps & FF_TCAP_METER_PAIR) {
+		/* The state endpoint (0x8d) is a separate bulk endpoint from
+		 * the 0x85 meter endpoint, on the UC as on the other models.
+		 * Submit it here too: returning after the meter submit alone
+		 * left FF_EV_STATE unreachable on both UC personalities. */
+		ret = ff_state_submit(chip);
+		if (ret < 0 && ret != -EALREADY)
+			dev_dbg(&chip->dev->dev, "UC state URB submit: %d\n", ret);
 		ret = ff_meter_submit(chip);
 		if (ret < 0 && ret != -EALREADY)
 			dev_dbg(&chip->dev->dev, "UC meter URB submit: %d\n", ret);

@@ -6843,7 +6843,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     "the device rate is owned by {label}; stop audio before changing it"
                 ));
             }
-            self.device.submit_now(WriteOp::SampleRate(value as u32))
+            /* The idle device write (SET_RATE), not the stream-follow
+             * SampleRate op: the latter is a no-op for UC and ISO
+             * personalities, so the model rate diverged from the
+             * device rate on the headless path.  The confirmed rate
+             * is stored by the device method. */
+            self.device
+                .submit_now(WriteOp::SampleRateIdle(value as u32))
                 .map_err(|error| error.to_string())?;
             let profile = mixer_profile::for_device(self.device.as_device());
             let present =

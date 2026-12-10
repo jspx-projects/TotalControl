@@ -75,6 +75,10 @@
 
 #define FF_STATUS_LEN		4
 #define FF_STATUS_OUT_LATCHED	0x80
+/* Status byte 3 bit 5 (dword bit 29): set marks a tick packet.  The
+ * Windows driver tests the error bits 31/30 only when this bit is
+ * clear; in tick packets the top bits carry tick data. */
+#define FF_STATUS_TICK		0x20
 #define FF_STATUS_GRACE_MS	20
 /* S/PDIF input channel status, in the low byte of capture channel 8. */
 #define FF_SPDIF_CS_CHANNEL	8
@@ -105,8 +109,8 @@
  * timer mode and 0-30 ms in IRQ mode, with gaps between clusters — a
  * stability-only gate clears between clusters.  The minimum window covers
  * the whole transient (2x the worst observed); the bound keeps a dead
- * host from sticking muted.  Milliseconds, not URBs: an interrupt URB is
- * ~21 ms at 48 kHz, an ISO URB is 1 ms at every rate. */
+ * host from sticking muted.  Milliseconds, not URBs: the constants
+ * convert by exact frame math at arm time (ff_prefill_arm). */
 #define FF_PREFILL_MIN_MS	64
 #define FF_PREFILL_MAX_MS	256
 #define FF_PREFILL_STABLE_MS	4
@@ -507,6 +511,7 @@ struct ff {
 	struct usb_interface *status_intf;
 	struct urb *status_urb;
 	u8 *status_buf;
+	atomic_t status_urbs;	/* completed status URBs (DIAGNOSTICS) */
 	bool status_active;
 	unsigned long status_armed_at;
 	struct work_struct recover_work;

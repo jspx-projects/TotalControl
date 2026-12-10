@@ -1266,6 +1266,11 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
+        self.settings.sample_rate = rate;
+        Ok(rate)
+    }
+
     fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {
         let o = self
             .outputs

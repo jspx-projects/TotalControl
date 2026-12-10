@@ -35,7 +35,7 @@ use totalcontrol_server::record::{parse_key, Key};
 use totalcontrol_server::remote_client::{Client, ProbeStep};
 use totalcontrol_server::remote_session::{self, RemoteSessions};
 use totalcontrol_server::settings::{
-    adopt_running_rate, apply_quantum_transfer, served_card_id,
+    adopt_running_rate, apply_quantum_transfer, served_card_and_run_seq, served_card_id,
 };
 use totalcontrol_server::tcs_settings::{Settings as TcsSettings, StartupSync};
 use totalcontrol_server::udp;
@@ -1215,6 +1215,8 @@ fn spawn_engine_service(
             let mut last_rate_change_at: Option<Instant> = None;
             let mut was_running = false;
             let mut applied_policy: Option<(u32, u32, Instant)> = None;
+            let mut last_run_seq: Option<u32> = None;
+            let mut reapply_due: Option<Instant> = None;
             loop {
                 if SHUTDOWN.load(Ordering::SeqCst) {
                     release_own_force(own_force);
@@ -1224,7 +1226,7 @@ fn spawn_engine_service(
                 let source = pw_clock::playback_sources()
                     .and_then(|list| pw_clock::select_playback_source(&list));
                 let conductors = pw_clock::conductors().unwrap_or_default();
-                let card = served_card_id(&backend);
+                let (card, run_seq) = served_card_and_run_seq(&backend);
                 let card_rate = card
                     .as_deref()
                     .and_then(pw_clock::card_stream)
@@ -1270,6 +1272,29 @@ fn spawn_engine_service(
                 }
                 if card_rate.is_some() {
                     last_card_rate = card_rate;
+                }
+                // Engine-run epoch: a bump means the unit reloaded its
+                // stored mixer (prepare, recovery, resume — including
+                // same-rate restarts invisible to the rate watch above).
+                // Reapply the model scene after a debounce, re-arming on
+                // every bump so recovery churn settles first.  The first
+                // observation only baselines the epoch.
+                if let Some(seq) = run_seq {
+                    if last_run_seq.is_some_and(|prev| prev != seq) {
+                        reapply_due = Some(Instant::now() + Duration::from_secs(1));
+                    }
+                    last_run_seq = Some(seq);
+                }
+                if reapply_due.is_some_and(|due| Instant::now() >= due) {
+                    reapply_due = None;
+                    if let Ok(mut guard) = backend.lock() {
+                        let live = guard.persist_live_state();
+                        if let Err(error) = guard.load_live_state(&live) {
+                            warn!("engine-run scene reapply failed: {error}");
+                        } else {
+                            info!("reapplied the mixer scene after an engine run");
+                        }
+                    }
                 }
                 // Owner release: write the stored defaults so the next start
                 // opens at them.
