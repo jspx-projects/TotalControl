@@ -1290,7 +1290,9 @@ impl Fireface {
                 }
             }
         };
-        self.settings.sample_rate = rate;
+        /* Store the confirmed rate, not the requested one: the
+         * readback is the fact, the request is only intent. */
+        self.settings.sample_rate = confirmed;
         Ok(confirmed)
     }
 
@@ -6889,7 +6891,7 @@ impl RmeDevice for Fireface {
     fn factory_main_out_channel(&self) -> f32 {
         match self.model {
             Model::Ucx => 6.0,
-            Model::Uc => 0.0,
+            Model::Uc => 6.0,
         }
     }
 
@@ -8112,6 +8114,10 @@ impl RmeDevice for Fireface {
         };
         self.vendor_out(protocol::req::SETTINGS, word, 48)?;
         Ok(())
+    }
+
+    fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
+        Fireface::set_sample_rate_idle(self, rate)
     }
 
     fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {

@@ -509,7 +509,8 @@ impl BabyfaceClassic {
     /// adopts, commits and confirms the rate. Returns the confirmed rate.
     pub fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
         let confirmed = self.hw.lock().unwrap().set_rate_idle(rate)?;
-        self.state.set_sample_rate(rate)?;
+        /* Store the confirmed rate, not the requested one. */
+        self.state.set_sample_rate(confirmed)?;
         Ok(confirmed)
     }
 
@@ -823,6 +824,10 @@ impl RmeDevice for BabyfaceClassic {
         // The rate follows the host stream, as on the UC; nothing is
         // written.  `poll_events` re-reads the running rate.
         self.state.set_sample_rate(rate)
+    }
+
+    fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
+        BabyfaceClassic::set_sample_rate_idle(self, rate)
     }
 
     fn set_loopback(&mut self, _out: usize, _on: bool) -> Result<(), Error> {

@@ -28,7 +28,6 @@
 static int index[SNDRV_CARDS] = SNDRV_DEFAULT_IDX;
 static char *id[SNDRV_CARDS] = SNDRV_DEFAULT_STR;
 static bool enable[SNDRV_CARDS] = SNDRV_DEFAULT_ENABLE_PNP;
-static unsigned int urb_frames = 48;
 static unsigned int iso_packets = 4;
 static unsigned int nurbs = 2;
 static bool ucx_if5 = true;
@@ -39,7 +38,7 @@ static unsigned int fixed_rate;
  * with 0x00005A5A instead of the inherited memory so that a reader's
  * preserved zero can be distinguished from never-written memory.  Values
  * are near-silent in both formats: float32 denormal and s32 DC null. */
-static bool ff_poison = true;
+static bool ff_poison;
 /* The snd-hwdep ABI this module implements.  Read-only: tooling checks it
  * before and after loading so a stale build cannot be used by a newer host. */
 static unsigned int hwdep_abi = FF_ABI_VERSION;
@@ -73,8 +72,6 @@ module_param_array(id, charp, NULL, 0444);
 MODULE_PARM_DESC(id, "ID string for the Fireface sound card.");
 module_param_array(enable, bool, NULL, 0444);
 MODULE_PARM_DESC(enable, "Enable the Fireface sound card.");
-module_param(urb_frames, uint, 0444);
-MODULE_PARM_DESC(urb_frames, "Interrupt transport: frames per URB at 32-48 kHz, multiple of 8 (8..256); doubled at 2x and quadrupled at 4x.");
 module_param(iso_packets, uint, 0444);
 MODULE_PARM_DESC(iso_packets, "ISO transport: microframes (USB packets) per URB (1..8, default 4 = 0.5 ms at every rate).");
 module_param(nurbs, uint, 0444);
@@ -2698,6 +2695,11 @@ static void ff_urb_complete(struct urb *urb)
 		atomic_sub(u->frames, &chip->streams[
 			SNDRV_PCM_STREAM_PLAYBACK].inflight);
 	}
+	if (u->frames && ep->dir == SNDRV_PCM_STREAM_CAPTURE) {
+		atomic_sub(u->frames, &ep->inflight);
+		atomic_sub(u->frames, &chip->streams[
+			SNDRV_PCM_STREAM_CAPTURE].inflight);
+	}
 
 	switch (urb->status) {
 	case 0:
@@ -2747,14 +2749,12 @@ resubmit:
 		return;
 	ret = usb_submit_urb(urb, GFP_ATOMIC);
 	if (ret == 0) {
-		if (!ep->dir) {
-			struct ff_urb *uu = urb->context;
+		struct ff_urb *uu = urb->context;
 
-			if (uu && uu->frames) {
-				atomic_add(uu->frames, &ep->inflight);
-				atomic_add(uu->frames,
-					   &chip->streams[SNDRV_PCM_STREAM_PLAYBACK].inflight);
-			}
+		if (uu && uu->frames) {
+			atomic_add(uu->frames, &ep->inflight);
+			atomic_add(uu->frames,
+				   &chip->streams[ep->dir].inflight);
 		}
 		if (!READ_ONCE(chip->iso_frames_ok) ||
 		    ff_iso_contiguous(ep, urb))
@@ -2813,6 +2813,7 @@ static void ff_status_complete(struct urb *urb)
 
 	switch (urb->status) {
 	case 0:
+		atomic_inc(&chip->status_urbs);
 		break;
 	case -ENOENT:
 	case -ECONNRESET:
@@ -2830,8 +2831,13 @@ static void ff_status_complete(struct urb *urb)
 				     FF_EVENT_MAX), 0);
 	}
 
+	/* The Windows reference (FUN_14000c530) tests the output-error
+	 * bit only in non-tick packets (byte 3 bit 5 clear).  In tick
+	 * packets the top bits of byte 3 carry tick data, so an ungated
+	 * test can false-fire on ticks. */
 	latched = (chip->desc->quirks & FF_QUIRK_STATUS_LATCH) &&
-		  chip->last_status[3] & FF_STATUS_OUT_LATCHED;
+		  (chip->last_status[3] & FF_STATUS_OUT_LATCHED) &&
+		  !(chip->last_status[3] & FF_STATUS_TICK);
 	if (latched != READ_ONCE(chip->out_latched)) {
 		WRITE_ONCE(chip->out_latched, latched);
 		ff_event_put(chip, FF_EV_LATCH, NULL, 0,
@@ -2960,6 +2966,12 @@ static void ff_int_setup_urbs(struct ff *chip, unsigned int bytes)
 					 * urb_frames frames; the in-flight
 					 * accounting uses that constant. */
 					u->frames = chip->urb_frames;
+				} else {
+					/* A capture URB likewise carries
+					 * urb_frames frames per completion on
+					 * this transport; count it in flight
+					 * from submit to completion. */
+					u->frames = chip->urb_frames;
 				}
 			}
 		}
@@ -3082,6 +3094,12 @@ static void ff_iso_setup_urbs(struct ff *chip)
 				urb->iso_frame_desc[p].offset = p * m->in_mps;
 				urb->iso_frame_desc[p].length = m->in_mps;
 			}
+			/* Capture in-flight accounting uses the nominal
+			 * URB frame count (iso_packets at the programmed
+			 * packet capacity).  The header's per-packet
+			 * add/drop moves frames between the ring and the
+			 * device timeline, not the queued carrier count. */
+			ep->urbs[i].frames = chip->urb_frames;
 		}
 	}
 }
@@ -3254,6 +3272,17 @@ static int ff_engine_start(struct ff *chip)
 			return ret;
 	}
 
+	/* Defined prime state for the setup fills below: no stream is
+	 * running until its trigger, whatever a previous run, a mixed
+	 * suspend/resume or a re-prepare of the other direction left in
+	 * s->running.  The ISO setup fill copies ring data only for a
+	 * running stream; with both flags clear it primes silence and
+	 * the trigger establishes the real positions.  No URB of this
+	 * run is submitted yet, and the previous run's URBs were killed
+	 * at stop, so no completion can race this store. */
+	chip->streams[SNDRV_PCM_STREAM_PLAYBACK].running = false;
+	chip->streams[SNDRV_PCM_STREAM_CAPTURE].running = false;
+
 	if (chip->iso)
 		ff_iso_setup_urbs(chip);
 	else
@@ -3303,6 +3332,18 @@ static int ff_engine_start(struct ff *chip)
 						   &chip->eps[SNDRV_PCM_STREAM_PLAYBACK][e].inflight);
 					atomic_add(u->frames,
 						   &chip->streams[SNDRV_PCM_STREAM_PLAYBACK].inflight);
+				}
+			}
+			{
+				struct ff_urb *u =
+					chip->eps[SNDRV_PCM_STREAM_CAPTURE][e]
+						.urbs[i].urb->context;
+
+				if (u->frames) {
+					atomic_add(u->frames,
+						   &chip->eps[SNDRV_PCM_STREAM_CAPTURE][e].inflight);
+					atomic_add(u->frames,
+						   &chip->streams[SNDRV_PCM_STREAM_CAPTURE].inflight);
 				}
 			}
 		}
@@ -3788,6 +3829,38 @@ static int ff_pcm_prepare(struct snd_pcm_substream *subs)
 	struct ff_stream *s = &chip->streams[subs->stream];
 	int ret;
 
+	/* Reset this stream's state before the engine start.  The setup
+	 * fills inside ff_engine_start() read s->running and s->pos; a
+	 * re-prepare (rate change per track, XRUN recovery) can find both
+	 * stale from the previous run, copy stale ring data into the
+	 * first URBs and advance positions that this reset then zeroes,
+	 * so the same frames play twice.  Resetting first gives the
+	 * setup fill the defined prime state: not running, position
+	 * zero, silence until the trigger.  This is the fresh-start
+	 * precondition every prepare path must establish. */
+	snd_pcm_stream_lock_irq(subs);
+	s->running = false;
+	memset(s->pos, 0, sizeof(s->pos));
+	s->hw_ptr = 0;
+	s->period = 0;
+	s->signalled = 0;
+	s->deferrals = 0;
+	s->out_starve_streak = 0;
+	s->out_start_urbs = 0;
+	s->out_prefill_pending = false;
+	if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		s->out_counter = 0;
+		s->out_counter_valid = false;
+	}
+	/* Preparation never zeroed the ring; inherit the last session's
+	 * (or the allocator's) bytes.  Poison so that a recorded zero can
+	 * never be confused with never-written memory.  Safe amplitude in
+	 * both formats. */
+	if (ff_poison && subs->runtime && subs->runtime->dma_area)
+		memset32((u32 *)subs->runtime->dma_area, 0x00005A5AU,
+			 subs->runtime->dma_bytes / 4);
+	snd_pcm_stream_unlock_irq(subs);
+
 	mutex_lock(&chip->mutex);
 	if (READ_ONCE(chip->engine_broken))
 		ff_engine_stop(chip);
@@ -3799,28 +3872,31 @@ static int ff_pcm_prepare(struct snd_pcm_substream *subs)
 		atomic_inc(&chip->pcm_prepare_err);
 		return ret;
 	}
-
-	snd_pcm_stream_lock_irq(subs);
-	s->running = false;
-	memset(s->pos, 0, sizeof(s->pos));
-	s->hw_ptr = 0;
-	s->period = 0;
-	s->signalled = 0;
-	s->deferrals = 0;
-	s->out_starve_streak = 0;
-	s->out_start_urbs = 0;
-	s->out_prefill_pending = false;
-	if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK)
-		s->out_counter_valid = false;
-	/* Preparation never zeroed the ring; inherit the last session's
-	 * (or the allocator's) bytes.  Poison so that a recorded zero can
-	 * never be confused with never-written memory.  Safe amplitude in
-	 * both formats. */
-	if (ff_poison && subs->runtime && subs->runtime->dma_area)
-		memset32((u32 *)subs->runtime->dma_area, 0x00005A5AU,
-			 subs->runtime->dma_bytes / 4);
-	snd_pcm_stream_unlock_irq(subs);
 	return 0;
+}
+
+/* Arm the startup prefill gate for a playback start/resume.  The
+ * window constants are milliseconds; convert with exact frame math
+ * (ceil(ms * rate / (urb_frames * 1000))) so the minimum window is
+ * 64 ms on every transport.  The old integer urb_ms scale floored a
+ * 0.33 ms interrupt URB at 48 kHz to 1 ms, shrinking the window to
+ * roughly 21 ms — inside the 30 ms startup dip the gate exists to
+ * cover. */
+static void ff_prefill_arm(struct ff *chip, struct ff_stream *s)
+{
+	unsigned int denom = chip->urb_frames * 1000;
+
+	s->out_prefill_pending = true;
+	s->out_prefill_stable = 0;
+	s->out_prefill_need =
+		max(1u, DIV_ROUND_UP(FF_PREFILL_STABLE_MS * chip->rate, denom));
+	s->out_prefill_min =
+		max(1u, DIV_ROUND_UP(FF_PREFILL_MIN_MS * chip->rate, denom));
+	s->out_prefill_max =
+		max(s->out_prefill_min + 1,
+		    DIV_ROUND_UP(FF_PREFILL_MAX_MS * chip->rate, denom));
+	s->out_prefill_bound = s->out_prefill_max;
+	queue_work(system_unbound_wq, &chip->prefill_work);
 }
 
 static int ff_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
@@ -3849,22 +3925,8 @@ static int ff_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 		s->out_counter_valid = false;
 		s->running = true;
 		if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK && prefill &&
-		    chip->desc->ops->hw_mute) {
-			unsigned int urb_ms =
-				max(1u, chip->urb_frames * 1000 / chip->rate);
-
-			s->out_prefill_pending = true;
-			s->out_prefill_stable = 0;
-			s->out_prefill_need =
-				max(1u, FF_PREFILL_STABLE_MS / urb_ms);
-			s->out_prefill_min =
-				max(1u, FF_PREFILL_MIN_MS / urb_ms);
-			s->out_prefill_max =
-				max(s->out_prefill_min + 1,
-				    FF_PREFILL_MAX_MS / urb_ms);
-			s->out_prefill_bound = s->out_prefill_max;
-			queue_work(system_unbound_wq, &chip->prefill_work);
-		}
+		    chip->desc->ops->hw_mute)
+			ff_prefill_arm(chip, s);
 		/* q48 diagnostics: log the negotiated geometry once per
 		 * start so a capture session can be matched to it. */
 		dev_dbg(&chip->dev->dev,
@@ -3900,26 +3962,15 @@ static int ff_pcm_trigger(struct snd_pcm_substream *subs, int cmd)
 		s->out_counter_valid = false;
 		s->running = true;
 		if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK && prefill &&
-		    chip->desc->ops->hw_mute) {
-			unsigned int urb_ms =
-				max(1u, chip->urb_frames * 1000 / chip->rate);
-
-			s->out_prefill_pending = true;
-			s->out_prefill_stable = 0;
-			s->out_prefill_need =
-				max(1u, FF_PREFILL_STABLE_MS / urb_ms);
-			s->out_prefill_min =
-				max(1u, FF_PREFILL_MIN_MS / urb_ms);
-			s->out_prefill_max =
-				max(s->out_prefill_min + 1,
-				    FF_PREFILL_MAX_MS / urb_ms);
-			s->out_prefill_bound = s->out_prefill_max;
-			queue_work(system_unbound_wq, &chip->prefill_work);
-		}
+		    chip->desc->ops->hw_mute)
+			ff_prefill_arm(chip, s);
 		return 0;
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 		s->running = false;
+		/* A queued prefill clear must not unmute a stopped stream;
+		 * the next start re-arms the gate. */
+		s->out_prefill_pending = false;
 		/* Gate proof, visible without root: the number of signals
 		 * that would have announced zero completed periods, the
 		 * published-pointer divergences, and the ring anomalies. */
@@ -4019,11 +4070,10 @@ static snd_pcm_uframes_t ff_pcm_pointer(struct snd_pcm_substream *subs)
 	struct ff *chip = snd_pcm_substream_chip(subs);
 
 	/* The pointer is the driver's read/write position.  runtime->delay
-	 * is the queue between it and the device: for playback, the frames
-	 * handed to USB but not yet completed.  Capture in-flight frames are
-	 * not accounted yet, so the capture delay is the ring fill.  ALSA
-	 * adds hw_avail to it, so snd_pcm_delay()/htimestamp see the real
-	 * queue (audit R4). */
+	 * is the queue between it and the device: for both directions, the
+	 * frames handed to USB but not yet completed.  ALSA adds hw_avail
+	 * (the ring fill) to it, so snd_pcm_delay()/htimestamp see the
+	 * real queue in each direction (audit R4). */
 	subs->runtime->delay = subs->stream == SNDRV_PCM_STREAM_PLAYBACK ?
 		ff_playback_inflight(chip) :
 		atomic_read(&chip->streams[subs->stream].inflight);
@@ -4195,6 +4245,13 @@ static void ff_card_free(struct snd_card *card)
 
 	cancel_work_sync(&chip->recover_work);
 	cancel_work_sync(&chip->prefill_work);
+	/* Probe-failure path reaches here without ff_disconnect ever
+	 * running; remove the debugfs directory here too (disconnect
+	 * NULLs the pointer after removing it, so this never doubles). */
+	if (chip->debugfs) {
+		debugfs_remove_recursive(chip->debugfs);
+		chip->debugfs = NULL;
+	}
 	ff_hwdep_cleanup(chip);
 	ff_midi_cleanup(chip);
 	if (chip->status_intf) {
@@ -4397,10 +4454,11 @@ static int ff_probe(struct usb_interface *intf,
 			base = chip->iso_packets * DIV_ROUND_UP(48000, 8000);
 			chip->base_urb_frames = base;
 		} else {
-			base = (chip->caps & FF_TCAP_FIXED_URB) ?
-				short_frames : urb_frames;
+			/* Every interrupt personality uses the fixed short
+			 * URB geometry (FF_TCAP_FIXED_URB). */
+			base = short_frames;
 			chip->base_urb_frames = clamp(round_up(base, 8), 8u,
-				(chip->caps & FF_TCAP_FIXED_URB) ? 1024u : 256u);
+				1024u);
 		}
 	}
 	/* The interrupt transports (UC PC and UCX IF5) keep the configured

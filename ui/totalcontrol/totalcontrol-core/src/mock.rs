@@ -232,6 +232,13 @@ impl MockDevice {
                 2..=7 => 2,
                 _ => 1,
             };
+            // The UC strip leaf defaults to 1.0 on every output; the
+            // reference codes above are the UCX-style group defaults.
+            ch.strip_level = if model_name.contains("UCX") {
+                ch.ref_level as f32
+            } else {
+                1.0
+            };
         }
 
         let fx = capabilities.fx;
@@ -425,21 +432,16 @@ impl MockDevice {
     }
 
     pub fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let base = idx & !1;
-        for i in [base, base ^ 1] {
-            if let Some(input) = self.inputs.get_mut(i) {
-                input.ms_proc = on;
-            }
+        // The reference stores M/S coding per channel, split pair or not.
+        if let Some(input) = self.inputs.get_mut(idx) {
+            input.ms_proc = on;
         }
         Ok(())
     }
 
     pub fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
-        let base = idx & !1;
-        for i in [base, base ^ 1] {
-            if let Some(playback) = self.playbacks.get_mut(i) {
-                playback.ms_proc = on;
-            }
+        if let Some(playback) = self.playbacks.get_mut(idx) {
+            playback.ms_proc = on;
         }
         Ok(())
     }
@@ -572,10 +574,12 @@ impl RmeDevice for MockDevice {
     }
 
     fn factory_main_out_channel(&self) -> f32 {
+        // Both UCX and UC factory-reset to display channel 6 (verified
+        // against TMFX Total Reset on both models, 2026-12-10).
         if self.is_ucx() {
             6.0
         } else {
-            0.0
+            6.0
         }
     }
 
@@ -667,6 +671,22 @@ impl RmeDevice for MockDevice {
         if linked {
             if let Some(saved) = saved {
                 self.set_mute(ChannelId::Output(right), saved.mute)?;
+                // The join mirror copies the written member's whole strip
+                // (record, PFL, phase, M/S, width and the rest) to the
+                // partner, as on inputs and playbacks.
+                if let Some(right_ch) = self.outputs.get_mut(right) {
+                    right_ch.record = saved.record;
+                    right_ch.pfl = saved.pfl;
+                    right_ch.phase_l = saved.phase_l;
+                    right_ch.phase_r = saved.phase_r;
+                    right_ch.ms_proc = saved.ms_proc;
+                    right_ch.width = saved.width;
+                    right_ch.gain_value = saved.gain_value;
+                    right_ch.talkback_select = saved.talkback_select;
+                    right_ch.no_trim = saved.no_trim;
+                    right_ch.solo = saved.solo;
+                    right_ch.strip_level = saved.strip_level;
+                }
                 // The strip copies are best-effort: a backend without output
                 // EQ or dynamics still links the pair.
                 if let Some(eq) = saved.eq {
@@ -1246,6 +1266,11 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
+        self.settings.sample_rate = rate;
+        Ok(rate)
+    }
+
     fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {
         let o = self
             .outputs
@@ -1704,17 +1729,22 @@ impl RmeDevice for MockDevice {
     }
 
     fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
+        let uc = self.is_uc();
         let inp = self
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {idx}")))?;
-        if inp.level.is_none() {
+        // The UC carries a reference-level switch on every input; the
+        // UCX mic inputs carry the level selector this models.
+        if inp.level.is_none() && !uc {
             return Err(Error::InvalidChannel(format!(
                 "Input {idx} has no ref-level switch"
             )));
         }
         inp.ref_level = raw;
-        inp.level = InputLevel::from_code(raw);
+        if inp.level.is_some() {
+            inp.level = InputLevel::from_code(raw);
+        }
         Ok(())
     }
 

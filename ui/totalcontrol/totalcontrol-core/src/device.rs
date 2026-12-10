@@ -623,6 +623,7 @@ pub trait RmeDevice {
             low_cut: self.low_cut_supported(),
             loopback: self.loopback_supported(),
             no_trim: false,
+            record_arm: false,
             talkback: false,
             dim: true,
             speaker_b: true,
@@ -1207,6 +1208,16 @@ pub trait RmeDevice {
     fn set_sample_rate(&mut self, rate: u32) -> Result<(), Error> {
         let _ = rate;
         Ok(())
+    }
+
+    /// The server-free idle device-rate write: no PCM owner may hold the
+    /// device.  Returns the confirmed device rate.  The default refuses,
+    /// so a backend without the command fails loudly instead of storing
+    /// the requested rate as fact.
+    fn set_sample_rate_idle(&mut self, _rate: u32) -> Result<u32, Error> {
+        Err(Error::InvalidChannel(
+            "this backend has no idle device-rate write".into(),
+        ))
     }
 
     // ── §9 controls (decoded on Windows 2026-08-23; see PROTOCOL.md) ──
@@ -1874,9 +1885,21 @@ pub trait RmeDevice {
                 // Linking keeps the two channel volumes.  The linked fader
                 // shows the louder one and moves both by the same dB
                 // offset, so copying the left volume here would destroy the
-                // split levels.
+                // split levels.  The strip fields do copy even-to-odd, as
+                // in the reference join mirror.
                 self.set_mute(ChannelId::Playback(right), saved.mute)?;
                 self.set_solo(ChannelId::Playback(right), saved.solo)?;
+                if let Some(right_ch) = self.playbacks_mut().get_mut(right) {
+                    right_ch.phase = saved.phase;
+                    right_ch.pfl = saved.pfl;
+                    right_ch.record = saved.record;
+                    right_ch.ms_proc = saved.ms_proc;
+                    right_ch.trim = saved.trim;
+                    right_ch.fx_send_db = saved.fx_send_db;
+                    right_ch.rev_return_db = saved.rev_return_db;
+                    right_ch.gain_value = saved.gain_value;
+                    right_ch.talkback_select = saved.talkback_select;
+                }
             }
         }
 

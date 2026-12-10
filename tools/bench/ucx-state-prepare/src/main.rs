@@ -125,6 +125,12 @@ enum Step {
         channel: u8,
         on: bool,
     },
+    SoloCell {
+        block: u8,
+        source: u8,
+        dest: u8,
+        on: bool,
+    },
     TrimInput {
         channel: usize,
         db: f32,
@@ -221,6 +227,27 @@ fn parse_spec(text: &str) -> Result<Vec<Step>, String> {
             steps.push(Step::LinkOutput {
                 pair: ranged(field_u64(link, "pair", &what)?, 8, &what)? as usize,
                 on: field_bool(link, "on", &what)?,
+            });
+        } else if let Some(solo) = step.get("solo_cell") {
+            let block = match solo.get("block") {
+                Some(value) => ranged(
+                    value
+                        .as_u64()
+                        .ok_or_else(|| format!("{what} solo_cell: block must be an integer"))?,
+                    1,
+                    &format!("{what} solo_cell block"),
+                )?,
+                None => 0,
+            };
+            let dest = field_u64(solo, "dest", &what)?;
+            if !(2..=19).contains(&dest) {
+                return Err(format!("{what} solo_cell dest: {dest} out of range 2..=19"));
+            }
+            steps.push(Step::SoloCell {
+                block: block as u8,
+                source: ranged(field_u64(solo, "source", &what)?, 17, &what)? as u8,
+                dest: dest as u8,
+                on: field_bool(solo, "on", &what)?,
             });
         } else if let Some(mute) = step.get("mute_input") {
             steps.push(Step::MuteInput {
@@ -352,6 +379,32 @@ fn main() {
             println!("restored {state_path}");
             return;
         }
+        "dump_words" => {
+            let mut dev = open(card);
+            let words = capture(&mut dev);
+            for (addr, value) in words.iter().collect::<Vec<_>>() {
+                println!("{addr:04x} {value:04x}");
+            }
+            return;
+        }
+        "probe_pb_dump" => {
+            let dev = open(card);
+            let mut backend = CoreBackend::new(dev);
+            let args: Vec<String> = std::env::args().collect();
+            let src: u8 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
+            let dst: u8 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(2);
+            let level: f32 = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(-12.0);
+            backend.apply(&[(
+                totalcontrol_server::state_map::cell_key(src, dst, 0, 1),
+                totalcontrol_server::record::f32_value(level),
+            )]);
+            backend.flush_writes().expect("flush probe write");
+            let words = capture(backend.device_mut());
+            for (addr, value) in words.iter().collect::<Vec<_>>() {
+                println!("{addr:04x} {value:04x}");
+            }
+            return;
+        }
         other => panic!("unknown mode {other}"),
     }
 
@@ -410,6 +463,18 @@ fn main() {
                             0,
                         ),
                         totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
+                    )]);
+                }
+                Step::SoloCell {
+                    block,
+                    source,
+                    dest,
+                    on,
+                } => {
+                    let flags = if on { 64.0 } else { 0.0 };
+                    backend.apply(&[(
+                        totalcontrol_server::state_map::cell_key(source, dest, 2, block),
+                        totalcontrol_server::record::f32_value(flags),
                     )]);
                 }
                 Step::MuteInput { channel, on } => {

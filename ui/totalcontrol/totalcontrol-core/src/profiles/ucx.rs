@@ -235,6 +235,7 @@ pub const IF0: DeviceProfile = DeviceProfile {
     phase_without_eq: false,
     channel_width: true,
     dsp: true,
+    record_arm: true,
 };
 
 pub const IF5: DeviceProfile = DeviceProfile {

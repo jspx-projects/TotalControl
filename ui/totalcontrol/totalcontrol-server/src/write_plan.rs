@@ -114,6 +114,10 @@ pub enum WriteOp {
     ClockSource(String),
     /// Device sample rate in Hz.
     SampleRate(u32),
+    /// Server-free idle device-rate write in Hz (driver SET_RATE,
+    /// confirmed by readback).  Distinct from SampleRate, which
+    /// follows the host stream and writes nothing on UC/ISO.
+    SampleRateIdle(u32),
     /// Clock pitch/varispeed in percent.
     Pitch(f32),
     /// Input reference level code, channels 1–4 range.
@@ -265,6 +269,7 @@ impl WriteOp {
             | WriteOp::DynamicsBlock { .. } => "SetFxBlock",
             WriteOp::ClockSource(..)
             | WriteOp::SampleRate(..)
+            | WriteOp::SampleRateIdle(..)
             | WriteOp::Pitch(..)
             | WriteOp::LineInRef(..)
             | WriteOp::LineInRef58(..)
@@ -397,6 +402,7 @@ impl WriteOp {
                 | WriteOp::ClearPflExcept(..)
                 | WriteOp::ClockSource(..)
                 | WriteOp::SampleRate(..)
+                | WriteOp::SampleRateIdle(..)
                 | WriteOp::Pitch(..)
                 | WriteOp::LineInRef(..)
                 | WriteOp::LineInRef58(..)
@@ -473,6 +479,9 @@ impl WriteOp {
             }
             WriteOp::ClockSource(source) => device.set_clock_source(source),
             WriteOp::SampleRate(rate) => device.set_sample_rate(*rate),
+            WriteOp::SampleRateIdle(rate) => {
+                device.set_sample_rate_idle(*rate).map(|_| ())
+            }
             WriteOp::Pitch(percent) => device.set_pitch(*percent),
             WriteOp::LineInRef(code) => device.set_line_in_ref(*code),
             WriteOp::LineInRef58(code) => device.set_line_in_ref_58(*code),
@@ -613,6 +622,7 @@ impl WriteOp {
             | WriteOp::ClearPflExcept(..)
             | WriteOp::ClockSource(..)
             | WriteOp::SampleRate(..)
+            | WriteOp::SampleRateIdle(..)
             | WriteOp::Pitch(..)
             | WriteOp::LineInRef(..)
             | WriteOp::LineInRef58(..)
@@ -700,6 +710,7 @@ impl WriteOp {
             | WriteOp::ClearPflExcept(..)
             | WriteOp::ClockSource(..)
             | WriteOp::SampleRate(..)
+            | WriteOp::SampleRateIdle(..)
             | WriteOp::Pitch(..)
             | WriteOp::LineInRef(..)
             | WriteOp::LineInRef58(..)

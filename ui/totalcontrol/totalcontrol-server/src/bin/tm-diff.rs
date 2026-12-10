@@ -36,8 +36,10 @@ use std::time::Duration;
 use serde_json::{json, Value as Json};
 
 use totalcontrol_server::record::{
-    f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY, SESSION_ID_KEY,
+    encode_records, f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY,
+    SESSION_ID_KEY,
 };
+use totalcontrol_server::reset_ops;
 use totalcontrol_server::remote_client::{value_matches, Client};
 
 const USAGE: &str = "\
@@ -60,11 +62,19 @@ tm-diff — differential between two TotalMix Remote endpoints
                            (no HTTP fetch; for locating the first difference)
     --checkpoint-from <n>  in full-speed mode, start a full-state check after
                            every action from action n onward
+    --reset-trials <n>     run n randomised campaigns, reset both endpoints
+                           after each one and compare the full served state
+    --reset-code <n>       Reset Mix selector for the trial reset (default 5002)
     --no-reset             keep the current state instead of a Total Reset
     --expect-start-hash <n> fail unless the start state hashes to n
                            (pin a recorded start_hash for reproducible reruns)
     --report <path>        write the JSON report
     --show <n>             rows per action in the summary (default: 8)
+    --settle-quiet-ms <n>  quiet window after a delta (default: 30)
+    --settle-absence-ms <n> absence window when no delta arrives (default: 60)
+    --settle-timeout-ms <n> hard settle cap (default: 100)
+    --dump-failures <dir>  save the pre/post state of each failed trial
+    --dump-all-trials      with --dump-failures, save every trial start/pre state
 
 The script shape:
 
@@ -81,6 +91,14 @@ const RESET_KEY: Key = [0x05, 0x00, 0x00, 0xd0];
 const REGISTRATION_KEY: Key = [0x1e, 0x00, 0x00, 0xb0];
 const RESET_NAMES_KEY: Key = [0x06, 0x00, 0x00, 0xd0];
 const TOTAL_RESET: f32 = 5002.0;
+
+/// A trial action is one independent set.  The `09` acknowledgement already
+/// proves the reference applied it; only a short quiet buffer is needed before
+/// the next action.  A 20-trial campaign gives the same result at 0, 10 and
+/// 60 ms absence, so the shipped window is twice the measured minimum of 5 ms.
+const TRIAL_SETTLE_QUIET: Duration = Duration::from_millis(5);
+const TRIAL_SETTLE_ABSENCE: Duration = Duration::from_millis(10);
+const TRIAL_SETTLE_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Record kinds that change without a parameter write: the sequence and the
 /// clock and status blocks.
@@ -106,10 +124,17 @@ struct Config {
     batch: usize,
     live: bool,
     checkpoint_from: usize,
+    reset_trials: Option<usize>,
+    reset_code: f32,
     reset: bool,
     expect_start_hash: Option<u64>,
     report: Option<PathBuf>,
     show: usize,
+    settle_quiet: Duration,
+    settle_absence: Duration,
+    settle_timeout: Duration,
+    dump_failures: Option<PathBuf>,
+    dump_all_trials: bool,
 }
 
 #[derive(Clone)]
@@ -131,6 +156,19 @@ struct DiffRow {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Write one served state as the raw record stream used by the state load.
+fn dump_state(
+    dir: &std::path::Path,
+    name: &str,
+    state: &State,
+) -> Result<(), String> {
+    fs::create_dir_all(dir)
+        .map_err(|error| format!("dump dir {}: {error}", dir.display()))?;
+    let records: Vec<Record> = state.iter().map(|(key, value)| (*key, *value)).collect();
+    fs::write(dir.join(name), encode_records(&records))
+        .map_err(|error| format!("dump {name}: {error}"))
 }
 
 fn endpoint(flag: &str, text: &str, label: &str) -> Result<Endpoint, String> {
@@ -173,10 +211,17 @@ impl Config {
             batch: 0,
             live: false,
             checkpoint_from: 0,
+            reset_trials: None,
+            reset_code: TOTAL_RESET,
             reset: true,
             expect_start_hash: None,
             report: None,
             show: 8,
+            settle_quiet: TRIAL_SETTLE_QUIET,
+            settle_absence: TRIAL_SETTLE_ABSENCE,
+            settle_timeout: TRIAL_SETTLE_TIMEOUT,
+            dump_failures: None,
+            dump_all_trials: false,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -201,6 +246,14 @@ impl Config {
                     config.checkpoint_from =
                         value()?.parse().map_err(|_| "bad --checkpoint-from")?
                 }
+                "--reset-trials" => {
+                    config.reset_trials =
+                        Some(value()?.parse().map_err(|_| "bad --reset-trials")?)
+                }
+                "--reset-code" => {
+                    config.reset_code =
+                        value()?.parse().map_err(|_| "bad --reset-code")?
+                }
                 "--no-reset" => config.reset = false,
                 "--expect-start-hash" => {
                     config.expect_start_hash =
@@ -208,6 +261,25 @@ impl Config {
                 }
                 "--report" => config.report = Some(PathBuf::from(value()?)),
                 "--show" => config.show = value()?.parse().map_err(|_| "bad --show")?,
+                "--settle-quiet-ms" => {
+                    config.settle_quiet = Duration::from_millis(
+                        value()?.parse().map_err(|_| "bad --settle-quiet-ms")?,
+                    )
+                }
+                "--settle-absence-ms" => {
+                    config.settle_absence = Duration::from_millis(
+                        value()?.parse().map_err(|_| "bad --settle-absence-ms")?,
+                    )
+                }
+                "--settle-timeout-ms" => {
+                    config.settle_timeout = Duration::from_millis(
+                        value()?.parse().map_err(|_| "bad --settle-timeout-ms")?,
+                    )
+                }
+                "--dump-failures" => {
+                    config.dump_failures = Some(PathBuf::from(value()?))
+                }
+                "--dump-all-trials" => config.dump_all_trials = true,
                 "--help" | "-h" => {
                     print!("{USAGE}");
                     std::process::exit(0);
@@ -224,8 +296,19 @@ impl Config {
         if config.script.is_some() && config.random.is_some() {
             return Err("pass --script or --random, not both".to_string());
         }
-        if config.script.is_none() && config.random.is_none() {
-            return Err("pass --script <path> or --random <n>".to_string());
+        if config.script.is_some() && config.reset_trials.is_some() {
+            return Err("pass --script or --reset-trials, not both".to_string());
+        }
+        if config.script.is_none()
+            && config.random.is_none()
+            && config.reset_trials.is_none()
+        {
+            return Err(
+                "pass --script <path>, --random <n> or --reset-trials <n>".to_string(),
+            );
+        }
+        if config.reset_trials == Some(0) {
+            return Err("--reset-trials needs a positive count".to_string());
         }
         if config.a.bind == 0 {
             config.a.bind = config.a.port;
@@ -341,13 +424,13 @@ fn snapshot(client: &Client, label: &str) -> Result<State, String> {
 /// Send a Total Reset and wait for its `09` acknowledgement.  The caller
 /// reads the full state afterwards: a reset changes the served channel set,
 /// and a delta carries no removal marker for records that leave it.
-fn reset_endpoint(client: &mut Client) -> Result<(), String> {
+fn reset_endpoint(client: &mut Client, code: f32) -> Result<(), String> {
     client
         .send_set(&[
-            (RESET_KEY, f32_value(TOTAL_RESET)),
+            (RESET_KEY, f32_value(code)),
             (RESET_NAMES_KEY, f32_value(0.0)),
         ])
-        .map_err(|error| format!("{}: Total Reset: {error}", client.device))
+        .map_err(|error| format!("{}: Reset Mix {code}: {error}", client.device))
 }
 
 /// Reset both endpoints and confirm the complete factory postcondition.
@@ -361,39 +444,36 @@ fn reset_and_confirm(
     b: &mut Client,
     label_a: &str,
     label_b: &str,
+    code: f32,
 ) -> Result<(State, State), String> {
-    let mut last = None;
-    for attempt in 0..4 {
-        reset_endpoint(a)?;
-        reset_endpoint(b)?;
-        let state_a = fetch(a, label_a)?;
-        let state_b = fetch(b, label_b)?;
-        let differences = all_diff(&state_a, &state_b);
-        if differences.is_empty() {
-            return Ok((state_a, state_b));
-        }
-        eprintln!(
-            "reset postcondition not reached on attempt {}: {} differences",
-            attempt + 1,
-            differences.len()
-        );
-        last = Some((state_a, state_b));
+    // The reset is applied once.  The protocol's completion evidence is the
+    // quiesced delta stream; read the postcondition after it.  A difference
+    // is reported, not retried.
+    let mark_a = a.delta_count();
+    let mark_b = b.delta_count();
+    reset_endpoint(a, code)?;
+    reset_endpoint(b, code)?;
+    let _ = a.wait_for_settled(mark_a, Duration::from_secs(5));
+    let _ = b.wait_for_settled(mark_b, Duration::from_secs(5));
+    let state_a = fetch(a, label_a)?;
+    let state_b = fetch(b, label_b)?;
+    let differences = all_diff(&state_a, &state_b);
+    if differences.is_empty() {
+        return Ok((state_a, state_b));
     }
-    if let Some((state_a, state_b)) = &last {
-        for row in all_diff(state_a, state_b) {
-            eprintln!(
-                "reset diff {} {} a={:?} b={:?} ({})",
-                hex(&row.key),
-                describe(&row.key),
-                row.a_after.map(|value| value_f32(&value)),
-                row.b_after.map(|value| value_f32(&value)),
-                row.reason,
-            );
-        }
+    let mut detail = String::new();
+    for row in &differences {
+        detail.push_str(&format!(
+            "\n  {} {} {label_a}={} {label_b}={}",
+            hex(&row.key),
+            describe(&row.key),
+            format_value(row.a_after),
+            format_value(row.b_after),
+        ));
     }
     Err(format!(
-        "the two endpoints did not reach the same reset state: {} differences remain",
-        last.as_ref().map(|(a, b)| all_diff(a, b).len()).unwrap_or(0)
+        "the two endpoints did not reach the same reset state: {} differences remain{detail}",
+        differences.len()
     ))
 }
 
@@ -463,6 +543,27 @@ fn describe(key: &Key) -> String {
 fn option_values_match(a: Option<Value>, b: Option<Value>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => value_matches(&a, &b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// A reset comparison uses an absolute tolerance.
+///
+/// A reset result can be a near-zero floating-point residual (for example
+/// `-1e-8` against `0.0`).  The set-confirmation matcher adds a relative
+/// check, which rejects that residual.  The reset check compares the served
+/// values with the 0.01 dB/unit absolute tolerance only.
+fn reset_values_match(a: Option<Value>, b: Option<Value>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            if a == b {
+                return true;
+            }
+            let a = value_f32(&a);
+            let b = value_f32(&b);
+            a.is_finite() && b.is_finite() && (a - b).abs() < 0.01
+        }
         (None, None) => true,
         _ => false,
     }
@@ -561,6 +662,87 @@ fn new_cell_differences(
             reason: "cell".to_string(),
         })
         .collect()
+}
+
+/// The scope of one reset selector.
+///
+/// The mask follows the measured transition table: field range and extras,
+/// settings table, link, routing, monitor and solos.  The Main row is derived
+/// and is in scope for every reset.  A link or split reset also creates the
+/// odd output fader records.
+fn reset_scope(key: &Key, op: &reset_ops::ResetOp) -> bool {
+    let prop = key[0] as u16 | (key[1] as u16) << 8;
+    let element = key[2] as u16 | (key[3] as u16) << 8;
+    let block = ((element >> 12) & 7) as u8;
+    let kind = key[3] & 0x7f;
+    let cell = is_cell(key);
+    let fader = key[1] == 0 && kind == 0x42;
+    // A channel record is a channel block whose element low nibble is zero.
+    // The key byte also carries the group bit and the channel's high nibble.
+    let channel = block <= 2 && !cell && !fader && (element & 0x0f) == 0;
+    let main_cell = cell && key[1] == 0;
+
+    if main_cell {
+        // The Main row is derived from the cells.  A reset that changes a
+        // cell owns it; a field-only or fader-only reset does not.
+        return op.code == 5002
+            || !matches!(op.link, reset_ops::LinkMode::Keep)
+            || !matches!(op.routing, reset_ops::RoutingMode::Keep)
+            || !matches!(op.monitor, reset_ops::MonitorMode::Keep);
+    }
+    if op.code == 5002 {
+        return true;
+    }
+    if let reset_ops::FieldPass::Range(lo, hi) = op.field {
+        if channel && prop >= lo && prop <= hi {
+            return true;
+        }
+        if channel && block <= 1 && matches!(prop, 0x0007 | 0x0008 | 0x0009 | 0x000b) {
+            return true;
+        }
+        if channel && block == 2 && matches!(prop, 0x0003 | 0x0007) {
+            return true;
+        }
+        if channel && block == 2 && op.selector == 3 && prop == 0x000c {
+            return true;
+        }
+    }
+    if op.settings_table && block == 3 && !cell && !fader {
+        return true;
+    }
+    if !matches!(op.link, reset_ops::LinkMode::Keep) {
+        if channel && prop == 0x0000 {
+            return true;
+        }
+        if cell || fader {
+            return true;
+        }
+    }
+    if !matches!(op.routing, reset_ops::RoutingMode::Keep) {
+        if cell {
+            return true;
+        }
+        if channel && block <= 1 && prop == 0x0009 {
+            return true;
+        }
+    }
+    if !matches!(op.monitor, reset_ops::MonitorMode::Keep) {
+        if fader {
+            return true;
+        }
+    }
+    if op.solos && cell && key[0] == 2 {
+        return true;
+    }
+    false
+}
+
+/// A meta record that changes without a parameter write.
+fn is_noise(key: &Key) -> bool {
+    *key == SEQUENCE_KEY
+        || *key == SESSION_ID_KEY
+        || *key == REGISTRATION_KEY
+        || NOISE_BLOCKS.contains(&key[3])
 }
 
 /// Absolute differences in every served record.  This is the authoritative
@@ -766,6 +948,26 @@ fn channel_key(state: &State, block: u8, property: u16, channel: u8) -> Option<K
     })
 }
 
+/// Link-leaf channels present in a state, optionally including odd pair
+/// members.  An odd-member link write is a distinct protocol path in the
+/// reference (the even leaf stays stale during the transition), so all
+/// link pools include odd members.
+fn link_channels(state: &State, block: u8, property: u16, allow_odd: bool) -> Vec<u8> {
+    let mut channels = BTreeSet::new();
+    for key in state.keys() {
+        let element = key[2] as u16 | (key[3] as u16) << 8;
+        if ((element >> 12) & 7) == block as u16
+            && (key[0] as u16 | (key[1] as u16) << 8) == property
+        {
+            let channel = ((element >> 4) & 0xff) as u8;
+            if allow_odd || channel % 2 == 0 {
+                channels.insert(channel);
+            }
+        }
+    }
+    channels.into_iter().collect()
+}
+
 fn even_channels(state: &State, block: u8, property: u16) -> Vec<u8> {
     let mut channels = BTreeSet::new();
     for key in state.keys() {
@@ -792,7 +994,7 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
         .filter(|cell| cells_b.contains_key(cell))
         .copied()
         .collect();
-    const KINDS: [(&str, u32); 9] = [
+    const KINDS: [(&str, u32); 14] = [
         ("level", 4),
         ("pan", 4),
         ("solo", 1),
@@ -802,6 +1004,11 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
         ("mute", 1),
         ("level+pan", 2),
         ("link+cell", 1),
+        ("pfl", 1),
+        ("strip", 1),
+        ("monitor", 1),
+        ("group-enable", 1),
+        ("group-flag", 1),
     ];
     for _ in 0..40 {
         let kind = rng.weighted(&KINDS);
@@ -853,7 +1060,7 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
                     "out-link" => 2,
                     _ => 0,
                 };
-                let pool: Vec<u8> = even_channels(a, block, 0)
+                let pool: Vec<u8> = link_channels(a, block, 0, true)
                     .into_iter()
                     .filter(|channel| channel_key(b, block, 0, *channel).is_some())
                     .collect();
@@ -882,6 +1089,90 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
                     ));
                 }
                 return Some((kind.to_string(), vec![(key, f32_value(value))]));
+            }
+            kind @ ("pfl" | "strip") => {
+                // Strip boolean fields beyond mute: PFL (0x000a) alone, or
+                // phase / M-S coding / width / record-enable.
+                let props: &[u16] = if kind == "pfl" {
+                    &[0x000a]
+                } else {
+                    &[0x0007, 0x0008, 0x0009, 0x000f]
+                };
+                let mut pool = Vec::new();
+                for block in 0..3u8 {
+                    for key in a.keys() {
+                        let element = key[2] as u16 | (key[3] as u16) << 8;
+                        let property = key[0] as u16 | (key[1] as u16) << 8;
+                        if ((element >> 12) & 7) == block as u16 && props.contains(&property) {
+                            let channel = ((element >> 4) & 0xff) as u8;
+                            if channel_key(b, block, property, channel).is_some() {
+                                pool.push(*key);
+                            }
+                        }
+                    }
+                }
+                let Some(key) = rng.pick(&pool).copied() else {
+                    continue;
+                };
+                let old = value_f32(&a[&key]);
+                return Some((
+                    kind.to_string(),
+                    vec![(key, f32_value(if old >= 0.5 { 0.0 } else { 1.0 }))],
+                ));
+            }
+            kind @ ("monitor" | "group-enable") => {
+                // Block-3 toggles: the monitor switches, or the fader-group
+                // enable leaves (properties 2..=14).  A toggle flips the
+                // served 0/1 value.
+                let in_pool = |property: u16| -> bool {
+                    if kind == "group-enable" {
+                        (2..=14).contains(&property)
+                    } else {
+                        matches!(
+                            property,
+                            0x0010
+                                | 0x0017
+                                | 0x001a
+                                | 0x0020
+                                | 0x0022
+                                | 0x0024
+                                | 0x0027
+                                | 0x002c
+                                | 0x003a
+                        )
+                    }
+                };
+                let mut pool = Vec::new();
+                for key in a.keys() {
+                    let element = key[2] as u16 | (key[3] as u16) << 8;
+                    let property = key[0] as u16 | (key[1] as u16) << 8;
+                    if ((element >> 12) & 7) == 3 && in_pool(property) && b.contains_key(key) {
+                        pool.push(*key);
+                    }
+                }
+                let Some(key) = rng.pick(&pool).copied() else {
+                    continue;
+                };
+                let old = value_f32(&a[&key]);
+                return Some((
+                    kind.to_string(),
+                    vec![(key, f32_value(if old >= 0.5 { 0.0 } else { 1.0 }))],
+                ));
+            }
+            "group-flag" => {
+                // Toggle the FaderGroup1 membership bit (4096) of a cell's
+                // flag word, the counterpart of the solo bit toggle.
+                let pool: Vec<CellId> =
+                    shared.iter().copied().filter(|cell| cell.3 == 2).collect();
+                let Some(cell) = rng.pick(&pool).copied() else {
+                    continue;
+                };
+                let (key, current) = cells_a[&cell];
+                let bits = (current.round() as i32) ^ 4096;
+                return Some((
+                    "group-flag".to_string(),
+                    vec![(key, f32_value(bits as f32))],
+                ));
             }
             _ => {
                 let mut pool = Vec::new();
@@ -992,7 +1283,250 @@ fn count_classes(totals: &mut BTreeMap<String, usize>, rows: &[DiffRow]) {
     }
 }
 
+/// Randomised Total Reset trials in one process.
+///
+/// Each trial applies a fresh random campaign to both endpoints, sends Total
+/// Reset, and compares the full served state.  The initial reset establishes
+/// one common start state.  The reported result is the reset postcondition,
+/// separate from the mid-campaign action differential.
+fn run_reset_trials(config: Config) -> Result<bool, String> {
+    let trials = config.reset_trials.expect("reset trials");
+    let per_trial = config.random.unwrap_or(10);
+    let mut a = connect(&config.a)?;
+    let mut b = connect(&config.b)?;
+    println!(
+        "{} {} and {} {}; {trials} trials, {per_trial} random actions each",
+        config.a.label, a.device, config.b.label, b.device
+    );
+    reset_and_confirm(
+        &mut a,
+        &mut b,
+        &config.a.label,
+        &config.b.label,
+        TOTAL_RESET,
+    )?;
+
+    let mut clean = 0usize;
+    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    let mut failures = Vec::new();
+    let mut all_actions = Vec::new();
+    for trial in 1..=trials {
+        let mut shadow_a = snapshot(&a, &config.a.label)?;
+        let mut shadow_b = snapshot(&b, &config.b.label)?;
+        if config.dump_all_trials {
+            if let Some(dir) = &config.dump_failures {
+                dump_state(dir, &format!("trial-{trial:03}.start-a.state"), &shadow_a)?;
+                dump_state(dir, &format!("trial-{trial:03}.start-b.state"), &shadow_b)?;
+            }
+        }
+        let mut trial_actions = Vec::new();
+        let mut rng = Rng::new(config.seed.wrapping_add(trial as u64));
+        for _ in 0..per_trial {
+            let Some((_label, set)) = choose_action(&mut rng, &shadow_a, &shadow_b)
+            else {
+                break;
+            };
+            let mark = a.delta_count();
+            a.send_set(&set)
+                .map_err(|error| format!("{}: set: {error}", config.a.label))?;
+            b.send_set(&set)
+                .map_err(|error| format!("{}: set: {error}", config.b.label))?;
+            let _ = a.wait_for_settled_with(
+                mark,
+                config.settle_quiet,
+                config.settle_absence,
+                config.settle_timeout,
+            );
+            for (key, value) in &set {
+                shadow_a.insert(*key, *value);
+                shadow_b.insert(*key, *value);
+                trial_actions.push((*key, value_f32(value)));
+            }
+        }
+        all_actions.push(json!({
+            "trial": trial,
+            "actions": trial_actions
+                .iter()
+                .map(|(key, value)| json!({"key": hex(key), "value": value}))
+                .collect::<Vec<_>>(),
+        }));
+        // The reset is applied once.  The pre-reset state separates a
+        // standing campaign gap from a reset failure.  The protocol's own
+        // completion evidence is the quiesced delta stream.
+        let pre_a = fetch(&a, &config.a.label)?;
+        let pre_b = fetch(&b, &config.b.label)?;
+        if config.dump_all_trials {
+            if let Some(dir) = &config.dump_failures {
+                dump_state(dir, &format!("trial-{trial:03}.pre-a.state"), &pre_a)?;
+                dump_state(dir, &format!("trial-{trial:03}.pre-b.state"), &pre_b)?;
+            }
+        }
+        // The `09` acknowledgement completes the primary write.  The
+        // reference then publishes the derived Main and cell records.  A
+        // full-state fetch issued on the acknowledgement alone can catch the
+        // cell fold before the Main recompute; wait for the short delta
+        // quiet window before fetching.
+        let mark_a = a.delta_count();
+        let mark_b = b.delta_count();
+        reset_endpoint(&mut a, config.reset_code)?;
+        reset_endpoint(&mut b, config.reset_code)?;
+        let _ = a.wait_for_settled_with(
+            mark_a,
+            config.settle_quiet,
+            config.settle_absence,
+            config.settle_timeout,
+        );
+        let _ = b.wait_for_settled_with(
+            mark_b,
+            config.settle_quiet,
+            config.settle_absence,
+            config.settle_timeout,
+        );
+        let mut state_a = fetch(&a, &config.a.label)?;
+        let mut state_b = fetch(&b, &config.b.label)?;
+        let Some(op) = reset_ops::get(config.reset_code.round() as i64) else {
+            return Err(format!("unknown reset selector {}", config.reset_code));
+        };
+        let compare = |state_a: &State, state_b: &State| -> Vec<DiffRow> {
+            let keys: BTreeSet<Key> = pre_a
+                .keys()
+                .chain(pre_b.keys())
+                .chain(state_a.keys())
+                .chain(state_b.keys())
+                .copied()
+                .collect();
+            let mut rows = Vec::new();
+            for key in keys {
+                if is_noise(&key) {
+                    continue;
+                }
+                let a_before = pre_a.get(&key).copied();
+                let b_before = pre_b.get(&key).copied();
+                let a_after = state_a.get(&key).copied();
+                let b_after = state_b.get(&key).copied();
+                if reset_scope(&key, op) {
+                    if !reset_values_match(a_after, b_after) {
+                        // A reset owns a record only when it changes it.  A
+                        // standing campaign gap that is identical before and
+                        // after the reset is an action-law residual, not a
+                        // reset failure.  A record the reset changed on
+                        // either endpoint is a reset failure even when it was
+                        // already different.
+                        let standing = !reset_values_match(a_before, b_before)
+                            && reset_values_match(a_before, a_after)
+                            && reset_values_match(b_before, b_after);
+                        if !standing {
+                            rows.push(DiffRow {
+                                key,
+                                a_before,
+                                a_after,
+                                b_before,
+                                b_after,
+                                reason: "reset".to_string(),
+                            });
+                        }
+                    }
+                } else {
+                    // A link transition changes which channels are served, so
+                    // a record can appear or disappear on both endpoints.
+                    // That is a served-set change, not a value reset.  A
+                    // value change is a scope violation.
+                    let presence = a_before.is_none() != a_after.is_none()
+                        || b_before.is_none() != b_after.is_none();
+                    let link_change = !matches!(op.link, reset_ops::LinkMode::Keep)
+                        || op.code == 5002;
+                    if presence && link_change && option_values_match(a_after, b_after) {
+                        continue;
+                    }
+                    if !reset_values_match(a_before, a_after)
+                        || !reset_values_match(b_before, b_after)
+                    {
+                        rows.push(DiffRow {
+                            key,
+                            a_before,
+                            a_after,
+                            b_before,
+                            b_after,
+                            reason: "scope".to_string(),
+                        });
+                    }
+                }
+            }
+            rows
+        };
+        let mut rows = compare(&state_a, &state_b);
+        if !rows.is_empty() {
+            // The reference can publish a served set one fetch late after a
+            // reset.  Re-fetch once and use the retry as authoritative.  A
+            // real difference remains; a transient one disappears and is
+            // reported so it is not silently hidden.
+            let first = rows.len();
+            let retry_a = fetch(&a, &config.a.label)?;
+            let retry_b = fetch(&b, &config.b.label)?;
+            let retry_rows = compare(&retry_a, &retry_b);
+            println!(
+                "trial {trial:03} first fetch {first} differences, retry {}",
+                retry_rows.len()
+            );
+            state_a = retry_a;
+            state_b = retry_b;
+            rows = retry_rows;
+        }
+        if rows.is_empty() {
+            clean += 1;
+            println!("trial {trial:03} reset ok");
+        } else {
+            println!("trial {trial:03} reset {} differences", rows.len());
+            print_rows("", &rows, &config);
+            count_classes(&mut totals, &rows);
+            if let Some(dir) = &config.dump_failures {
+                for (name, state) in [
+                    ("pre-a", &pre_a),
+                    ("pre-b", &pre_b),
+                    ("post-a", &state_a),
+                    ("post-b", &state_b),
+                ] {
+                    dump_state(dir, &format!("trial-{trial:03}.{name}.state"), state)?;
+                }
+            }
+            failures.push(json!({
+                "trial": trial,
+                "actions": trial_actions
+                    .iter()
+                    .map(|(key, value)| json!({"key": hex(key), "value": value}))
+                    .collect::<Vec<_>>(),
+                "differences": rows.iter().map(row_json).collect::<Vec<_>>(),
+            }));
+        }
+    }
+    println!("{clean}/{trials} reset trials clean");
+    if let Some(path) = &config.report {
+        let document = json!({
+            "a": {"label": config.a.label, "device": a.device, "id": a.id},
+            "b": {"label": config.b.label, "device": b.device, "id": b.id},
+            "seed": config.seed,
+            "trials": trials,
+            "actions_per_trial": per_trial,
+            "clean": clean,
+            "by_class": totals,
+            "failures": failures,
+            "all_actions": all_actions,
+        });
+        fs::write(
+            path,
+            serde_json::to_string_pretty(&document)
+                .map_err(|error| format!("report: {error}"))?,
+        )
+        .map_err(|error| format!("write report {}: {error}", path.display()))?;
+        println!("report written to {}", path.display());
+    }
+    Ok(clean == trials)
+}
+
 fn run(config: Config) -> Result<bool, String> {
+    if config.reset_trials.is_some() {
+        return run_reset_trials(config);
+    }
     let actions = match &config.script {
         Some(path) => Some(load_script(path)?),
         None => None,
@@ -1019,8 +1553,17 @@ fn run(config: Config) -> Result<bool, String> {
     let mut reset_rows = Vec::new();
     let mut start_state: Option<(State, State)> = None;
     if config.reset {
-        let (state_a, state_b) = reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
-        println!("total reset: confirmed on {} and {}", config.a.label, config.b.label);
+        let (state_a, state_b) = reset_and_confirm(
+            &mut a,
+            &mut b,
+            &config.a.label,
+            &config.b.label,
+            TOTAL_RESET,
+        )?;
+        println!(
+            "total reset: confirmed on {} and {}",
+            config.a.label, config.b.label
+        );
         // A reset changes which channel records are served.  A delta cannot
         // express a removed record, so the reset boundary reads the full
         // served state on both endpoints.
@@ -1288,7 +1831,13 @@ fn run(config: Config) -> Result<bool, String> {
     clean &= settle_timeouts == 0;
     let mut final_rows = Vec::new();
     if config.reset {
-        let (state_a, state_b) = reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
+        let (state_a, state_b) = reset_and_confirm(
+            &mut a,
+            &mut b,
+            &config.a.label,
+            &config.b.label,
+            TOTAL_RESET,
+        )?;
         final_rows = all_diff(&state_a, &state_b);
         print_rows("final reset", &final_rows, &config);
         clean &= final_rows.is_empty();

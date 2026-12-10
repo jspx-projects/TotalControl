@@ -151,6 +151,13 @@ pub static ACTIONS: &[ResetAction] = &[
         Some(MonitorMode::SetOutputVolumes),
         false,
     ),
+    // Family 0 selectors (1, 4, 5, 6, 7) go straight to FINISH in
+    // reset_mix: no routing pass and no step-7 Main pass for family 0.  A
+    // reset that splits pairs still settles the Main row after the link
+    // transition: selector 4 rebuilds every source, selector 6 the sources
+    // left split.  Selector 5 uses the join value and adds no pass.  The
+    // reset-only pass is open in the decode (O6); the live reference needs
+    // it for the deterministic reset-4 campaign.
     // 1: clear channel effects, including the Room EQ class pass.
     action(
         1,
@@ -160,7 +167,6 @@ pub static ACTIONS: &[ResetAction] = &[
                 start: 0x15,
                 end: 0x2f,
             },
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         None,
@@ -177,7 +183,6 @@ pub static ACTIONS: &[ResetAction] = &[
                 start: 0x15,
                 end: 0x2f,
             },
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         None,
@@ -185,13 +190,13 @@ pub static ACTIONS: &[ResetAction] = &[
         None,
         false,
     ),
-    // 4: every channel split.
+    // 4: every channel split.  The link transition publishes Main for each
+    // pair; family 0 has no separate Main pass.
     action(
         4,
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Mono),
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Mono),
@@ -205,7 +210,6 @@ pub static ACTIONS: &[ResetAction] = &[
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Stereo),
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Stereo),
@@ -213,13 +217,13 @@ pub static ACTIONS: &[ResetAction] = &[
         None,
         false,
     ),
-    // 6: inputs split, playbacks and outputs joined.
+    // 6: inputs split, playbacks and outputs joined.  The link transition
+    // publishes Main for each pair; family 0 has no separate Main pass.
     action(
         6,
         ResetScope::Links,
         &[
             ResetStep::SetLinks(LinkMode::Admon),
-            ResetStep::ApplyMain,
             ResetStep::Reconcile,
         ],
         Some(LinkMode::Admon),

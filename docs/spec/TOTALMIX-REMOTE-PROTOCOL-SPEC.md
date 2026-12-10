@@ -479,11 +479,10 @@ not mapped.
 #### Link rebuild
 
 A link write stores the written channel's field-0 leaf. The cell values
-change in the same write when the value changes and the channel is the even
-member of its pair. The odd member stores its link leaf only. A write that
+change in the same write when the value changes. A write that
 keeps the stored value changes nothing.
 
-An input or playback link write (`0x14001fa19`) rebuilds the written pair's
+An input or playback link write rebuilds the written pair's
 cells at every destination row `d = 2 … out+1`, skipping an odd row of a
 linked destination pair. The written pair base is `channel & ~1`. The even
 source's cell at `(d, base)` supplies the amplitude `amp = amp(level)` and the
@@ -510,9 +509,8 @@ A join value uses `amp_e = amp(L_even)`, `amp_o = amp(L_odd)` and
 amp_o/amp_e − 1`. The level is `20·log10(max)`, plus `6.02` at a split
 destination. Both source channels receive that level and balance at `d`.
 
-An output link write (`0x140020405`) rebuilds every source into the written
-channel's destination pair. The even member's write runs the rebuild; the odd
-member stores its link leaf only. The normaliser reads the even row.
+An output link write rebuilds every source into the written
+channel's destination pair. The normaliser reads the even row.
 
 | Split value | Result |
 |---|---|
@@ -522,9 +520,9 @@ member stores its link leaf only. The normaliser reads the even row.
 | Join value | Result |
 |---|---|
 | linked source pair | level `= (L_even + L_odd)/2 − 6.02` (the offset is 0 with M/S), pan `= (P_even + P_odd)/2`; one cell on the even row |
-| split source pair | level `= 10·log10(10^(L_even/10) + 10^(L_odd/10))`, pan `= (P_even + P_odd)/2`; one cell on the even row |
+| split source pair | level and pan from the stereo combiner over the gated amplitudes (zero amplitude at or below -65 dB; both zero yields level -65 with the pan unchanged); one cell on the even row |
 
-The pair mirror (`0x140009d10`, called with `1`) copies the even source's
+The pair mirror copies the even source's
 level, pan and flags to the odd source for every linked source pair at every
 served row. It also folds the Main-bus column of a linked output pair. A
 split source pair is not mirrored.
@@ -633,8 +631,7 @@ excludes a cell that belongs to an enabled stored group.  The block-3 stored
 group flags qualify the free group; they are not the stored-group move
 selector.  The block-3 `0x000f` record is the free-group enable: a host
 shift-click group that is on serves `0x000f = 1` and bit 16 on its members,
-and turning the group off serves `0x000f = 0`.  This is the law of the host functions `model_setter`
-(`0x14001d9a0`) and `cell_followup` (`0x14001bf10`).
+and turning the group off serves `0x000f = 0`.
 
 The host owns group membership.  The Remote's Groups card displays the host
 groups and can use them, but it does not add or remove members.  The Remote
@@ -1947,8 +1944,8 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 
 | Item | What decides it |
 |---|---|
-| The state-session 750-tick countdown and the live UDP delta path share the ten-session table. The reset or refresh rule for a session that stays live for more than 15 s is not decoded. | One session held for 30 s with periodic deltas, recording whether the state session is reallocated. |
-| The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | A state capture with the host device connected and disconnected. |
+| The state-session 750-tick countdown and the live UDP delta path share the ten-session table. A live session held with periodic deltas keeps working past 360 s on the UC. Each HTTP state fetch allocates a new session with the next session id; returned sessions re-enter the pool after the countdown. The tick source and rate of the countdown are not decoded. | A capture that timestamps pool return against a known tick source. |
+| The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | Connected capture verified: the record is 1.0 in the served state with a unit held. The disconnected value cannot be captured from a serving state. |
 | Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TCS's own. |
 
 ## 7. Decode status

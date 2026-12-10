@@ -17,6 +17,9 @@ pub struct DeviceCapabilities {
     /// The backend stores the per-output No Trim flag.  Host-side: it
     /// excludes the destination from Trim Gain changes and writes no register.
     pub no_trim: bool,
+    /// RecordEnable (record-arm) writes are accepted on every strip
+    /// family.  False on units whose feature word lacks record arm.
+    pub record_arm: bool,
     /// The backend can inject the Talkback source into receiving outputs.
     pub talkback: bool,
     /// The backend can apply the Control Room Dim action.

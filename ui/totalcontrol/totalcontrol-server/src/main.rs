@@ -35,7 +35,7 @@ use totalcontrol_server::record::{parse_key, Key};
 use totalcontrol_server::remote_client::{Client, ProbeStep};
 use totalcontrol_server::remote_session::{self, RemoteSessions};
 use totalcontrol_server::settings::{
-    adopt_running_rate, apply_quantum_transfer, served_card_id,
+    adopt_running_rate, apply_quantum_transfer, served_card_and_run_seq, served_card_id,
 };
 use totalcontrol_server::tcs_settings::{Settings as TcsSettings, StartupSync};
 use totalcontrol_server::udp;
@@ -44,7 +44,8 @@ const USAGE: &str = "\
 totalcontrol-server — serve one device model to TotalMix Remote
 
     --core <device>   serve a totalcontrol-core device (mock, fireface)
-    --model <name>    Fireface model for --core fireface: ucx, uc, auto
+    --model <name>    model for --core mock and --core fireface: ucx, uc
+                      (fireface also accepts auto)
     --serial <id>     select one physical unit by serial with --model
     --state <path>    seed TCS-state from a captured blob; with --core,
                       TCS-state is saved per unit under <data>/state
@@ -70,6 +71,7 @@ Client mode (drive a running TotalMix FX):
     --probe-pause-ms <n>  pause between probe steps (default: 300)
     --probe-hold-ms <n>  pause after a probe write, before its restore
     --no-session-wait  development: do not wait for the first state delta
+    --reset-bal-pan    serve with the ResetBalPan host preference on
     --dump-after <path>  write the state after the probe
 ";
 
@@ -98,6 +100,7 @@ struct Config {
     probe_hold_ms: u64,
     no_session_wait: bool,
     dump_after: Option<PathBuf>,
+    reset_balance_pan: bool,
 }
 
 impl Config {
@@ -127,6 +130,7 @@ impl Config {
             probe_hold_ms: 0,
             no_session_wait: false,
             dump_after: None,
+            reset_balance_pan: false,
         };
         let mut args = args.peekable();
         while let Some(flag) = args.next() {
@@ -172,6 +176,7 @@ impl Config {
                     config.probe_hold_ms = value()?.parse().map_err(|_| "bad --probe-hold-ms")?
                 }
                 "--no-session-wait" => config.no_session_wait = true,
+                "--reset-bal-pan" => config.reset_balance_pan = true,
                 "--dump-after" => config.dump_after = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
             }
@@ -706,6 +711,7 @@ fn open_core_unit(
     seed: Option<&Path>,
     mismatch: &MismatchSlot,
     settings: &Arc<Mutex<TcsSettings>>,
+    reset_balance_pan: bool,
 ) -> Result<Opened, String> {
     let mut device = CoreDevice::open_identity(kind, model, serial)
         .map_err(|error| format!("cannot open {kind}: {error}"))?;
@@ -807,6 +813,9 @@ fn open_core_unit(
         (default_state_blob(unit_model)?, StateSource::Default)
     };
     let mut backend = device.backend_with(extra.clone());
+    if reset_balance_pan {
+        backend.set_reset_balance_pan(true);
+    }
     let mut recovered = false;
     let mut adopted = false;
     let mut sync_error = None;
@@ -1069,6 +1078,7 @@ fn switch_unit(
         None,
         mismatch,
         settings,
+        false,
     ) {
         Ok(opened) => opened,
         Err(error) => {
@@ -1205,11 +1215,13 @@ fn spawn_engine_service(
             let mut last_rate_change_at: Option<Instant> = None;
             let mut was_running = false;
             let mut applied_policy: Option<(u32, u32, Instant)> = None;
-            // Allowed-rates ownership (see `allowed_rates_to_restore`):
+<            // Allowed-rates ownership (see `allowed_rates_to_restore`):
             // the list TCS wrote, and the list it replaced.
             let mut allowed_saved: Option<Vec<u32>> = None;
             let mut allowed_written: Option<Vec<u32>> = None;
             let mut allowed_checked_at: Option<Instant> = None;
+            let mut last_run_seq: Option<u32> = None;
+            let mut reapply_due: Option<Instant> = None;
             loop {
                 if SHUTDOWN.load(Ordering::SeqCst) {
                     release_own_force(own_force);
@@ -1226,7 +1238,7 @@ fn spawn_engine_service(
                 let source = pw_clock::playback_sources()
                     .and_then(|list| pw_clock::select_playback_source(&list));
                 let conductors = pw_clock::conductors().unwrap_or_default();
-                let card = served_card_id(&backend);
+                let (card, run_seq) = served_card_and_run_seq(&backend);
                 let card_rate = card
                     .as_deref()
                     .and_then(pw_clock::card_stream)
@@ -1334,6 +1346,29 @@ fn spawn_engine_service(
                 }
                 if card_rate.is_some() {
                     last_card_rate = card_rate;
+                }
+                // Engine-run epoch: a bump means the unit reloaded its
+                // stored mixer (prepare, recovery, resume — including
+                // same-rate restarts invisible to the rate watch above).
+                // Reapply the model scene after a debounce, re-arming on
+                // every bump so recovery churn settles first.  The first
+                // observation only baselines the epoch.
+                if let Some(seq) = run_seq {
+                    if last_run_seq.is_some_and(|prev| prev != seq) {
+                        reapply_due = Some(Instant::now() + Duration::from_secs(1));
+                    }
+                    last_run_seq = Some(seq);
+                }
+                if reapply_due.is_some_and(|due| Instant::now() >= due) {
+                    reapply_due = None;
+                    if let Ok(mut guard) = backend.lock() {
+                        let live = guard.persist_live_state();
+                        if let Err(error) = guard.load_live_state(&live) {
+                            warn!("engine-run scene reapply failed: {error}");
+                        } else {
+                            info!("reapplied the mixer scene after an engine run");
+                        }
+                    }
                 }
                 // Owner release: write the stored defaults so the next start
                 // opens at them.
@@ -1972,6 +2007,7 @@ fn main() {
             config.state.as_deref(),
             &mismatch,
             &tcs_settings,
+            config.reset_balance_pan,
         ) {
             Ok(opened) => opened,
             Err(error) => {
@@ -2260,7 +2296,7 @@ mod presence_tests {
     ) -> Result<super::Opened, String> {
         let mismatch = MismatchSlot::new();
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
-        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings)
+        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false)
     }
 
     #[test]

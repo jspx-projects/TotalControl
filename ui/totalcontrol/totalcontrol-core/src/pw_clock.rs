@@ -421,33 +421,19 @@ impl CardStream {
     }
 }
 
-/// The smallest period the kernel driver accepts, read from the loaded
-/// transport module.  `None` when no RME transport module is loaded.
+/// The smallest period the kernel driver accepts.  The driver owns
+/// this fact through the `ENVELOPE` hwdep ioctl (per rate); there is
+/// no module parameter for it.  Kept as the callers' fallback seam:
+/// `None` means "use the envelope or the built-in default".
 pub fn driver_period_floor() -> Option<u32> {
-    for path in ["/sys/module/snd_fireface_uc/parameters/urb_frames"] {
-        if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(value) = text.trim().parse() {
-                return Some(value);
-            }
-        }
-    }
     None
 }
 
-/// The UC's USB queue: `(frames per URB, URBs in flight)`.  `None` when the
-/// Fireface UC transport module is not loaded.
+/// The UC's USB queue: `(frames per URB, URBs in flight)`.  The
+/// envelope carries both facts per rate; no module parameter does.
+/// `None` means "use the envelope".
 pub fn driver_urb_queue() -> Option<(u32, u32)> {
-    let frames = std::fs::read_to_string("/sys/module/snd_fireface_uc/parameters/urb_frames")
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    let urbs = std::fs::read_to_string("/sys/module/snd_fireface_uc/parameters/nurbs")
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    Some((frames, urbs))
+    None
 }
 
 /// The ALSA card number for a card id string, read from `/proc/asound`.

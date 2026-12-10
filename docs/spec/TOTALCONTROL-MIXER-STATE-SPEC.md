@@ -39,7 +39,7 @@ open for evidence are named in §14.
 | Destination | A hardware output row or the Main destination. |
 | Main bus | The Main destination row 0. It is a destination, not a source. |
 | Fader column | The per-destination matrix column that stores the served output fader. It is not a source. |
-| Main display | The derived source-fader display value at the Main destination address. It is stored in `main_display`, not in the primary cell matrix. |
+| Main display | The derived source-fader value at the Main destination address. It is the host projection of the device row-0 cell; the device Main fan-out reads that same cell. |
 | Output fader | The served per-output level and balance. |
 | Output strip level | The internal output-strip DSP leaf, separate from the served output fader. |
 | Monitor | The control-room and monitoring paths. |
@@ -425,8 +425,8 @@ host_read, host_write and host_restore.
 ### 5.13 Evidence and confidence
 
 Every profile row carries a confidence: Verified, Provisional, Conflict or
-Unknown. The evidence column points to a committed specification section or a
-decode note. Desk-local artifacts are provenance, not a runtime dependency.
+Unknown. The evidence column points to a committed specification section.
+Desk-local artifacts are provenance, not a runtime dependency.
 
 ### 5.14 Hazard policy
 
@@ -659,15 +659,19 @@ both sides and preserves the stored output level.
 
 Output fader level is model-owned. The fader record writes the output volume
 words and the fader-derived word; it does not rewrite the output strip leaf.
+The output strip level leaf (property `0x0004`) is independent in both
+directions: a strip-leaf write does not move the fader record, and a fader
+write does not move the strip leaf.
 
-Playback width, M/S and FX send are model-owned device actions. Width and M/S
-require a linked pair. Each rewrites the send matrix, so the action refreshes
-the working cell leaves from the device projection before it serves the
-result. The refresh runs after the action's plan has executed. A batched load
-queues its plan and executes it after the primary pass, so the load does not
-refresh from the device: the queued plan has not run and the stored cells are
-authoritative. The stored cells remain authoritative for the rest of the
-load.
+Playback width, M/S and FX send are model-owned device actions. Width and
+M/S are stored per channel with no pair-state gate: a split pair member
+accepts its own width and M/S writes. A join re-initialises the pair width
+to 1.0 on both members, discarding the split members' widths. Each of the
+three rewrites the device send coefficients only; the stored cell leaves
+do not change. A batched load queues its plan and executes it after the
+primary pass, so the load does not refresh from the device: the queued
+plan has not run and the stored cells are authoritative. The stored cells
+remain authoritative for the rest of the load.
 
 Input reference level is model-owned. The UCX has two forms. Inputs 3 and 4
 carry one code per channel (`0x0208`, `0x0308`). Inputs 5-8 carry one code for
@@ -677,11 +681,15 @@ leaves are the projection of the group. A unit whose reference levels are
 hardware-only refuses the leaf.
 
 Playback mute is model-owned. It zeroes the channel's sends on the device and
-restores them on unmute; the action refreshes the working matrix from the
-device projection. A linked pair mutes both sides.
+restores them on unmute. The stored cell leaves do not change. A linked pair
+mutes both sides.
 
-Playback and output record are host-owned. Output talkback select is
-host-owned and pair-wide on a linked pair.
+Playback and output record are host-owned. A record-enable write is gated
+by the profile record-arm capability: a unit without the record-arm
+feature refuses record enables on every family and accepts disables. The
+UCX carries the feature; the UC does not. Record arm is distinct from
+DURec storage, which neither unit has. Output talkback select is host-owned
+and pair-wide on a linked pair.
 
 ### 6.4 Matrix
 
@@ -695,23 +703,30 @@ an acknowledged plan confirms the written leaf. A failed step replaces the
 leaf with the device projection and marks the field `Divergent`. Typed
 TCS-state persists those cells in the mixer map.
 
-A field action that rewrites sends (playback width, M/S and FX send) refreshes
-the working cell leaves from the device projection. The model follows those
-leaves; the plan's own steps remain the addressed action.
+A field action that rewrites sends (playback width, M/S and FX send) changes
+the device coefficients only. The stored cell leaves are unchanged and
+remain authoritative; the plan's own steps remain the addressed action.
 
 The Main display derivation and the link/split rebuild read the working cell
 leaves. The model is reconciled from those leaves after the transition.
 
 A linked source pair stores both mono source columns; the odd side mirrors the
-even side. A split output pair stores both mono destination rows. A join folds
-the two rows into the even row and removes the odd row. The model collapses a
-linked pair only in the protocol read projection.
+even side. A split output pair stores both mono destination rows. A join writes
+the folded cell to the even row only. The odd row keeps its stored level, pan
+and flags. The read projection hides the odd row while the pair is linked. A
+later split reveals the stored odd leaves again. The split body rewrites the
+row levels and preserves the row pans.
 
-A split destination has one mono cell per side. A cell write addresses that
-side's source: a linked source pair uses its even channel on the left and its
-odd channel on the right. The other source cell at that destination does not
-change. The displayed level of a linked source pair is the device gain plus
-6.02 dB.
+A split destination has one mono cell per side. The served key names the
+source pair base: a linked source pair is served by its even column, and the
+odd column is hidden. The even cell at the left row carries the even source's
+value; the same base cell at the right row carries the odd source's value.
+A client write stores the addressed value in the base column at the addressed
+row. The device write is separate: it addresses the side's source, the even
+source on the left block and the odd source on the right block. A split
+destination's cell pan is a stored value and writes no device pan; the side
+is the pan. The displayed level of a linked source pair is the device gain
+plus 6.02 dB.
 
 A stored cell level above the fader maximum is written at the maximum and
 stored at the matching display value. The fader maximum is linear `2.0`,
@@ -719,8 +734,8 @@ stored at the matching display value. The fader maximum is linear `2.0`,
 out-of-range stored level cannot stop the write plan.
 
 The split shape of an output pair is two materialised destination rows with
-different pans. A missing odd row is the joined shape. The repair folds a
-split-shaped pair once; a joined pair is not folded again.
+different pans. The joined shape serves only the even row. The stored model
+keeps both rows in either shape.
 
 A split or re-link of an output pair writes the cells of that pair's
 **display** destinations, `2 + 2p` and `3 + 2p`. The internal device pair is
@@ -735,7 +750,7 @@ The Main destination is always represented. It is the derived `main_display`
 entry, not a primary cell in `cells`. The fader column is a separate
 per-destination field set. It stores the served output fader.
 
-Only the solo bit of the cell flag word is decoded. The model preserves the
+Only the solo bit of the cell flag word is modelled. The model preserves the
 raw flag word.
 
 ### 6.5 Main display
@@ -757,25 +772,50 @@ a linked source pair. A split source into a split destination contributes to
 the level but not to the pan. Device cell-array row 1 has no wire record and is
 not modelled.
 
-The scan set is the profile's present output pairs for the device-reported
-layout. The UCX at layout 5 reports output pairs 0..6, which are wire
-destinations 2..15. A routed send to the last output pair (wire destinations
-16..19) does not raise the display, because the presence predicate rejects
-those pairs. After Reset 2000 the last pair carries 0 dB cells and its sources
-keep the -65 dB Main display.
+A source-pair split addressed to the odd member derives both Main rows from
+the odd member's scan. During that derivation the source pair still reads
+linked, because only the odd member's link leaf has been stored. Pan hits
+therefore count at every contributing destination. A split addressed to the
+even member derives each member from its own scan.
 
-Every level or pan cell write rebuilds the display. A level write that is the
-first routing of an unrouted source, or that targets the reference submix
-(display output pair 0), also sets the display level directly to the written
-value. The display change is silent in the action delta: the served state
-changes and the delta does not carry the Main record.
+A link normalisation stores the display-only `+6.02 dB` pair-sum offset in a
+linked source's cell leaf at a split destination. The Main display reads the
+cell leaf directly. An output split re-derives the Main row with the split
+projection. A linked source pair derives before the split rewrites its cells;
+a split source pair rewrites first, then derives. An output join re-derives the
+Main row and folds the cells. The join order follows the source-pair link
+state:
 
-A level or pan write to the Main display is a master shift over the routed
-sends, not an assignment. The host adds the difference between the written
-value and the old display value to every routed cell field, clamped to the
-field range, then rebuilds the display. The served display level is the scan
-maximum and the served display pan is the scan mean. A source with no routed
-send has no cell to shift and keeps the default display.
+- a linked source pair re-derives Main from the pre-fold even cell, then
+  folds;
+- a split source pair folds first, then re-derives Main from the folded even
+  cell.
+
+The fan-out destination loop skips the hidden odd row of a linked output
+pair. The hidden row keeps its stored level and pan until a later split.
+
+The scan set is the present output pairs at the device sample rate. The UCX
+scans nine pairs at 1x, seven at 2x and six at 4x, so the wire boundary moves
+with the rate. At 1x every output pair contributes; at 2x the last two pairs do
+not raise the display; at 4x the last three do not. After Reset 2000 a routed
+send outside the present set keeps the -65 dB Main display.
+
+Every level or pan cell write recomputes the display from the scanned leaves.
+The write never assigns the display level or pan. A write to the reference
+submix (display output pair 0) follows the same maximum over the scanned sends
+as any other write; a quieter send there leaves a louder send's value in
+place. A first routing moves the source's other sends through the separate
+`cell_followup` law. The display change is silent in the action delta: the
+served state changes and the delta does not carry the Main record.
+
+A level write to the Main display is a master shift over the routed sends.
+The host adds the difference between the written value and the old display
+level to every routed cell level, clamped to the field range, then rebuilds
+the display. A pan write shifts every routed send by the difference between
+the written pan and the old display pan, clamped to the field range, and
+re-derives the display pan as the mean of the shifted sends. The served
+display level is the scan maximum. A source with no routed send has no cell
+to change and keeps the default display.
 
 A strip field on a linked pair is pair-wide. A write to either member writes
 the same value to the partner, for every strip field below `0x36` except link
@@ -791,8 +831,10 @@ value silently wins.
 The served Main row is the model's derived Main cell. Every recomputation of
 the display updates that cell; no independent Main value is served.
 
-A Main display write is a protocol operation that redirects to the matrix. It
-is not a write to the cached display field.
+A Main display write is a protocol operation that redirects to the matrix. Its
+old value is the row-0 cell of the source, which is also the served Main
+record. The write shifts the routed sends and then re-derives the row-0 cell;
+there is no independent Main value.
 
 ### 6.6 Output fader and output strip
 
@@ -820,7 +862,9 @@ balance write to a linked pair writes both members.
 
 The UC has no balance leaf. Its linked balance is the difference between the
 two channel volumes. A join derives the pair balance from the two volumes and
-uses the louder volume as the pair level; a split leaves the two volumes as
+uses the louder volume as the balance reference; the served pair fader is
+the even member's split volume. A split copies the joined pair values to
+both members. A split otherwise leaves the two volumes as
 the balance representation.
 
 Output reference level is a group on the UCX. AN 1/2, AN 3/4 and AN 5/6 share
@@ -843,7 +887,7 @@ is one startup comparison item. Inputs 3 and 4 keep their per-channel
 registers (`0x0208`, `0x0308`); a typed load mirrors the even member to the
 odd through the pair mirror.
 
-The group rewrite is decoded from `model_setter` (`strip_fields_ucx.c` §6):
+The group rewrite is:
 field `0x04` on an input at or above 4 rewrites inputs 4..7, and field `0x04`
 on an output below 6 rewrites outputs 0..5. Inputs 3/4 are the per-channel
 form. The device registers are the UCX reference group registers in
@@ -861,7 +905,13 @@ action resolves the assigned internal pair and writes both output sides.
 Dim, mono, mute FX, external input, talkback, listenback, cue/PFL and the
 assignments are monitor global fields. Talkback on/off is the host-owned
 `TalkbackEnabled` field. It is stored from the device result and served as
-block-3 `0x0027`. A block-3 monitor action refreshes the `MonitorState` path
+block-3 `0x0027`. Dim is block-3 `0x001a`. A dim write engages the dim in
+the Main display: the Main fader value moves by the dim level (block-3
+`0x001b`). A Talk source move while Talkback and Dim are engaged follows
+the Talk source-cell law unchanged. An external-input enable with no
+source assigned (block-3 `0x0025` unset) is forced to 0, and a talkback
+enable with no talk source assigned (block-3 `0x0028` unset) is forced to
+0. A block-3 monitor action refreshes the `MonitorState` path
 and global fields from the device result, so the model owns the value between
 polls.
 
@@ -915,13 +965,26 @@ The device reports the off send at `-65 dB`. The startup comparison treats
 An input or playback pair link or split writes the link through the write
 plan and rebuilds the derived cells, pans, flags and the Main display. An
 input-pair link or split writes the two input link registers `0x0402` and
-`0x0502`; it does not rewrite the matrix. The cell rebuild is host-side.
+`0x0502`. The host cell rebuild then runs for every destination row. Device
+matrix coefficients follow the rebuilt cells through the write plan.
 
 The model owns the link leaves of the input, playback and output families,
 including the hidden odd side, and the rebuilt cells. A link write follows the
 device read-back: the model leaf is `InSync` when the read-back equals the
 requested value and `Divergent` otherwise. The served link record is the even
 base while the pair is linked and both channels while it is split.
+
+A join stores the written member's link leaf first. The pair mirror then
+copies the written member's cells to the partner: level, pan and flags
+leaves. The join normalisation itself writes only level and balance leaves.
+On an even-addressed join the mirror direction is even to odd. On an
+odd-addressed join it is odd to even, for strip fields and cells alike.
+
+A cell write addressed to the odd member of a linked source pair stores on
+the even member's cell when the destination pair is linked. At a split
+destination the addressed member stores its own side. The pair mirror copies
+the even cell's flags leaf to the odd member at every destination, split
+destinations included. Level and pan mirror only at linked destinations.
 
 ### 7.3 PFL
 
@@ -932,7 +995,10 @@ the monitoring state.
 The Cue/PFL target is a selector, not an output channel. The target record
 value 0 selects the current Main Out assignment; values 1..4 select the
 Phones 1..4 assignments. Reassigning Main Out moves target 0; reassigning a
-Phones channel moves its target.
+Phones channel moves its target. In Full Mode a cue-channel write stores
+the selector leaf only. It rewrites no cell. In DAW Mode the same write
+sets the PF Listen field of the selected input and clears it on every
+other input.
 
 The on transition rewrites the assigned Cue/PFL target pair to contain only
 the active PFL channels at unity. Every other input and playback cell in the
@@ -949,7 +1015,12 @@ owns a PFL field and every destination cell owns a Solo flag. Both persist.
 
 PFL Mode selects the control each input and playback strip presents: the Solo
 button or the PFL button. Changing PFL Mode does not convert, save, clear or
-restore either state.
+restore either state. PFL Solo Exclusive (block-3 `0x0041`) alone selects the
+PFL clear path. PFL Mode (block-3 `0x0023`) does not select the clear path.
+An exclusive PFL engage emits the clear records for the previously
+active PFL fields before the engage record. An exclusive Solo engage
+emits the engaged cell flags and the cleared previous cell flags in
+one delta frame, engage record first.
 
 PFL Solo Exclusive applies to both kinds independently. Engaging a PFL clears
 the PFL field on every other input and playback. Engaging a Solo clears the
@@ -1055,6 +1126,13 @@ The selector 4/5/6 link passes compare playback pairs in the output display
 domain. A monitor output pair keeps its link on the selector 4 split pass.
 Selectors 5 and 6 skip a Talk or Listen input pair on the join pass.
 
+The field pass writes the individual defaults to the device. The model adopts
+the individual mutes from the device before the settings pass. The settings
+pass rewrites the block-3 mute-group flags, and the group derivation then
+recomputes each effective mute as `individual OR enabled-group membership`.
+The model therefore supplies the reset value to that derivation. A client mute
+does not survive the reset through the settings pass.
+
 Total Reset restores the profile's factory link set before it clears the
 matrix. On the UCX inputs 1/2 and 3/4 are split, the other input pairs are
 linked, and every playback and output pair is linked. A pair that was split
@@ -1062,16 +1140,24 @@ before the reset is linked again. The matrix clear and factory routing then
 write the cells; the resulting pans are the factory pans, not the pans of the
 previous mix.
 
-A reset transition confirms its postcondition from the full served state. A
-reset that did not apply as a whole is sent again; the postcondition is the
-factory link set and the action's cell/routing result, not "the set was
-acknowledged".
+A reset transition applies its declared steps once and then confirms the
+postcondition from the full served state. The postcondition is the factory
+link set and the action's cell/routing result, not "the set was acknowledged".
+A failed postcondition is logged with the failing scope. The command is not
+retried: the declared steps are the law, and a repeat would hide a defect.
 
 The server implements one action per Remote opcode in `reset_action.rs`. The
 ordered steps are defaults, settings, links, routing, monitor, Main recompute,
 solo clear, Main send and reconcile. The postcondition is read from the
-device: link state, the routing diagonal, output levels and solo flags. A
-failed postcondition is retried once and reported; the steps are idempotent.
+device: link state, the routing diagonal, output levels and solo flags. The
+steps are idempotent. A reset is applied once; a failed postcondition is
+logged with the failing scope and is not retried.
+
+Selectors `1`, `4`, `5`, `6` and `7` are family 0. The reference returns to the
+tail directly after the field pass or link transition: no routing pass and no
+Main pass. The Main row changes only through the link transition's pair
+recompute. The reset row for those selectors runs the field or link pass and
+the model reconcile, without a Main step.
 
 Total Reset clears the four stored memberships and enable flags of every kind,
 which clears the Groups card. The shift-click quick group is not a stored
@@ -1106,6 +1192,10 @@ cell, setting and monitor field is checked against the profile and the field
 registry. A document that names a channel or destination outside the profile,
 uses a field in the wrong scope or family, or carries a non-finite number is
 rejected whole; no device write starts.
+
+The document carries the device model it was written for. A load into a
+different model is rejected whole. The two Fireface models share one channel
+port list, so a model check is required in addition to the channel validation.
 
 The typed load writes the primary cells with the Main derivation suppressed,
 then runs one Main derivation pass from the restored cells. The Main cache is
@@ -1724,11 +1814,11 @@ is not a reason to start another pass.
 
 | Group | Law ids | Evidence |
 |---|---|---|
-| Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | TotalMix FX 2.1 binary decode; link rebuild; typed change-set validation |
-| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; separate store, mirror, exclusive Solo, group fan-out, Main and reconcile laws; typed change-set validation |
-| Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | TotalMix FX 2.1 binary decode; factory Main Out fallback |
-| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5 and the group decode; `GroupSolo` and `GroupFader` are Cell-row laws |
-| Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 and the reset decode |
+| Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | link rebuild; typed change-set validation |
+| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | separate store, mirror, exclusive Solo, Main and reconcile laws; group fan-out membership semantics open (§14.1); typed change-set validation |
+| Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | factory Main Out fallback |
+| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5; group fan-out membership semantics open (§14.1); `GroupSolo` and `GroupFader` are Cell-row laws |
+| Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
 | Output | OutputFaderColumn, OutputStripLeaf, OutputReference | §8.4; the leaf coupling is open |
@@ -1747,7 +1837,7 @@ decomposition is not required. The reference reset dispatch and the Windows
 set-body wire order are the evidence for the script shape.
 
 The Windows state blob is built as block-5 scalars, input strips, playback
-strips, output strips, matrix cells, block-3 settings and block-5 names. The
+strips, output strips, block-3 settings, matrix cells and block-5 names. The
 set body is applied in wire order. The TCS load order below is a semantic
 order, not a copy of the Windows sender order.
 
@@ -1991,22 +2081,22 @@ same identities.
 
 | Law | Kind | Writes | Postcondition | Evidence |
 |---|---|---|---|---|
-| `SourceLinkNormalise` | Event | linked-source cell levels, pans, flags | a source join/split leaves both source cells and every destination cell consistent | `cell_main_law_ucx.c` §6; link rebuild tests |
-| `OutputLinkNormalise` | Event | linked-destination cell levels and pans | an output join/split folds or unfolds the pair at every source | `cell_main_law_ucx.c` §6; split/join differential |
-| `MirrorLinkedSource` | Derivation | odd-source cells of every linked pair | the hidden odd cell equals the even cell at every served destination | `FUN_140009d10`; typed-load mirror test |
-| `MonitorLinkRefusal` | Validation | none | a Monitor output-pair split and a Talk/Listen input join are refused and reported | `monitor_assignment_law.c`; refusal tests |
-| `CellLevelStore` | Event | one cell level | an off value removes the route; a live value writes the send and stores the display leaf | `cell_main_law_ucx.c` §4 |
-| `CellPanStore` | Event | one cell pan | a linked destination writes one pair balance; a split destination stores the pan only | `cell_main_law_ucx.c` §5 |
-| `CellFlagsStore` | Event | one cell flag word | solo and fader-group bits keep their stored positions | cell flag decode; group tests |
-| `MainScan` | Derivation | one source Main level and pan | the Main display is the routed maximum level and the mean of the contributing pans | `cell_helper_a`; Main-display tests |
-| `MainMirror` | Derivation | odd-source Main row of a linked pair | the hidden Main row equals the even Main row | `cell_helper_a`; mirror tests |
-| `MainSend` | Event | Main bus coefficients at the assigned Main Out pair | the Main bus is sent to the assigned Main Out pair | `cell_helper_a` tail; monitor tests |
+| `SourceLinkNormalise` | Event | linked-source cell levels, pans, flags | a source join/split leaves both source cells and every destination cell consistent | link rebuild tests |
+| `OutputLinkNormalise` | Event | linked-destination cell levels and pans | an output join/split folds or unfolds the pair at every source | split/join differential |
+| `MirrorLinkedSource` | Derivation | odd-source cells of every linked pair | the hidden odd cell equals the even cell at every served destination | typed-load mirror test |
+| `MonitorLinkRefusal` | Validation | none | a Monitor output-pair split and a Talk/Listen input join are refused and reported | refusal tests |
+| `CellLevelStore` | Event | one cell level | an off value removes the route; a live value writes the send and stores the display leaf | differential tests |
+| `CellPanStore` | Event | one cell pan | a linked destination writes one pair balance; a split destination stores the pan only | differential tests |
+| `CellFlagsStore` | Event | one cell flag word | solo and fader-group bits keep their stored positions | group tests |
+| `MainScan` | Derivation | one source Main level and pan | the Main display is the routed maximum level and the mean of the contributing pans | Main-display tests |
+| `MainMirror` | Derivation | odd-source Main row of a linked pair | the hidden Main row equals the even Main row | mirror tests |
+| `MainSend` | Event | Main bus coefficients at the assigned Main Out pair | the Main bus is sent to the assigned Main Out pair | monitor tests |
 | `CellReconcile` | Derivation | served cell leaves | the served cell leaves equal the device read-back | read-back tests |
-| `MonitorAssignment` | Event | block-3 assignment leaf and its pair link | the assignment, pair link and cue target agree with the device | `monitor_assignment_law.c`; monitor tests |
-| `MonitorLink` | Event | assigned pair link | a Monitor output pair is linked | `monitor_assignment_law.c` |
-| `MonitorCueTarget` | Event | cue target code and pair | the cue target follows the assignment code | monitor decode; cue tests |
+| `MonitorAssignment` | Event | block-3 assignment leaf and its pair link | the assignment, pair link and cue target agree with the device | monitor tests |
+| `MonitorLink` | Event | assigned pair link | a Monitor output pair is linked | monitor tests |
+| `MonitorCueTarget` | Event | cue target code and pair | the cue target follows the assignment code | cue tests |
 | `MonitorProtection` | Validation | none | a Monitor pair is not split | factory Main Out test |
-| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group decode; group tests |
+| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group tests; membership semantics open (§14.1) |
 | `GroupMute` | Event | member mute leaves | the device holds the OR of the individual mute and the group override | group tests |
 | `GroupMembership` | Event | one group member set | membership changes re-apply the enabled group | group tests |
 | `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests; Cell row |
@@ -2014,26 +2104,26 @@ same identities.
 | `GroupGlobal` | Event | global member set and enable | the shift-click group survives a stored-group reset | group tests |
 | `ReconfigureRetain` | Event | absent channels and dormant cells | absent addresses move to the retained store | §7.7; reconfigure tests |
 | `ReconfigureRestore` | Event | returned channels and cells | returned addresses are restored | §7.7; reconfigure tests |
-| `ResetLink` | Event | pair links | the reset link mode is reached | `reset_mix_link.c`; reset tests |
-| `ResetRouting` | Event | matrix cells and widths | the reset routing mode is reached | `reset_routing_cells.c`; reset tests |
-| `ResetMonitor` | Event | output fader levels and Main Out level | the reset monitor mode is reached | `reset_mix_law.c`; reset tests |
-| `ResetField` | Event | channel default fields | the reset field range is at its defaults | `reset_state_law_ucx.c`; reset tests |
-| `ResetSettings` | Event | block-3 settings and stored groups | the settings pass is at its defaults | `reset_mix_law.c`; reset tests |
+| `ResetLink` | Event | pair links | the reset link mode is reached | reset tests |
+| `ResetRouting` | Event | matrix cells and widths | the reset routing mode is reached | reset tests |
+| `ResetMonitor` | Event | output fader levels and Main Out level | the reset monitor mode is reached | reset tests |
+| `ResetField` | Event | channel default fields | the reset field range is at its defaults | reset tests |
+| `ResetSettings` | Event | block-3 settings and stored groups | the settings pass is at its defaults | reset tests |
 | `ResetSolo` | Event | cell and channel solo flags | every solo flag is clear | reset tests |
 | `ResetPostcondition` | Validation | none | the reset mode, routing, monitor and solo postconditions hold | `reset_action` verification |
 | `LoadOrder` | Event | every record in the declared order | Monitor assignments, mutes, links, cell pans and cell levels run in law order | §12.6; load tests |
 | `LoadMuteGate` | Event | muted-source send writes | a muted source receives no device send while its stored send is retained | muted-source load test |
 | `LoadRefusal` | Validation | none | a refused link or a failed plan stops a clean save and serve | refusal tests |
 | `LoadPostcondition` | Validation | none | the device holds the queued state after the drain | drain and load tests |
-| `InputMixForward` | Event | normal and split record words | the input writer produces the record shape the device stores | `input_mix_law.c`; capture and comparator tests |
-| `InputMixInverse` | Event | source fader, balance and split sides | the records recover the source level, balance and both split sides | `input_mix_law.c`; capture and linked-pair tests |
+| `InputMixForward` | Event | normal and split record words | the input writer produces the record shape the device stores | capture and comparator tests |
+| `InputMixInverse` | Event | source fader, balance and split sides | the records recover the source level, balance and both split sides | capture and linked-pair tests |
 | `InputMixCompare` | Validation | none | the device record and the stored cell agree within `0.07 dB` and `0.007` for both record shapes | §12.7; comparator tests |
 | `InputMixAdopt` | Event | hardware-input cell levels and pans | the chosen device record is stored, both split sides are adopted, and the Main row is rebuilt | §12.7; adoption and hardware tests |
-| `OutputFaderColumn` | Event | output fader column level or balance | the served output fader is the matrix fader column | `get_cell.c`; output fader tests |
-| `OutputStripLeaf` | Event | output DSP strip leaf | the strip leaf follows its own write path | `cell_main_law_ucx.c` §6.4.7; DSP tests |
-| `OutputReference` | Event | output reference-level group | one code writes AN 1/2, AN 3/4, AN 5/6 or the Phones pair and every member | `strip_fields_ucx.c` §6; group tests |
-| `ReferenceGroup` | Derivation | the other members of a reference group | every member and the group setting take the written code | `strip_fields_ucx.c` §6; group tests |
-| `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | `model_setter.c`; `solo_pfl_exclusive_law.c`; exclusive PFL and Solo tests |
+| `OutputFaderColumn` | Event | output fader column level or balance | the served output fader is the matrix fader column | output fader tests |
+| `OutputStripLeaf` | Event | output DSP strip leaf | the strip leaf follows its own write path | DSP tests |
+| `OutputReference` | Event | output reference-level group | one code writes AN 1/2, AN 3/4, AN 5/6 or the Phones pair and every member | group tests |
+| `ReferenceGroup` | Derivation | the other members of a reference group | every member and the group setting take the written code | group tests |
+| `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | Exclusive alone selects it, §7.3); exclusive PFL and Solo tests |
 | `SetFieldStore` | Event | one channel field | the addressed field takes the requested value | §7.1; channel set tests |
 | `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal, including every EQ and dynamics numeric field; reference levels use `ReferenceGroup` instead | linked-strip and linked-EQ tests |
 | `SetDerivedReconcile` | Derivation | derived cells or Main row | a dependent send or display is refreshed | §7.1 and `Cell` row |
@@ -2048,16 +2138,24 @@ working sub-law names, not `LawId` values.
 
 | Sub-law | Trigger | Writes | Postcondition | Evidence |
 |---|---|---|---|---|
-| `SetDimMainFader` | Dim `0x001a` | Main Out fader-column level; pre-dim cache | the Main Out fader reflects Dim on/off with the stored Dim level | `monitor_global_law.c`; `set_dim_with` tests |
+| `SetDimMainFader` | Dim `0x001a` | Main Out fader-column level; pre-dim cache | the Main Out fader reflects Dim on/off with the stored Dim level | `set_dim_with` tests |
 | `SetMuteFxMainReturn` | Mute FX `0x0020` | assigned Main Out and Speaker B FX-return leaves; saved levels | the assigned FX returns are -65 dB while Mute FX is on and return exactly on off | `cr-mutefx-fxret.pcap`; `cr-mutefx-move.pcap`; `set_mute_fx` tests |
 | `SetExternalInMuteFx` | External Input `0x0024` | Main and Speaker B routing and FX returns; options bit 5 | External Input replaces both monitor mixes and restores them on off | `cr-extin-2.pcap`; `set_external_input` tests |
-| `SetCuePflListen` | Cue `0x0018` in DAW Mode | input PF Listen field `0x0a` | exactly one input keeps PF Listen after the cue change | `monitor_global_law.c`; cue tests |
-| `SetTalkSourceCells` | Talk source `0x0028` | old and new source cells; both Main rows | the old Talk source has no routing and the new source is at unity | `monitor_global_law.c`; talkback tests |
-| `SetListenSourceCells` | Listen source `0x0029` | old Main row; new source Main cell | the Listen source starts with a clean Main display | `monitor_global_law.c`; listenback tests |
+| `SetCuePflListen` | Cue `0x0018` in DAW Mode | input PF Listen field `0x0a` | exactly one input keeps PF Listen after the cue change | cue tests |
+| `SetTalkSourceCells` | Talk source `0x0028` | old and new source cells; both Main rows | the old Talk source has no routing and the new source is at unity | talkback tests |
+| `SetListenSourceCells` | Listen source `0x0029` | old Main row; new source Main cell | the Listen source starts with a clean Main display | listenback tests |
 
 `SetDimMainFader`, `SetMuteFxMainReturn` and `SetExternalInMuteFx` are
 implemented by the core device setters. `SetCuePflListen` applies only in
-TotalMix DAW Mode and is not a TCS mode. `SetTalkSourceCells` and
+TotalMix DAW Mode and is not a TCS mode. DAW Mode is TotalMix FX's
+straight-playback routing mode: software playback routes straight to the
+hardware outputs instead of through an input mix. In DAW Mode the served
+state carries the straight assignments at 0 dB with every other playback
+destination at -65 dB, input sends are absent, and input/playback cell
+writes are refused. A cue-channel write of 200 plus an input index sets
+that input's PF Listen field and clears it on every other input; a value
+below 200 only stores the selector leaf. Both verified on the UC with
+TotalMix FX in DAW Mode (2026-12-10). `SetTalkSourceCells` and
 `SetListenSourceCells` are implemented: the old Talk source cells are cleared,
 the new source is initialised to 0/0/0, and the Listen law updates only the
 Main row.  A UCX device pass confirmed both laws on 2026-12-06.
@@ -2126,14 +2224,10 @@ These items need evidence. None changes the model shape.
 
 | Item | Condition | Missing |
 |---|---|---|
-| Fader column and output strip leaf | Output channel | The coupling law is not captured. The model keeps the served fader and the strip leaf separate. A decisive line-output test or a DSP-writer decode is needed. |
-| UC output link transition | Output channel, UC | The join uses the louder volume as the pair level and the volume ratio as the balance. Whether the UC join takes the even or the louder split side, and whether the split copies the joined values, is not captured. |
-| Input and playback host-to-remote map | Remote map | The output map is verified. The input and playback map needs a behavioural differential. |
-| Monitor mapping | Monitor scope | The model shape is defined. The device API and Remote block 3 mapping need a capture. |
+| Monitor mapping | Monitor scope | The Remote block-3 mapping is differential-verified (toggles, Dim, External Input and Talkback source guards). The monitor assignments (properties `0x11`..`0x16`, cue channel `0x18`) and the per-model device-API semantics remain to be captured. |
 | Device store and power-cycle persistence | Device profile | The capabilities and hazard bounds are not captured for every model. |
 | UCX ADAT and UFX III MADI presence | Configuration expansion | The channel presence at 2x/4x and 64/56 MADI is not captured. |
 | Model profiles | Device profile | UC and UCX are implemented. UFX III, UCX II, UFX/UFX II and Babyface Pro are profile data to be captured. |
-| Main display pan on transitions | Derivation | The stable resets `4/5/6` settle the level and pan. Pan rows on field passes `1/7` and fader-only `4000` are not settled. |
 | Semantic name and preset stores | Host stores | The `block5` host section is the current protocol-shaped carrier. Channel labels, snapshot and layout names, and preset payloads need semantic sections; the raw 32-byte slots then belong only to the Remote map. |
 | Library stores | TCS-state | Snapshot, layout, group and master libraries are not yet typed host sections. TODO. |
 
@@ -2142,18 +2236,20 @@ These items need evidence. None changes the model shape.
 | Item | Condition | Missing |
 |---|---|---|
 | Read-back versus authority axes | Device-backed field | `ObservedMixer` and the per-field `Authority`/`Sync` axes both describe the device relationship. The first slice keeps both. Decide later whether device-backed fields drop the duplicate authority. |
-| Adoption branch closed form | UCX input-mix record | The normal and split record shapes are implemented. Linked-source and split-source classes at split destinations are verified on the UCX. A class without a capture remains non-authoritative. |
-| Pre-trim or post-trim host matrix | UCX input-mix record | The record is post-trim. Whether the host matrix stores pre-trim or post-trim values is not captured. |
-| Solo interaction | Input-mix record | A muted source's record is off. The solo interaction is not captured. |
+| Adoption branch closed form | UCX input-mix record | The normal and split record shapes are implemented and verified on the UCX for linked-source and split-source classes at split destinations. Classes on other products have no capture and remain non-authoritative. |
+| Pre-trim or post-trim host matrix | UCX input-mix record | The record is post-trim. The host matrix stores pre-trim fader levels with trim as a separate strip value; the comparison converts to post-trim. Trim matrix variants pass on the UCX. |
+| Solo interaction | Input-mix record | A muted source's record is off at every destination except a solo-flagged one, which carries the post-trim level (measured 2.31 dB against a stored pre-trim 5.37 dB on the UCX). The startup compare and adoption stay clean for the solo-plus-muted case. |
 | Comparator equivalence | Input-mix record | Shape round-trip is implemented and is the law. Equivalence with the binary comparison is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
-| Playback send read-back | Remote map | The `0x0812` upload has no software-playback send and the `0x4000` matrix is write-only. The read source for playback sends is open. |
+| Playback send read-back | Remote map | The `0x0812` upload carries no software-playback send record: a controlled playback-send write changes exactly one dump word (`0x3f02`, an aggregate over device state) and no level word (verified on the UCX). The `0x4000` matrix is write-only, so playback sends have no readable source at startup. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |
 | Planner-owned device writes | Every transition | Each row produces a validated intent list. The semantic device writes still execute in the action bodies; the planner does not yet own the device plan. The per-family differential suite decides the switch. |
-| Split-pan host preference | Split link normalisation | The captured reference writes hard `-1`/`+1` source pans on a fresh split, which is the preference-off branch. The `ResetBalPan` host preference selects a centred branch; no capture with it on exists. |
+| Split-pan host preference | Split link normalisation | Both branches are captured: preference off writes hard `-1`/`+1` source pans on a fresh split; preference on centres both pans to 0 and leaves the split levels at the joined values. Joins centre the balance under the preference. |
 | UC input reference level | Input reference level, UC | The UCX keeps and serves the leaf on every input. The UC hardware-switch path is not captured; the model refuses the leaf there. |
-| Playback PFL target | Playback PFL | The input PFL target is captured. The playback target uses the same stereo pair law as the working model: pair base writes the target left, odd writes the target right. A TotalMix FX capture of playback PFL decides the mapping. |
+| Playback PFL target | Playback PFL | The input PFL target is captured. A TotalMix FX playback PFL engage rewrites no target-pair cell in the served state, for the pair base and the odd member alike. The host target-pair mapping for playback (pair base to target left, odd to target right) remains a model statement for the device routing. |
 | Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
-| Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
+| Exclusive Solo wire records | Solo, exclusive on | A wire cell-flag Solo write clears no other source's Solo bit, with PFL Mode on or off, at the Main row and at hardware destinations (verified on the UC). The binary clear path belongs to the host strip action. |
+| Group fan-out membership semantics | Fader-group cell write | Membership is the cell flag word read as a float-valued bitmask (FaderGroup 1 = 4096.0). With the group enable leaf on, a member level move moves every other member by the same delta. Verified identically on UC and UCX. Per-bit words are the block-3 group-enable leaves (properties 2–14); the four Main-row words are the FaderGroup leaves (0x0b–0x0e); the FX-follow gate is the ResetBalPan preference; the fan-out call sites, delta rule and constants are fixed. |
+| UC mixer laws | UC cell, link and fader writes | The setters share one conversion and write shape (level ×32768 with ±0.5 rounding, device write through the model device object). Per class: FF800 stride 28, HDSP stride 64, HM queued, UCBF stride 20, UCXUFX stride 32 with packed words, USBH19 stride 42, CDF presence predicate. The product-to-class binding for all 43 products is fixed. The UFX+ strip flush writes packed words through descriptor register indices; per-product flush branch enumeration is open. The UC output join rule, UC matrix level packing and UC phase storage in the cell law are not annotated. |
 
 ### 14.2 Review questions
 
@@ -2168,5 +2264,5 @@ These items need evidence. None changes the model shape.
    compare both the verdict and the adoption result?
 5. Does the existing suite cover every migrated action before its old path is
    removed?
-6. Does every law row cite a capture or a binary decode, and is every
-   unverified claim in this table?
+6. Does every law row cite a capture, and is every unverified claim in
+   this table?

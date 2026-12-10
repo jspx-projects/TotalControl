@@ -213,7 +213,11 @@ fn project_output<D: RmeDevice>(
             // the line-output pairs.  Project the group setting so the
             // channel leaves and the group never disagree.
             FieldId::ReferenceLevel => {
-                if index < 2 {
+                if profile.model == driver_map::UC.model {
+                    // The UC output property 0x0004 is the raw Chan Level
+                    // strip leaf, stored per channel.
+                    Some(Value::Number(channel.strip_level))
+                } else if index < 2 {
                     Some(Value::Number(device.settings().phones_ref as f32))
                 } else if index < 8 {
                     Some(Value::Number(device.settings().line_out_ref as f32))
@@ -631,6 +635,8 @@ pub(crate) fn main_display<D, F>(
     profile: &DeviceProfile,
     family: Family,
     index: usize,
+    source_linked_override: Option<bool>,
+    force_linked_pair: Option<usize>,
     mut cell: F,
 ) -> Option<(f32, f32)>
 where
@@ -640,24 +646,25 @@ where
     if family == Family::Input && device.settings().listen_channel == Some(index) {
         return None;
     }
-    // `cell_helper_a` scans only the output pairs the model's presence
-    // predicate reports for the device-reported layout.  The UCX at layout 5
-    // reports pairs 0..6, so a routed send to the last pair (wire
-    // destinations 16..19) does not raise the Main display.
-    let pairs = profile
-        .main_display_pairs
-        .unwrap_or_else(|| device.main_display_pairs());
+    // `cell_helper_a` scans only the output pairs the presence row declares.
+    // The row follows the device layout, which follows the sample rate: the
+    // UCX scans nine pairs at 1x, seven at 2x and six at 4x.
+    let pairs =
+        crate::mixer_profile::main_display_pairs(profile, device.settings().sample_rate);
     let order = device.output_display_order();
-    let source_linked = match family {
+    let source_linked = source_linked_override.unwrap_or_else(|| match family {
         Family::Input => device.input_pair_linked(index / 2),
         Family::Playback => device.playback_linked(index / 2),
         Family::Output => false,
-    };
+    });
     let mut max_level = -65.0;
     let mut pan_sum = 0.0;
     let mut pan_hits = 0usize;
     for output_pair in 0..pairs.min(device.output_pair_count()) {
-        let output_linked = device.output_linked(output_pair);
+        // An odd-addressed output split leaves the even member's link leaf
+        // stale during the derivation: the written pair scans as linked.
+        let output_linked = force_linked_pair == Some(output_pair)
+            || device.output_linked(output_pair);
         let sides: &[usize] = if output_linked { &[0] } else { &[0, 1] };
         let display_pair = order
             .iter()
@@ -680,9 +687,8 @@ where
             let Some((level, pan)) = cell(Destination::Output(destination)) else {
                 continue;
             };
-            // `cell_helper_a` reads the cell level leaf directly.  A split
-            // destination already stores the +6.02 dB pair-sum offset in
-            // that leaf; the Main display includes it.
+            // `cell_helper_a` reads the cell level leaf directly, including
+            // the +6.02 dB pair-sum offset that a link normalisation stores.
             if level <= -200.0 {
                 continue;
             }
@@ -716,7 +722,7 @@ fn project_main_cells<D: RmeDevice>(
             let Some(source) = family_id(profile, family, index) else {
                 continue;
             };
-            let Some((level, pan)) = main_display(device, profile, family, index, |destination| {
+            let Some((level, pan)) = main_display(device, profile, family, index, None, None, |destination| {
                 let cell = state
                     .cells
                     .get(&(Source::Channel(source), destination))?;

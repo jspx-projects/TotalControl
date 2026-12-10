@@ -178,6 +178,14 @@ impl Groups {
         self.flags = Default::default();
     }
 
+    /// Clear only the four stored groups' memberships, keeping their
+    /// enable flags.  A total reset without the settings table (5003)
+    /// clears memberships this way; the settings reset (5002) clears the
+    /// flags too, through `clear_stored`.
+    pub fn clear_stored_members(&mut self) {
+        self.members = Default::default();
+    }
+
     pub fn global_members(&self) -> &BTreeSet<ChannelId> {
         &self.global_members
     }

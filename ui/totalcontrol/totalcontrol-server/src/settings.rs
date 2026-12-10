@@ -211,17 +211,34 @@ fn no_device_error(last_error: &Arc<Mutex<Option<String>>>) -> String {
 
 /// The served unit's ALSA card id, when the device reports one.
 pub fn served_card_id(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Option<String> {
+    served_card_and_run_seq(backend).0
+}
+
+/// The served unit's card id and driver engine-run epoch (`run_seq`)
+/// from one audio snapshot.  A `run_seq` bump means the unit reloaded
+/// its stored mixer state (stream prepare, recovery, resume); the
+/// engine loop reapplies the model scene on it, as the GUI does.
+pub fn served_card_and_run_seq(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+) -> (Option<String>, Option<u32>) {
     backend
         .lock()
         .ok()
         .and_then(|backend| backend.audio_snapshot())
-        .and_then(|snapshot| {
-            snapshot
+        .map(|snapshot| {
+            let card_id = snapshot
                 .get("card_id")
                 .and_then(Value::as_str)
                 .filter(|card| !card.is_empty())
-                .map(str::to_string)
+                .map(str::to_string);
+            let run_seq = snapshot
+                .get("diagnostics")
+                .and_then(|diagnostics| diagnostics.get("run_seq"))
+                .and_then(Value::as_u64)
+                .map(|value| value as u32);
+            (card_id, run_seq)
         })
+        .unwrap_or_default()
 }
 
 /// Land a desired quantum by activating the graph at the target.
