@@ -1205,9 +1205,21 @@ fn spawn_engine_service(
             let mut last_rate_change_at: Option<Instant> = None;
             let mut was_running = false;
             let mut applied_policy: Option<(u32, u32, Instant)> = None;
+            // Allowed-rates ownership (see `allowed_rates_to_restore`):
+            // the list TCS wrote, and the list it replaced.
+            let mut allowed_saved: Option<Vec<u32>> = None;
+            let mut allowed_written: Option<Vec<u32>> = None;
+            let mut allowed_checked_at: Option<Instant> = None;
             loop {
                 if SHUTDOWN.load(Ordering::SeqCst) {
                     release_own_force(own_force);
+                    if let Some(restore) = totalcontrol_server::settings::allowed_rates_to_restore(
+                        pw_clock::read_allowed_rates().as_deref(),
+                        allowed_written.as_deref(),
+                        allowed_saved.as_deref(),
+                    ) {
+                        let _ = pw_clock::set_allowed_rates(&restore);
+                    }
                     return;
                 }
                 let clock = pw_clock::read();
@@ -1219,6 +1231,68 @@ fn spawn_engine_service(
                     .as_deref()
                     .and_then(pw_clock::card_stream)
                     .map(|stream| stream.rate);
+                // The served card's PCM owner, from kernel ground truth.
+                // The source and conductor lists are graph-global. Only
+                // the owner says whether this card's graph may be made to
+                // follow a source: jackd or a direct-ALSA DAW holding the
+                // card ends the lock's authority over the rate force.
+                let card_owner = card
+                    .as_deref()
+                    .and_then(pw_clock::card_pcm_status)
+                    .and_then(|status| status.owner_pid)
+                    .and_then(pw_clock::process_comm);
+                let card_owner = audio_path::PcmOwner::from_comm(card_owner.as_deref());
+                let card_external = matches!(
+                    card_owner,
+                    audio_path::PcmOwner::Jack
+                        | audio_path::PcmOwner::DirectAlsa
+                        | audio_path::PcmOwner::Unknown
+                );
+                // Keep the graph's allowed rates equal to the served
+                // device's envelope. A default or a source request outside
+                // the list snaps to the list instead of the device rate.
+                // The check is throttled: reading the list is a metadata
+                // round-trip the 250 ms loop does not need every pass.
+                let allowed_due = allowed_checked_at
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(5));
+                if allowed_due {
+                    allowed_checked_at = Some(Instant::now());
+                    if let Some(card_id) = card.as_deref() {
+                        let mut wanted = audio_path::RateCaps::for_card(card_id)
+                            .map(|caps| caps.rates().to_vec())
+                            .filter(|rates| !rates.is_empty())
+                            .unwrap_or_else(|| pw_clock::DEVICE_SAMPLE_RATES.to_vec());
+                        wanted.sort_unstable();
+                        wanted.dedup();
+                        if let Some(current) = pw_clock::read_allowed_rates() {
+                            // Another writer replaced the list TCS wrote:
+                            // drop the claim instead of fighting over it.
+                            if allowed_written.as_ref() == Some(&current) {
+                                // Still ours.
+                            } else if allowed_written.is_some() {
+                                allowed_written = None;
+                                allowed_saved = None;
+                            }
+                            if current == wanted {
+                                allowed_written = Some(wanted);
+                            } else if let Some(write) = totalcontrol_server::settings::allowed_rates_to_write(
+                                &current,
+                                allowed_written.as_deref(),
+                                &wanted,
+                            ) {
+                                if allowed_written.is_none() {
+                                    allowed_saved = Some(current);
+                                }
+                                match pw_clock::set_allowed_rates(&write) {
+                                    Ok(()) => allowed_written = Some(write),
+                                    Err(error) => warn!(
+                                        "engine service: cannot set allowed rates: {error}"
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                }
                 let enabled = settings
                     .lock()
                     .map(|settings| settings.source_rate_lock())
@@ -1307,7 +1381,7 @@ fn spawn_engine_service(
                 }
 
                 let desired = audio_path::source_lock_rate(enabled, source.as_ref(), &conductors)
-                    .filter(|rate| !rate_conducted);
+                    .filter(|rate| !rate_conducted && !card_external);
                 let Some(rate) = desired else {
                     release_own_force(own_force);
                     own_force = None;

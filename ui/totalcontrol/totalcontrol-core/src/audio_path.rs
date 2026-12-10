@@ -310,16 +310,34 @@ impl RateCaps {
         step == 1 || quantum % step == 0
     }
 
-    /// The picker values at `rate`: the standard listening steps that the
-    /// driver accepts, from the stability minimum (1 ms) upward. The
-    /// pitch-safe minimum (2 ms) is included as a value but is not the
-    /// floor: a user may choose the 1 ms minimum and accept the pitch
-    /// warning. `policy_min`/`policy_max` are the host policy bounds;
-    /// zero means no bound.
+    /// The picker values at `rate` for an explicit user choice: the
+    /// standard listening steps that the driver accepts, from the
+    /// stability minimum (1 ms) upward. The pitch-safe minimum (2 ms) is
+    /// included as a value but is not the floor: a user may choose the
+    /// 1 ms minimum and accept the pitch warning. `policy_min`/
+    /// `policy_max` are the host policy bounds; zero means no bound.
     pub fn quantum_values(&self, rate: u32, policy_min: u32, policy_max: u32) -> Vec<u32> {
+        self.quantum_values_with_floor(
+            rate,
+            policy_min,
+            policy_max,
+            self.stability_minimum(rate),
+        )
+    }
+
+    /// The picker values at `rate` from an explicit `floor` upward. The
+    /// source-rate lock passes the pitch-safe minimum: automatic rate
+    /// following carries the safe buffer, not a discretionary 1 ms choice.
+    pub fn quantum_values_with_floor(
+        &self,
+        rate: u32,
+        policy_min: u32,
+        policy_max: u32,
+        picker_floor: u32,
+    ) -> Vec<u32> {
         const STANDARD: [u32; 11] =
             [16, 24, 32, 48, 64, 96, 128, 256, 512, 1024, 2048];
-        let floor = self.stability_minimum(rate);
+        let floor = picker_floor.max(self.period_floor(rate)).max(1);
         let pitch_safe = self.pitch_safe_quantum(rate);
         let in_policy = |q: u32| {
             self.quantum_allowed(rate, q)
@@ -455,6 +473,18 @@ impl ClockFacts {
         policy_max: u32,
     ) -> Vec<u32> {
         self.caps.quantum_values(rate, policy_min, policy_max)
+    }
+
+    /// The picker values at `rate` from an explicit floor upward.
+    pub fn quantum_values_with_floor(
+        &self,
+        rate: u32,
+        policy_min: u32,
+        policy_max: u32,
+        picker_floor: u32,
+    ) -> Vec<u32> {
+        self.caps
+            .quantum_values_with_floor(rate, policy_min, policy_max, picker_floor)
     }
 
     /// The pitch envelope: the highest varispeed percent the transport carries
@@ -728,15 +758,17 @@ pub fn source_force_needed(
         && forced != Some(desired)
 }
 
-/// The pitch-safe minimum for `rate` that a stored desired quantum must reach.
-/// `None` when the stored value is already at or above it. The picker offers
-/// only values at or above this minimum; a value stored before the rule, or
-/// inherited from another rate, is raised when the rate changes.
+/// The quantum an automatic rate adoption must raise a stored desired
+/// quantum to: the pitch-safe minimum at the new rate. `None` when the
+/// stored value is already at or above it. Automatic adoption is an owner
+/// takeover, an adopted graph rate change, and a source-rate lock follow.
+/// The system made that choice, so the system guarantees the safe buffer.
+/// An explicit user choice stays governed by the stability minimum.
 pub fn raised_quantum(caps: &RateCaps, rate: u32, current: Option<u32>) -> Option<u32> {
     if rate == 0 {
         return None;
     }
-    let floor = caps.stability_minimum(rate);
+    let floor = caps.pitch_safe_quantum(rate);
     match current {
         Some(current) if current >= floor => None,
         _ => Some(floor),
@@ -1049,6 +1081,11 @@ mod tests {
         assert!(!f.quantum_allowed(96_000, 48));
         // A policy maximum below the stability minimum yields no values.
         assert!(f.quantum_values(192_000, 0, 128).is_empty());
+        // With an explicit pitch-safe floor (the source-rate lock), the
+        // 1 ms values disappear and the picker starts at the safe value.
+        let locked = f.quantum_values_with_floor(48_000, 0, 2048, 96);
+        assert_eq!(locked.first(), Some(&96), "the pitch-safe floor: {locked:?}");
+        assert!(!locked.contains(&48), "below the lock floor: {locked:?}");
     }
 
     #[test]
@@ -1264,7 +1301,7 @@ mod tests {
             serial: 11,
             name: "DeaDBeeF Music Player".into(),
             rate,
-            quantum: 0,
+            latency: 0,
             running: true,
         }
     }
@@ -1362,12 +1399,13 @@ mod tests {
         let caps = caps_ucx();
         // 96 at 48k is the 2 ms minimum; at 192k it must become 384.
         assert_eq!(raised_quantum(&caps, 48_000, Some(96)), None);
-        assert_eq!(raised_quantum(&caps, 192_000, Some(96)), Some(192));
-        // A quantum stored for another device rate is kept when it clears
-        // the new rate's stability floor.
-        assert_eq!(raised_quantum(&caps, 192_000, Some(256)), None);
-        // Nothing stored: the stability minimum.
-        assert_eq!(raised_quantum(&caps, 96_000, None), Some(96));
+        assert_eq!(raised_quantum(&caps, 192_000, Some(96)), Some(384));
+        // Automatic adoption clears the pitch-safe floor, not merely the
+        // 1 ms stability floor: 256 at 192k (above stability, below safe)
+        // is raised.
+        assert_eq!(raised_quantum(&caps, 192_000, Some(256)), Some(384));
+        // Nothing stored: the pitch-safe minimum.
+        assert_eq!(raised_quantum(&caps, 96_000, None), Some(192));
         // Already safe values are kept.
         assert_eq!(raised_quantum(&caps, 192_000, Some(512)), None);
         assert_eq!(raised_quantum(&caps, 0, Some(96)), None);

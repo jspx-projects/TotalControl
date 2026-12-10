@@ -711,7 +711,33 @@ pub fn capture_reprepare_with_period(card_id: &str, period: Option<u32>) -> bool
         // the force stay valid.
         let _ = force_quantum(previous_force);
         if confirmed {
-            return true;
+            // Confirm the postcondition after the release, not only under
+            // the force: a follower latency request recomputes the quantum
+            // on the restore path and can take the period back. A closed
+            // PCM (the graph suspended with the capture gone) confirms
+            // nothing and contradicts nothing. A present stream at another
+            // period fails the attempt and retries.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let mut held = false;
+            let mut saw_stream = false;
+            while Instant::now() < deadline {
+                let play = card_stream(card_id);
+                let cap = capture_stream(card_id);
+                let present = play.is_some() || cap.is_some();
+                if present {
+                    saw_stream = true;
+                    let play_ok = play.as_ref().is_none_or(confirms);
+                    let cap_ok = cap.as_ref().is_none_or(confirms);
+                    if play_ok && cap_ok {
+                        held = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            if held || !saw_stream {
+                return true;
+            }
         }
     }
     // Leave the audio period at the intended value even when the graph could
@@ -1040,12 +1066,26 @@ pub fn parse_conductors(json: &str) -> Option<Vec<Conductor>> {
         if !props.is_object() {
             continue;
         }
+        // A present `node.force-rate` of 0 forces the node's source rate:
+        // the scheduler substitutes the `node.rate` denominator. TCS reads
+        // the same value so such a node counts as a rate conductor.
+        let node_rate = props
+            .get("node.rate")
+            .and_then(|v| {
+                v.as_str()
+                    .map(parse_node_rate)
+                    .or_else(|| v.as_u64().map(|rate| rate as u32))
+            })
+            .unwrap_or(0);
         let force_rate = props
             .get("node.force-rate")
             .and_then(|v| {
-                v.as_u64()
+                let forced = v
+                    .as_u64()
                     .map(|value| value as u32)
                     .or_else(|| v.as_str().map(parse_node_rate))
+                    .unwrap_or(0);
+                Some(if forced == 0 { node_rate } else { forced })
             })
             .unwrap_or(0);
         let force_quantum = props
@@ -1108,8 +1148,10 @@ pub struct PlaybackSource {
     /// The rate the node requests in `node.rate`, in frames per second; `0`
     /// when the node reports none.
     pub rate: u32,
-    /// The quantum the node requests in `node.quantum`; `0` when none.
-    pub quantum: u32,
+    /// The latency the node suggests in `node.latency`, in frames at the
+    /// node's rate; `0` when none. PipeWire's scheduler takes the smallest
+    /// latency request per driver when no force or lock decides.
+    pub latency: u32,
     pub running: bool,
 }
 
@@ -1125,9 +1167,9 @@ pub fn playback_sources() -> Option<Vec<PlaybackSource>> {
 
 /// Parse a `node.rate` fraction or a plain frame rate.
 ///
-/// PipeWire writes `node.rate` as `1/96000` (one sample per 1/96000 s), but a
-/// client may write the inverse `96000/1`. Both are accepted: the larger
-/// term is the frame rate.
+/// The fraction is read literally, as the scheduler reads it: `1/96000`
+/// means one sample per 1/96000 s, so the rate is denominator/numerator.
+/// The inverse orientation is not a frame rate under that reading.
 fn parse_node_rate(value: &str) -> u32 {
     let value = value.trim();
     let rate = match value.split_once('/') {
@@ -1135,7 +1177,7 @@ fn parse_node_rate(value: &str) -> u32 {
             let num: f64 = num.trim().parse().unwrap_or(0.0);
             let den: f64 = den.trim().parse().unwrap_or(0.0);
             if num > 0.0 && den > 0.0 {
-                (den / num).max(num / den)
+                den / num
             } else {
                 0.0
             }
@@ -1143,6 +1185,24 @@ fn parse_node_rate(value: &str) -> u32 {
         None => value.parse::<f64>().unwrap_or(0.0),
     };
     rate.round() as u32
+}
+
+/// Parse a `node.latency` fraction (`frames/rate`) into frames at `rate`.
+/// A plain integer is already a frame count.
+fn parse_latency_frames(value: &str, rate: u32) -> u32 {
+    let value = value.trim();
+    match value.split_once('/') {
+        Some((num, den)) => {
+            let num: f64 = num.trim().parse().unwrap_or(0.0);
+            let den: f64 = den.trim().parse().unwrap_or(0.0);
+            if num > 0.0 && den > 0.0 && rate > 0 {
+                (num * rate as f64 / den).round() as u32
+            } else {
+                0
+            }
+        }
+        None => value.trim().parse::<f64>().map(|v| v.round() as u32).unwrap_or(0),
+    }
 }
 
 /// Pure parser for [`playback_sources`]. Every `Stream/Output/Audio` node is
@@ -1175,12 +1235,12 @@ pub fn parse_playback_sources(json: &str) -> Option<Vec<PlaybackSource>> {
                     .or_else(|| v.as_u64().map(|rate| rate as u32))
             })
             .unwrap_or(0);
-        let quantum = props
-            .get("node.quantum")
+        let latency = props
+            .get("node.latency")
             .and_then(|v| {
                 v.as_str()
-                    .map(parse_node_rate)
-                    .or_else(|| v.as_u64().map(|quantum| quantum as u32))
+                    .map(|latency| parse_latency_frames(latency, rate))
+                    .or_else(|| v.as_u64().map(|latency| latency as u32))
             })
             .unwrap_or(0);
         let running = obj
@@ -1196,7 +1256,7 @@ pub fn parse_playback_sources(json: &str) -> Option<Vec<PlaybackSource>> {
                 .unwrap_or(0),
             name,
             rate,
-            quantum,
+            latency,
             running,
         });
     }
@@ -1840,19 +1900,19 @@ R   71      0      0   4.8us   5.7us  + alsa_output.usb-RME_Fireface_UCX__x-00.p
           { "id": 141, "type": "PipeWire:Interface:Node",
             "info": { "state": "running", "props": { "media.class": "Stream/Output/Audio",
               "object.serial": 11,
-              "node.name": "pw-cat", "node.rate": 44100, "node.quantum": 1024 } } }
+              "node.name": "pw-cat", "node.rate": 44100, "node.latency": "1024/44100" } } }
         ]"#;
         let sources = parse_playback_sources(json).expect("sources");
         assert_eq!(sources.len(), 3);
         assert_eq!(sources[0].name, "DeaDBeeF Music Player");
         assert_eq!(sources[0].rate, 96_000);
-        assert_eq!(sources[0].quantum, 0);
+        assert_eq!(sources[0].latency, 0);
         assert!(!sources[0].running);
         assert_eq!(sources[1].rate, 192_000);
         assert!(sources[1].running);
         assert_eq!(sources[2].name, "pw-cat");
         assert_eq!(sources[2].rate, 44_100);
-        assert_eq!(sources[2].quantum, 1024);
+        assert_eq!(sources[2].latency, 1024);
         // The newest running node that reports a rate wins; the idle older
         // node and the capture stream are ignored.
         let active = select_playback_source(&sources).expect("active source");
@@ -1864,5 +1924,26 @@ R   71      0      0   4.8us   5.7us  + alsa_output.usb-RME_Fireface_UCX__x-00.p
         assert_eq!(select_playback_source(&[idle]), None);
         assert_eq!(select_playback_source(&[]), None);
         assert_eq!(parse_playback_sources("not json"), None);
+    }
+
+    #[test]
+    fn a_zero_force_rate_conducts_at_the_source_rate() {
+        // Upstream substitutes the `node.rate` denominator for a zero
+        // `node.force-rate`. Such a node is a rate conductor at that rate,
+        // while a zero force-rate without a node rate forces nothing.
+        let json = r#"[
+          { "id": 41, "info": { "props": { "node.name": "daw",
+              "node.force-rate": 0, "node.rate": "1/96000",
+              "node.lock-quantum": true } } },
+          { "id": 42, "info": { "props": { "node.name": "player",
+              "node.force-rate": "0" } } },
+          { "id": 43, "info": { "props": { "node.name": "plain" } } }
+        ]"#;
+        let conductors = parse_conductors(json).expect("conductors");
+        assert_eq!(conductors.len(), 1);
+        assert_eq!(conductors[0].name, "daw");
+        assert_eq!(conductors[0].force_rate, 96_000);
+        assert!(conductors[0].forces_rate());
+        assert!(conductors[0].lock_quantum);
     }
 }

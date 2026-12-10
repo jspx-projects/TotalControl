@@ -1928,9 +1928,18 @@ fn engine_panel(
         .clock
         .map(|clock| (clock.min_quantum, clock.max_quantum))
         .unwrap_or((0, 0));
-    let values = engine.quantum_values(rate, policy.0, policy.1);
-    let stability = engine.stability_minimum(rate);
     let pitch_safe = engine.caps.pitch_safe_quantum(rate);
+    // With the source-rate lock on, rate following is automatic. The
+    // picker floor rises to the pitch-safe minimum: the system that
+    // follows the rate also guarantees the safe buffer. With the lock
+    // off, an explicit choice may go down to the stability minimum.
+    let policy_min = if source_rate_lock {
+        policy.0.max(pitch_safe)
+    } else {
+        policy.0
+    };
+    let values = engine.quantum_values(rate, policy_min, policy.1);
+    let stability = engine.stability_minimum(rate);
     let desired = desired_quantum.filter(|q| *q > 0).unwrap_or_else(|| {
         // Nothing stored: the 512-frame default when the picker offers it,
         // else the pitch-safe minimum.

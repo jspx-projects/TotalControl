@@ -228,7 +228,7 @@ pub fn served_card_id(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Option<String> 
 ///
 /// The caller writes `clock.quantum` first and calls this only while no
 /// stream runs (idle changes only). A conductor, a global force, a source
-/// that sets its own `node.quantum`, or an external owner keeps the quantum;
+/// that sets its own `node.latency`, or an external owner keeps the quantum;
 /// the stored value then applies at the next start. Returns true only when
 /// the PCM confirmed the new period.
 pub fn apply_quantum_transfer(
@@ -246,9 +246,9 @@ pub fn apply_quantum_transfer(
         return false;
     }
     let clock = pw_clock::read();
-    let source_quantum = pw_clock::playback_sources()
-        .is_some_and(|list| list.iter().any(|source| source.quantum > 0));
-    let conducting = source_quantum
+    let source_latency = pw_clock::playback_sources()
+        .is_some_and(|list| list.iter().any(|source| source.latency > 0));
+    let conducting = source_latency
         || clock.as_ref().is_some_and(|clock| clock.force_quantum > 0)
         || pw_clock::conductors()
             .unwrap_or_default()
@@ -264,20 +264,55 @@ pub fn apply_quantum_transfer(
     confirmed
 }
 
+/// Whether the allowed-rates list must be written to `wanted`. `Some` is
+/// the list to write. The live list already equal to `wanted` needs no
+/// write, whatever TCS wrote before. `written` is the list TCS last
+/// wrote; it never suppresses a needed write.
+pub fn allowed_rates_to_write(
+    current: &[u32],
+    _written: Option<&[u32]>,
+    wanted: &[u32],
+) -> Option<Vec<u32>> {
+    if current == wanted {
+        None
+    } else {
+        Some(wanted.to_vec())
+    }
+}
+
+/// The saved list to restore at shutdown, if any. Restoration happens
+/// only while the live list is still the list TCS wrote (`written`) and
+/// TCS saved a replaced list (`saved`). A list another writer changed
+/// after TCS is never overwritten.
+pub fn allowed_rates_to_restore(
+    live: Option<&[u32]>,
+    written: Option<&[u32]>,
+    saved: Option<&[u32]>,
+) -> Option<Vec<u32>> {
+    match (live, written, saved) {
+        (Some(live), Some(written), Some(saved)) if live == written => Some(saved.to_vec()),
+        _ => None,
+    }
+}
+
 /// The default desired quantum when the user has stored none: 512 frames
-/// when the driver accepts it at `rate`, else the stability minimum.
+/// when the driver accepts it at `rate`, else the pitch-safe minimum.
+/// The default is a system choice, so it carries the safe buffer.
 fn default_quantum(caps: &audio_path::RateCaps, rate: u32) -> u32 {
     if caps.quantum_allowed(rate, 512) {
         512
     } else {
-        caps.stability_minimum(rate)
+        caps.pitch_safe_quantum(rate)
     }
 }
 
-/// Raise the stored desired quantum to the stability minimum for `rate` when
-/// TCS owns the quantum. Returns the quantum the running PCM must adopt.
+/// Raise the stored desired quantum to the pitch-safe minimum for `rate`
+/// when TCS owns the quantum. This runs on automatic adoption (the
+/// source-rate lock switching on), so the floor is the safe 2 ms minimum,
+/// not the discretionary 1 ms stability minimum. Returns the quantum the
+/// running PCM must adopt.
 ///
-/// A conductor, a global quantum force or a source that sets `node.quantum`
+/// A conductor, a global quantum force or a source that sets `node.latency`
 /// keeps its own value. The stored desired value is raised and persisted, so
 /// the picker and the next graph agree. With nothing stored, the target is
 /// the 512-frame default.
@@ -302,14 +337,14 @@ pub fn ensure_safe_quantum(
         return None;
     }
     if pw_clock::playback_sources()
-        .is_some_and(|list| list.iter().any(|source| source.quantum > 0))
+        .is_some_and(|list| list.iter().any(|source| source.latency > 0))
     {
         return None;
     }
     let card_id = served_card_id(backend)?;
     let caps = audio_path::RateCaps::for_card(&card_id)?;
     let desired = settings.desired_quantum();
-    let floor = caps.stability_minimum(rate);
+    let floor = caps.pitch_safe_quantum(rate);
     let target_candidate = desired
         .filter(|q| *q >= floor)
         .unwrap_or_else(|| default_quantum(&caps, rate));
@@ -340,8 +375,10 @@ pub fn ensure_safe_quantum(
 /// rate switch never bumps the running graph).
 ///
 /// The running rate becomes the desired rate and the graph default. The
-/// stored desired quantum is raised to the new stability minimum when TCS
-/// owns the quantum; the raised value is persisted but the `clock.quantum`
+/// stored desired quantum is raised to the new pitch-safe minimum when TCS
+/// owns the quantum — adoption is automatic, so it carries the safe
+/// buffer, not a discretionary 1 ms choice made at the old rate. The
+/// raised value is persisted but the `clock.quantum`
 /// default is written only while no stream runs, so the running target
 /// quantum is not disturbed mid-playback. The scheduling policy props are
 /// left for the caller's policy pass, which sizes the next re-prepare.
@@ -380,7 +417,7 @@ pub fn adopt_running_rate(
             .iter()
             .any(|conductor| conductor.forces_quantum() || conductor.lock_quantum)
         && !pw_clock::playback_sources()
-            .is_some_and(|list| list.iter().any(|source| source.quantum > 0));
+            .is_some_and(|list| list.iter().any(|source| source.latency > 0));
     if !owns_quantum {
         if let Err(error) = settings.save() {
             log::warn!("tcs settings write failed: {error}");
@@ -388,7 +425,7 @@ pub fn adopt_running_rate(
         return settings.desired_quantum();
     }
     let caps = audio_path::RateCaps::for_card(&card_id)?;
-    let floor = caps.stability_minimum(rate);
+    let floor = caps.pitch_safe_quantum(rate);
     let stored = settings.desired_quantum();
     let target = match stored {
         Some(q) if q >= floor => q,
@@ -1036,5 +1073,38 @@ mod tests {
             &sync_error(),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn allowed_rates_restore_only_while_the_list_is_still_ours() {
+        let device = [44_100, 48_000, 96_000];
+        let stock = [48_000];
+        // A differing live list is written to the device list.
+        assert_eq!(
+            super::allowed_rates_to_write(&stock, None, &device),
+            Some(device.to_vec())
+        );
+        // The live list already equal to the device list needs no write.
+        assert_eq!(super::allowed_rates_to_write(&device, None, &device), None);
+        // Restore: only while the live list is still the one TCS wrote.
+        assert_eq!(
+            super::allowed_rates_to_restore(Some(&device), Some(&device), Some(&stock)),
+            Some(stock.to_vec())
+        );
+        // Another writer changed the list after TCS: never overwrite it.
+        assert_eq!(
+            super::allowed_rates_to_restore(Some(&stock), Some(&device), Some(&stock)),
+            None
+        );
+        // Nothing saved (the packaged list already matched): no restore.
+        assert_eq!(
+            super::allowed_rates_to_restore(Some(&device), Some(&device), None),
+            None
+        );
+        // PipeWire absent: no restore.
+        assert_eq!(
+            super::allowed_rates_to_restore(None, Some(&device), Some(&stock)),
+            None
+        );
     }
 }
