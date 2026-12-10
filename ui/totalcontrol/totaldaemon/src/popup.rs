@@ -630,7 +630,7 @@ fn mismatch<'a>(
             list = list.push(
                 row![
                     text("•").size(15).color(TEXT_SEC),
-                    text(item.clone()).size(15).color(TEXT),
+                    text(item.clone()).size(15).color(TEXT).width(Length::Fill),
                 ]
                 .spacing(6),
             );
@@ -700,7 +700,7 @@ fn mismatch<'a>(
 /// A bounded error box with a scrollbar, so a long diagnostic cannot grow
 /// the popup or the mismatch card.
 fn error_box(value: String, color: Color) -> Element<'static, Message> {
-    let body = text(value).size(13).color(color);
+    let body = text(value).size(13).color(color).width(Length::Fill);
     container(scrollable(body).height(Length::Fixed(72.0)))
         .style(list_style)
         .padding([4, 6])

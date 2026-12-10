@@ -4849,17 +4849,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// One side of a record in dB.  A normal-shape record at a split
-    /// destination is parsed with the equal-power pan law.
+    /// destination is parsed with the equal-power pan law.  A side at or
+    /// below the off encoding (-650 tenths) is the host off sentinel in
+    /// either shape, as the normal-record branch already maps it.
     fn input_mix_side_db(record: Option<(u16, u16)>, side: MixSide) -> f32 {
         match Self::input_mix_shape(record) {
             InputMixShape::Off => serialize::CELL_OFF_DB,
             InputMixShape::Split {
                 left_tenths,
                 right_tenths,
-            } => match side {
-                MixSide::Left => left_tenths as f32 / 10.0,
-                MixSide::Right => right_tenths as f32 / 10.0,
-            },
+            } => {
+                let tenths = match side {
+                    MixSide::Left => left_tenths,
+                    MixSide::Right => right_tenths,
+                };
+                if tenths <= ucx::MINUS_INF_TENTHS {
+                    serialize::CELL_OFF_DB
+                } else {
+                    tenths as f32 / 10.0
+                }
+            }
             InputMixShape::Normal { level_tenths, pan } => {
                 if level_tenths <= ucx::MINUS_INF_TENTHS {
                     return serialize::CELL_OFF_DB;
@@ -7218,9 +7227,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // the device's current link, which the model cache may not hold after
         // a reconnect or a configuration change.  Rebuild the cache from the
         // device before the transition; a stale cache would skip a real join
-        // and leave the pair split.  `load_rank` settles the monitor
-        // assignments before this link pass, so a saved split is judged
-        // against the chosen Main/Phones assignment.
+        // and leave the pair split.  The monitor assignments must be settled
+        // before this link pass, so a saved split is judged against the
+        // chosen Main/Phones assignment and not against the settings the
+        // device happened to open with (which fall back to the factory
+        // Main Out pair).  Only the model settings move here; the records
+        // pass below writes the assignments to the device.
+        self.apply_monitor_assignments_to_settings(&mixer);
         self.refresh_link_leaves();
         let link_records = self.mixer_link_records(&mixer, profile);
         if !link_records.is_empty() {
@@ -8517,6 +8530,49 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Apply the persisted reference-group settings to the device before a
     /// typed load.  The fields are settings, not channel leaves; they are
     /// written through the same device operations the settings app uses.
+    /// Settle the document's monitor assignments into the device settings
+    /// model, without writing the device. The typed load's link pass runs
+    /// before the records pass that writes block-3 assignments, and the
+    /// monitor-pair test in the link law must judge a saved split against
+    /// the chosen assignments, not against the settings carried over from
+    /// the open (whose missing Main Out falls back to the factory pair).
+    /// Values are internal pair numbers; -1 clears an assignment. Main Out
+    /// is always assigned, so -1 there leaves the current model value.
+    fn apply_monitor_assignments_to_settings(&mut self, mixer: &MixerState) {
+        use crate::mixer_model::MonitorPath;
+        let assignment = |kind: MonitorPath, index: u16| {
+            mixer
+                .monitor
+                .paths
+                .get(&PathId { kind, index })
+                .and_then(|channel| channel.fields.get(&FieldId::MonitorAssignment))
+                .map(value_number)
+        };
+        let order = self.device.output_display_order();
+        let settings = self.device.settings_mut();
+        if let Some(pair) = assignment(MonitorPath::Main, 0) {
+            if pair >= 0.0 {
+                settings.main_out = Some(pair as usize);
+            }
+        }
+        if let Some(pair) = assignment(MonitorPath::MainB, 0) {
+            settings.main_b_out = (pair >= 0.0).then_some(pair as usize);
+        }
+        let phones = [
+            &mut settings.phones_out,
+            &mut settings.phones_2_out,
+            &mut settings.phones_3_out,
+            &mut settings.phones_4_out,
+        ];
+        for (slot, assignment_slot) in phones.into_iter().enumerate() {
+            if let Some(pair) = assignment(MonitorPath::Phones, slot as u16) {
+                *assignment_slot = (pair >= 0.0).then_some(
+                    internal_to_display(&order, pair as usize) * 2,
+                );
+            }
+        }
+    }
+
     fn apply_mixer_settings(&mut self, mixer: &MixerState) -> Result<(), String> {
         let mut change = serde_json::Map::new();
         let profile = mixer_profile::for_device(self.device.as_device());
@@ -14017,6 +14073,95 @@ mod tests {
     }
 
     #[test]
+    fn an_off_split_record_matches_an_off_linked_source_cell() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(2, true)
+            .expect("join the AN5/6 pair");
+        device
+            .set_output_linked(0, false)
+            .expect("split the Phones pair");
+        let mut backend = CoreBackend::new(device);
+        // Phones is internal pair 0; display destinations 8 (left) and 9 (right).
+        // One side cell is materialised off, the other is absent.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 4, 8, -293.98, 0.0, 0.0);
+        backend
+            .cells
+            .remove(&(serialize::BLOCK_SOURCE_INPUT, 5, 9));
+        // Split records (inputs 4 and 5 in block 0x18) with both sides at the
+        // -650 tenths off encoding: level word 0xd76d, pan word 0x0076.
+        let mut words = HashMap::new();
+        for base in [0x18a8u16, 0x18aau16] {
+            words.insert(base, 0xd76d);
+            words.insert(base + 1, 0x0076);
+        }
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.is_empty(),
+            "off split records and off cells agree: {items:?}"
+        );
+
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 4, 8);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 5, 9);
+        assert!(
+            (left.level - -293.98).abs() < 0.01,
+            "left off cell adopts the split off value, got {}",
+            left.level
+        );
+        assert!(
+            (right.level - -293.98).abs() < 0.01,
+            "right off cell adopts the split off value, got {}",
+            right.level
+        );
+
+        // A live host cell against the off record is still a difference.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 4, 8, 0.02, 0.0, 0.0);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.iter().any(|item| item
+                .contains("AN5 -> Phones 7/8 left side: device -293.98 dB")),
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn an_off_split_record_matches_an_off_split_source_cell() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split the AN1/2 pair");
+        device
+            .set_output_linked(1, false)
+            .expect("split the AN 1/2 pair");
+        let mut backend = CoreBackend::new(device);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -300.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -300.0, 0.0, 0.0);
+        let mut words = HashMap::new();
+        words.insert(0x12a0, 0xd76d);
+        words.insert(0x12a1, 0x0076);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.is_empty(),
+            "off split record and off cells agree: {items:?}"
+        );
+
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
+        assert_eq!(left.level, -300.0, "left off cell keeps the off sentinel");
+        assert_eq!(right.level, -300.0, "right off cell keeps the off sentinel");
+    }
+
+    #[test]
     fn a_missing_host_cell_is_off_not_zero_db() {
         use totalcontrol_core::fireface::UcxDump;
 
@@ -14120,6 +14265,23 @@ mod tests {
             let dump = UcxDump::new(backend.device().state_words().clone());
             let items = backend.input_mix_differences(&dump);
             assert!(items.is_empty(), "linked source: {items:?}");
+
+            // Off sends at the split destination: both side cells off, the
+            // stored records at the off encoding, and no difference reported.
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, dest, -293.98, 0.25, 0.0);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, dest + 1, -293.98, -0.25, 0.0);
+            let previous = backend.begin_action();
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, dest, 0, -293.98);
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 1, dest + 1, 0, -293.98);
+            assert_eq!(backend.finish_action(previous), WriteOutcome::Acked);
+            backend.device_mut().flush_control_writes().expect("flush");
+            backend
+                .device_mut()
+                .capture_state_dump(Duration::from_secs(4))
+                .expect("dump");
+            let dump = UcxDump::new(backend.device().state_words().clone());
+            let items = backend.input_mix_differences(&dump);
+            assert!(items.is_empty(), "linked source off: {items:?}");
         }));
         backend
             .device_mut()
@@ -14218,6 +14380,60 @@ mod tests {
             -6.0,
             "the stored send is retained while the source is muted"
         );
+    }
+
+    #[test]
+    fn a_typed_load_settles_monitor_assignments_before_the_link_pass() {
+        use totalcontrol_core::RmeDevice as _;
+
+        // The saved state assigns Main Out to internal pair 1 and leaves
+        // every Phones slot unassigned, so pair 0 (Phones 7/8) is split.
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        {
+            let settings = source.device_mut().settings_mut();
+            settings.main_out = Some(1);
+            settings.main_b_out = Some(2);
+            settings.phones_out = None;
+            settings.phones_2_out = None;
+            settings.phones_3_out = None;
+            settings.phones_4_out = None;
+        }
+        source
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split the Phones pair");
+        source
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("join the input pair");
+        source.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -6.0, 0.0, 0.0);
+        source.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 9, -18.0, 0.0, 0.0);
+        let state = source.persist_live_state();
+
+        // The restoring backend opens with no Main Out assignment, so the
+        // factory fallback would judge pair 0 a Monitor path and refuse
+        // the saved split. The document assignments must win.
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        {
+            let settings = restored.device_mut().settings_mut();
+            settings.main_out = None;
+            settings.main_b_out = None;
+            settings.phones_out = None;
+            settings.phones_2_out = None;
+            settings.phones_3_out = None;
+            settings.phones_4_out = None;
+        }
+        restored
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("start linked");
+        restored.load_live_state(&state).expect("load");
+        assert_eq!(restored.load_failure(), None);
+        assert!(
+            !restored.device().output_linked(0),
+            "the saved Phones split survives the load"
+        );
+        assert_eq!(restored.device().settings().main_out, Some(1));
     }
 
     #[test]
