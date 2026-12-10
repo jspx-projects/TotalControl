@@ -643,7 +643,9 @@ that force on the next track change, when the source stops, when you clear the
 checkbox, or when a client forces the rate itself. A client that sets a force or
 lock is the authority and the checkbox has no effect, even while it stays
 checked. If several sources play at once, TCS follows the most recently started
-one. The checkbox is off by default. It is intended for a player that selects
+one. If the force engages while a track is already playing, restart the
+track: the stream renegotiates its format mid-playback and can sound wrong
+until it does. The checkbox is off by default. It is intended for a player that selects
 the bitrate per track on an RME unit whose rate follows the host (auto bitrate
 select). Leave it off when the source is a DAW: a DAW conducts its own
 graph and must win.
