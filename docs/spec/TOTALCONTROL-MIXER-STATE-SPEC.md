@@ -1728,9 +1728,9 @@ is not a reason to start another pass.
 | Group | Law ids | Evidence |
 |---|---|---|
 | Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | TotalMix FX 2.1 binary decode; link rebuild; typed change-set validation |
-| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; separate store, mirror, exclusive Solo, group fan-out, Main and reconcile laws; typed change-set validation |
+| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; separate store, mirror, exclusive Solo, Main and reconcile laws; group fan-out is partially decoded (`cell_followup` 0x14001bf10: call contract and constants verified, membership-bit semantics open, §14.1); typed change-set validation |
 | Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | TotalMix FX 2.1 binary decode; factory Main Out fallback |
-| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5 and the group decode; `GroupSolo` and `GroupFader` are Cell-row laws |
+| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5; the group fan-out decode is partial (§14.1); `GroupSolo` and `GroupFader` are Cell-row laws |
 | Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 and the reset decode |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
@@ -2009,7 +2009,7 @@ same identities.
 | `MonitorLink` | Event | assigned pair link | a Monitor output pair is linked | `monitor_assignment_law.c` |
 | `MonitorCueTarget` | Event | cue target code and pair | the cue target follows the assignment code | monitor decode; cue tests |
 | `MonitorProtection` | Validation | none | a Monitor pair is not split | factory Main Out test |
-| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group decode; group tests |
+| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group fan-out decode (partial); group tests |
 | `GroupMute` | Event | member mute leaves | the device holds the OR of the individual mute and the group override | group tests |
 | `GroupMembership` | Event | one group member set | membership changes re-apply the enabled group | group tests |
 | `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests; Cell row |
@@ -2157,6 +2157,7 @@ These items need evidence. None changes the model shape.
 | Playback PFL target | Playback PFL | The input PFL target is captured. The playback target uses the same stereo pair law as the working model: pair base writes the target left, odd writes the target right. A TotalMix FX capture of playback PFL decides the mapping. |
 | Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
 | Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
+| Group fan-out membership semantics | Fader-group cell write | `cell_followup` (0x14001bf10) is partially decoded: call sites, delta rule and constants (0.5, −65, −130) are verified against the binary. The group table at 0x140174a60, the loop selectors 14–18, the four Main-row model words, and the `cell_helper_c` gate at 0x14062c970 are not yet traced. |
 
 ### 14.2 Review questions
 
