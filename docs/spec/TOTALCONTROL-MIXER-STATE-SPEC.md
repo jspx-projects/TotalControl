@@ -1761,7 +1761,7 @@ decomposition is not required. The reference reset dispatch and the Windows
 set-body wire order are the evidence for the script shape.
 
 The Windows state blob is built as block-5 scalars, input strips, playback
-strips, output strips, matrix cells, block-3 settings and block-5 names. The
+strips, output strips, block-3 settings, matrix cells and block-5 names. The
 set body is applied in wire order. The TCS load order below is a semantic
 order, not a copy of the Windows sender order.
 
