@@ -863,7 +863,8 @@ action resolves the assigned internal pair and writes both output sides.
 Dim, mono, mute FX, external input, talkback, listenback, cue/PFL and the
 assignments are monitor global fields. Talkback on/off is the host-owned
 `TalkbackEnabled` field. It is stored from the device result and served as
-block-3 `0x0027`. A block-3 monitor action refreshes the `MonitorState` path
+block-3 `0x0027`. In the Remote served state a dim write (block-3 `0x001a`)
+changes no served record. A block-3 monitor action refreshes the `MonitorState` path
 and global fields from the device result, so the model owns the value between
 polls.
 
@@ -952,7 +953,8 @@ owns a PFL field and every destination cell owns a Solo flag. Both persist.
 
 PFL Mode selects the control each input and playback strip presents: the Solo
 button or the PFL button. Changing PFL Mode does not convert, save, clear or
-restore either state.
+restore either state. PFL Solo Exclusive (block-3 `0x0041`) alone selects the
+PFL clear path. PFL Mode (block-3 `0x0023`) does not select the clear path.
 
 PFL Solo Exclusive applies to both kinds independently. Engaging a PFL clears
 the PFL field on every other input and playback. Engaging a Solo clears the
@@ -1729,7 +1731,7 @@ is not a reason to start another pass.
 |---|---|---|
 | Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | TotalMix FX 2.1 binary decode; link rebuild; typed change-set validation |
 | Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | TotalMix FX 2.1 binary decode; separate store, mirror, exclusive Solo, Main and reconcile laws; group fan-out is partially decoded (`cell_followup` 0x14001bf10: call contract and constants verified, membership-bit semantics open, §14.1); typed change-set validation |
-| Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | TotalMix FX 2.1 binary decode; factory Main Out fallback; Cue/PFL clear-path selection and Full Mode cue routing are partial (§14.1) |
+| Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | TotalMix FX 2.1 binary decode; factory Main Out fallback; Full Mode cue routing is partial (§14.1) |
 | Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5; the group fan-out decode is partial (§14.1); `GroupSolo` and `GroupFader` are Cell-row laws |
 | Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 and the reset decode |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
@@ -2036,7 +2038,7 @@ same identities.
 | `OutputStripLeaf` | Event | output DSP strip leaf | the strip leaf follows its own write path | `cell_main_law_ucx.c` §6.4.7; DSP tests |
 | `OutputReference` | Event | output reference-level group | one code writes AN 1/2, AN 3/4, AN 5/6 or the Phones pair and every member | `strip_fields_ucx.c` §6; group tests |
 | `ReferenceGroup` | Derivation | the other members of a reference group | every member and the group setting take the written code | `strip_fields_ucx.c` §6; group tests |
-| `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | `model_setter.c`; `monitor_global_law.c` (PFL clear path; selecting test open, §14.1); exclusive PFL and Solo tests |
+| `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | `model_setter.c`; `monitor_global_law.c` (PFL clear path; Exclusive alone selects it, §7.3); exclusive PFL and Solo tests |
 | `SetFieldStore` | Event | one channel field | the addressed field takes the requested value | §7.1; channel set tests |
 | `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal, including every EQ and dynamics numeric field; reference levels use `ReferenceGroup` instead | linked-strip and linked-EQ tests |
 | `SetDerivedReconcile` | Derivation | derived cells or Main row | a dependent send or display is refreshed | §7.1 and `Cell` row |
@@ -2158,7 +2160,7 @@ These items need evidence. None changes the model shape.
 | Multi-PFL wire records | PFL, exclusive off | Several PFL buttons can be active while exclusive is off. The second and later PFL wire records are not captured. |
 | Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
 | Group fan-out membership semantics | Fader-group cell write | `cell_followup` (0x14001bf10) is partially decoded: call sites, delta rule and constants (0.5, −65, −130) are verified against the binary. The group table at 0x140174a60 is decoded (single bits 0–4 and 6–16, aggregate masks at indices 5, 6, 12, 13). The per-bit model words, the four Main-row model words, and the `cell_helper_c` gate at 0x14062c970 are not yet traced. |
-| PFL exclusive clear-path selection | PFL enable write | The strip setter clears field `0x0a` on every other input and playback channel before an enable. The condition that selects the clear path (PFL Mode, Exclusive, or either) is not traced. Talkback/Listenback source-cell laws are decoded; Talkback dim interaction has no decode statement. |
+| Full Mode cue routing | Cue channel, Full Mode | Block-3 `0x0018` is the cued output display channel in Full Mode. Which output signal the cue routes in Full Mode has no decode statement beyond the assignment mirror. |
 | UC mixer laws | UC cell, link and fader writes | Only raw setter dumps exist (`uc_setters/`). The UC output join rule, UC matrix level packing and UC phase storage in the cell law are not annotated. |
 
 ### 14.2 Review questions
