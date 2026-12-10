@@ -1361,24 +1361,20 @@ pub struct MeterSnapshot {
 /// below it so a decaying peak stops shortly after it leaves the scale.
 const METER_ACTIVE_FLOOR: f32 = 0.0005;
 
-/// Interim OVR count until the global host setting is wired into the
-/// service.  This is the TotalMix default.
-const OVR_FULL_SCALE_SAMPLES: u8 = 3;
-
 /// Gate the device's own consecutive-over counts.  The UC counts the
 /// samples at or above full scale inside each record window and clears
 /// the count with the next sample below full scale, so an over flag in
 /// the snapshot is the device's per-window count compared with the
 /// global OVR sample preference; the host runs no sample counting of
 /// its own.
-fn over_flags(held: &mut Option<[bool; 18]>, fresh: Option<&[u8]>) {
+fn over_flags(held: &mut Option<[bool; 18]>, fresh: Option<&[u8]>, threshold: u8) {
     let Some(fresh) = fresh else {
         *held = None;
         return;
     };
     let out = held.get_or_insert([false; 18]);
     for i in 0..18 {
-        out[i] = fresh.get(i).copied().unwrap_or(0) >= OVR_FULL_SCALE_SAMPLES;
+        out[i] = fresh.get(i).copied().unwrap_or(0) >= threshold;
     }
 }
 
@@ -1400,6 +1396,7 @@ pub struct DeviceService {
     commands: CommandSender,
     snapshot: Arc<Mutex<Snapshot>>,
     meters: Arc<Mutex<MeterSnapshot>>,
+    ovr_samples: Arc<std::sync::atomic::AtomicU8>,
     updates: Option<Receiver<Snapshot>>,
     join: Option<JoinHandle<()>>,
 }
@@ -1418,7 +1415,13 @@ pub fn requested() -> bool {
 
 impl DeviceService {
     /// Take ownership of `device` and start the service thread.
-    pub fn spawn(mut device: DeviceHandle) -> Self {
+    /// `ovr_samples` is the global OVR trigger count; change it live
+    /// with [`DeviceService::set_ovr_samples`].
+    pub fn spawn(mut device: DeviceHandle, ovr_samples: u8) -> Self {
+        let ovr_samples = Arc::new(std::sync::atomic::AtomicU8::new(ovr_samples.clamp(
+            crate::host_settings::OVR_SAMPLES_MIN,
+            crate::host_settings::OVR_SAMPLES_MAX,
+        )));
         let initial = live_scene(&device);
         let info = capture_info(&device);
         let snapshot = Arc::new(Mutex::new(Snapshot {
@@ -1437,6 +1440,7 @@ impl DeviceService {
 
         let thread_snapshot = Arc::clone(&snapshot);
         let thread_meters = Arc::clone(&meters);
+        let thread_ovr = Arc::clone(&ovr_samples);
         let join = thread::Builder::new()
             .name("totalcontrol-device-service".into())
             .spawn(move || {
@@ -1445,6 +1449,7 @@ impl DeviceService {
                     inbox,
                     thread_snapshot,
                     thread_meters,
+                    thread_ovr,
                     updates_tx,
                 );
             })
@@ -1454,9 +1459,21 @@ impl DeviceService {
             commands,
             snapshot,
             meters,
+            ovr_samples,
             updates: Some(updates_rx),
             join: Some(join),
         }
+    }
+
+    /// Set the global OVR trigger count (consecutive full-scale
+    /// samples), clamped to the offered range.
+    pub fn set_ovr_samples(&self, samples: u8) {
+        let clamped = samples.clamp(
+            crate::host_settings::OVR_SAMPLES_MIN,
+            crate::host_settings::OVR_SAMPLES_MAX,
+        );
+        self.ovr_samples
+            .store(clamped, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The current model snapshot.
@@ -1581,6 +1598,7 @@ fn run(
     inbox: Arc<CommandInbox>,
     snapshot: Arc<Mutex<Snapshot>>,
     meters: Arc<Mutex<MeterSnapshot>>,
+    ovr_samples: Arc<std::sync::atomic::AtomicU8>,
     updates: Sender<Snapshot>,
 ) {
     let mut last_scene = Instant::now();
@@ -1756,8 +1774,17 @@ fn run(
                 }
                 out
             });
-            over_flags(&mut m.playback_ovr, playback_over_runs.as_deref());
-            over_flags(&mut m.output_ovr, output_over_runs.as_deref());
+            let ovr_threshold = ovr_samples.load(std::sync::atomic::Ordering::Relaxed);
+            over_flags(
+                &mut m.playback_ovr,
+                playback_over_runs.as_deref(),
+                ovr_threshold,
+            );
+            over_flags(
+                &mut m.output_ovr,
+                output_over_runs.as_deref(),
+                ovr_threshold,
+            );
             m.fx = fx;
             m.fx_overload = overload;
             m.connected = connected;
@@ -1966,7 +1993,7 @@ mod tests {
 
     #[test]
     fn a_failed_device_write_reaches_the_mirror() {
-        let mut service = DeviceService::spawn(mock());
+        let mut service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
             "the initial snapshot arrives"
@@ -1999,7 +2026,7 @@ mod tests {
 
     #[test]
     fn the_service_publishes_a_snapshot_and_applies_commands() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
 
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
@@ -2028,7 +2055,7 @@ mod tests {
     /// the reapply fires.
     #[test]
     fn the_mirror_rate_setter_updates_the_local_scene_at_once() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
             "the initial snapshot arrives"
@@ -2052,7 +2079,7 @@ mod tests {
 
     #[test]
     fn meters_are_published_without_the_model_changing() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| service.meters().at.is_some()),
             "the meter snapshot is written"
@@ -2068,7 +2095,7 @@ mod tests {
     /// the loop's structural property.
     #[test]
     fn a_slow_command_freezes_meter_publication() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| service.meters().at.is_some()),
             "the meter snapshot is written"
@@ -2102,7 +2129,7 @@ mod tests {
     /// closures keep their order.
     #[test]
     fn a_command_backlog_delays_later_commands() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
             "the initial snapshot arrives"
@@ -2129,7 +2156,7 @@ mod tests {
 
     #[test]
     fn stop_preempts_a_command_backlog() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| !service.snapshot().scene.outputs.is_empty()),
             "the service starts"
@@ -2205,7 +2232,7 @@ mod tests {
                 return;
             }
         };
-        let service = DeviceService::spawn(device);
+        let service = DeviceService::spawn(device, 3);
         assert!(wait_for(|| service.snapshot().connected), "device connects");
         let scene = service.snapshot().scene;
         let orig17 = scene.outputs[17].volume;
@@ -2283,14 +2310,14 @@ mod tests {
 
     #[test]
     fn the_meter_bus_carries_the_device_ballistics() {
-        let uc = DeviceService::spawn(DeviceHandle::Mock(MockDevice::open_uc().unwrap()));
+        let uc = DeviceService::spawn(DeviceHandle::Mock(MockDevice::open_uc().unwrap()), 3);
         assert!(
             wait_for(|| uc.meters().at.is_some()),
             "the UC meter snapshot is written"
         );
         assert_eq!(uc.meters().ballistics, MeterBallistics::TOTALMIX_UC);
         uc.stop();
-        let ucx = DeviceService::spawn(mock());
+        let ucx = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| ucx.meters().at.is_some()),
             "the UCX meter snapshot is written"
@@ -2301,7 +2328,7 @@ mod tests {
 
     #[test]
     fn the_vu_fallback_setting_sets_the_bar_release_only() {
-        let uc = DeviceService::spawn(DeviceHandle::Mock(MockDevice::open_uc().unwrap()));
+        let uc = DeviceService::spawn(DeviceHandle::Mock(MockDevice::open_uc().unwrap()), 3);
         assert!(
             wait_for(|| uc.meters().at.is_some()),
             "the UC meter snapshot is written"
@@ -2331,7 +2358,7 @@ mod tests {
 
     #[test]
     fn the_mirror_derives_routing_from_the_scene_level() {
-        let mut service = DeviceService::spawn(mock());
+        let mut service = DeviceService::spawn(mock(), 3);
         let updates = service.take_updates().expect("the update receiver");
         let mut mirror = super::Mirror::new(
             service.snapshot(),
@@ -2383,7 +2410,7 @@ mod tests {
         let caps = device.capabilities();
         let order = device.output_display_order();
         let model = device.canonical_model().to_string();
-        let service = DeviceService::spawn(device);
+        let service = DeviceService::spawn(device, 3);
         let info = service.snapshot().info;
         assert_eq!(info.capabilities, caps);
         assert!(info.capabilities.fx, "the UCX mock has an FX bus");
@@ -2394,7 +2421,7 @@ mod tests {
 
     #[test]
     fn a_live_signal_marks_the_meter_bus_active() {
-        let service = DeviceService::spawn(mock());
+        let service = DeviceService::spawn(mock(), 3);
         assert!(
             wait_for(|| service.meters().active),
             "the mock's live levels mark the bus active"
@@ -2510,7 +2537,7 @@ mod tests {
 
     #[test]
     fn runtime_dim_latches_and_reaches_the_saved_scene() {
-        let mut service = DeviceService::spawn(mock());
+        let mut service = DeviceService::spawn(mock(), 3);
         let updates = service.take_updates().expect("the update receiver");
         let mut mirror = super::Mirror::new(
             service.snapshot(),
@@ -2549,7 +2576,7 @@ mod tests {
 
     #[test]
     fn a_mirror_applies_updates_and_sends_commands() {
-        let mut service = DeviceService::spawn(mock());
+        let mut service = DeviceService::spawn(mock(), 3);
         let updates = service.take_updates().expect("the update receiver");
         let mut mirror = super::Mirror::new(
             service.snapshot(),
