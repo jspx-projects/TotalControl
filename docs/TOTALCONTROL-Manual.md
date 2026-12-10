@@ -630,10 +630,11 @@ graph's current rate; a second stream at another rate is resampled, because the
 device has one clock.
 
 **Following the source rate.** Some players request a rate for each track.
-DeaDBeeF re-links its stream on a track change and requests the file rate. When
-DeaDBeeF is the only active stream, PipeWire may move the card to that rate on
-its own; if another stream already holds the graph at a different rate,
-PipeWire keeps its rate and resamples the new track. Tick **Force graph to
+DeaDBeeF re-links its stream on a track change and requests the file rate.
+PipeWire applies that request when the track's stream starts while the graph
+is idle. While the graph is already playing, PipeWire keeps its rate and
+resamples the new track; another playing stream is not the deciding factor.
+Tick **Force graph to
 source rate** under the **Source** row to follow the playing source. TCS reads
 the active source's rate and writes it as the graph default. If the running
 card stays at another rate for 300 ms and no client forces or locks the rate,
@@ -666,9 +667,10 @@ pending default for the next graph.
 The device has one clock, so the graph has one rate. While a stream is already
 playing, a new stream at a different rate is resampled to the graph rate — two
 applications cannot play at different native rates at the same time. A player
-that recreates its stream on each track requests the new rate. When it is the
-only active stream, PipeWire may move the card by itself; when another stream
-holds the graph, the new track is resampled until that stream stops. With the
+that recreates its stream on each track requests the new rate. PipeWire
+applies that request when the new stream starts while the graph is idle.
+While the graph keeps playing, the new track is resampled until the graph
+stops or restarts. With the
 source-rate lock on, TCS writes the track rate as the graph default and, if the
 running card stays elsewhere for 300 ms, applies a fallback force until the
 next track change. The interface publishes its supported rates to PipeWire, so
@@ -689,8 +691,12 @@ the default is 512 frames at every rate. Two milliseconds (96, 192 and 384
 frames) is the pitch-safe value: it leaves one graph cycle of slack for the
 pitch slider. On the UC PC and UCX IF5
 interrupt transports the value must also be a whole multiple of the period
-floor; the picker omits the values that are not. A rate change raises a stored value below the new stability minimum to
-that minimum. While a stream runs the picker is a report of the running
+floor; the picker omits the values that are not. A rate change that TCS
+follows automatically raises a stored value below the new pitch-safe minimum
+to that minimum, so following a source never leaves playback on a 1 ms
+buffer. With **Force graph to source rate** on, the picker likewise starts
+at the pitch-safe value; with it off, your own choice may go down to the
+1 ms minimum. While a stream runs the picker is a report of the running
 buffer; changes apply at the next stream start, where the graph re-prepares
 with the new period and the driver prefill gate covers the transient. A
 DAW or client that sets its own quantum (a PipeWire node force or lock, or
@@ -714,13 +720,11 @@ quantum is the host term. `Latency in` is the capture queue plus the device
 input path; it shows `—` when nothing captures. Section [Latency](#14-latency)
 has the full model and the per-rate tables.
 
-Rate and quantum changes apply whether or not audio is playing. While a stream
-plays, TCS writes the new default and asks the graph to re-prepare the running
-PCM; the player keeps running. If the running stream keeps its period, the
-selected value is shown as pending and the `Period` row carries the running
-period. A rate change follows the source: TCS adopts the new rate
-as the default for the next start and does not interrupt the playing stream;
-with the source-rate lock on, the fallback force applies as described above.
+While a stream plays, TCS does not interrupt playback for a rate or quantum
+change. A rate change adopts the running rate as the default for the next
+start; with the source-rate lock on, the fallback force applies as described
+above. A quantum change is stored only; the picker keeps reporting the
+running buffer and the stored value applies at the next stream start.
 When nothing is
 playing, TCS writes the graph defaults; the suspended device keeps its last rate
 until the next stream opens, and that stream uses the default or its own
