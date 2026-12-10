@@ -39,7 +39,7 @@ static unsigned int fixed_rate;
  * with 0x00005A5A instead of the inherited memory so that a reader's
  * preserved zero can be distinguished from never-written memory.  Values
  * are near-silent in both formats: float32 denormal and s32 DC null. */
-static bool ff_poison = true;
+static bool ff_poison;
 /* The snd-hwdep ABI this module implements.  Read-only: tooling checks it
  * before and after loading so a stale build cannot be used by a newer host. */
 static unsigned int hwdep_abi = FF_ABI_VERSION;
@@ -2816,6 +2816,7 @@ static void ff_status_complete(struct urb *urb)
 
 	switch (urb->status) {
 	case 0:
+		atomic_inc(&chip->status_urbs);
 		break;
 	case -ENOENT:
 	case -ECONNRESET:
@@ -4243,6 +4244,13 @@ static void ff_card_free(struct snd_card *card)
 
 	cancel_work_sync(&chip->recover_work);
 	cancel_work_sync(&chip->prefill_work);
+	/* Probe-failure path reaches here without ff_disconnect ever
+	 * running; remove the debugfs directory here too (disconnect
+	 * NULLs the pointer after removing it, so this never doubles). */
+	if (chip->debugfs) {
+		debugfs_remove_recursive(chip->debugfs);
+		chip->debugfs = NULL;
+	}
 	ff_hwdep_cleanup(chip);
 	ff_midi_cleanup(chip);
 	if (chip->status_intf) {

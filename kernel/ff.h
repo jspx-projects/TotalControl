@@ -507,6 +507,7 @@ struct ff {
 	struct usb_interface *status_intf;
 	struct urb *status_urb;
 	u8 *status_buf;
+	atomic_t status_urbs;	/* completed status URBs (DIAGNOSTICS) */
 	bool status_active;
 	unsigned long status_armed_at;
 	struct work_struct recover_work;
