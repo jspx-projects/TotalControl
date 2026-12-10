@@ -26,11 +26,16 @@ The user-facing explanation is in
 | Desired rate | The rate the user asks TCS to use as the idle/default rate. |
 | Desired quantum or period | The value the user asks TCS to use as the default quantum or period. It is always at or above the stability minimum. |
 | PCM owner | The process that holds the PCM, read from `owner_pid`. |
-| Source | A playback client that requests a rate or quantum on its own node (`node.rate`, `node.quantum`). A request is not an authority. |
-| Source rate | The rate a source requests in `node.rate`. |
+| Source | A playback client. A source may carry a requested rate and a latency request on its node. A request is not an authority. |
+| Source rate | The rate a source requests in `node.rate`, as a fraction `1/rate`. |
+| Latency request | The graph quantum a source suggests in `node.latency`, as a fraction `frames/rate`. There is no `node.quantum` input to PipeWire's decision. |
+| Active source | The source TCS follows under the source-rate lock: the newest running source that reports a source rate. This is a TCS policy. PipeWire's selection rule is different (§5.2). |
 | Source-rate lock | The opt-in setting that writes the source rate as the graph default and applies a fallback `clock.force-rate` only while a running PCM stays at another rate. |
 | Authority | The entity that determines an actual value. |
 | Conductor | A PipeWire client that sets `node.force-rate` or `node.force-quantum`, or locks with `node.lock-rate` or `node.lock-quantum`. |
+| Allowed rates | The rate list in `clock.allowed-rates` (configured as `default.clock.allowed-rates`). PipeWire snaps a requested or default rate to this list. |
+| Driver node | The PipeWire node that clocks a group of linked nodes. PipeWire decides the rate and the quantum per driver node. |
+| Running driver | The driver node is in the running state and processing its group. |
 | Idle | No PCM owner and no host stream. |
 | External clock | The unit is slaved to an external input; the device rate is the external rate. |
 | Period floor | The smallest period the driver accepts at a rate: one USB URB, reported by the driver envelope. |
@@ -50,9 +55,11 @@ authority.
   owner sets the actual rate and quantum or period.
 - TCS reads the actual values and adopts them.
 - TCS writes non-forcing defaults and requests.
-- A source's `node.rate` is a request. PipeWire may honour it when the source
-  is the only active stream; it keeps its graph rate and resamples the source
-  when another active stream pins a different rate.
+- A source's `node.rate` is a request. PipeWire applies a request only at a
+  recalculation where §5.2 permits a rate change. While the driver node runs,
+  PipeWire keeps the current rate and resamples every source at another rate.
+  The number of active streams does not decide this. The driver node's state
+  decides this.
 - The source-rate lock is a follow: while it is enabled, TCS writes the
   source rate as `clock.rate` (the graph default). If a running PCM stays at
   another rate for 300 ms, and no node or global force conducts the rate, TCS
@@ -67,8 +74,8 @@ authority.
 - TCS does not hold a playback stream. The bounded quantum transfer opens a
   short capture, confirms the new period, and closes it.
 - A conductor's force or lock wins over a TCS default, over the source-rate
-  lock and over the quantum picker. A source's own `node.quantum` wins over
-  the default.
+  lock and over the quantum picker. A source's latency request participates in
+  the quantum decision under §5.2. The smallest latency request wins there.
 
 The actual values are read from ground truth:
 
@@ -92,21 +99,22 @@ confirmed is reported as not applied.
 |---|---|---|---|---|
 | Idle, PipeWire | graph defaults | graph defaults | `clock.rate` / `clock.quantum` | desired and actual, or unknown |
 | Idle, no sound server | none | none | `SET_RATE` for the device rate on the internal clock; the desired quantum or period is stored | device rate; desired value; guidance |
-| PipeWire, source request, no conductor | the source request may move a free graph; otherwise the graph default | graph defaults, landed at the next stream start | `clock.rate` / `clock.quantum`; a fallback `clock.force-rate` while the source-rate lock is on and a running PCM stays elsewhere | actual rate and quantum; source and source rate |
+| PipeWire, source request, no conductor | the incumbent rate while the driver runs; at a permitted recalculation, the largest source request snapped to the allowed rates, else the graph default snapped likewise | §5.2 quantum decision; a TCS change applies idle (§5.2) | `clock.rate` / `clock.quantum`; a fallback `clock.force-rate` while the source-rate lock is on and a running PCM stays elsewhere | actual rate and quantum; source and source rate |
 | PipeWire, conductor | conductor | conductor | defaults only; a conductor force or lock wins | actual, desired, conductor name |
 | JACK | `jackd -r` (server rate) | `jackd -p` and `-n` | nothing while running; `SET_RATE` while idle | actual rate, period, buffer; owner |
 | Direct ALSA | DAW `hw_params` (PCM rate) | DAW `hw_params` | nothing while running; `SET_RATE` while idle | actual rate, period, buffer; owner |
 | External clock | external input | path rules above | no rate write | device rate; graph/DAW mismatch |
 
-A PipeWire graph with no conductor still has a graph authority. TCS's defaults
-apply to the next graph start or re-prepare. A source that recreates its stream
-on a track change requests the new rate. When it is the only active stream,
-PipeWire may renegotiate the device to that rate without a TCS force; when
-another active stream pins the graph, the request is resampled and the source
-stays at the graph rate until TCS applies the fallback force. A conductor's
-force or lock takes precedence over the defaults and over the source-rate lock.
-The fallback force is not held across a source-rate change, so a source can
-always request its own next rate.
+A PipeWire graph with no conductor still has a graph authority: the scheduler
+decision in §5.2, per driver node. TCS's defaults enter that decision as the
+fallback rate and quantum. A source that recreates its stream on a track
+change requests the new rate. PipeWire applies that request at the next
+permitted recalculation: when the driver node is idle or suspended at a stream
+start, or a force release restores the rate. While the driver runs, the
+request is resampled and the card stays at the incumbent rate until TCS
+applies the fallback force. A conductor's force or lock takes precedence over
+the defaults and over the source-rate lock. The fallback force is not held
+across a source-rate change, so a source can always request its own next rate.
 
 ## 4. Desired values
 
@@ -120,9 +128,17 @@ They are preferences, not guarantees. The actual values always win.
 
 - The desired quantum or period defaults to 512 frames when the driver
   accepts it at the active rate, else to the stability minimum.
-- A rate change raises a stored value below the new stability minimum.
-  The raised value is persisted; the `clock.quantum` default is written
-  only while no stream runs.
+- An explicit user choice may go down to the stability minimum. The
+  warnings in §6 cover values below the pitch-safe minimum.
+- An automatic rate adoption raises a stored value below the pitch-safe
+  minimum at the new rate to that pitch-safe minimum. Automatic adoption
+  is an owner takeover, a graph rate change TCS adopts, and a source-rate
+  lock follow. The raised value is persisted. The system, not the user,
+  made this choice. The system therefore guarantees the safe buffer.
+  The `clock.quantum` default is written only while no stream runs (§8).
+- While the source-rate lock is on, the picker floor is the pitch-safe
+  minimum at the current rate. The lock makes rate following automatic.
+  Automatic following and discretionary low buffers do not combine.
 - The desired values persist across a stream release. TCS does not restore an
   older actual rate or quantum after an owner releases.
 - The desired rate is used as the idle/default rate. On JACK and direct ALSA
@@ -177,20 +193,91 @@ An idle path has no PCM owner and no host stream.
 
 PipeWire has two rate levels: the graph **default** (`clock.rate`) and the
 running **graph rate** (the open PCM rate). The quantum has one level, the
-graph cycle (`clock.quantum`). The source-rate lock and the quantum transfer are
-two explicit exceptions to the default-only rule.
+graph cycle (`clock.quantum`). The allowed rates are a third input to the
+rate decision. The source-rate lock and the quantum transfer are two explicit
+exceptions to the default-only rule.
+
+PipeWire recalculates the rate and the quantum per driver node. A settings
+change triggers a recalculation. A property change on an active node triggers
+a recalculation. Node and link activation changes trigger a recalculation.
+`pw-dump` shows the requests, forces and locks a node carries. `pw-dump` does
+not show which decision row applied. TCS therefore reads the actual rate and
+quantum from the PCM and the settings metadata. TCS never infers authority
+from a request alone.
+
+**Rate decision.** The first matching row applies.
+
+| # | Condition | Result |
+|---|---|---|
+| 1 | Global `clock.force-rate` is non-zero | The forced rate. PipeWire re-prepares the driver (suspend, then resume). A force clears every lock. |
+| 2 | A follower node carries `node.force-rate` | The most recently set follower force wins. PipeWire re-prepares the driver. A node force of `0` means the node's source rate. |
+| 3 | A force applied earlier is gone and the driver is runnable | Recompute by rows 5–6. This is the restore path on force release. |
+| 4 | Any follower carries `node.lock-rate`, or the driver must resume, or no follower runs, or the driver runs | Keep the current rate. |
+| 5 | Otherwise | The largest source rate among the followers. If no follower requests a rate, `clock.rate`. |
+| 6 | always | Snap the result to the allowed rates. A listed rate applies exactly. An unlisted rate never becomes the graph rate by request or by default. |
+
+Row 4 is the common case under playback. A source rate request never moves a
+running graph. The source is resampled to the incumbent rate. A request
+applies only in rows 5–6: at a stream start while the driver is idle or
+suspended, or on the restore path. A player that recreates its stream per
+track presents its request at such a start. A player that keeps one stream
+open presents its request while the driver runs. That request is resampled
+until a permitted recalculation or a force.
+
+A global force bypasses the allowed-rates snap. A `settings.check-rate` of
+`true` rejects a force outside the allowed rates. The upstream default is
+`false`. TCS verifies the forced rate from `hw_params` in every case.
+
+**Quantum decision.** The first matching row applies.
+
+| # | Condition | Result |
+|---|---|---|
+| 1 | Global `clock.force-quantum` is non-zero | The forced quantum. PipeWire re-prepares the driver. |
+| 2 | A follower node carries `node.force-quantum` | The most recently set follower force wins. PipeWire re-prepares the driver. |
+| 3 | A force applied earlier is gone and the driver is runnable | Recompute by row 5. |
+| 4 | Any follower carries `node.lock-quantum`, or the driver must resume, or no follower runs | Keep the current quantum. |
+| 5 | Otherwise | The smallest latency request among the followers, scaled to the current rate. If no follower requests a latency, `clock.quantum`. Clamp to `clock.min-quantum`–`clock.max-quantum` and to the quantum floor/limit. Round down to a power of two when `clock.power-of-two-quantum` is on and no force applies. |
+
+A non-force quantum change applies at the next graph cycle. A force quantum
+re-prepares the driver. PipeWire can change the quantum of a running graph.
+TCS policy is stricter (§4): a TCS quantum change while a stream runs is
+stored only.
+
+**What clients set.** Each row is the property the client puts on its node.
+
+| Client | Rate property | Quantum property |
+|---|---|---|
+| Native PipeWire stream | As the application sets it | As the application sets it |
+| PipeWire ALSA plugin (pipewire-alsa) | `node.rate` = `1/hw_params rate`, updated when the application's `hw_params` change | `node.latency` from the application's period |
+| PipeWire PulseAudio server | `node.rate` = `1/negotiated rate` | `node.latency` from the negotiated buffer attributes |
+| PipeWire JACK (`jack_set_sample_rate`, `jack_set_buffer_size`) | `node.force-rate`, or the global `clock.force-rate` | `node.lock-quantum` = `true`, plus `node.force-quantum` or the global `clock.force-quantum` |
+| `PIPEWIRE_QUANTUM` environment | `node.force-rate` (a conductor) | `node.force-quantum` (a conductor) |
+| `PIPEWIRE_RATE` environment | `node.rate` only | — |
+
+**TCS policy on PipeWire.** These bullets are TCS choices inside the
+mechanism above. They are not PipeWire rules.
 
 - TCS writes `clock.rate` and `clock.quantum` as defaults. A conductor's
   `node.force-rate`, `node.lock-rate`, `node.force-quantum` or
   `node.lock-quantum` wins.
-- A source's `node.rate` is a request. A running graph renegotiates the device
-  to the request when the source is the only active stream. When another
-  active stream pins a different rate, the graph keeps its rate and the request
-  is resampled. The source does not become a conductor. When several sources
-  play, the newest stream (by PipeWire object serial) is the active source.
+- TCS keeps the allowed rates equal to the connected device's rate envelope.
+  The packaged PipeWire configuration declares the nine Fireface rates. At
+  connect, TCS applies the connected envelope and saves the replaced list.
+  TCS restores the saved list on clean exit only while the live list is still
+  the list TCS wrote. Without this, `clock.rate` and source requests snap to
+  the configured list instead of the device list.
 - A global `clock.force-rate` overrides every node force and lock. TCS writes
   it only as the source-rate-lock fallback; it never writes it while a node or
   another global force conducts, and it never clears another client's force.
+  TCS clears its fallback force only while the live force still equals the
+  value TCS applied.
+- The fallback force is necessary only for the opted-in behaviour: moving the
+  rate of an already-running graph to the active source's rate. PipeWire's
+  own behaviour in that case is resampling, and needs no force. A lone player
+  that starts from idle, or recreates its stream per track, gets its rate by
+  rows 5–6 with no TCS force. The force re-prepares the driver. That suspends
+  and resumes the graph. Every other stream resamples to the forced rate.
+  The force is therefore opt-in, off by default, and released promptly (§4).
 - The source-rate lock is off by default. While it is on and a running source
   reports a rate, TCS writes that rate as `clock.rate`. If the running PCM
   stays at another rate for 300 ms and no conductor owns the rate, TCS writes
@@ -198,6 +285,11 @@ two explicit exceptions to the default-only rule.
   The force is released when the source rate changes, the source stops, the
   lock is turned off, or a conductor appears. It is not held across a
   source-rate change, so the next source can request its own rate.
+- The active source under the lock is the newest running source that reports
+  a rate, by PipeWire object serial. PipeWire's row 5 instead takes the
+  largest source rate among all followers at a permitted recalculation. The
+  two selections differ when several sources play. TCS's selection is the
+  policy the user opted into with the lock. §11 records the open decision.
 - The running quantum is the graph cycle. PipeWire serves it as one or two
   ALSA periods; `hw_params` confirms the relation (period equals the quantum,
   or twice the period equals the quantum). The Pro Audio policy keeps the
@@ -206,11 +298,11 @@ two explicit exceptions to the default-only rule.
   scales with the quantum, so it does not cap the quantum. The driver's buffer
   minimum and the `buffer > period + headroom` wake rule hold at every accepted
   quantum.
-- A source that sets `node.quantum` keeps its own quantum, and a conductor's
-  force or lock overrules the TCS default. Otherwise TCS owns the quantum:
-  the picker offers driver-valid values from the stability minimum upward,
-  the default is 512 frames, and a rate change raises a stored value below
-  the new stability minimum.
+- A source's latency request participates in row 5 of the quantum decision.
+  A conductor's force or lock overrules the TCS default. Otherwise TCS owns
+  the quantum: the picker offers driver-valid values from the stability
+  minimum upward with the lock off, and from the pitch-safe minimum upward
+  with the lock on (§4). The default is 512 frames.
 - Quantum changes land only while idle. While idle, TCS writes the default,
   pins the scheduling policy, forces the target `clock.force-quantum` to
   activate the graph at the target, confirms the playback and capture
@@ -229,15 +321,27 @@ two explicit exceptions to the default-only rule.
 
 ### 5.3 JACK
 
+This section is the real `jackd`/`jackdbus` server. The server opens the ALSA
+PCM directly (`jackd -d alsa -d hw:<card>`). A DAW on PipeWire's JACK
+emulation is not this path. That DAW is a PipeWire client under §5.2, and the
+PCM owner comm is `pipewire`.
+
 `jackd` owns the PCM.
 
 - The rate is `jackd -r` (the server rate); the period is `jackd -p`; the
-  period count is `jackd -n`.
-- TCS reads `hw_params` and reports the actual rate, period and buffer.
-- TCS writes nothing while jackd runs. The rate and period controls are
+  period count is `jackd -n`. jackd fixes these values at server start for
+  the server's lifetime. A JACK client receives the server rate. No client
+  sets a graph rate on this path.
+- TCS detects this path from the PCM owner comm (`jackd` or `jackdbus`).
+- TCS reads `hw_params` and reports the actual rate, period and buffer. The
+  `hw_params` values are the truth. TCS does not assume they equal the launch
+  arguments.
+- TCS writes nothing while jackd runs. TCS writes no PipeWire clock value
+  expecting an effect on a card jackd owns. The rate and period controls are
   read-only reports with the owner named.
 - While idle, `SET_RATE` may set the device rate.
-- Changing the rate or period requires restarting jackd. The UI and manual
+- Changing the rate or period requires restarting jackd (for `jackdbus`,
+  stopping and starting the server with new parameters). The UI and manual
   give the matching command. The desired quantum or period is guidance.
 - The engine heading is `AUDIO ENGINE · JACK`.
 
@@ -320,10 +424,13 @@ pitch_safe = 2 × stability_min
 ```
 
 Below it, varispeed can miss follower cycles and silence playback. The picker
-offers driver-valid values from the stability minimum upward; the pitch-safe
-minimum is a warning threshold, not the picker floor, and 512 frames is the
+offers driver-valid values from the stability minimum upward for an explicit
+user choice with the lock off. The pitch-safe minimum is the floor for an
+automatic adoption and for picking while the lock is on (§4). It stays a
+warning threshold for an explicit choice below it. 512 frames is the
 default when nothing is stored. A value stored below the stability minimum
-for a new rate is raised to that minimum when the rate changes. While pitch
+for a new rate is raised to that minimum by an explicit re-choice at the new
+rate, and to the pitch-safe minimum by an automatic adoption. While pitch
 is active, any value below the pitch-safe minimum carries the warning
 "Pitch needs N+ samples at this rate; raise the buffer." A value below the
 stability minimum carries the warning "Audio stream can stutter below
@@ -360,10 +467,11 @@ The GUI specification owns the layout. This section owns the meaning.
   the derived `Ring buffer` are shown as their own rows.
 - The `Buffer` picker is editable only while idle: no external owner and no
   running stream. It lists driver-valid values from the stability minimum
-  upward. While idle a change writes the default and lands it through the
+  upward with the lock off, and from the pitch-safe minimum upward with
+  the lock on (§4). While idle a change writes the default and lands it through the
   bounded transfer. While a stream runs the picker reports the running
   quantum; a stored change applies at the next stream start. A conductor's
-  value or a source's own quantum overrules the TCS default while it runs.
+  value or a source's latency request overrules the TCS default while it runs.
 - The `Latency out` row is `snd_pcm_delay + A(rate)`; while idle the graph
   quantum is the host term. The `Latency in` row is the capture
   `snd_pcm_delay + B(rate)`, and `—` when no capture stream or no measured span
@@ -390,7 +498,7 @@ The GUI specification owns the layout. This section owns the meaning.
 | Desired rate change | None | Write `clock.rate` default, or `SET_RATE` while idle on the internal clock | Actual rate confirmed, or reported as owner-controlled/pending |
 | Desired quantum change | No stream runs | Write `clock.quantum` default, pin the policy, force the target quantum to activate, confirm the running period, release the force | Actual period confirmed, or reported as pending |
 | Desired quantum change while running | A stream runs | Store the value only; write nothing to the running graph | Stored default applies at the next stream start |
-| Graph rate change | A source, conductor or idle change moves the rate | Adopt the running rate as the desired rate and graph default; raise the stored desired quantum to the new stability minimum (persisted; the `clock.quantum` default is written only while no stream runs); update the policy props for the next re-prepare; no re-prepare is forced | Stored defaults carry the new rate; the running graph is undisturbed |
+| Graph rate change | A source, conductor or idle change moves the rate | Adopt the running rate as the desired rate and graph default; raise a stored desired quantum below the new pitch-safe minimum to that minimum (persisted; the `clock.quantum` default is written only while no stream runs); update the policy props for the next re-prepare; no re-prepare is forced | Stored defaults carry the new rate and a safe buffer; the running graph is undisturbed |
 | Source lock on | PipeWire is present; a running source reports a rate; no node or global force conducts the rate | Write the source rate as `clock.rate`; apply a fallback force only if the running PCM stays elsewhere for 300 ms | The graph runs at the source rate with no persistent force from a previous rate |
 | Source rate change | Lock on; the source reports a new rate | Write the new `clock.rate` default; release the old fallback force; apply a new fallback force only if the running PCM stays elsewhere for 300 ms | The graph follows the new rate; the previous force is released |
 | Source lock off or source stops | Lock off, no running source, or a node or global force conducts the rate | Release the fallback force when TCS applied it | No TCS rate force remains |
@@ -411,6 +519,9 @@ scheduling policy and sink volume.
 - It reads the path facts from `hw_params`, `status`, device state, PipeWire
   metadata, the playback-source list and the conductor list.
 - It applies the desired defaults and policy.
+- It keeps the allowed rates equal to the served device's envelope (§5.2),
+  saving the replaced list and restoring it only while the live list is
+  still the list TCS wrote.
 - It follows the active playback source while the source-rate lock is on:
   it writes the source rate as the graph default and releases only the global
   rate force it wrote. It applies a fallback force only when a running PCM
@@ -419,7 +530,7 @@ scheduling policy and sink volume.
   off, the source stops, or a node or global force conducts the rate. It never
   clears a force it did not write.
 - It adopts a running rate change into the stored defaults and raises the
-  stored desired quantum to the new stability minimum without writing the
+  stored desired quantum to the new pitch-safe minimum without writing the
   quantum default while a stream runs. It forces no re-prepare for a rate
   change. Quantum changes land only while idle; while a stream runs they are
   stored for the next stream start.
@@ -457,13 +568,14 @@ scheduling policy and sink volume.
 - Verified on the UCX (firmware 49, interrupt transport) with DeaDBeeF: a
   DeaDBeeF track at 44.1 kHz opened the card at 44.1 kHz while `clock.rate`
   remained 96 kHz and `clock.force-rate` was 0. A later track at 96 kHz moved
-  the card to 96 kHz the same way. This is PipeWire honouring the source's
-  `node.rate` on a free graph; the source does not conduct.
+  the card to 96 kHz the same way. The track applied at a stream start (rate
+  decision rows 5–6). The source did not conduct.
 - Verified on the same unit with a Firefox 48 kHz stream active: a new
   DeaDBeeF 44.1 kHz track did not move the card. `clock.rate` changed to
   44.1 kHz, the card stayed at 48 kHz, and the card followed only after TCS
-  applied `clock.force-rate`. This is the case the source-rate lock's fallback
-  force exists for.
+  applied `clock.force-rate`. While the driver runs, row 4 keeps the
+  incumbent rate. This is the case the source-rate lock's fallback force
+  exists for.
 - Verified on the UCX with two controlled sources: a 44.1 kHz source joining
   a 48 kHz graph wrote `clock.rate=44100`, the card stayed at 48 kHz for
   300 ms, the fallback force moved it to 44.1 kHz, and stopping the source
@@ -476,3 +588,20 @@ scheduling policy and sink volume.
   confirmed on the UCX with a playing player after the driver-valid bump fix.
 - The migration of the legacy GUI audio-path service into TCS and the removal
   of its direct writes are implementation work outside this specification.
+  The legacy GUI stays untouched until TCS is fully verified. TCS and the
+  GUI then need a protocol of their own. The GUI moves to that protocol
+  after it exists. Two writers run today. The GUI service still writes
+  graph defaults, the allowed rates, the scheduling policy, idle
+  re-prepares, and unconditional force releases. An unconditional release
+  can clear the TCS source-lock fallback force. The TCS server owns the
+  source-rate lock, the idle quantum transfer and the allowed-rates
+  write. The GUI writes the same allowed-rates list until the migration.
+- Conductor and source lists are graph-global. The source-rate lock
+  follows the active source from those lists. The kernel PCM owner of
+  the served card gates the lock: jackd, a direct-ALSA DAW, or an
+  unknown owner inhibit it. A source playing to another sink while the
+  served card runs under PipeWire remains the deciding test case.
+- Real-jackd and direct-ALSA desk verification (owner takeover, read-only
+  reports, idle `SET_RATE`, restart-to-change) remains open. The code and
+  this specification agree on the model. No live jackd run has confirmed it
+  on the Fireface.

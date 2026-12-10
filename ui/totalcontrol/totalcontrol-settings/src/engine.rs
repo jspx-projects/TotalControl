@@ -325,7 +325,7 @@ mod tests {
             serial: 11,
             name: "DeaDBeeF Music Player".into(),
             rate: 44_100,
-            quantum: 0,
+            latency: 0,
             running: true,
         });
         assert_eq!(engine.source_label(), "DeaDBeeF Music Player");
