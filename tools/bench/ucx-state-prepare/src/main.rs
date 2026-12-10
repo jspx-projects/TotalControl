@@ -314,8 +314,29 @@ fn main() {
             let state = std::fs::read(&state_path).expect("read state");
             let dev = open(card);
             let mut backend = CoreBackend::new(dev);
+            let links = |backend: &CoreBackend<Fireface>| {
+                (0..9)
+                    .map(|pair| backend.device().output_linked(pair))
+                    .collect::<Vec<_>>()
+            };
+            println!("output links before load: {:?}", links(&backend));
+            // Mirror the server startup transition: capture the unit
+            // state before any write so the load judges links and
+            // monitor assignments against the unit, not defaults.
+            backend.capture_pre_connect().expect("pre-connect capture");
+            println!("output links after capture: {:?}", links(&backend));
             backend.load_live_state(&state).expect("load state");
+            println!("load_failure: {:?}", backend.load_failure());
+            println!("output links after load: {:?}", links(&backend));
+            // Server startup replays the cell store after the load. A
+            // load alone skips hidden primary cells (a linked source's
+            // odd member into a split destination), leaving the unit
+            // short one send.
+            let outcome = backend.write_full_mixer();
+            println!("write_full_mixer outcome: {outcome:?}");
             backend.flush_writes().expect("flush restore");
+            let words = capture(backend.device_mut());
+            print_dump(&words, "restored");
             println!("restored {state_path}");
             return;
         }
@@ -330,7 +351,12 @@ fn main() {
 
     let mut backend = CoreBackend::new(dev);
     let state = std::fs::read(&state_path).expect("read state");
+    backend.capture_pre_connect().expect("pre-connect capture");
     backend.load_live_state(&state).expect("load state");
+    // The baseline must be the state the server startup would write,
+    // including the full-mixer replay of hidden primary cells.
+    backend.write_full_mixer();
+    backend.flush_writes().expect("flush baseline");
     if mode == "prepare_spec" {
         for step in &steps {
             match *step {

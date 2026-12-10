@@ -84,6 +84,9 @@ stop_daemon() {
 start_daemon() {
   local log=$1
   (cd "$UI" && setsid nohup ./target/release/totaldaemon >"$log" 2>&1 < /dev/null &)
+  # The daemon outlives the trial loop; without disown, bash waits for
+  # the background job at exit instead of terminating.
+  disown -a 2>/dev/null || true
   # Readiness barrier: the settings socket answers a get.
   python3 - <<'PY'
 import json, os, socket, sys, time
