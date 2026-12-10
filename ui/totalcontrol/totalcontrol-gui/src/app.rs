@@ -2468,6 +2468,8 @@ pub enum Message {
     SetSurround51(bool),
     SetSurround71(bool),
     SetVuRelease(Option<u32>),
+    /// Consecutive full-scale samples that trigger OVR (1–9).
+    SetOvrSamples(u8),
     /// First level: open and pin that destination's second level.
     AssignDestinations(usize),
     /// Pointer entered a first-level destination: switch an unpinned
@@ -3982,7 +3984,10 @@ pub(crate) fn attach_device_service(state: &mut TotalControl) {
     // type until the service has taken the real handle.
     let placeholder = DeviceHandle::Mock(MockDevice::open().expect("placeholder mock"));
     let device = std::mem::replace(&mut state.device, placeholder);
-    let mut service = crate::device_service::DeviceService::spawn(device);
+    let mut service = crate::device_service::DeviceService::spawn(
+        device,
+        state.host_settings.ovr_sample_count(),
+    );
     let updates = service.take_updates();
     let snapshot = service.snapshot();
     let mirror =
@@ -4336,6 +4341,9 @@ pub fn apply_host_settings(state: &mut TotalControl, settings: crate::host_setti
     }
     state.device.sync_settings_to_device();
     state.host_settings = settings;
+    if let Some(service) = state.device_service.as_ref() {
+        service.set_ovr_samples(state.host_settings.ovr_sample_count());
+    }
 }
 
 /// Publish the "VU fallback" bar release choice on the shared meter bus.
@@ -6210,6 +6218,7 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::SetSurround51(_)
             | Message::SetSurround71(_)
             | Message::SetVuRelease(_)
+            | Message::SetOvrSamples(_)
     )
 }
 
@@ -6247,6 +6256,7 @@ fn changes_host_settings(message: &Message) -> bool {
             | Message::MismatchUseTotalcontrol
             | Message::MismatchUseDevice
             | Message::MismatchAlwaysTotalcontrol
+            | Message::SetOvrSamples(_)
     )
 }
 
@@ -9534,6 +9544,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetKeepInTray(_)
             | Message::SetAudioPerformance(_)
             | Message::SetAudioPerfMaxSleep(_)
+            | Message::SetOvrSamples(_)
             | Message::SetAutostart(_)
             | Message::ControlRoomTalkbackInput(_)
             | Message::ControlRoomTalkbackDim(_)
@@ -12792,6 +12803,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             };
             apply_vu_release(state);
         }
+        Message::SetOvrSamples(samples) => {
+            state.host_settings.ovr_full_scale_samples = samples.clamp(
+                crate::host_settings::OVR_SAMPLES_MIN,
+                crate::host_settings::OVR_SAMPLES_MAX,
+            );
+            state.host_dirty = true;
+            if let Some(service) = state.device_service.as_ref() {
+                service.set_ovr_samples(state.host_settings.ovr_sample_count());
+            }
+        }
         Message::ToggleAbout => {
             close_top_menus(state);
             state.show_about = !state.show_about;
@@ -15578,6 +15599,11 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
     let vu_options: Vec<String> = vu_rates.iter().map(|v| format!("{v} dB/s")).collect();
     let vu_selected = format!("{} dB/s", state.vu_release_db_s.unwrap_or(device_rate));
     let vu_rates_for_pick = vu_rates.clone();
+    let ovr_options: Vec<String> = (crate::host_settings::OVR_SAMPLES_MIN
+        ..=crate::host_settings::OVR_SAMPLES_MAX)
+        .map(|n| n.to_string())
+        .collect();
+    let ovr_selected = state.host_settings.ovr_sample_count().to_string();
     let vu = column![
         section("VU METERS"),
         row![
@@ -15606,6 +15632,25 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
                     .style(theme::ghost_button)
                     .on_press(Message::SetVuRelease(None)),
                 "Select the unit's measured TotalMix release rate",
+                scale,
+                text_size,
+            ),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+        row![
+            text("OVR samples")
+                .color(theme::text_primary())
+                .size(text_size),
+            strip::hint_at(
+                pick_list(ovr_options, Some(ovr_selected), |label| {
+                    Message::SetOvrSamples(label.parse().unwrap_or(3))
+                })
+                .style(theme::pick_list)
+                .menu_style(theme::menu)
+                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                .text_size(text_size),
+                "Consecutive full-scale samples that light the over indicator",
                 scale,
                 text_size,
             ),
@@ -24702,6 +24747,21 @@ mod tests {
                 "the option is a host setting, not a mixer edit: {message:?}"
             );
         }
+    }
+
+    #[test]
+    fn ovr_samples_is_a_clamped_host_setting() {
+        let message = Message::SetOvrSamples(7);
+        assert!(changes_host_settings(&message));
+        assert!(!is_undoable(&message));
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, message);
+        assert_eq!(state.host_settings.ovr_sample_count(), 7);
+        let _ = update(&mut state, Message::SetOvrSamples(99));
+        assert_eq!(
+            state.host_settings.ovr_sample_count(),
+            crate::host_settings::OVR_SAMPLES_MAX
+        );
     }
 
     #[test]

@@ -44,7 +44,7 @@ fn ovr_samples() -> u8 {
 
 /// Full-scale samples that trigger OVR, as exposed by TotalMix FX.
 pub const OVR_SAMPLES_MIN: u8 = 1;
-pub const OVR_SAMPLES_MAX: u8 = 15;
+pub const OVR_SAMPLES_MAX: u8 = 9;
 
 /// One unit's operational settings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -226,7 +226,7 @@ impl HostSettings {
         settings
     }
 
-    /// The global OVR trigger count, clamped to the TotalMix FX range.
+    /// The global OVR trigger count, clamped to the offered range.
     pub fn ovr_sample_count(&self) -> u8 {
         self.ovr_full_scale_samples
             .clamp(OVR_SAMPLES_MIN, OVR_SAMPLES_MAX)
