@@ -623,6 +623,7 @@ pub trait RmeDevice {
             low_cut: self.low_cut_supported(),
             loopback: self.loopback_supported(),
             no_trim: false,
+            record_arm: false,
             talkback: false,
             dim: true,
             speaker_b: true,
@@ -1874,9 +1875,21 @@ pub trait RmeDevice {
                 // Linking keeps the two channel volumes.  The linked fader
                 // shows the louder one and moves both by the same dB
                 // offset, so copying the left volume here would destroy the
-                // split levels.
+                // split levels.  The strip fields do copy even-to-odd, as
+                // in the reference join mirror.
                 self.set_mute(ChannelId::Playback(right), saved.mute)?;
                 self.set_solo(ChannelId::Playback(right), saved.solo)?;
+                if let Some(right_ch) = self.playbacks_mut().get_mut(right) {
+                    right_ch.phase = saved.phase;
+                    right_ch.pfl = saved.pfl;
+                    right_ch.record = saved.record;
+                    right_ch.ms_proc = saved.ms_proc;
+                    right_ch.trim = saved.trim;
+                    right_ch.fx_send_db = saved.fx_send_db;
+                    right_ch.rev_return_db = saved.rev_return_db;
+                    right_ch.gain_value = saved.gain_value;
+                    right_ch.talkback_select = saved.talkback_select;
+                }
             }
         }
 

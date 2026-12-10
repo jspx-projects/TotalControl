@@ -297,6 +297,10 @@ fn default_output_ref_level() -> u8 {
     1
 }
 
+fn default_strip_level() -> f32 {
+    1.0
+}
+
 fn default_attack_ms() -> u16 {
     20
 }
@@ -567,6 +571,12 @@ pub struct OutputChannel {
     /// Reference level code stored in the Remote output block.
     #[serde(default = "default_output_ref_level")]
     pub ref_level: u8,
+    /// Chan Level strip leaf (Remote property 0x0004) as a raw linear
+    /// value.  On the UC this leaf is stored per channel with fractional
+    /// values and is independent of the fader column; grouped reference
+    /// writes mirror their code here as well.
+    #[serde(default = "default_strip_level")]
+    pub strip_level: f32,
     /// M/S processing flag stored in the Remote output block.
     #[serde(default)]
     pub ms_proc: bool,
@@ -705,6 +715,7 @@ impl OutputChannel {
             name: name.to_string(),
             volume: 1.0,
             ref_level: default_output_ref_level(),
+            strip_level: default_strip_level(),
             ms_proc: false,
             width: default_width(),
             pfl: false,

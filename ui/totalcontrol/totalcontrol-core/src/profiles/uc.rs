@@ -187,6 +187,7 @@ pub const PC: DeviceProfile = DeviceProfile {
     phase_without_eq: true,
     channel_width: true,
     dsp: false,
+    record_arm: false,
 };
 
 pub const AP: DeviceProfile = DeviceProfile {

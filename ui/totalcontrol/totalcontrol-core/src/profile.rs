@@ -468,6 +468,12 @@ pub struct DeviceProfile {
     pub channel_width: bool,
     /// The vendor DSP surface is available.
     pub dsp: bool,
+    /// Record-arm (RecordEnable) writes are feature-gated on this
+    /// capability in the reference setter; a unit without it refuses
+    /// record enables on every family.  Present on the UCX, absent on
+    /// the UC and the Babyface Classic.  This is the record-arm feature,
+    /// not DURec storage: neither unit has DURec.
+    pub record_arm: bool,
 }
 
 impl DeviceProfile {
@@ -520,6 +526,7 @@ impl DeviceProfile {
             low_cut: has_input(Operation::LowCut) || has_output(Operation::LowCut),
             loopback: has_output(Operation::Loopback),
             no_trim: has_output(Operation::NoTrim),
+            record_arm: self.record_arm,
             talkback: has_global(GlobalControl::Talkback),
             dim: has_global(GlobalControl::Dim),
             speaker_b: has_global(GlobalControl::SpeakerB),

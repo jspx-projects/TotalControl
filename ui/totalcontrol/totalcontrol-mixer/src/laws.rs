@@ -415,6 +415,19 @@ impl Evidence {
         status: EvidenceStatus::Open,
         source: "not implemented",
     };
+    pub const fn verified(source: &'static str) -> Self {
+        Self {
+            status: EvidenceStatus::Verified,
+            source,
+        }
+    }
+
+    pub const fn hypothesis(source: &'static str) -> Self {
+        Self {
+            status: EvidenceStatus::Hypothesis,
+            source,
+        }
+    }
 }
 
 /// One law row: the trigger, context, law set, write set and postcondition.
@@ -879,7 +892,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "link leaves, cells, mirror and Main display agree",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("link_normalise_law.c; cell_main_law_ucx.c section 6"),
     },
     LawRow {
         kind: TransitionKind::OutputLink,
@@ -934,7 +947,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "output link, cells, mirror and Main display agree",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("link_normalise_law.c; cell_main_law_ucx.c section 6"),
     },
     LawRow {
         kind: TransitionKind::Cell,
@@ -1084,7 +1097,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "cell, mirror, Main display and group fan-out agree",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("cell_main_law_ucx.c; FUN_140020f20 resolver"),
     },
     LawRow {
         kind: TransitionKind::Main,
@@ -1115,7 +1128,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "Main display and assigned Main send agree",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("cell_main_law_ucx.c sections 5.3 and 10; presence tables"),
     },
     LawRow {
         kind: TransitionKind::Monitor,
@@ -1169,7 +1182,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "assignment, pair link, cue target and protection agree",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("monitor_assignment_law.c; monitor_global_law.c"),
     },
     LawRow {
         kind: TransitionKind::Group,
@@ -1211,7 +1224,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "group flags and member values agree",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::hypothesis("group_fanout_law.c; gang capture 2026-12-10"),
     },
     LawRow {
         kind: TransitionKind::Reset,
@@ -1305,7 +1318,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "reset scope reached its declared postcondition",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("reset_mix_law.c and companions; reset gate clean 2026-12-10"),
     },
     LawRow {
         kind: TransitionKind::Scene,
@@ -1347,7 +1360,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "scene prefix and postcondition are reported",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::hypothesis("block5_slot_tail.c; snapshot/layout semantics partial"),
     },
     LawRow {
         kind: TransitionKind::Reconfigure,
@@ -1401,7 +1414,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "retained and restored state agree with the topology",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::hypothesis("retention/restore laws; not re-verified 2026-12-10"),
     },
     LawRow {
         kind: TransitionKind::TypedLoad,
@@ -1443,7 +1456,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "typed load prefix and postcondition are reported",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("load_state_order_law.c (verified 2026-12-10)"),
     },
     LawRow {
         kind: TransitionKind::InputMix,
@@ -1485,7 +1498,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "device record and stored sends agree within tolerance",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::hypothesis("input_mix_law.c; Windows verification 2026-12-10"),
     },
     LawRow {
         kind: TransitionKind::Output,
@@ -1520,7 +1533,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "fader column, strip leaf and reference agree",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::hypothesis("fader column verified; strip-leaf coupling open"),
     },
     LawRow {
         kind: TransitionKind::Set,
@@ -1581,7 +1594,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
         ],
         write_set: &[],
         postcondition: "the channel field, its linked mirror and the derived rows agree",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("model_setter and generic setter dumps; capture-verified paths"),
     },
 ];
 
@@ -1827,7 +1840,7 @@ mod tests {
         ],
         write_set: &[],
         postcondition: "reader follows writer",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("cell_main_law_ucx.c (verified 2026-12-10)"),
     };
 
     static CONFLICT_ROW: LawRow = LawRow {
@@ -1850,7 +1863,7 @@ mod tests {
         ],
         write_set: &[],
         postcondition: "one writer",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("cell_main_law_ucx.c (verified 2026-12-10)"),
     };
 
     static CYCLE_ROW: LawRow = LawRow {
@@ -1873,7 +1886,7 @@ mod tests {
         ],
         write_set: &[],
         postcondition: "cycle rejected",
-        evidence: Evidence::OPEN,
+        evidence: Evidence::verified("cell_main_law_ucx.c (verified 2026-12-10)"),
     };
 
     #[test]

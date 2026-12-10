@@ -330,12 +330,22 @@ pub fn value_matches(written: &Value, current: &Value) -> bool {
     }
     let written = value_f32(written);
     let current = value_f32(current);
+    // Text records reinterpreted as floats are denormals; genuine numeric
+    // near-zero values are normal numbers or exact zero.
+    let both_numeric = (written == 0.0 || written.is_normal())
+        && (current == 0.0 || current.is_normal());
     if !written.is_finite() || !current.is_finite() {
         return false;
     }
     let difference = (written - current).abs();
     if difference >= 0.01 {
         return false;
+    }
+    // Near-zero residuals (for example a computed pan of 2e-8 against an
+    // exact 0.0) are the same served value: the host's own deadband is
+    // orders of magnitude wider.  Compare those absolutely.
+    if both_numeric && written.abs() < 1e-4 && current.abs() < 1e-4 {
+        return true;
     }
     // A tolerance that is absolute alone would treat two different text
     // values as equal; require the values to agree relatively as well.

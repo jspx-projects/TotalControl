@@ -251,7 +251,7 @@ pub fn read_output(channel: &OutputChannel, property: u16, side: usize) -> Optio
     Some(match property {
         0x0002 => switch(channel.mute),
         0x0003 => channel.fx_return_db,
-        0x0004 => channel.ref_level as f32,
+        0x0004 => channel.strip_level,
         0x0005 => channel.gain_value,
         0x0007 => switch(if side == 0 {
             channel.phase_l
@@ -399,7 +399,10 @@ pub fn write_output(channel: &mut OutputChannel, property: u16, value: f32, side
     match property {
         0x0002 => channel.mute = on(value),
         0x0003 => channel.fx_return_db = value,
-        0x0004 => channel.ref_level = value.round().clamp(0.0, 255.0) as u8,
+        0x0004 => {
+            channel.ref_level = value.round().clamp(0.0, 255.0) as u8;
+            channel.strip_level = value;
+        }
         0x0005 => channel.gain_value = value,
         0x0007 => {
             if side == 0 {
