@@ -165,12 +165,14 @@ class.  These rows are the mapping the driver uses.
 | 0 | 2 | 2x audio | `0x01` OUT `ISO`; `0x82` IN `ISO` |
 | 0 | 3 | 4x audio | `0x01` OUT `ISO`; `0x82` IN `ISO` |
 | 1 | 0 | meter | `0x85` IN bulk |
+| 2 | 0 | MIDI | `0x86` IN bulk; `0x07` OUT bulk |
 | 4 | 0 | status | `0x8b` IN bulk |
 
-The AP mode interface table has no MIDI row: the AP mode MIDI interface is not
-captured, and the driver exposes no MIDI on AP.  RME documents the AP mode MIDI
-ports as class compliant; the descriptor capture is an open item in the
-MIDI spec.
+AP mode enumerates five interfaces (0–4) against PC mode's six.  The
+MIDI interface is interface 2, Audio class, MIDIStreaming
+subclass, with the same endpoint addresses as PC mode.  The driver
+exposes no MIDI on AP.  RME documents the AP mode MIDI ports as class
+compliant.
 
 ## 2. EP0 request map
 
@@ -1112,8 +1114,9 @@ init sequence does not set it.
 2. MIDI port 2 on the wired outputs.  Packets carry port 1 and port 2, and
    the front panel shows activity for both.  The physical output that port 2
    drives is not identified; a loopback on that output decides it.
-3. MIDI in AP mode.  The AP mode interface table has no MIDI row; the
-   interface 0 descriptor has not been captured.
+3. MIDI in AP mode.  The AP descriptor is captured (§1.4): MIDI is
+   interface 2 with the PC endpoint addresses.  The driver exposes no
+   MIDI on AP; port behaviour in AP mode is unverified.
 4. The read form of `0x10` outside the options bits and the rate family.
    §9 decodes the bits under `0x05cf` and bits 4–5; the other bits are not
    decoded.
@@ -1461,7 +1464,9 @@ post-fader: the header and RMS-page output RMS words follow the row's
    Both TMFX Mac classes and the Mac kext read the pair positionally,
    first page RMS and second page peak, with no shape test and no
    resynchronisation.  The device-side anchor that makes the Mac
-   assumption hold in AP mode is not decoded.
+   assumption hold in AP mode is not decoded.  Under this driver in
+   AP mode, 375 consecutive heartbeats anchored on the first pair
+   with no `PHASE_LOST` pair (live capture, 2026-12-10).
 3. Full inventory of the header's status-slot values and of the RMS
    banks' slot-internal engine fields.  These fields drift within a
    session and do not track the input signal under first-difference
