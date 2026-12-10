@@ -261,6 +261,7 @@ const NAMED_CASES: [&str; 9] = [
 ];
 
 fn main() {
+    env_logger::init();
     let mut args = std::env::args().skip(1);
     let mode = args
         .next()
@@ -319,13 +320,24 @@ fn main() {
                     .map(|pair| backend.device().output_linked(pair))
                     .collect::<Vec<_>>()
             };
+            let settings = |backend: &CoreBackend<Fireface>| {
+                let s = backend.device().settings();
+                format!(
+                    "main={:?} main_b={:?} phones={:?}/{:?}/{:?}/{:?}",
+                    s.main_out, s.main_b_out, s.phones_out, s.phones_2_out, s.phones_3_out,
+                    s.phones_4_out
+                )
+            };
+            println!("settings before load: {}", settings(&backend));
             println!("output links before load: {:?}", links(&backend));
             // Mirror the server startup transition: capture the unit
             // state before any write so the load judges links and
             // monitor assignments against the unit, not defaults.
             backend.capture_pre_connect().expect("pre-connect capture");
             println!("output links after capture: {:?}", links(&backend));
+            println!("settings after capture: {}", settings(&backend));
             backend.load_live_state(&state).expect("load state");
+            println!("settings after load: {}", settings(&backend));
             println!("load_failure: {:?}", backend.load_failure());
             println!("output links after load: {:?}", links(&backend));
             // Server startup replays the cell store after the load. A

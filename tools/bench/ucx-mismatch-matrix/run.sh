@@ -83,9 +83,9 @@ stop_daemon() {
 
 start_daemon() {
   local log=$1
-  (cd "$UI" && setsid nohup ./target/release/totaldaemon >"$log" 2>&1 < /dev/null &)
-  # The daemon outlives the trial loop; without disown, bash waits for
-  # the background job at exit instead of terminating.
+  # --fork detaches the daemon from this script's process tree so bash
+  # does not wait for it at exit.
+  (cd "$UI" && setsid --fork nohup ./target/release/totaldaemon >"$log" 2>&1 < /dev/null &)
   disown -a 2>/dev/null || true
   # Readiness barrier: the settings socket answers a get.
   python3 - <<'PY'
@@ -125,14 +125,17 @@ cleanup() {
   trap - EXIT INT TERM
   echo "=== cleanup: restore user state and restart TCS"
   stop_daemon || true
-  "$TOOL" restore_state "$STATE" "$CARD" >"$WORKDIR/restore.log" 2>&1 \
-    || echo "WARNING: restore_state failed; see $WORKDIR/restore.log"
+  # Put the user's document and settings back first: a Device answer
+  # legally saved the adopted state over $STATE during the trial, and
+  # restore_state must load the user's document, not the adopted one.
   cp "$WORKDIR/state.tcstate.backup" "$STATE" || true
   if [ "$SETTINGS_EXISTED" = 1 ]; then
     cp "$WORKDIR/tcs-settings.backup" "$SETTINGS_FILE" || true
   else
     rm -f "$SETTINGS_FILE"
   fi
+  "$TOOL" restore_state "$STATE" "$CARD" >"$WORKDIR/restore.log" 2>&1 \
+    || echo "WARNING: restore_state failed; see $WORKDIR/restore.log"
   start_daemon "$WORKDIR/final.daemon.log" || rc=1
   if ! python3 "$ROOT/tools/bench/ucx-mismatch-matrix/answer.py" --expect-clean \
       >"$WORKDIR/final-check.log" 2>&1; then
