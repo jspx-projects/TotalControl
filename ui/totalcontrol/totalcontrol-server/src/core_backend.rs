@@ -600,7 +600,21 @@ impl Device {
     /// requested Fireface rather than the first one the kernel enumerates.
     pub fn open_model(kind: &str, model: Option<&str>) -> io::Result<Self> {
         match kind {
-            "mock" | "ucx" => MockDevice::open_ucx()
+            // The mock kind honours the model: --core mock --model uc
+            // must serve a UC, not the UCX default.
+            "mock" => {
+                let device = match model {
+                    Some("uc") => MockDevice::open_uc(),
+                    _ => MockDevice::open_ucx(),
+                };
+                device
+                    .map(Device::Mock)
+                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
+            }
+            "ucx" => MockDevice::open_ucx()
+                .map(Device::Mock)
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
+            "uc" => MockDevice::open_uc()
                 .map(Device::Mock)
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
             #[cfg(feature = "alsa")]
@@ -639,9 +653,15 @@ impl Device {
             return Self::open_model(kind, model);
         };
         match kind {
-            "mock" | "ucx" => MockDevice::open_ucx()
-                .map(Device::Mock)
-                .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string())),
+            "mock" | "ucx" => {
+                let device = match model {
+                    Some("uc") => MockDevice::open_uc(),
+                    _ => MockDevice::open_ucx(),
+                };
+                device
+                    .map(Device::Mock)
+                    .map_err(|error| io::Error::new(io::ErrorKind::Other, error.to_string()))
+            }
             #[cfg(feature = "alsa")]
             "fireface" => {
                 let model = match model.unwrap_or("auto") {
@@ -673,7 +693,13 @@ impl Device {
     /// The name TotalMix uses for the opened unit.
     pub fn default_name(&self) -> String {
         match self {
-            Device::Mock(_) => "Fireface UCX (1)".to_string(),
+            Device::Mock(device) => {
+                if device.is_ucx() {
+                    "Fireface UCX (1)".to_string()
+                } else {
+                    "Fireface UC (1)".to_string()
+                }
+            }
             #[cfg(feature = "alsa")]
             Device::Fireface(device) => format!("{} (1)", device.info().name),
         }
@@ -6956,6 +6982,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             !self.extra_is_hidden_channel_field(key)
                 && !self.extra_is_hidden_output_fader(key)
         });
+        // A model without the vendor DSP serves no EQ or dynamics strip
+        // records, whatever fields a reset or a loaded document left in
+        // the state store or the extras. The serializer gates its own
+        // records; this retain covers the overlay and extra records.
+        if !self.device.capabilities().protocol_features {
+            records.retain(|(key, _)| {
+                let element = key[2] as u16 | (key[3] as u16) << 8;
+                let block = (element >> 12) & 0x7;
+                let property = key[0] as u16 | (key[1] as u16) << 8;
+                block > 2
+                    || crate::state_map::cell_source_block(key).is_some()
+                    || !(0x0015..=0x002f).contains(&property)
+            });
+        }
         if self.seed_order.is_empty() {
             records.sort_by(|a, b| a.0.cmp(&b.0));
         } else {
@@ -21280,6 +21320,48 @@ mod tests {
         let after: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(value_f32(&after[&keys[0]]), 0.0);
+    }
+
+    #[test]
+    fn a_uc_reset_serves_no_eq_or_dynamics_records() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
+        // Dirty every EQ/dynamics property, then Total Reset.
+        let mut dirty = Vec::new();
+        for property in 0x0015..=0x002f {
+            dirty.push((channel_key(0, 0, property, 0), f32_value(3.0)));
+        }
+        backend.apply(&dirty);
+        backend.apply(&[([0x05, 0x00, 0x00, 0xd0], f32_value(5002.0))]);
+        // An EQ record remembered from a loaded document must not be
+        // served either.
+        backend.remember_extra(channel_key(0, 0, 0x0025, 0), f32_value(3.0));
+        let records = decode_records(&backend.blob());
+        for (key, _) in &records {
+            let element = key[2] as u16 | (key[3] as u16) << 8;
+            let block = (element >> 12) & 0x7;
+            let property = key[0] as u16 | (key[1] as u16) << 8;
+            assert!(
+                block > 2
+                    || crate::state_map::cell_source_block(key).is_some()
+                    || !(0x0015..=0x002f).contains(&property),
+                "UC serves EQ/dynamics record {key:02x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_mock_kind_honours_the_uc_model() {
+        use totalcontrol_core::fireface::device::Model;
+        let uc = Device::open_model("mock", Some("uc")).expect("open uc mock");
+        assert_eq!(uc.model(), Model::Uc);
+        assert_eq!(uc.default_name(), "Fireface UC (1)");
+        let ucx = Device::open_model("mock", Some("ucx")).expect("open ucx mock");
+        assert_eq!(ucx.model(), Model::Ucx);
+        let by_identity =
+            Device::open_identity("mock", Some("uc"), None).expect("open uc by identity");
+        assert_eq!(by_identity.model(), Model::Uc);
     }
 
     #[test]

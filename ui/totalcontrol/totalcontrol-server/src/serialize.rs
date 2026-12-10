@@ -426,6 +426,10 @@ pub(crate) fn serialize_state<D: RmeDevice>(
     let playbacks = device.playbacks();
     let outputs = device.outputs();
     let order = device.output_display_order();
+    // A model without the vendor DSP (the UC) has no EQ or dynamics
+    // leaves to serve, whatever fields a reset left in the state store.
+    let dsp = device.capabilities().protocol_features;
+    let visible = |property: &u16| dsp || !(0x0015..=0x002f).contains(property);
 
     for pair in 0..(inputs.len() + 1) / 2 {
         push_link(
@@ -443,7 +447,7 @@ pub(crate) fn serialize_state<D: RmeDevice>(
         let n = index as u8;
         let linked = device.input_pair_linked(index / 2);
         if !channel_displayed(linked, index) {
-            for property in hidden_properties() {
+            for property in hidden_properties().iter().filter(|property| visible(property)) {
                 let value = state_property(state, id, Family::Input, *property)
                     .or_else(|| reset_defaults::read_input(channel, *property));
                 if let Some(value) = value {
@@ -457,7 +461,7 @@ pub(crate) fn serialize_state<D: RmeDevice>(
         }
         let label = state_text(state, id, FieldId::Label).unwrap_or_default();
         push_name(&mut records, BLOCK_INPUT, n, &label);
-        for property in served_properties(Family::Input) {
+        for property in served_properties(Family::Input).iter().filter(|property| visible(property)) {
             let value = state_property(state, id, Family::Input, *property)
                 .or_else(|| reset_defaults::read_input(channel, *property));
             if let Some(value) = value {
@@ -485,7 +489,7 @@ pub(crate) fn serialize_state<D: RmeDevice>(
         let n = index as u8;
         let linked = device.playback_linked(index / 2);
         if !channel_displayed(linked, index) {
-            for property in hidden_properties() {
+            for property in hidden_properties().iter().filter(|property| visible(property)) {
                 let value = state_property(state, id, Family::Playback, *property)
                     .or_else(|| reset_defaults::read_playback(channel, *property));
                 if let Some(value) = value {
@@ -499,7 +503,7 @@ pub(crate) fn serialize_state<D: RmeDevice>(
         }
         let label = state_text(state, id, FieldId::Label).unwrap_or_default();
         push_name(&mut records, BLOCK_PLAYBACK, n, &label);
-        for property in served_properties(Family::Playback) {
+        for property in served_properties(Family::Playback).iter().filter(|property| visible(property)) {
             let value = state_property(state, id, Family::Playback, *property)
                 .or_else(|| reset_defaults::read_playback(channel, *property));
             if let Some(value) = value {
@@ -528,7 +532,7 @@ pub(crate) fn serialize_state<D: RmeDevice>(
         let linked = device.output_linked(index / 2);
         let side = index % 2;
         if !channel_displayed(linked, index) {
-            for property in hidden_properties() {
+            for property in hidden_properties().iter().filter(|property| visible(property)) {
                 let value = state_property(state, id, Family::Output, *property)
                     .or_else(|| reset_defaults::read_output(channel, *property, side));
                 if let Some(value) = value {
@@ -542,7 +546,7 @@ pub(crate) fn serialize_state<D: RmeDevice>(
         }
         let label = state_text(state, id, FieldId::Label).unwrap_or_default();
         push_name(&mut records, BLOCK_OUTPUT, n, &label);
-        for property in served_properties(Family::Output) {
+        for property in served_properties(Family::Output).iter().filter(|property| visible(property)) {
             let value = state_property(state, id, Family::Output, *property)
                 .or_else(|| reset_defaults::read_output(channel, *property, side));
             if let Some(value) = value {
@@ -1763,6 +1767,46 @@ mod tests {
                 device.model_name()
             );
         }
+    }
+
+    #[test]
+    fn a_uc_state_with_eq_fields_serves_no_eq_or_dynamics_records() {
+        // A reset on the UC writes EQ/dynamics defaults into the state
+        // store. The served state must still carry none of properties
+        // 0x0015..=0x002f, matching what TotalMix FX serves for a UC.
+        use totalcontrol_core::RmeDevice as _;
+        let device = MockDevice::open_uc().expect("mock opens");
+        let profile = crate::mixer_profile::for_device(&device);
+        let mut state = crate::mixer_projection::project(&device, profile);
+        let id = crate::mixer_projection::family_id(profile, Family::Input, 0)
+            .expect("input 0 id");
+        let channel = state.channels.get_mut(&id).expect("input 0 state");
+        for field in [FieldId::EqBand1Gain, FieldId::DynamicsEnabled] {
+            channel.fields.insert(
+                field,
+                crate::mixer_model::FieldValue {
+                    value: Value::Number(3.0),
+                    meta: crate::mixer_model::ValueMeta::default(),
+                },
+            );
+        }
+        let observed = channel_properties(&records_of(&serialize_state(
+            &device, profile, &state,
+        )));
+        for (block, set) in observed.iter().enumerate() {
+            assert!(
+                !set.iter().any(|property| (0x0015..=0x002f).contains(property)),
+                "block {block} serves EQ/dynamics properties on the UC: {set:?}"
+            );
+        }
+        // The UCX still serves the full strip.
+        let ucx = MockDevice::open_ucx().expect("mock opens");
+        let ucx_observed = channel_properties(&records_of(&serialize(&ucx)));
+        assert!(
+            ucx_observed[0].contains(&0x0025),
+            "UCX input strip keeps dynamics properties: {:?}",
+            ucx_observed[0]
+        );
     }
 
     #[test]
