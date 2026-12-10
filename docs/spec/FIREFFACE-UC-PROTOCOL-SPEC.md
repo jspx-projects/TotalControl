@@ -111,13 +111,12 @@ interface numbers are the same in both modes where the mode provides them.
 |---|---|---|---|
 | 0 | audio | `0x01` OUT, `0x82` IN, `0x03` OUT, `0x84` IN | `0x01` OUT, `0x82` IN |
 | 1 | meter | `0x85` IN bulk | `0x85` IN bulk |
-| 2 | MIDI | `0x07` OUT, `0x86` IN bulk | not captured |
-| 3 | firmware programming | `0x88` IN, `0x09` OUT bulk | not captured |
+| 2 | MIDI | `0x07` OUT, `0x86` IN bulk | `0x07` OUT, `0x86` IN bulk |
+| 3 | firmware programming | `0x88` IN, `0x09` OUT bulk | `0x88` IN, `0x09` OUT bulk |
 | 4 | page stream (PC), status (AP) | `0x8a` IN bulk | `0x8b` IN bulk |
-| 5 | status | `0x8b` IN `INT` | not captured |
+| 5 | status | `0x8b` IN `INT` | absent in AP mode |
 
-Rows marked not captured are the AP mode interfaces whose descriptors are not
-captured.
+AP mode has no interface 5.  Its status endpoint is interface 4.
 
 ### 1.3 PC mode interface map
 
@@ -300,14 +299,10 @@ source = 18..35  software playback channels
 block  = 0..17   hardware output blocks
 ```
 
-The TMFX host classes pack a write as `wValue = level >> 2` and
-`wIndex` bits 14:15 = `level & 3`, for cells and masters alike
-(`CCardIOUC::SetGain` on the Mac; the Windows host passes
-`level = round(linear × 32768)` unmasked and its driver applies the
-same packing).  The effective level is the 12-bit `wValue`;
-`0x2000` is 0 dB.  Bits 14:15 carry the level's low two bits: a
-capture-verified master write at level ≡ 2 (mod 4) carries bits
-`10` at the same `wValue` shape as the ≡ 0 write.  There is no
+A matrix write packs `wValue = level >> 2` and
+`wIndex` bits 14:15 = `level & 3`, for cells and masters alike.
+The effective level is the 12-bit `wValue`; `0x2000` is 0 dB.
+Bits 14:15 carry the level's low two bits.  There is no
 submix-bank selection in these writes.
 
 For a stereo pair, source `N` writes the left cell in block `2p` and source
@@ -568,13 +563,9 @@ Request `0x17` is a 16-bit register:
 | 13 | Pair-link field Link1 |
 
 Switch writes use mask `0xf03f`.  Reference writes use mask `0x0fc0`.
-The decoded Mac host paths write the masked value directly, with no
-preceding read: the settings app builds the levels word from its
-settings struct, and TMFX `WriteDWORD` writes mask-or-zero per switch.
-The Windows driver composes the complete `0x17` word from its settings
-shadow, bits 12 and 13 from the Link0 and Link1 shadow fields, and
-writes it under the same two masks with no preceding register read.
-The device-side mask preserves the fields outside the mask.
+The word is composed in full from host model state and written
+under the mask, with no preceding register read on the Windows
+path.  The device-side mask preserves the fields outside the mask.
 
 Reference codes:
 
@@ -1114,9 +1105,8 @@ init sequence does not set it.
 2. MIDI port 2 on the wired outputs.  Packets carry port 1 and port 2, and
    the front panel shows activity for both.  The physical output that port 2
    drives is not identified; a loopback on that output decides it.
-3. MIDI in AP mode.  The AP descriptor is captured (§1.4): MIDI is
-   interface 2 with the PC endpoint addresses.  The driver exposes no
-   MIDI on AP; port behaviour in AP mode is unverified.
+3. MIDI in AP mode.  MIDI is interface 2 with the PC endpoint
+   addresses (§1.4).  AP MIDI port behaviour is unverified.
 4. The read form of `0x10` outside the options bits and the rate family.
    §9 decodes the bits under `0x05cf` and bits 4–5; the other bits are not
    decoded.
@@ -1461,12 +1451,8 @@ post-fader: the header and RMS-page output RMS words follow the row's
 2. Pair ordering under the UC's Mac (`ISO`) device mode.  Alternation is
    verified in that mode; the RMS-then-peak pair order is verified live
    in the PC mode `INT` transport and is carried by the same DSP firmware.
-   Both TMFX Mac classes and the Mac kext read the pair positionally,
-   first page RMS and second page peak, with no shape test and no
-   resynchronisation.  The device-side anchor that makes the Mac
-   assumption hold in AP mode is not decoded.  Under this driver in
-   AP mode, 375 consecutive heartbeats anchored on the first pair
-   with no `PHASE_LOST` pair (live capture, 2026-12-10).
+   The device-side anchor that makes a positional first-page-RMS
+   read hold in AP mode is not decoded.
 3. Full inventory of the header's status-slot values and of the RMS
    banks' slot-internal engine fields.  These fields drift within a
    session and do not track the input signal under first-difference
@@ -1492,9 +1478,8 @@ post-fader: the header and RMS-page output RMS words follow the row's
    sessions.  Whether the DSP uses one code for all three roles on
    purpose is unknown; the roles are distinct field positions.
 7. The analog, playback and output over count carries past 15 in the
-   count's low byte.  Both TMFX Mac classes mask the record to its low
-   nibble for every bank and never read the `0xff` event byte.  Whether
-   a count above 15 occurs on the device is unverified.
+   count's low byte.  Whether a count above 15 occurs on the device
+   is unverified.
 
 ## 13. Code map
 
