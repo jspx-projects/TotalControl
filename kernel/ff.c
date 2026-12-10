@@ -2698,6 +2698,11 @@ static void ff_urb_complete(struct urb *urb)
 		atomic_sub(u->frames, &chip->streams[
 			SNDRV_PCM_STREAM_PLAYBACK].inflight);
 	}
+	if (u->frames && ep->dir == SNDRV_PCM_STREAM_CAPTURE) {
+		atomic_sub(u->frames, &ep->inflight);
+		atomic_sub(u->frames, &chip->streams[
+			SNDRV_PCM_STREAM_CAPTURE].inflight);
+	}
 
 	switch (urb->status) {
 	case 0:
@@ -2747,14 +2752,12 @@ resubmit:
 		return;
 	ret = usb_submit_urb(urb, GFP_ATOMIC);
 	if (ret == 0) {
-		if (!ep->dir) {
-			struct ff_urb *uu = urb->context;
+		struct ff_urb *uu = urb->context;
 
-			if (uu && uu->frames) {
-				atomic_add(uu->frames, &ep->inflight);
-				atomic_add(uu->frames,
-					   &chip->streams[SNDRV_PCM_STREAM_PLAYBACK].inflight);
-			}
+		if (uu && uu->frames) {
+			atomic_add(uu->frames, &ep->inflight);
+			atomic_add(uu->frames,
+				   &chip->streams[ep->dir].inflight);
 		}
 		if (!READ_ONCE(chip->iso_frames_ok) ||
 		    ff_iso_contiguous(ep, urb))
@@ -2960,6 +2963,12 @@ static void ff_int_setup_urbs(struct ff *chip, unsigned int bytes)
 					 * urb_frames frames; the in-flight
 					 * accounting uses that constant. */
 					u->frames = chip->urb_frames;
+				} else {
+					/* A capture URB likewise carries
+					 * urb_frames frames per completion on
+					 * this transport; count it in flight
+					 * from submit to completion. */
+					u->frames = chip->urb_frames;
 				}
 			}
 		}
@@ -3082,6 +3091,12 @@ static void ff_iso_setup_urbs(struct ff *chip)
 				urb->iso_frame_desc[p].offset = p * m->in_mps;
 				urb->iso_frame_desc[p].length = m->in_mps;
 			}
+			/* Capture in-flight accounting uses the nominal
+			 * URB frame count (iso_packets at the programmed
+			 * packet capacity).  The header's per-packet
+			 * add/drop moves frames between the ring and the
+			 * device timeline, not the queued carrier count. */
+			ep->urbs[i].frames = chip->urb_frames;
 		}
 	}
 }
@@ -3314,6 +3329,18 @@ static int ff_engine_start(struct ff *chip)
 						   &chip->eps[SNDRV_PCM_STREAM_PLAYBACK][e].inflight);
 					atomic_add(u->frames,
 						   &chip->streams[SNDRV_PCM_STREAM_PLAYBACK].inflight);
+				}
+			}
+			{
+				struct ff_urb *u =
+					chip->eps[SNDRV_PCM_STREAM_CAPTURE][e]
+						.urbs[i].urb->context;
+
+				if (u->frames) {
+					atomic_add(u->frames,
+						   &chip->eps[SNDRV_PCM_STREAM_CAPTURE][e].inflight);
+					atomic_add(u->frames,
+						   &chip->streams[SNDRV_PCM_STREAM_CAPTURE].inflight);
 				}
 			}
 		}
@@ -4041,11 +4068,10 @@ static snd_pcm_uframes_t ff_pcm_pointer(struct snd_pcm_substream *subs)
 	struct ff *chip = snd_pcm_substream_chip(subs);
 
 	/* The pointer is the driver's read/write position.  runtime->delay
-	 * is the queue between it and the device: for playback, the frames
-	 * handed to USB but not yet completed.  Capture in-flight frames are
-	 * not accounted yet, so the capture delay is the ring fill.  ALSA
-	 * adds hw_avail to it, so snd_pcm_delay()/htimestamp see the real
-	 * queue (audit R4). */
+	 * is the queue between it and the device: for both directions, the
+	 * frames handed to USB but not yet completed.  ALSA adds hw_avail
+	 * (the ring fill) to it, so snd_pcm_delay()/htimestamp see the
+	 * real queue in each direction (audit R4). */
 	subs->runtime->delay = subs->stream == SNDRV_PCM_STREAM_PLAYBACK ?
 		ff_playback_inflight(chip) :
 		atomic_read(&chip->streams[subs->stream].inflight);
