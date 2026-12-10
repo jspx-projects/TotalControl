@@ -3254,6 +3254,17 @@ static int ff_engine_start(struct ff *chip)
 			return ret;
 	}
 
+	/* Defined prime state for the setup fills below: no stream is
+	 * running until its trigger, whatever a previous run, a mixed
+	 * suspend/resume or a re-prepare of the other direction left in
+	 * s->running.  The ISO setup fill copies ring data only for a
+	 * running stream; with both flags clear it primes silence and
+	 * the trigger establishes the real positions.  No URB of this
+	 * run is submitted yet, and the previous run's URBs were killed
+	 * at stop, so no completion can race this store. */
+	chip->streams[SNDRV_PCM_STREAM_PLAYBACK].running = false;
+	chip->streams[SNDRV_PCM_STREAM_CAPTURE].running = false;
+
 	if (chip->iso)
 		ff_iso_setup_urbs(chip);
 	else
@@ -3788,6 +3799,38 @@ static int ff_pcm_prepare(struct snd_pcm_substream *subs)
 	struct ff_stream *s = &chip->streams[subs->stream];
 	int ret;
 
+	/* Reset this stream's state before the engine start.  The setup
+	 * fills inside ff_engine_start() read s->running and s->pos; a
+	 * re-prepare (rate change per track, XRUN recovery) can find both
+	 * stale from the previous run, copy stale ring data into the
+	 * first URBs and advance positions that this reset then zeroes,
+	 * so the same frames play twice.  Resetting first gives the
+	 * setup fill the defined prime state: not running, position
+	 * zero, silence until the trigger.  This is the fresh-start
+	 * precondition every prepare path must establish. */
+	snd_pcm_stream_lock_irq(subs);
+	s->running = false;
+	memset(s->pos, 0, sizeof(s->pos));
+	s->hw_ptr = 0;
+	s->period = 0;
+	s->signalled = 0;
+	s->deferrals = 0;
+	s->out_starve_streak = 0;
+	s->out_start_urbs = 0;
+	s->out_prefill_pending = false;
+	if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		s->out_counter = 0;
+		s->out_counter_valid = false;
+	}
+	/* Preparation never zeroed the ring; inherit the last session's
+	 * (or the allocator's) bytes.  Poison so that a recorded zero can
+	 * never be confused with never-written memory.  Safe amplitude in
+	 * both formats. */
+	if (ff_poison && subs->runtime && subs->runtime->dma_area)
+		memset32((u32 *)subs->runtime->dma_area, 0x00005A5AU,
+			 subs->runtime->dma_bytes / 4);
+	snd_pcm_stream_unlock_irq(subs);
+
 	mutex_lock(&chip->mutex);
 	if (READ_ONCE(chip->engine_broken))
 		ff_engine_stop(chip);
@@ -3799,27 +3842,6 @@ static int ff_pcm_prepare(struct snd_pcm_substream *subs)
 		atomic_inc(&chip->pcm_prepare_err);
 		return ret;
 	}
-
-	snd_pcm_stream_lock_irq(subs);
-	s->running = false;
-	memset(s->pos, 0, sizeof(s->pos));
-	s->hw_ptr = 0;
-	s->period = 0;
-	s->signalled = 0;
-	s->deferrals = 0;
-	s->out_starve_streak = 0;
-	s->out_start_urbs = 0;
-	s->out_prefill_pending = false;
-	if (subs->stream == SNDRV_PCM_STREAM_PLAYBACK)
-		s->out_counter_valid = false;
-	/* Preparation never zeroed the ring; inherit the last session's
-	 * (or the allocator's) bytes.  Poison so that a recorded zero can
-	 * never be confused with never-written memory.  Safe amplitude in
-	 * both formats. */
-	if (ff_poison && subs->runtime && subs->runtime->dma_area)
-		memset32((u32 *)subs->runtime->dma_area, 0x00005A5AU,
-			 subs->runtime->dma_bytes / 4);
-	snd_pcm_stream_unlock_irq(subs);
 	return 0;
 }
 
