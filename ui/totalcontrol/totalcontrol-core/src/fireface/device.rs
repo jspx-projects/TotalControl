@@ -6889,7 +6889,7 @@ impl RmeDevice for Fireface {
     fn factory_main_out_channel(&self) -> f32 {
         match self.model {
             Model::Ucx => 6.0,
-            Model::Uc => 0.0,
+            Model::Uc => 6.0,
         }
     }
 

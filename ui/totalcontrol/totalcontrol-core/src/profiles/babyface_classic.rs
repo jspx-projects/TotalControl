@@ -146,6 +146,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     phase_without_eq: false,
     channel_width: false,
     dsp: false,
+    record_arm: false,
 };
 
 #[cfg(test)]

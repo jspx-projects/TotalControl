@@ -63,10 +63,22 @@ fn compiled_law_order(
 
 /// The Main Out level the monitor pass writes, `DAT_1401cb100`.
 const RESET_MAIN_OUT_DB: f32 = -10.0;
+/// Reset monitor levels from the host monitor pass (reset_mix.c:830-904):
+/// MainB takes the same -10 dB constant as Main; Phones take -20 dB.
+const RESET_MAIN_B_DB: f32 = -10.0;
+const RESET_PHONES_DB: f32 = -20.0;
 
 /// One matrix cell: the three served leaves plus whether the host state
 /// builder serves it at all.  A cell that is not materialised keeps its value
 /// for the link normalisation but is not emitted as a record.
+/// A saved odd-member strip for an odd-addressed join (see
+/// `copy_typed_strip_to_partner` callers in `link_store_law`).
+enum SavedStrip {
+    Input(totalcontrol_core::InputChannel),
+    Playback(totalcontrol_core::PlaybackChannel),
+    Output(totalcontrol_core::OutputChannel),
+}
+
 #[derive(Clone, Copy, Debug)]
 struct CellValue {
     level: f32,
@@ -471,6 +483,8 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// Exclusive Solo/PFL.
     pfl_mode: bool,
     pfl_exclusive: bool,
+    /// Pre-dim Main Out fader level cache (`SetDimMainFader`).
+    dim_cache: Option<f32>,
     /// The authoritative cell store.  A key is
     /// `(source block, source channel, wire destination)`.  Destination 0 is
     /// the Main display row; hardware destinations start at 2.  The host
@@ -922,6 +936,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ext_in: (false, None, 0.0),
             pfl_mode: false,
             pfl_exclusive: false,
+            dim_cache: None,
             cells: std::collections::BTreeMap::new(),
             cell_undo: None,
             link_leaves: std::collections::BTreeMap::new(),
@@ -1489,6 +1504,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if !self.hazard_write_allowed(id, field_id) {
             return WriteOutcome::Rejected;
         }
+        // Record-arm is feature-gated: a unit without the record-arm feature
+        // refuses record enables on every family (verified refused on the
+        // UC, accepted on the UCX).
+        // Disables proceed, as in the reference feature gate.
+        if field_id == FieldId::Record && on && !profile.record_arm {
+            return WriteOutcome::Rejected;
+        }
         if Self::INPUT_EQ_FIELDS.contains(&field_id) && !self.input_has_eq(index) {
             return WriteOutcome::Rejected;
         }
@@ -1507,21 +1529,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
-        // M/S is a linked-pair control on the device.
-        if field_id == FieldId::MsCoding && !self.device.input_pair_linked(index / 2) {
-            return WriteOutcome::Rejected;
-        }
+        // M/S coding is stored per channel: the reference accepts it on a
+        // split pair member as an ordinary per-channel write (verified on
+        // the UC for both members of a split input pair).
         let Some(device_channel) = self.channel(0, index) else {
             return WriteOutcome::Rejected;
         };
         // A host-only field has no device register.  Write the device model
         // leaf the projection reads and confirm the model value.
-        if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly) {
+        if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly)
+            && field_id == FieldId::Record
+        {
             if let Some(channel) = self.device.inputs_mut().get_mut(index) {
-                match field_id {
-                    FieldId::Record => channel.record = on,
-                    _ => return WriteOutcome::Rejected,
-                }
+                channel.record = on;
             } else {
                 return WriteOutcome::Rejected;
             }
@@ -1721,67 +1741,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// The `SoloPflExclusive` law on the Cell row.  An exclusive Solo leaves
-    /// one Solo control active at the addressed destination: every other
-    /// source cell's Solo bit is cleared before the addressed flags are
-    /// stored.  A linked source pair is one control.
+    /// The `SoloPflExclusive` law on the Cell row.  Wire cell-flag writes
+    /// never clear other sources' Solo bits, in either PFL Mode state
+    /// (verified on the UC at the Main row and at hardware destinations):
+    /// the exclusive clear lives in the host strip action, not in the
+    /// cell setter.  This law therefore stores nothing.
     fn solo_pfl_exclusive_cell_law(
         &mut self,
-        source_block: u8,
-        source: usize,
-        dest: usize,
-        number: f32,
+        _source_block: u8,
+        _source: usize,
+        _dest: usize,
+        _number: f32,
     ) {
-        if !self.pfl_exclusive || self.loading || self.scene_apply {
-            return;
-        }
-        let next = number.round() as i64;
-        if next & 0x40 == 0 {
-            return;
-        }
-        if self.cell(source_block, source, dest).flags.round() as i64 & 0x40 != 0 {
-            return;
-        }
-        if dest < HARDWARE_DESTINATION_BASE {
-            return;
-        }
-        let output = display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
-        let pair = output / 2;
-        let source_linked = self.source_linked(source_block, source);
-        for block in [
-            serialize::BLOCK_SOURCE_INPUT,
-            serialize::BLOCK_SOURCE_PLAYBACK,
-        ] {
-            let count = if block == serialize::BLOCK_SOURCE_INPUT {
-                self.device.inputs().len()
-            } else {
-                self.device.playbacks().len()
-            };
-            for index in 0..count {
-                if block == source_block && index == source {
-                    continue;
-                }
-                if source_linked && block == source_block && index / 2 == source / 2 {
-                    continue;
-                }
-                let bits = self.cell(block, index, dest).flags.round() as i64;
-                if bits & 0x40 == 0 {
-                    continue;
-                }
-                let channel = if block == serialize::BLOCK_SOURCE_INPUT {
-                    ChannelId::Input(index)
-                } else {
-                    ChannelId::Playback(index)
-                };
-                self.emit(WriteOp::Solo {
-                    channel,
-                    pair,
-                    on: false,
-                });
-                let cell = self.cell_mut(block, index, dest);
-                cell.flags = (bits & !0x40) as f32;
-            }
-        }
     }
 
     /// Mirror the PFL and destination Solo scopes into the hardware
@@ -1811,20 +1782,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     ChannelId::Playback(source)
                 };
                 for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
-                    // Solo is scoped to one destination pair.  PFL is a
-                    // channel-wide scope and flags every destination.
-                    let pair = display_to_internal(
-                        self.device.as_device(),
-                        dest - HARDWARE_DESTINATION_BASE,
-                    ) / 2;
-                    let scope = (self.pfl_mode && pfl)
-                        || self.device.solo_at(channel, pair).unwrap_or(false);
+                    // PFL is a channel-wide scope and flags every
+                    // destination.  Solo bits are stored per cell by the
+                    // cell store; they are not derived from the device
+                    // solo registry here (the registry is pair-scoped and
+                    // would flag destinations the reference leaves clear).
+                    let scope = self.pfl_mode && pfl;
+                    let pfl_mode = self.pfl_mode;
                     let cell = self.cell_mut(block, source, dest);
                     let bits = cell.flags as i64;
+                    // The stored cell flag leaf is authoritative outside
+                    // PFL mode: the refresh may add a scoped bit but must
+                    // not clear a stored one (a mirrored partner bit has
+                    // no device-registry entry after a split).  In PFL
+                    // mode the bit is derived from scope, so it clears
+                    // with the scope.
                     cell.flags = if scope {
                         (bits | 0x40) as f32
-                    } else {
+                    } else if pfl_mode {
                         (bits & !0x40) as f32
+                    } else {
+                        bits as f32
                     };
                 }
             }
@@ -2179,7 +2157,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// `SetLinkedMirror` for a playback boolean.  PFL is the pair-wide
     /// playback boolean; mute already carries its linked-pair target list.
     fn set_playback_bool_mirror(&mut self, index: usize, field_id: FieldId, on: bool) {
-        if field_id != FieldId::Pfl || !self.device.playback_linked(index / 2) {
+        // A linked playback pair carries one value for every boolean
+        // except Phase, as on inputs: the mirror copies the written
+        // member's strip leaf to the partner at write time.
+        if field_id == FieldId::Phase || !self.device.playback_linked(index / 2) {
             return;
         }
         let partner = index ^ 1;
@@ -2201,22 +2182,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field_id == FieldId::Pfl {
             self.refresh_solo_cell_flags();
         } else if outcome == WriteOutcome::Acked {
-            // Only a field that rewrites the send matrix rebuilds the cell
-            // store.  Mute, phase, record and the other strip booleans leave
-            // every cell leaf intact.
-            if !self.loading && Self::rewrites_cells(field_id) {
-                self.refresh_cells_from_device();
-            }
+            // Width, M/S coding and FX send rewrite the device send
+            // coefficients, but the stored cell leaves do not change:
+            // the reference serves the same cells after such a write.
+            // Rebuilding the cell store from the device projection would
+            // drift the leaves, so only the strip read-back reconciles.
             self.reconcile_playback_bools();
         }
-    }
-
-    /// Whether a channel field changes the send matrix as a side effect.
-    fn rewrites_cells(field_id: FieldId) -> bool {
-        matches!(
-            field_id,
-            FieldId::Width | FieldId::MsCoding | FieldId::FxSend
-        )
     }
 
     /// Set one playback boolean from the typed action.
@@ -2241,6 +2213,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if !self.hazard_write_allowed(id, field_id) {
             return WriteOutcome::Rejected;
         }
+        // Record-arm is feature-gated: a unit without the record-arm feature
+        // refuses record enables on every family (verified refused on the
+        // UC, accepted on the UCX).
+        // Disables proceed, as in the reference feature gate.
+        if field_id == FieldId::Record && on && !profile.record_arm {
+            return WriteOutcome::Rejected;
+        }
         let Some(row) = crate::driver_map::for_profile(profile)
             .row(Family::Playback, field_id)
             .copied()
@@ -2253,16 +2232,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
-        if field_id == FieldId::MsCoding && !self.device.playback_linked(index / 2) {
-            return WriteOutcome::Rejected;
-        }
+        // M/S coding is stored per channel on playback pairs too (see the
+        // input path); no pair-state gate applies.
         let expected = if field_id == FieldId::Mute {
             on || self.groups.mute_override(id)
         } else {
             on
         };
-        // A linked playback pair mutes both sides.
-        let targets = if field_id == FieldId::Mute
+        // A linked playback pair mutes both sides; record is likewise
+        // pair-wide while linked (the reference mirrors the leaf).
+        let targets = if matches!(field_id, FieldId::Mute | FieldId::Record)
             && self.device.playback_linked(index / 2)
         {
             vec![index & !1, index | 1]
@@ -2287,31 +2266,38 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly)
             && matches!(field_id, FieldId::Phase | FieldId::Record)
         {
-            let Some(playback) = self.device.playbacks_mut().get_mut(index) else {
-                return WriteOutcome::Rejected;
-            };
-            match field_id {
-                FieldId::Phase => playback.phase = on,
-                FieldId::Record => playback.record = on,
-                _ => return WriteOutcome::Rejected,
+            // Pair-wide fields (record on a linked pair) store on every
+            // target, device leaf and typed field alike.
+            for &target in &targets {
+                let Some(playback) = self.device.playbacks_mut().get_mut(target) else {
+                    return WriteOutcome::Rejected;
+                };
+                match field_id {
+                    FieldId::Phase => playback.phase = on,
+                    FieldId::Record => playback.record = on,
+                    _ => return WriteOutcome::Rejected,
+                }
+                let target_id =
+                    mixer_projection::family_id(profile, Family::Playback, target)
+                        .unwrap_or(id);
+                self.state
+                    .channels
+                    .entry(target_id)
+                    .or_default()
+                    .fields
+                    .insert(
+                        field_id,
+                        FieldValue {
+                            value: Value::Bool(on),
+                            meta: ValueMeta::new(
+                                Authority::Host,
+                                Sync::InSync,
+                                Storage::Primary,
+                                Persistence::Snapshot,
+                            ),
+                        },
+                    );
             }
-            self.state
-                .channels
-                .entry(id)
-                .or_default()
-                .fields
-                .insert(
-                    field_id,
-                    FieldValue {
-                        value: Value::Bool(on),
-                        meta: ValueMeta::new(
-                            Authority::Host,
-                            Sync::InSync,
-                            Storage::Primary,
-                            Persistence::Snapshot,
-                        ),
-                    },
-                );
             return WriteOutcome::Acked;
         }
         self.state
@@ -2394,13 +2380,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                 }
                 LawId::SetDerivedReconcile => {
-                    if stored
-                        && outcome == WriteOutcome::Acked
-                        && !self.loading
-                        && Self::rewrites_cells(field_id)
-                    {
-                        self.refresh_cells_from_device();
-                    }
+                    // Width/M/S/FX-send writes change device coefficients
+                    // only; the stored cell leaves stay (see the boolean
+                    // derived law).
                 }
                 LawId::SetPostcondition | LawId::SoloPflExclusive => {}
                 other => log::warn!("Set row contains an unsupported law: {other:?}"),
@@ -2467,9 +2449,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
-        if field_id == FieldId::Width && !self.device.playback_linked(index / 2) {
-            return WriteOutcome::Rejected;
-        }
+        // Width is stored per channel: the reference accepts it on a
+        // split pair member (verified on the UC).
         let requested = match field_id {
             FieldId::Width => requested.clamp(-1.0, 1.0),
             FieldId::FxSend => {
@@ -2542,7 +2523,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// Confirm the model's playback numeric fields from the read-back.
-    fn reconcile_playback_numbers(&mut self) {
+    fn reconcile_playback_numbers(&mut self, force: bool) {
         let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.playbacks().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Playback, index)
@@ -2564,7 +2545,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 else {
                     continue;
                 };
-                if field.meta.sync == Sync::Pending {
+                if !force && field.meta.sync == Sync::Pending {
                     continue;
                 }
                 field.value = Value::Number(actual);
@@ -2635,6 +2616,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if !self.hazard_write_allowed(id, field_id) {
             return WriteOutcome::Rejected;
         }
+        // Record-arm is feature-gated: a unit without the record-arm feature
+        // refuses record enables on every family (verified refused on the
+        // UC, accepted on the UCX).
+        // Disables proceed, as in the reference feature gate.
+        if field_id == FieldId::Record && on && !profile.record_arm {
+            return WriteOutcome::Rejected;
+        }
         let Some(row) = crate::driver_map::for_profile(profile)
             .row(Family::Output, field_id)
             .copied()
@@ -2652,9 +2640,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         } else {
             on
         };
-        // A linked output pair has one mute or record: the action writes both
-        // sides.
-        let targets = if matches!(field_id, FieldId::Mute | FieldId::Record)
+        // A linked output pair has one mute, record or PFL leaf: the
+        // action writes both sides.
+        let targets = if matches!(field_id, FieldId::Mute | FieldId::Record | FieldId::Pfl)
             && self.device.output_linked(index / 2)
         {
             vec![index & !1, index | 1]
@@ -2679,12 +2667,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::Acked;
         }
         if matches!(row.write, crate::driver_map::DeviceWrite::HostOnly) {
-            if field_id != FieldId::Record {
+            if !matches!(field_id, FieldId::Record | FieldId::Pfl) {
                 return WriteOutcome::Rejected;
             }
             for &target in &targets {
                 if let Some(output) = self.device.outputs_mut().get_mut(target) {
-                    output.record = on;
+                    match field_id {
+                        FieldId::Record => output.record = on,
+                        FieldId::Pfl => output.pfl = on,
+                        _ => {}
+                    }
                 }
             }
             self.state
@@ -2850,6 +2842,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let output = self.device.outputs().get(index)?;
         match field {
             FieldId::FxReturn => Some(output.fx_return_db),
+            FieldId::ReferenceLevel => Some(output.ref_level as f32),
             FieldId::OutputFaderLevel => Some(serialize::linear_to_db(output.volume)),
             FieldId::OutputFaderBalance => Some(output.balance as f32 / 100.0),
             FieldId::TalkbackSelect => Some(output.talkback_select as f32),
@@ -3023,7 +3016,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         ),
                     },
                 );
-            self.reconcile_output_numbers();
+            self.reconcile_output_numbers(false);
             return WriteOutcome::Acked;
         }
         self.state
@@ -3059,7 +3052,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let actual = self.output_number(index, field_id);
         self.reconcile_channel_number(id, field_id, requested, outcome, actual);
         // The partner of a linked pair follows the same device value.
-        self.reconcile_output_numbers();
+        self.reconcile_output_numbers(false);
         if outcome == WriteOutcome::Acked && field_id == FieldId::OutputFaderLevel {
             if let Some(old) = fader_old {
                 self.group_fader_law(
@@ -3068,6 +3061,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     index,
                     0,
                     requested - old,
+                    old,
                 );
             }
         }
@@ -3148,63 +3142,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// A setter that rewrites sends (width, M/S, FX send) changes cells the
     /// action did not address.  The projection is the device ground truth;
     /// replacing the working leaves keeps the served matrix honest.
-    fn refresh_cells_from_device(&mut self) {
-        let profile = mixer_profile::for_device(self.device.as_device());
-        let projected = mixer_projection::project(self.device.as_device(), profile);
-        let mut cells = std::collections::BTreeMap::new();
-        for ((source, destination), cell) in &projected.cells {
-            let Source::Channel(channel) = source else {
-                continue;
-            };
-            let (block, count) = match channel.family {
-                Family::Input => (serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
-                Family::Playback => (
-                    serialize::BLOCK_SOURCE_PLAYBACK,
-                    self.device.playbacks().len(),
-                ),
-                Family::Output => continue,
-            };
-            let Some(index) = (0..count).find(|&index| {
-                mixer_projection::family_id(profile, channel.family, index) == Some(*channel)
-            }) else {
-                continue;
-            };
-            let Some(dest) = self.wire_destination(destination) else {
-                continue;
-            };
-            let (Value::Number(level), Value::Number(pan), Value::Flags(flags)) =
-                (&cell.level.value, &cell.pan.value, &cell.flags.value)
-            else {
-                continue;
-            };
-            // A linked output pair serves its even base row.  The projection
-            // carries the pair balance as the pan of both rows, but the odd
-            // row is hidden: its per-side pan is the cleared value, not the
-            // pair balance.  Importing the balance there would expose a stale
-            // pan when the pair is later split.
-            let hidden_linked_side = dest >= HARDWARE_DESTINATION_BASE && {
-                let output =
-                    display_to_internal(&self.device, dest - HARDWARE_DESTINATION_BASE);
-                output % 2 == 1 && self.device.output_linked(output / 2)
-            };
-            let pan = if hidden_linked_side { 0.0 } else { *pan };
-            cells.insert(
-                (block, index as u8, dest as u8),
-                CellValue {
-                    level: *level,
-                    pan,
-                    flags: flags.bits() as f32,
-                    materialised: self.cell_displayed(block, index, dest),
-                },
-            );
-        }
-        self.cells = cells;
-        self.reconcile_cells();
-        self.sync_main_cells();
-    }
-
-    /// Confirm the model's output numeric fields from the device read-back.
-    fn reconcile_output_numbers(&mut self) {
+    fn reconcile_output_numbers(&mut self, force: bool) {
         let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.outputs().len() {
             let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index)
@@ -3216,10 +3154,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             for field_id in [
                 FieldId::FxReturn,
+                FieldId::ReferenceLevel,
                 FieldId::OutputFaderLevel,
                 FieldId::OutputFaderBalance,
                 FieldId::TalkbackSelect,
             ] {
+                // On the UC the output property-0x0004 leaf is the raw
+                // Chan Level strip value, host-stored; the device
+                // reference code must not overwrite it.
+                if profile.model == "Fireface UC" && field_id == FieldId::ReferenceLevel {
+                    continue;
+                }
                 let Some(actual) = self.output_number(index, field_id) else {
                     continue;
                 };
@@ -3231,7 +3176,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 else {
                     continue;
                 };
-                if field.meta.sync == Sync::Pending {
+                if !force && field.meta.sync == Sync::Pending {
                     continue;
                 }
                 field.value = Value::Number(actual);
@@ -3474,20 +3419,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         ) {
             return WriteOutcome::Rejected;
         }
-        // Width is a stereo-pair control.  A split pair has no width write.
-        if field_id == FieldId::Width && !self.device.input_pair_linked(index / 2) {
-            return WriteOutcome::Rejected;
-        }
-        // The reference level is one group above input 2 on the UCX and one
-        // group for the UC line inputs.  The group transition writes the
-        // code to every member and the shared device register; the addressed
-        // channel is not a separate control.
+        // Width is stored per channel; a split pair member accepts it
+        // (verified on the UC, as for M/S coding).
+        // The reference level is one group above input 2 on the UCX.  The
+        // group transition writes the code to every member and the shared
+        // device register; the addressed channel is not a separate
+        // control.  On the UC the reference level is per channel with
+        // codes 0..=4 (verified against TotalMix FX).
         if field_id == FieldId::ReferenceLevel {
-            let grouped = if profile.model == "Fireface UCX" {
-                (4..8).contains(&index)
-            } else {
-                index < 8
-            };
+            let grouped =
+                profile.model == "Fireface UCX" && (4..8).contains(&index);
             if grouped {
                 let code = requested.round().clamp(0.0, 4.0) as u16;
                 return self.apply_reference_group(Family::Input, index, code);
@@ -3508,7 +3449,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             FieldId::ReferenceLevel => {
                 let code = requested.round();
-                if !(0.0..=2.0).contains(&code) {
+                let max = if profile.model == "Fireface UC" {
+                    4.0
+                } else {
+                    2.0
+                };
+                if !(0.0..=max).contains(&code) {
                     return WriteOutcome::Rejected;
                 }
                 code
@@ -3543,7 +3489,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // physical level switch reaches the device; the rest store the model
         // value and serve it.  A unit whose levels are hardware-only keeps
         // the leaf refused.
-        if field_id == FieldId::ReferenceLevel && !self.input_has_level(index) {
+        // The UC carries a reference-level switch on every input, so its
+        // writes always take the device path.
+        if field_id == FieldId::ReferenceLevel
+            && profile.model != "Fireface UC"
+            && !self.input_has_level(index)
+        {
             let unit_has_software_level = mixer_profile::for_device(self.device.as_device())
                 .preamps
                 .iter()
@@ -3641,7 +3592,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// Confirm the model's input numeric fields from the device read-back.
-    fn reconcile_input_numbers(&mut self) {
+    fn reconcile_input_numbers(&mut self, force: bool) {
         let profile = mixer_profile::for_device(self.device.as_device());
         for index in 0..self.device.inputs().len() {
             let Some(id) = mixer_projection::family_id(profile, Family::Input, index) else {
@@ -3662,7 +3613,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 else {
                     continue;
                 };
-                if field.meta.sync == Sync::Pending {
+                if !force && field.meta.sync == Sync::Pending {
                     continue;
                 }
                 field.value = Value::Number(actual);
@@ -6616,28 +6567,59 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// `cell_helper_a` reads the cell level leaf directly.  A split
     /// destination stores the +6.02 dB pair-sum offset in that leaf, so the
     /// display includes it; there is no second normalisation.
-    fn recompute_main_source(&mut self, source_block: u8, source: usize) {
+    /// The `cell_helper_a` scan result for one source over the stored
+    /// cells, without writing it.
+    fn main_display_value(
+        &self,
+        source_block: u8,
+        source: usize,
+        source_linked_override: Option<bool>,
+    ) -> Option<(f32, f32)> {
+        self.main_display_value_forced(source_block, source, source_linked_override, None)
+    }
+
+    fn main_display_value_forced(
+        &self,
+        source_block: u8,
+        source: usize,
+        source_linked_override: Option<bool>,
+        force_linked_pair: Option<usize>,
+    ) -> Option<(f32, f32)> {
         let family = match source_block {
             serialize::BLOCK_SOURCE_INPUT => Family::Input,
             serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
-            _ => return,
+            _ => return None,
         };
         let profile = mixer_profile::for_device(self.device.as_device());
-        let value = {
-            let cells = &self.cells;
-            mixer_projection::main_display(
-                self.device.as_device(),
-                profile,
-                family,
-                source,
-                |destination| {
-                    let dest = destination_wire_dest(profile, destination)?;
-                    let cell = cells.get(&(source_block, source as u8, dest as u8))?;
-                    Some((cell.level, cell.pan))
-                },
-            )
-        };
-        let Some((level, pan)) = value else {
+        let cells = &self.cells;
+        mixer_projection::main_display(
+            self.device.as_device(),
+            profile,
+            family,
+            source,
+            source_linked_override,
+            force_linked_pair,
+            |destination| {
+                let dest = destination_wire_dest(profile, destination)?;
+                let cell = cells.get(&(source_block, source as u8, dest as u8))?;
+                Some((cell.level, cell.pan))
+            },
+        )
+    }
+
+    fn recompute_main_source(&mut self, source_block: u8, source: usize) {
+        self.recompute_main_source_forced(source_block, source, None);
+    }
+
+    fn recompute_main_source_forced(
+        &mut self,
+        source_block: u8,
+        source: usize,
+        force_linked_pair: Option<usize>,
+    ) {
+        let Some((level, pan)) =
+            self.main_display_value_forced(source_block, source, None, force_linked_pair)
+        else {
             return;
         };
         // cell_helper_a writes both Main leaves with the silent variant: the
@@ -6662,10 +6644,69 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Rebuild the Main display for a source-pair link write.
+    ///
+    /// The reference runs `cell_helper_a` for the even member, then for the
+    /// odd member; each call mirrors its result to the partner row while the
+    /// pair still reads linked.  On a split the even member's link leaf is
+    /// updated first only when the even member was written: a split written
+    /// through the odd member therefore leaves both Main rows holding the
+    /// odd member's scan, because the second call mirrors over the first.
+    /// Verified against the reference for odd-member splits of an input
+    /// pair (both rows floored when the odd scan finds no contributor, and
+    /// both rows equal to the odd scan when it does) and of a playback
+    /// pair; a split through the even member recomputes each member.
+    fn recompute_main_pair_link(&mut self, block: u8, source: usize, joined: bool) {
+        let base = source & !1;
+        if joined || source % 2 == 0 {
+            self.recompute_main_pair(block, base);
+            return;
+        }
+        let count = if block == serialize::BLOCK_SOURCE_INPUT {
+            self.device.inputs().len()
+        } else {
+            self.device.playbacks().len()
+        };
+        if base + 1 >= count {
+            self.recompute_main_pair(block, base);
+            return;
+        }
+        // The scan runs while the even member's link leaf still reads
+        // linked, so pan hits count at every destination row.
+        match self.main_display_value(block, base + 1, Some(true)) {
+            Some((level, pan)) => {
+                for member in [base, base + 1] {
+                    self.set_main_cell_silent(block, member as u8, 0, level);
+                    self.set_main_cell_silent(block, member as u8, 1, pan);
+                }
+            }
+            // The odd member is the listen channel: its scan is skipped, so
+            // the even member's scan (mirrored while the pair still reads
+            // linked) stands for both rows.
+            None => {
+                self.recompute_main_source(block, base);
+                if let Some((level, pan)) = self.main_display_value(block, base, Some(true)) {
+                    self.set_main_cell_silent(block, (base + 1) as u8, 0, level);
+                    self.set_main_cell_silent(block, (base + 1) as u8, 1, pan);
+                }
+            }
+        }
+    }
+
     /// Rebuild the Main display for every source.
     fn recompute_main_display(&mut self) {
         for (source_block, source) in self.all_sources() {
             self.recompute_main_source(source_block, source);
+        }
+    }
+
+    /// Copy one source member's cells to its pair partner at every
+    /// hardware destination (the join mirror direction).
+    fn mirror_pair_cells(&mut self, block: u8, from: usize, to: usize) {
+        let outputs = self.device.outputs().len();
+        for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
+            let cell = self.cell(block, from, dest);
+            self.set_cell(block, to, dest, cell.level, cell.pan, cell.flags);
         }
     }
 
@@ -6950,6 +6991,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             [0x41, 0, 0, 0xb0],
             f32_value(if self.pfl_exclusive { 1.0 } else { 0.0 }),
         ));
+        // Block-5 subcommand 5 is the host flag: the Remote client shows
+        // "(disconnected)" from it.  A served state always holds a unit.
+        records.push((serialize::block5_key(0x0005), f32_value(1.0)));
         records.push((SEQUENCE_KEY, f32_value(self.sequence as f32)));
         // The state-session id belongs to the HTTP fetch, not the model.  The
         // HTTP handler replaces this placeholder with the fetch's id.
@@ -7175,7 +7219,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     ) -> Result<Vec<Record>, String> {
         let parsed = crate::live_state::parse(data)?;
         let defaults_version = parsed.defaults_version;
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         if let Some(model) = &parsed.profile_model {
             if model != profile.model {
                 return Err(format!(
@@ -7751,11 +7795,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn poll_changes(&mut self) -> Vec<Record> {
         let _ = self.device.poll_events();
         self.reconcile_input_bools();
-        self.reconcile_input_numbers();
+        self.reconcile_input_numbers(false);
         self.reconcile_playback_bools();
-        self.reconcile_playback_numbers();
+        self.reconcile_playback_numbers(false);
         self.reconcile_output_bools();
-        self.reconcile_output_numbers();
+        self.reconcile_output_numbers(false);
         self.reconcile_cells();
         self.reconcile_links();
         let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
@@ -7999,11 +8043,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return true;
         }
         if block == 2 && kind == 0 && property == 0x000a {
+            // An output PFL record stores the leaf only.  It does not
+            // activate the cue channel (block-3 property 0x18 is a
+            // separate write), verified on the UC.
             let display = ((element >> 4) & 0xff) as usize;
             let index = display_to_internal(self.device.as_device(), display);
-            let outcome = self.set_output_cue(index, value_f32(value) >= 0.5);
+            let outcome = self.set_output_bool(index, FieldId::Pfl, value_f32(value) >= 0.5);
             if outcome != WriteOutcome::Acked {
-                log::warn!("output cue {display} write not acknowledged: {outcome:?}");
+                log::warn!("output pfl {display} write not acknowledged: {outcome:?}");
             }
             return true;
         }
@@ -8055,8 +8102,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
                 return true;
             }
-            // The UC reference is a device setting, not a per-channel
-            // register.  The projection reads the stored leaf.
+            // The UC output property 0x0004 is the Chan Level strip leaf:
+            // a raw linear value clamped to 0..=4, stored per channel and
+            // independent of the fader column (verified on the UC).  The
+            // device register keeps the rounded code.
             let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) else {
                 return false;
             };
@@ -8064,10 +8113,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 return false;
             };
             output.ref_level = code as u8;
+            output.strip_level = value_f32(value).clamp(0.0, 4.0);
             self.state.channels.entry(id).or_default().fields.insert(
                 FieldId::ReferenceLevel,
                 FieldValue {
-                    value: Value::Number(code as f32),
+                    value: Value::Number(value_f32(value).clamp(0.0, 4.0)),
                     meta: ValueMeta::new(
                         Authority::Host,
                         Sync::InSync,
@@ -8757,6 +8807,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 Family::Output => {
                     if let Some(output) = self.device.outputs_mut().get_mut(target) {
                         output.ref_level = code as u8;
+                        output.strip_level = code as f32;
                     }
                     if let Some(id) =
                         mixer_projection::output_id(self.device.as_device(), profile, target)
@@ -8927,7 +8978,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// follows when both have bit 16, unless the candidate belongs to an
     /// enabled stored group.
     fn fader_follows(moved: u32, candidate: u32, enabled_stored: u32) -> bool {
-        if candidate & moved & crate::groups::FADER_GROUP_MASK & 0xf000 != 0 {
+        // A stored group moves members only while its enable leaf is on:
+        // the fan-out overlap test reads the group table entry the enable
+        // write installs.  Verified: with the enable off, a member level
+        // write moves no other member in the reference.
+        if candidate & moved & enabled_stored & 0xf000 != 0 {
             return true;
         }
         moved & crate::groups::FREE_FADER_BIT != 0
@@ -8951,6 +9006,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         source: usize,
         dest: usize,
         delta: f32,
+        written_old: f32,
     ) {
         if self.group_fanout
             || self.loading
@@ -8977,47 +9033,62 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.group_fanout = true;
         match family {
             Family::Input | Family::Playback => {
-                let block = if family == Family::Input {
-                    serialize::BLOCK_SOURCE_INPUT
-                } else {
-                    serialize::BLOCK_SOURCE_PLAYBACK
-                };
-                let count = if family == Family::Input {
-                    self.device.inputs().len()
-                } else {
-                    self.device.playbacks().len()
-                };
-                let linked = self.source_linked(block, source);
-                for index in 0..count {
-                    if index == source || (linked && index % 2 == 1) {
-                        continue;
-                    }
-                    let index_model = self
-                        .model_channel_id(block, index)
-                        .map(|id| self.model_fader_mask(id))
-                        .unwrap_or(0);
-                    for target in 0..destinations {
-                        // The host group model is row-scoped: it applies to
-                        // the moved destination.  A leaf mask is per cell and
-                        // applies wherever the client wrote it.
-                        let model = if target == dest { index_model } else { 0 };
-                        let candidate =
-                            self.cell_fader_mask(block, index, target) | model;
-                        if !Self::fader_follows(moved_mask, candidate, enabled_stored) {
+                // The fan-out scan covers every source, inputs and
+                // playbacks alike; a playback member moves on an input
+                // write and vice versa.
+                let written_block = source_block;
+                let written_linked = self.source_linked(written_block, source);
+                let mut moved: Vec<(u8, usize)> = Vec::new();
+                for (member_family, block, count) in [
+                    (Family::Input, serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
+                    (
+                        Family::Playback,
+                        serialize::BLOCK_SOURCE_PLAYBACK,
+                        self.device.playbacks().len(),
+                    ),
+                ] {
+                    for index in 0..count {
+                        let written = block == written_block && index == source;
+                        let written_partner = block == written_block
+                            && written_linked
+                            && index == (source ^ 1);
+                        if written || written_partner {
                             continue;
                         }
-                        let old = self.cell(block, index, target).level;
-                        if old <= -299.0 {
-                            continue;
+                        let index_model = self
+                            .model_channel_id(block, index)
+                            .map(|id| self.model_fader_mask(id))
+                            .unwrap_or(0);
+                        for target in 0..destinations {
+                            // The host group model is row-scoped: it applies to
+                            // the moved destination.  A leaf mask is per cell and
+                            // applies wherever the client wrote it.
+                            let model = if target == dest { index_model } else { 0 };
+                            let candidate =
+                                self.cell_fader_mask(block, index, target) | model;
+                            if !Self::fader_follows(moved_mask, candidate, enabled_stored) {
+                                continue;
+                            }
+                            let cell = self.cell(block, index, target);
+                            let old = cell.level;
+                            // The fan-out delta moves every member cell,
+                            // silent ones included.  A routed member
+                            // (old > -130) with a large positive delta takes
+                            // the reference exception: subtract
+                            // (-65 - written_old) from the plain delta move.
+                            let mut new_level = old + delta;
+                            if old > -130.0 && delta > 130.0 {
+                                new_level -= -65.0 - written_old;
+                            }
+                            self.set_cell(block, index, target, new_level, cell.pan, cell.flags);
+                            self.sync_cell(member_family, index, target);
+                            moved.push((block, index));
                         }
-                        let key = crate::state_map::cell_key(
-                            index as u8,
-                            target as u8,
-                            0,
-                            block,
-                        );
-                        self.write_record(key, f32_value(old + delta));
                     }
+                }
+                // The reference re-derives each moved source's Main row.
+                for (block, index) in moved {
+                    self.recompute_main_source(block, index);
                 }
             }
             Family::Output => {
@@ -9225,6 +9296,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                                     context.source,
                                     context.dest,
                                     context.number - old,
+                                    old,
                                 );
                             }
                         }
@@ -9262,7 +9334,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// The `MirrorLinkedSource` law.  A linked source pair keeps the hidden
     /// odd cell equal to the addressed even cell at a linked destination.
     fn cell_mirror_linked_source_law(&mut self, context: &CellLawContext) {
-        if context.field > 1 || context.split || !context.linked {
+        // The pair mirror copies the even cell's leaves to the odd member
+        // while the pair is linked.  Level and pan mirror only at a linked
+        // destination (a split destination feeds per side); the flags
+        // leaf mirrors at every destination (verified: a solo bit written
+        // on the even member at a split destination appears on the odd
+        // member after a later split).
+        if context.field > 2 || !context.linked {
+            return;
+        }
+        if context.split && context.field < 2 {
             return;
         }
         let even = self.cell(
@@ -9278,6 +9359,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             even.pan,
             even.flags,
         );
+        if context.dest == 0 {
+            // The Main row has no typed-cell sync (sync_cell skips it);
+            // mirror the flags leaf into the typed Main cell directly.
+            self.set_main_cell_silent(
+                context.source_block,
+                (context.source | 1) as u8,
+                2,
+                even.flags,
+            );
+            return;
+        }
+        // The typed odd cell must follow the mirrored backend cell; the
+        // cell reconcile that follows only syncs the written indexes.
+        let family = match context.source_block {
+            serialize::BLOCK_SOURCE_INPUT => Family::Input,
+            serialize::BLOCK_SOURCE_PLAYBACK => Family::Playback,
+            _ => return,
+        };
+        self.sync_cell(family, (context.source | 1) as usize, context.dest);
     }
 
     /// The `MainScan` law.  A hardware level or pan write rebuilds the
@@ -9370,7 +9470,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // channel.  The source block in the kind byte selects hardware
         // input or software playback; a linked pair is addressed by its
         // even base channel and stands for both channels.
-        let Some(channel) = self.source(source_block, source) else {
+        let Some(mut channel) = self.source(source_block, source) else {
             return CellStoreOutcome {
                 handled: false,
                 continuation: None,
@@ -9381,7 +9481,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ChannelId::Playback(i) => self.device.playback_linked(i / 2),
             ChannelId::Output(_) => false,
         };
-        let muted = self.source_muted(channel);
+        let mut muted = self.source_muted(channel);
         // A linked pair is addressed by its even base channel.  The odd side
         // becomes a real address again when the destination is split: there
         // the even source feeds the left side and the odd source the right.
@@ -9389,12 +9489,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let output = display_to_internal(self.device.as_device(), dest - HARDWARE_DESTINATION_BASE);
             !self.device.output_linked(output / 2)
         };
-        if linked && source % 2 == 1 && !split_destination {
-            return CellStoreOutcome {
-                handled: true,
-                continuation: None,
-            };
-        }
+        // At a linked destination the reference setter stores an
+        // odd-member write on the even member's cell: the odd column is
+        // hidden state the pair mirror owns.  Verified for level and pan
+        // writes on joined input and playback pairs (2026-12-10).
+        let source = if linked && source % 2 == 1 && !split_destination {
+            let base = source & !1;
+            if let Some(base_channel) = self.source(source_block, base) {
+                channel = base_channel;
+                muted = self.source_muted(channel);
+            }
+            base
+        } else {
+            source
+        };
         // Destination 0 is the Main bus; it is a separate destination and
         // does not change the assigned pair's own cells.
         if dest < HARDWARE_DESTINATION_BASE {
@@ -9489,6 +9597,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.apply_main_source(source_block, source);
             } else {
                 self.set_main_cell(source_block, source as u8, field as u8, number);
+                // A linked pair's Main flags mirror to the odd member at
+                // write time; the mirror laws do not run for Main-row
+                // writes (no continuation), so do it here.
+                if linked && source % 2 == 0 {
+                    self.set_main_cell_silent(
+                        source_block,
+                        (source | 1) as u8,
+                        field as u8,
+                        number,
+                    );
+                }
             }
             self.confirm_derived();
             return CellStoreOutcome {
@@ -10206,7 +10325,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// group pass that follows reads the model value, so the model must hold
     /// the reset value before the groups are re-applied.
     fn adopt_mutes_from_device(&mut self) {
-        let profile = mixer_profile::for_device(&self.device);
+        let profile = mixer_profile::for_device(self.device.as_device());
         for (family, count) in [
             (Family::Input, self.device.inputs().len()),
             (Family::Playback, self.device.playbacks().len()),
@@ -10221,7 +10340,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         mixer_projection::family_id(profile, Family::Playback, index)
                     }
                     Family::Output => {
-                        mixer_projection::output_id(&self.device, profile, index)
+                        mixer_projection::output_id(self.device.as_device(), profile, index)
                     }
                 };
                 let Some(id) = id else {
@@ -10340,24 +10459,35 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
-    /// The monitor pass writes the factory Main Out level. It is a constant,
-    /// not the current recall setting: value 4000 does not reset the settings
-    /// table, and the host still writes -10 dB over a dirtied recall level.
+    /// The monitor pass writes the factory monitor levels. They are
+    /// constants, not the current recall setting: value 4000 does not
+    /// reset the settings table, and the host still writes them over a
+    /// dirtied recall level. Main and Main B take -10 dB on both sides;
+    /// each assigned Phones pair takes -20 dB on both sides. Unassigned
+    /// paths are skipped (the host guards each write on assignment >= 0).
     fn set_main_out_monitor_level(&mut self) {
-        let Some(main) = self.device.settings().main_out else {
-            return;
-        };
-        let gain = db_to_linear(RESET_MAIN_OUT_DB);
-        let _ = self.device.submit_now(WriteOp::OutputVolume {
-            pair: main,
-            side: 0,
-            volume: gain,
-        });
-        let _ = self.device.submit_now(WriteOp::OutputVolume {
-            pair: main,
-            side: 1,
-            volume: gain,
-        });
+        let mut writes: Vec<(usize, f32)> = Vec::new();
+        if let Some(main) = self.device.settings().main_out {
+            writes.push((main, RESET_MAIN_OUT_DB));
+        }
+        if let Some(main_b) = self.device.settings().main_b_out {
+            writes.push((main_b, RESET_MAIN_B_DB));
+        }
+        for slot in 1..=4 {
+            if let Some(pair) = self.phones_assignment_pair(slot) {
+                writes.push((pair, RESET_PHONES_DB));
+            }
+        }
+        for (pair, db) in writes {
+            let gain = db_to_linear(db);
+            for side in 0..2 {
+                let _ = self.device.submit_now(WriteOp::OutputVolume {
+                    pair,
+                    side,
+                    volume: gain,
+                });
+            }
+        }
     }
 
     /// Drop seeded matrix-cell records that a reset supersedes.
@@ -10399,17 +10529,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         for (block, source) in sources {
             for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
                 let groups = (self.cell(block, source, dest).flags.round() as i64 as u32)
-                    & crate::groups::FADER_GROUP_MASK;
+                    & crate::groups::FREE_FADER_BIT;
                 self.set_cell(block, source, dest, -300.0, 0.0, groups as f32);
             }
         }
     }
 
     /// Write one routed cell exactly as the reset routing pass stores it:
-    /// level `0`, pan `0`, and the existing fader group mask.
+    /// level `0`, pan `0`, and only the free-group bit of the existing
+    /// mask.  Stored-group bits clear on every reset that rewrites the
+    /// cells (verified on selectors 1000/2000/3000 and the total resets).
     fn route_cell(&mut self, block: u8, source: usize, dest: usize) {
         let groups = (self.cell(block, source, dest).flags.round() as i64 as u32)
-            & crate::groups::FADER_GROUP_MASK;
+            & crate::groups::FREE_FADER_BIT;
         self.set_cell(block, source, dest, 0.0, 0.0, groups as f32);
     }
 
@@ -10466,6 +10598,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.remember_extra(key, value);
             }
         }
+        // The reference-group settings follow the field-pass defaults:
+        // every channel leaf was just reset to code 1 (the descriptor
+        // default for field 0x0004), so the group codes reset to 1 too.
+        // Without this the projection keeps serving the pre-reset group
+        // code over the reset channel leaves.
+        if mixer_profile::for_device(self.device.as_device()).model == "Fireface UC" {
+            let _ = self.device.submit_now(WriteOp::LineInRef(1));
+        } else {
+            let _ = self.device.submit_now(WriteOp::LineInRef58(1));
+        }
+        let _ = self.device.submit_now(WriteOp::LineOutRef(1));
+        let _ = self.device.submit_now(WriteOp::PhonesRef(1));
     }
 
     /// Output pairs that the link transition leaves alone: the monitor
@@ -10705,9 +10849,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// rebuilds; the odd member stores its link leaf and nothing else
     /// (verified at 0x14002088c with Reset Mix 4).
     fn normalise_output_pair(&mut self, channel: usize, joined: bool) {
-        if channel % 2 == 1 {
-            return;
-        }
+        // No parity gate: an odd-member write reaches the same loops; the
+        // destination pair is channel / 2 either way, and the loops read the
+        // even destination row.  Verified against the reference for
+        // odd-member output splits (2026-12-10).
         // `channel` is an internal output channel; the cell rows are the
         // Remote display rows.  A split on display pair p writes destinations
         // 2 + 2p and 3 + 2p, not the internal pair index.
@@ -10721,10 +10866,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // so the scan uses the split projection over the current leaves.
             // Verified in trial 10: the first split left Main at the
             // pre-split maximum while its own cells rose +6.02; the next
-            // split then published that earlier cell.
+            // split then published that earlier cell.  An odd-addressed
+            // split leaves the even link leaf stale, so the written pair
+            // scans as linked.
+            let forced = (channel % 2 == 1).then_some(channel / 2);
             for (block, source) in self.all_sources() {
                 if self.source_linked(block, source) {
-                    self.recompute_main_source(block, source);
+                    self.recompute_main_source_forced(block, source, forced);
                 }
             }
         }
@@ -10830,9 +10978,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             // On a split it derives from the newly written split cells.
             // Verified: two 0 dB rows with pans 0.4 / 0.6 fold to +3.01 dB;
             // Reset 4 publishes input 15 destination 17 at -7.744 dB.
+            let forced = if joined {
+                None
+            } else {
+                (channel % 2 == 1).then_some(channel / 2)
+            };
             for (block, source) in self.all_sources() {
                 if !self.source_linked(block, source) {
-                    self.recompute_main_source(block, source);
+                    self.recompute_main_source_forced(block, source, forced);
                 }
             }
         }
@@ -10928,8 +11081,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 if !output_linked {
                     level += 6.02;
                 }
+                // The join writes level and balance leaves only; flags
+                // stay per member until the pair mirror copies the
+                // written member's cell to its partner.
                 self.set_cell(block, base, dest, level, balance, even.flags);
-                self.set_cell(block, base + 1, dest, level, balance, even.flags);
+                self.set_cell(block, base + 1, dest, level, balance, odd.flags);
             } else {
                 let amp = Self::cell_amp(even.level);
                 let pan = even.pan;
@@ -11038,6 +11194,148 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.finish_law_transition(kind, &before);
     }
 
+    /// Reset both members' width to the 1.0 default (join behaviour).
+    fn reset_pair_width(&mut self, family: Family, pair: usize) {
+        let left = pair * 2;
+        match family {
+            Family::Input => {
+                for index in [left, left + 1] {
+                    if let Some(channel) = self.device.inputs_mut().get_mut(index) {
+                        channel.width = 1.0;
+                    }
+                }
+            }
+            Family::Playback => {
+                for index in [left, left + 1] {
+                    if let Some(channel) = self.device.playbacks_mut().get_mut(index) {
+                        channel.width = 1.0;
+                    }
+                }
+            }
+            Family::Output => {
+                for index in [left, left + 1] {
+                    if let Some(channel) = self.device.outputs_mut().get_mut(index) {
+                        channel.width = 1.0;
+                    }
+                }
+            }
+        }
+        let profile = mixer_profile::for_device(self.device.as_device());
+        for index in [left, left + 1] {
+            let Some(id) = mixer_projection::family_id(profile, family, index) else {
+                continue;
+            };
+            if let Some(field) = self
+                .state
+                .channels
+                .get_mut(&id)
+                .and_then(|channel| channel.fields.get_mut(&FieldId::Width))
+            {
+                field.value = Value::Number(1.0);
+                field.meta.sync = Sync::InSync;
+            }
+        }
+    }
+
+    /// Restore a written odd member's strip onto both members of a newly
+    /// joined pair (see `link_store_law`).
+    fn restore_odd_join_strip(&mut self, family: Family, pair: usize, saved: &SavedStrip) {
+        let left = pair * 2;
+        match (family, saved) {
+            (Family::Input, SavedStrip::Input(saved)) => {
+                for index in [left, left + 1] {
+                    if let Some(channel) = self.device.inputs_mut().get_mut(index) {
+                        channel.mute = saved.mute;
+                        channel.solo = saved.solo;
+                        channel.phantom = saved.phantom;
+                        channel.pad = saved.pad;
+                        channel.instrument = saved.instrument;
+                        channel.sensitivity = saved.sensitivity;
+                        channel.level = saved.level;
+                        channel.autoset = saved.autoset;
+                        channel.dynamics = saved.dynamics.clone();
+                        channel.ref_level = saved.ref_level;
+                        channel.eq = saved.eq.clone();
+                        channel.pfl = saved.pfl;
+                        channel.record = saved.record;
+                        channel.trim = saved.trim;
+                        channel.width = saved.width;
+                        channel.ms_proc = saved.ms_proc;
+                        channel.fx_send_db = saved.fx_send_db;
+                    }
+                }
+            }
+            (Family::Output, SavedStrip::Output(saved)) => {
+                for index in [left, left + 1] {
+                    if let Some(channel) = self.device.outputs_mut().get_mut(index) {
+                        channel.mute = saved.mute;
+                        channel.solo = saved.solo;
+                        channel.record = saved.record;
+                        channel.pfl = saved.pfl;
+                        channel.phase_l = saved.phase_l;
+                        channel.phase_r = saved.phase_r;
+                        channel.ms_proc = saved.ms_proc;
+                        channel.width = saved.width;
+                        channel.gain_value = saved.gain_value;
+                        channel.talkback_select = saved.talkback_select;
+                        channel.no_trim = saved.no_trim;
+                        channel.strip_level = saved.strip_level;
+                        channel.eq = saved.eq.clone();
+                        channel.dynamics = saved.dynamics.clone();
+                        channel.fx_return_db = saved.fx_return_db;
+                    }
+                }
+            }
+            (Family::Playback, SavedStrip::Playback(saved)) => {
+                for index in [left, left + 1] {
+                    if let Some(channel) = self.device.playbacks_mut().get_mut(index) {
+                        channel.mute = saved.mute;
+                        channel.solo = saved.solo;
+                        channel.phase = saved.phase;
+                        channel.pfl = saved.pfl;
+                        channel.record = saved.record;
+                        channel.ms_proc = saved.ms_proc;
+                        channel.width = saved.width;
+                        channel.trim = saved.trim;
+                        channel.fx_send_db = saved.fx_send_db;
+                        channel.rev_return_db = saved.rev_return_db;
+                        channel.gain_value = saved.gain_value;
+                        channel.talkback_select = saved.talkback_select;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Copy the written odd member's typed strip fields (except the link
+    /// field, which the link sync owns) onto the even partner.
+    fn copy_typed_strip_to_partner(&mut self, family: Family, source: usize) {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let (Some(odd_id), Some(even_id)) = (
+            mixer_projection::family_id(profile, family, source),
+            mixer_projection::family_id(profile, family, source & !1),
+        ) else {
+            return;
+        };
+        let Some(odd_fields) = self
+            .state
+            .channels
+            .get(&odd_id)
+            .map(|channel| channel.fields.clone())
+        else {
+            return;
+        };
+        let Some(even) = self.state.channels.get_mut(&even_id) else {
+            return;
+        };
+        for (field_id, value) in odd_fields {
+            if field_id != FieldId::Link {
+                even.fields.insert(field_id, value);
+            }
+        }
+    }
+
     /// Store one pair link and reconcile the model leaf from the device.
     /// The normalise law calls this before it rebuilds the cells.
     fn link_store_law(&mut self, block: u8, source: usize, joined: bool) {
@@ -11048,12 +11346,57 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             _ => return,
         };
         let pair = source / 2;
+        // A join copies the written member's strip to the partner.  The
+        // device link setters copy even-to-odd unconditionally, which is
+        // correct only for an even-addressed write: on an odd-addressed
+        // join the reference leaves the odd member's strip standing for
+        // the pair.  Save it before the submit so it can be restored onto
+        // both members afterwards.  Verified for input mutes (a muted
+        // left member becomes unmuted when the join is addressed to the
+        // unmuted right member).
+        let saved_odd_strip = if joined && source % 2 == 1 {
+            match family {
+                Family::Input => self
+                    .device
+                    .inputs()
+                    .get(source)
+                    .cloned()
+                    .map(SavedStrip::Input),
+                Family::Playback => self
+                    .device
+                    .playbacks()
+                    .get(source)
+                    .cloned()
+                    .map(SavedStrip::Playback),
+                Family::Output => self
+                    .device
+                    .outputs()
+                    .get(source)
+                    .cloned()
+                    .map(SavedStrip::Output),
+            }
+        } else {
+            None
+        };
         let plan = WritePlan::from_ops(vec![WriteOp::Link {
             family,
             pair,
             linked: joined,
         }]);
         let outcome = self.device.submit(&plan).0;
+        if let Some(saved) = saved_odd_strip {
+            self.restore_odd_join_strip(family, pair, &saved);
+        }
+        if joined {
+            // The written member's typed strip stands for the pair.
+            self.copy_typed_strip_to_partner(family, source);
+        }
+        if joined {
+            // Width is a pair property: a join re-initialises it to 1.0
+            // on both members, discarding the split members' widths
+            // (verified on the UC for joins addressed either way).
+            self.reset_pair_width(family, pair);
+        }
         self.link_leaves.insert((block, source as u8), joined);
         if joined {
             // The link transition copies the written member's strip to the
@@ -11102,18 +11445,29 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match law {
             LawId::SourceLinkNormalise => {
                 self.link_store_law(block, source, joined);
-                if source % 2 == 0 && !self.loading {
+                // No parity gate: an odd-member write runs the same
+                // pair normalisation (the loops key on the even base).
+                // Verified against the reference for odd-member splits
+                // and joins (2026-12-10).
+                if !self.loading {
                     self.normalise_source_pair(block, source, joined);
                 }
             }
             LawId::OutputLinkNormalise => {
                 self.link_store_law(block, source, joined);
-                if source % 2 == 0 && !self.loading {
+                if !self.loading {
                     self.normalise_output_pair(source, joined);
                 }
             }
             LawId::MirrorLinkedSource => {
                 if !self.loading {
+                    // A join copies the written member's cells to its
+                    // partner.  For an odd-addressed join that direction
+                    // is odd-to-even; the global even-to-odd mirror below
+                    // then re-copies the same values harmlessly.
+                    if joined && source % 2 == 1 && block != serialize::BLOCK_SOURCE_OUTPUT {
+                        self.mirror_pair_cells(block, source, source & !1);
+                    }
                     self.mirror_linked_source_cells();
                 }
             }
@@ -11129,7 +11483,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 } else {
                     // An input or playback link transition recomputes the
                     // written pair only.
-                    self.recompute_main_pair(block, source & !1);
+                    self.recompute_main_pair_link(block, source, joined);
                 }
             }
             LawId::CellReconcile => {
@@ -11235,14 +11589,24 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 self.reset_postcondition_detail(action)
             );
         }
-        // The settings reset clears the four stored groups of each kind.
-        // The shift-click quick group is not a stored group and stays.
-        if action
-            .steps
-            .iter()
-            .any(|step| matches!(step, crate::reset_action::ResetStep::ResetSettings))
+        // A total reset clears the four stored groups of each kind, with
+        // or without the settings table (5002 and 5003 alike).  The
+        // shift-click quick group is not a stored group and stays.
+        if matches!(command, 5002 | 5003)
+            || action
+                .steps
+                .iter()
+                .any(|step| matches!(step, crate::reset_action::ResetStep::ResetSettings))
         {
-            self.groups.clear_stored();
+            if action
+                .steps
+                .iter()
+                .any(|step| matches!(step, crate::reset_action::ResetStep::ResetSettings))
+            {
+                self.groups.clear_stored();
+            } else {
+                self.groups.clear_stored_members();
+            }
             // The Groups card owns the stored groups; the global fader
             // group survives Total Reset.  Clear the stored bits 12..15 and
             // restore bit 16 for every global member.
@@ -11330,11 +11694,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             ResetStep::ApplyMain => self.apply_main_to_device(),
             ResetStep::Reconcile => {
                 self.reconcile_input_bools();
-                self.reconcile_input_numbers();
+                self.reconcile_input_numbers(true);
                 self.reconcile_playback_bools();
-                self.reconcile_playback_numbers();
+                self.reconcile_playback_numbers(true);
                 self.reconcile_output_bools();
-                self.reconcile_output_numbers();
+                self.reconcile_output_numbers(true);
                 self.reconcile_cells();
                 self.reconcile_links();
             }
@@ -11532,9 +11896,25 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 } else {
                     None
                 };
+                // Selector 3 (ClearAndZero) writes no monitor levels;
+                // the level expectations apply only to SetOutputVolumes.
+                let set_volumes = matches!(mode, MonitorMode::SetOutputVolumes);
+                let main_b = if set_volumes {
+                    self.device.settings().main_b_out
+                } else {
+                    None
+                };
                 for pair in 0..self.device.output_pair_count() {
+                    let phones = set_volumes
+                        && (1..=4).any(|slot| {
+                            self.phones_assignment_pair(slot) == Some(pair)
+                        });
                     let expected = if Some(pair) == main {
                         db_to_linear(RESET_MAIN_OUT_DB)
+                    } else if Some(pair) == main_b {
+                        db_to_linear(RESET_MAIN_B_DB)
+                    } else if phones {
+                        db_to_linear(RESET_PHONES_DB)
                     } else {
                         1.0
                     };
@@ -12006,6 +12386,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if field == FieldId::TalkbackEnabled {
             return false;
         }
+        // An External Input enable with no source assigned is forced to
+        // 0.0 in the reference setter (the 0x25 leaf guard).
+        let value = if property == 0x0024 && self.ext_in.1.is_none() {
+            0.0
+        } else {
+            value
+        };
         self.store_monitor_field(field, value);
         true
     }
@@ -12161,20 +12548,50 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             0x0017 => self.device.submit_now(WriteOp::SpeakerB(on)).is_ok(),
             0x0019 => self.monitor_cue_law(property, value),
-            0x001a => self.device.submit_now(WriteOp::Dim(on)).is_ok(),
+            0x001a => {
+                // SetDimMainFader: engage caches the Main Out fader level
+                // and offsets it by the dim amount; release restores the
+                // cache.  The device Dim op carries the switch itself.
+                let was_on = self.device.settings().dim;
+                let amount = self.device.settings().dim_amount_db;
+                if on && !was_on {
+                    if let Some(pair) = self.device.settings().main_out {
+                        let left = pair * 2;
+                        if let Some(level) =
+                            self.output_number(left, FieldId::OutputFaderLevel)
+                        {
+                            self.dim_cache = Some(level);
+                            let _ = self.set_output_number(
+                                left,
+                                FieldId::OutputFaderLevel,
+                                level + amount,
+                            );
+                        }
+                    }
+                } else if !on && was_on {
+                    if let (Some(cached), Some(pair)) =
+                        (self.dim_cache.take(), self.device.settings().main_out)
+                    {
+                        let _ = self.set_output_number(
+                            pair * 2,
+                            FieldId::OutputFaderLevel,
+                            cached,
+                        );
+                    }
+                }
+                self.device.submit_now(WriteOp::Dim(on)).is_ok()
+            }
             0x0023 => {
                 self.pfl_mode = on;
-                let ok = self
-                    .device
+                // Switching PFL Mode does not retroactively flag the
+                // cells of already-engaged PFL channels; flagging happens
+                // at engage time only.
+                self.device
                     .submit_now(WriteOp::PflMode {
                         pfl: self.pfl_mode,
                         exclusive: self.pfl_exclusive,
                     })
-                    .is_ok();
-                if ok {
-                    self.refresh_solo_cell_flags();
-                }
-                ok
+                    .is_ok()
             }
             0x0041 => {
                 self.pfl_exclusive = on;
@@ -12198,6 +12615,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             0x0020 => self.device.submit_now(WriteOp::MuteFx(on)).is_ok(),
             0x0022 => self.device.submit_now(WriteOp::Mono(on)).is_ok(),
             0x0027 => {
+                // Talkback enable is forced off while no talk source is
+                // assigned (the 0x28 leaf guard, as for External Input).
+                let on = on && self.device.settings().talk_channel.is_some();
                 let config = self.talkback_config();
                 self.device
                     .submit_now(WriteOp::Talkback { on, config })
@@ -12221,7 +12641,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 true
             }
             0x0024 => {
-                self.ext_in.0 = on;
+                // Forced off while no external source is assigned (see
+                // `monitor_global_store`).
+                self.ext_in.0 = on && self.ext_in.1.is_some();
                 self.device
                     .submit_now(WriteOp::ExternalInput {
                         on: self.ext_in.0,
@@ -13614,57 +14036,33 @@ mod tests {
     }
 
     #[test]
-    fn a_playback_record_write_owns_the_model_field() {
+    fn a_playback_record_enable_is_refused_without_record_arm() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
-        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // The UC profile has no record-arm feature: record enables are refused and the
+        // stored flag stays off (the reference feature gate).
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
         let key = channel_key(1, 0, 0x000f, 0);
         let before = backend.playback_bool(0, FieldId::Record).expect("record");
-        let target = !before;
-        let value = f32_value(if target { 1.0 } else { 0.0 });
-        backend.apply(&[(key, value)]);
-        assert_eq!(backend.playback_bool(0, FieldId::Record), Some(target));
-
-        let profile = mixer_profile::for_device(backend.device());
-        let id = mixer_projection::family_id(profile, Family::Playback, 0)
-            .expect("playback 0");
-        let field = backend
-            .state
-            .channels
-            .get(&id)
-            .and_then(|channel| channel.fields.get(&FieldId::Record))
-            .expect("model record");
-        assert_eq!(field.value, Value::Bool(target));
-        assert_eq!(field.meta.authority, Authority::Host);
-        assert_eq!(field.meta.sync, Sync::InSync);
+        assert!(!before);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+        assert_eq!(backend.playback_bool(0, FieldId::Record), Some(before));
     }
 
     #[test]
-    fn an_output_record_write_owns_the_model_field() {
+    fn an_output_record_enable_is_refused_without_record_arm() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
-        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
         let wire = display_channel(backend.device(), 1);
         let internal = display_to_internal(backend.device(), wire);
         let key = channel_key(2, wire as u8, 0x000f, 0);
         let before = backend.output_bool(internal, FieldId::Record).expect("record");
-        let target = !before;
-        let value = f32_value(if target { 1.0 } else { 0.0 });
-        backend.apply(&[(key, value)]);
-        assert_eq!(backend.output_bool(internal, FieldId::Record), Some(target));
-
-        let profile = mixer_profile::for_device(backend.device());
-        let id = mixer_projection::output_id(backend.device(), profile, internal)
-            .expect("output id");
-        let field = backend
-            .state
-            .channels
-            .get(&id)
-            .and_then(|channel| channel.fields.get(&FieldId::Record))
-            .expect("model record");
-        assert_eq!(field.value, Value::Bool(target));
-        assert_eq!(field.meta.authority, Authority::Host);
-        assert_eq!(field.meta.sync, Sync::InSync);
+        assert!(!before);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+        assert_eq!(backend.output_bool(internal, FieldId::Record), Some(before));
     }
 
     #[test]
@@ -15829,7 +16227,7 @@ mod tests {
     }
 
     #[test]
-    fn an_odd_output_link_write_does_not_rebuild_cells() {
+    fn an_odd_output_link_write_rebuilds_cells_like_the_even_member() {
         use totalcontrol_core::RmeDevice as _;
         let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
         backend
@@ -15837,12 +16235,17 @@ mod tests {
             .set_output_linked(1, false)
             .expect("split output pair 1");
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 4, -20.0, 0.25, 0.0);
-        let before = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4);
-        // The odd member stores its link leaf only; the even member rebuilds.
+        // No parity gate in the reference loops: an odd-member write on
+        // output pair 1 (channel 3) rebuilds the destination pair's cells
+        // exactly like the even member's write.
         backend.normalise_output_pair(3, false);
         let after = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 4);
-        assert_eq!(before.level, after.level);
-        assert_eq!(before.pan, after.pan);
+        assert!((after.level - -13.98).abs() < 0.01, "level {}", after.level);
+        assert_eq!(after.pan, -1.0);
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 5).pan,
+            1.0
+        );
     }
 
     #[test]
@@ -16884,59 +17287,63 @@ mod tests {
     }
 
     #[test]
-    fn an_output_cue_record_reaches_the_device_and_the_blob() {
+    fn an_output_pfl_record_stores_the_leaf_only() {
         use crate::record::{f32_value, value_f32};
         use crate::state_map::{channel_key, BLOCK_OUTPUT};
         use totalcontrol_core::RmeDevice as _;
 
+        // The reference stores an output PFL record as a plain leaf.  It
+        // does not activate the cue channel; block-3 property 0x0018 is a
+        // separate write.  Verified on the UC.
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         // Display channel 8 is display pair 4.
         let key = channel_key(BLOCK_OUTPUT, 8, 0x000a, 0);
         backend.apply(&[(key, f32_value(1.0))]);
-        assert_eq!(backend.device().cue(), Some(8));
+        assert_eq!(backend.device().cue(), None);
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(value_f32(&records[&key]), 1.0);
         assert_eq!(
             value_f32(&records[&crate::serialize::block3_key(0x0018)]),
-            8.0
+            -1.0
         );
 
         backend.apply(&[(key, f32_value(0.0))]);
-        assert_eq!(backend.device().cue(), None);
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&key]), 0.0);
         assert_eq!(value_f32(&records[&crate::serialize::block3_key(0x0018)]), -1.0);
     }
 
     #[test]
-    fn an_odd_cue_reaches_the_blob_as_the_display_channel() {
+    fn an_odd_output_pfl_record_stores_the_leaf_on_its_side() {
         use crate::record::{f32_value, value_f32};
         use crate::state_map::{channel_key, BLOCK_OUTPUT};
         use totalcontrol_core::RmeDevice as _;
 
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        // AN 5/6 is internal output pair 3.  Cue its odd side, display 5.
+        // AN 5/6 is internal output pair 3.  Split it, then write the odd
+        // side's PFL leaf (display 5): the leaf stores on that side and no
+        // cue channel is activated.
         backend
             .device_mut()
             .set_output_linked(3, false)
             .expect("split AN 5/6");
         let key = channel_key(BLOCK_OUTPUT, 5, 0x000a, 0);
         backend.apply(&[(key, f32_value(1.0))]);
-        // The device stores the internal channel; AN 5/6's odd side is 7.
-        assert_eq!(backend.device().cue(), Some(7));
-        let records: std::collections::BTreeMap<_, _> =
-            decode_records(&backend.blob()).into_iter().collect();
-        assert_eq!(
-            value_f32(&records[&crate::serialize::block3_key(0x0018)]),
-            5.0,
-            "CueChannel must be the cued display channel, not the pair base"
-        );
-
-        backend.apply(&[(key, f32_value(0.0))]);
         assert_eq!(backend.device().cue(), None);
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&key]), 1.0);
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0018)]),
+            -1.0
+        );
+
+        backend.apply(&[(key, f32_value(0.0))]);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&key]), 0.0);
         assert_eq!(
             value_f32(&records[&crate::serialize::block3_key(0x0018)]),
             -1.0
@@ -17785,7 +18192,7 @@ mod tests {
         use totalcontrol_core::RmeDevice as _;
         let reset = [0x05, 0x00, 0x00, 0xd0];
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        backend.apply(&[(channel_key(BLOCK_OUTPUT, 8, 0x000a, 0), f32_value(1.0))]);
+        backend.set_output_cue(8, true);
         assert!(backend.device().cue().is_some(), "cue precondition");
         backend.apply(&[(reset, f32_value(5002.0))]);
         assert_eq!(backend.device().cue(), None);
@@ -18271,6 +18678,8 @@ mod tests {
             (cell_key(0, 2, 2, 0), f32_value(0x1000 as f32)),
             (cell_key(2, 2, 2, 0), f32_value(0x1000 as f32)),
         ]);
+        // Stored-group fan-out requires the group enable leaf on.
+        backend.apply(&[(crate::serialize::block3_key(0x0b), f32_value(1.0))]);
         backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-10.0))]);
         assert_eq!(backend.cell(0, 0, 2).level, -10.0);
         assert_eq!(backend.cell(0, 2, 2).level, -20.0);
@@ -18404,6 +18813,10 @@ mod tests {
                 (fader_key(2, 2), f32_value(bit as f32)),
                 (fader_key(4, 2), f32_value(other as f32)),
             ]);
+            backend.apply(&[(
+                crate::serialize::block3_key(0x0b + group as u16),
+                f32_value(1.0),
+            )]);
 
             backend.apply(&[(fader_key(0, 0), f32_value(-10.0))]);
             let level = |channel| {
@@ -18945,21 +19358,17 @@ mod tests {
     }
 
     #[test]
-    fn an_input_record_write_owns_the_model_field() {
+    fn an_input_record_enable_is_refused_without_record_arm() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
-        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
         let key = channel_key(0, 0, 0x000f, 0);
-        backend.apply(&[(key, f32_value(1.0))]);
-        assert!(backend.device().inputs()[0].record);
-        let profile = mixer_profile::for_device(backend.device());
-        let id = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
-        let field = &backend.state.channels[&id].fields[&FieldId::Record];
-        assert_eq!(field.value, Value::Bool(true));
-        assert_eq!(field.meta.sync, Sync::InSync);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(changed.is_empty());
+        assert!(!backend.device().inputs()[0].record);
         assert_eq!(
             served_records(&backend.blob()).get(&key),
-            Some(&f32_value(1.0))
+            Some(&f32_value(0.0))
         );
     }
 
@@ -18985,17 +19394,17 @@ mod tests {
     }
 
     #[test]
-    fn a_record_enable_record_reaches_the_ucx_device() {
+    fn a_record_enable_is_refused_on_a_unit_without_record_arm() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
-        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
         let key = channel_key(0, 0, 0x000f, 0);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
-        assert_eq!(changed, vec![(key, f32_value(1.0))]);
-        assert!(backend.device().inputs()[0].record);
+        assert!(changed.is_empty());
+        assert!(!backend.device().inputs()[0].record);
         let served: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
-        assert_eq!(served.get(&key).copied(), Some(f32_value(1.0)));
+        assert_eq!(served.get(&key).copied(), Some(f32_value(0.0)));
     }
 
     #[test]
@@ -19321,7 +19730,7 @@ mod tests {
         backend.refresh_state();
         let key = channel_key(0, 0, 0x0009, 0);
         let changed = backend.apply(&[(key, f32_value(0.5))]);
-        assert_eq!(changed, vec![(key, f32_value(0.5))]);
+        assert!(changed.contains(&(key, f32_value(0.5))));
         assert_eq!(backend.device().inputs()[0].width, 0.5);
         assert_eq!(backend.device().inputs()[1].width, 0.5);
 
@@ -19368,9 +19777,11 @@ mod tests {
     }
 
     #[test]
-    fn width_is_rejected_on_each_unlinked_input_pair() {
+    fn width_is_stored_per_channel_on_each_unlinked_input_pair() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
+        // Width is stored per channel with no pair-state gate (verified
+        // on the UC for split pair members).
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         for pair in 0..9 {
             backend
@@ -19378,16 +19789,18 @@ mod tests {
                 .set_input_pair_linked(pair, false)
                 .expect("split pair");
             backend.refresh_state();
-            let before = backend.device().inputs()[pair * 2].width;
             let key = channel_key(0, (pair * 2) as u8, 0x0009, 0);
-            let changed = backend.apply(&[(key, f32_value(0.5))]);
-            assert!(changed.is_empty(), "pair {pair}");
-            assert_eq!(backend.device().inputs()[pair * 2].width, before);
+            backend.apply(&[(key, f32_value(0.5))]);
+            assert_eq!(
+                backend.device().inputs()[pair * 2].width,
+                0.5,
+                "pair {pair}"
+            );
         }
     }
 
     #[test]
-    fn a_width_record_on_a_split_pair_is_rejected() {
+    fn a_width_record_on_a_split_pair_is_stored_per_channel() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
@@ -19396,11 +19809,10 @@ mod tests {
             .set_input_pair_linked(0, false)
             .expect("split pair 0");
         backend.refresh_state();
-        let before = backend.device().inputs()[0].width;
         let key = channel_key(0, 0, 0x0009, 0);
         let changed = backend.apply(&[(key, f32_value(0.5))]);
-        assert!(changed.is_empty());
-        assert_eq!(backend.device().inputs()[0].width, before);
+        assert!(changed.contains(&(key, f32_value(0.5))));
+        assert_eq!(backend.device().inputs()[0].width, 0.5);
     }
 
     #[test]
@@ -19780,12 +20192,13 @@ mod tests {
 
     #[test]
     fn a_destination_solo_flags_only_its_destination() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
-        // Display pair 0 is internal pair 1; display pair 1 is internal pair 2.
-        backend
-            .device_mut()
-            .set_solo_at(ChannelId::Input(0), 1, true)
-            .expect("solo");
+        // The solo bit is stored per cell by the cell store.  A later
+        // refresh (for example from an unrelated PFL write) must neither
+        // flag other destinations nor clear the stored bit.
+        backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(64.0))]);
         backend.refresh_solo_cell_flags();
         assert_ne!(
             backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).flags as i64 & 0x40,
@@ -19864,17 +20277,20 @@ mod tests {
     }
 
     #[test]
-    fn an_exclusive_solo_clears_other_sources_at_the_destination() {
+    fn an_exclusive_solo_write_does_not_clear_other_sources() {
         use crate::record::f32_value;
         use crate::serialize::block3_key;
         use crate::state_map::{cell_key, channel_key};
+        // Wire cell-flag writes never clear other solos, even with
+        // Exclusive and PFL Mode on (verified on the UC).
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.apply(&[(block3_key(0x0041), f32_value(1.0))]);
+        backend.apply(&[(block3_key(0x0023), f32_value(1.0))]);
         backend.apply(&[(channel_key(0, 0, 0x000a, 0), f32_value(1.0))]);
         backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(0x40 as f32))]);
         backend.apply(&[(cell_key(2, 2, 2, 0), f32_value(0x40 as f32))]);
 
-        assert_eq!(
+        assert_ne!(
             backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).flags as i64 & 0x40,
             0
         );
@@ -19882,10 +20298,7 @@ mod tests {
             backend.cell(serialize::BLOCK_SOURCE_INPUT, 2, 2).flags as i64 & 0x40,
             0
         );
-        // Solo and PFL do not cross-clear.
         assert!(backend.device().inputs()[0].pfl);
-        assert!(backend.device().solo_at(ChannelId::Input(2), 1).unwrap());
-        assert!(!backend.device().solo_at(ChannelId::Input(0), 1).unwrap());
     }
 
     #[test]
@@ -20355,9 +20768,11 @@ mod tests {
     }
 
     #[test]
-    fn an_ms_coding_record_on_a_split_pair_is_rejected() {
+    fn an_ms_coding_record_on_a_split_pair_is_stored_per_channel() {
         use crate::record::f32_value;
         use crate::state_map::channel_key;
+        // The reference stores M/S coding per channel with no pair-state
+        // gate (verified on the UC for both members of a split pair).
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend
             .device_mut()
@@ -20366,8 +20781,8 @@ mod tests {
         backend.refresh_state();
         let key = channel_key(0, 0, 0x0008, 0);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
-        assert!(changed.is_empty());
-        assert!(!backend.device().inputs()[0].ms_proc);
+        assert!(!changed.is_empty());
+        assert!(backend.device().inputs()[0].ms_proc);
     }
 
     #[test]
@@ -20510,16 +20925,17 @@ mod tests {
     }
 
     #[test]
-    fn a_uc_reference_write_sets_the_whole_group() {
+    fn a_uc_reference_write_is_per_channel_for_inputs_and_grouped_for_outputs() {
         let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
         backend.refresh_state();
 
+        // UC input reference levels are per channel (codes 0..=4); only
+        // the addressed channel changes.
         let outcome = backend.set_input_number(5, FieldId::ReferenceLevel, 3.0);
         assert_eq!(outcome, WriteOutcome::Acked);
-        assert_eq!(backend.device().settings().line_in_ref, 3);
-        for idx in 0..8 {
-            assert_eq!(backend.device().inputs()[idx].ref_level, 3);
-        }
+        assert_eq!(backend.device().inputs()[5].ref_level, 3);
+        assert_eq!(backend.device().inputs()[4].ref_level, 0);
+        assert_eq!(backend.device().inputs()[0].ref_level, 0);
 
         let outcome = backend.set_output_number(3, FieldId::ReferenceLevel, 2.0);
         assert_eq!(outcome, WriteOutcome::Acked);

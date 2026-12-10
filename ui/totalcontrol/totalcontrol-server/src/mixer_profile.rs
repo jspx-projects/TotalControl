@@ -236,6 +236,8 @@ pub struct DeviceProfile {
     pub phase_without_eq: bool,
     pub channel_width: bool,
     pub dsp: bool,
+    /// Record-arm writes are accepted (the record-arm feature gate).
+    pub record_arm: bool,
     /// Per-field readable, stored and writable facts.
     pub state: &'static [StateSpec],
 }
@@ -312,6 +314,7 @@ impl DeviceProfile {
             low_cut: has_input(Operation::LowCut) || has_output(Operation::LowCut),
             loopback: has_output(Operation::Loopback),
             no_trim: has_output(Operation::NoTrim),
+            record_arm: self.record_arm,
             talkback: has_global(GlobalControl::Talkback),
             dim: has_global(GlobalControl::Dim),
             speaker_b: has_global(GlobalControl::SpeakerB),
@@ -1006,6 +1009,7 @@ pub static UCX: DeviceProfile = DeviceProfile {
     phase_without_eq: false,
     channel_width: true,
     dsp: true,
+    record_arm: true,
     state: UCX_STATE,
 };
 
@@ -1057,6 +1061,7 @@ pub static UC: DeviceProfile = DeviceProfile {
     phase_without_eq: true,
     channel_width: true,
     dsp: false,
+    record_arm: false,
     state: UC_STATE,
 };
 

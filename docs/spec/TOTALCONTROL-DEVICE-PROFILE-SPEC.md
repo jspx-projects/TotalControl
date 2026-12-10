@@ -117,6 +117,12 @@ model's protocol specification owns the read path and the evidence.
 | Pitch | Write-only; not stored | Write-only; not stored |
 | Record arm, play channel, DURec | Absent on the first-generation UCX | Absent |
 
+Each profile carries a `record_arm` capability stating whether the unit
+accepts record-enable writes on every family. The UCX profile carries
+`record_arm: true`; the UC and Babyface Classic profiles carry `false`.
+Record arm is distinct from DURec storage, which the UC and
+first-generation UCX both lack.
+
 A startup mismatch candidate requires an on-request read path. A live-only
 field is reconciled when its event arrives; it is not a startup difference.
 

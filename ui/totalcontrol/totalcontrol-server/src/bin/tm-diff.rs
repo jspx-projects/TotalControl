@@ -471,18 +471,6 @@ fn reset_and_confirm(
             format_value(row.b_after),
         ));
     }
-    if let Some((state_a, state_b)) = &last {
-        for row in all_diff(state_a, state_b) {
-            eprintln!(
-                "reset diff {} {} a={:?} b={:?} ({})",
-                hex(&row.key),
-                describe(&row.key),
-                row.a_after.map(|value| value_f32(&value)),
-                row.b_after.map(|value| value_f32(&value)),
-                row.reason,
-            );
-        }
-    }
     Err(format!(
         "the two endpoints did not reach the same reset state: {} differences remain{detail}",
         differences.len()
@@ -960,6 +948,26 @@ fn channel_key(state: &State, block: u8, property: u16, channel: u8) -> Option<K
     })
 }
 
+/// Link-leaf channels present in a state, optionally including odd pair
+/// members.  An odd-member link write is a distinct protocol path in the
+/// reference (the even leaf stays stale during the transition), so all
+/// link pools include odd members.
+fn link_channels(state: &State, block: u8, property: u16, allow_odd: bool) -> Vec<u8> {
+    let mut channels = BTreeSet::new();
+    for key in state.keys() {
+        let element = key[2] as u16 | (key[3] as u16) << 8;
+        if ((element >> 12) & 7) == block as u16
+            && (key[0] as u16 | (key[1] as u16) << 8) == property
+        {
+            let channel = ((element >> 4) & 0xff) as u8;
+            if allow_odd || channel % 2 == 0 {
+                channels.insert(channel);
+            }
+        }
+    }
+    channels.into_iter().collect()
+}
+
 fn even_channels(state: &State, block: u8, property: u16) -> Vec<u8> {
     let mut channels = BTreeSet::new();
     for key in state.keys() {
@@ -986,7 +994,7 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
         .filter(|cell| cells_b.contains_key(cell))
         .copied()
         .collect();
-    const KINDS: [(&str, u32); 9] = [
+    const KINDS: [(&str, u32); 14] = [
         ("level", 4),
         ("pan", 4),
         ("solo", 1),
@@ -996,6 +1004,11 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
         ("mute", 1),
         ("level+pan", 2),
         ("link+cell", 1),
+        ("pfl", 1),
+        ("strip", 1),
+        ("monitor", 1),
+        ("group-enable", 1),
+        ("group-flag", 1),
     ];
     for _ in 0..40 {
         let kind = rng.weighted(&KINDS);
@@ -1047,7 +1060,7 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
                     "out-link" => 2,
                     _ => 0,
                 };
-                let pool: Vec<u8> = even_channels(a, block, 0)
+                let pool: Vec<u8> = link_channels(a, block, 0, true)
                     .into_iter()
                     .filter(|channel| channel_key(b, block, 0, *channel).is_some())
                     .collect();
@@ -1076,6 +1089,90 @@ fn choose_action(rng: &mut Rng, a: &State, b: &State) -> Option<(String, Vec<Rec
                     ));
                 }
                 return Some((kind.to_string(), vec![(key, f32_value(value))]));
+            }
+            kind @ ("pfl" | "strip") => {
+                // Strip boolean fields beyond mute: PFL (0x000a) alone, or
+                // phase / M-S coding / width / record-enable.
+                let props: &[u16] = if kind == "pfl" {
+                    &[0x000a]
+                } else {
+                    &[0x0007, 0x0008, 0x0009, 0x000f]
+                };
+                let mut pool = Vec::new();
+                for block in 0..3u8 {
+                    for key in a.keys() {
+                        let element = key[2] as u16 | (key[3] as u16) << 8;
+                        let property = key[0] as u16 | (key[1] as u16) << 8;
+                        if ((element >> 12) & 7) == block as u16 && props.contains(&property) {
+                            let channel = ((element >> 4) & 0xff) as u8;
+                            if channel_key(b, block, property, channel).is_some() {
+                                pool.push(*key);
+                            }
+                        }
+                    }
+                }
+                let Some(key) = rng.pick(&pool).copied() else {
+                    continue;
+                };
+                let old = value_f32(&a[&key]);
+                return Some((
+                    kind.to_string(),
+                    vec![(key, f32_value(if old >= 0.5 { 0.0 } else { 1.0 }))],
+                ));
+            }
+            kind @ ("monitor" | "group-enable") => {
+                // Block-3 toggles: the monitor switches, or the fader-group
+                // enable leaves (properties 2..=14).  A toggle flips the
+                // served 0/1 value.
+                let in_pool = |property: u16| -> bool {
+                    if kind == "group-enable" {
+                        (2..=14).contains(&property)
+                    } else {
+                        matches!(
+                            property,
+                            0x0010
+                                | 0x0017
+                                | 0x001a
+                                | 0x0020
+                                | 0x0022
+                                | 0x0024
+                                | 0x0027
+                                | 0x002c
+                                | 0x003a
+                        )
+                    }
+                };
+                let mut pool = Vec::new();
+                for key in a.keys() {
+                    let element = key[2] as u16 | (key[3] as u16) << 8;
+                    let property = key[0] as u16 | (key[1] as u16) << 8;
+                    if ((element >> 12) & 7) == 3 && in_pool(property) && b.contains_key(key) {
+                        pool.push(*key);
+                    }
+                }
+                let Some(key) = rng.pick(&pool).copied() else {
+                    continue;
+                };
+                let old = value_f32(&a[&key]);
+                return Some((
+                    kind.to_string(),
+                    vec![(key, f32_value(if old >= 0.5 { 0.0 } else { 1.0 }))],
+                ));
+            }
+            "group-flag" => {
+                // Toggle the FaderGroup1 membership bit (4096) of a cell's
+                // flag word, the counterpart of the solo bit toggle.
+                let pool: Vec<CellId> =
+                    shared.iter().copied().filter(|cell| cell.3 == 2).collect();
+                let Some(cell) = rng.pick(&pool).copied() else {
+                    continue;
+                };
+                let (key, current) = cells_a[&cell];
+                let bits = (current.round() as i32) ^ 4096;
+                return Some((
+                    "group-flag".to_string(),
+                    vec![(key, f32_value(bits as f32))],
+                ));
             }
             _ => {
                 let mut pool = Vec::new();

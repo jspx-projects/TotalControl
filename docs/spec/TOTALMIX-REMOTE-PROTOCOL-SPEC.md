@@ -1944,8 +1944,8 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 
 | Item | What decides it |
 |---|---|
-| The state-session 750-tick countdown and the live UDP delta path share the ten-session table. The reset or refresh rule for a session that stays live for more than 15 s is not decoded. | One session held for 30 s with periodic deltas, recording whether the state session is reallocated. |
-| The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | A state capture with the host device connected and disconnected. |
+| The state-session 750-tick countdown and the live UDP delta path share the ten-session table. A live session held with periodic deltas keeps working past 360 s on the UC. Each HTTP state fetch allocates a new session with the next session id; returned sessions re-enter the pool after the countdown. The tick source and rate of the countdown are not decoded. | A capture that timestamps pool return against a known tick source. |
+| The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | Connected capture verified: the record is 1.0 in the served state with a unit held. The disconnected value cannot be captured from a serving state. |
 | Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TCS's own. |
 
 ## 7. Decode status
