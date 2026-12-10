@@ -379,6 +379,18 @@ fn reset_and_confirm(
         );
         last = Some((state_a, state_b));
     }
+    if let Some((state_a, state_b)) = &last {
+        for row in all_diff(state_a, state_b) {
+            eprintln!(
+                "reset diff {} {} a={:?} b={:?} ({})",
+                hex(&row.key),
+                describe(&row.key),
+                row.a_after.map(|value| value_f32(&value)),
+                row.b_after.map(|value| value_f32(&value)),
+                row.reason,
+            );
+        }
+    }
     Err(format!(
         "the two endpoints did not reach the same reset state: {} differences remain",
         last.as_ref().map(|(a, b)| all_diff(a, b).len()).unwrap_or(0)
