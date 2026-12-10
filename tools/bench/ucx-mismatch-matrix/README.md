@@ -1,17 +1,30 @@
 # UCX startup mismatch matrix
 
 Runs the prepared source/destination matrix against a UCX and checks the
-startup card, the TotalControl choice and the post-write state. Each trial:
+startup card, the chosen answer and the post-write state. Each trial:
 
-1. stops TCS;
-2. loads the supplied TCS-state into the unit and applies one prepared spec;
+1. stops TCS and restores the supplied TCS-state document as the baseline;
+2. loads it into the unit and applies one prepared spec;
 3. starts TCS;
-4. answers TotalControl for every pending group;
-5. checks that the final state is clean.
+4. answers every pending group;
+5. checks that the final state is clean (`ok`, no pending group, no `sync_error`);
+6. restarts TCS and checks the second start is clean.
+
+A trap on every exit path restores the user state into the unit, puts the
+state document and TCS settings back, restarts TCS and checks the final
+start. The first failure stops the round.
 
 The script leaves TCS running on the user state after a clean final start.
 It writes the unit deliberately. Capture the user scene first. Linux only.
 The third argument filters spec names; omit it to run the whole matrix.
+Evidence and logs land in a timestamped directory under
+`docs/work/bench/data/` unless `UCX_MATRIX_WORKDIR` is set.
+
+Answers: set `ANSWER_CHOICES` to a comma-separated list consumed one per
+pending group, for example `ANSWER_CHOICES=device,totalcontrol` or
+`ANSWER_CHOICES=always`. The default is `totalcontrol`. Specs live in
+`SPECS_DIR` when set, else in `./specs` next to the script. Set
+`SKIP_BUILD=1` to skip rebuilding the tools and TCS binaries.
 
 ```text
 cargo build --release --manifest-path tools/bench/ucx-state-prepare/Cargo.toml
@@ -39,6 +52,8 @@ Specs:
 `cell.dest` is the server destination: `2 + 2*display_pair + side`. Input
 sources use block 0; pass `"block": 1` for playback. Levels are dB.
 
-The matrix does not cover trim/No-Trim state variants, the muted-source skip
-with a muted TCS state, Device and Always outcomes, a partial dump, a rejected
-write or unit loss.
+The matrix specs do not cover trim/No-Trim state variants or the
+muted-source skip with a muted TCS state; those need specs of their own.
+Device and Always outcomes run through `ANSWER_CHOICES`. A partial dump, a
+rejected write and unit loss are not hardware trials; they belong in server
+unit tests.
