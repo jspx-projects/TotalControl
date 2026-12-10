@@ -828,6 +828,13 @@ int ff_transport_start(struct ff *chip)
 	 * owned by the ALSA/PipeWire stream.
 	 */
 	if (chip->caps & FF_TCAP_METER_PAIR) {
+		/* The state endpoint (0x8d) is a separate bulk endpoint from
+		 * the 0x85 meter endpoint, on the UC as on the other models.
+		 * Submit it here too: returning after the meter submit alone
+		 * left FF_EV_STATE unreachable on both UC personalities. */
+		ret = ff_state_submit(chip);
+		if (ret < 0 && ret != -EALREADY)
+			dev_dbg(&chip->dev->dev, "UC state URB submit: %d\n", ret);
 		ret = ff_meter_submit(chip);
 		if (ret < 0 && ret != -EALREADY)
 			dev_dbg(&chip->dev->dev, "UC meter URB submit: %d\n", ret);
