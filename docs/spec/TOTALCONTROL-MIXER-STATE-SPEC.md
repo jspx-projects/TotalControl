@@ -863,8 +863,7 @@ action resolves the assigned internal pair and writes both output sides.
 Dim, mono, mute FX, external input, talkback, listenback, cue/PFL and the
 assignments are monitor global fields. Talkback on/off is the host-owned
 `TalkbackEnabled` field. It is stored from the device result and served as
-block-3 `0x0027`. In the Remote served state a dim write (block-3 `0x001a`)
-changes no served record. A block-3 monitor action refreshes the `MonitorState` path
+block-3 `0x0027`. A block-3 monitor action refreshes the `MonitorState` path
 and global fields from the device result, so the model owns the value between
 polls.
 
@@ -2161,6 +2160,7 @@ These items need evidence. None changes the model shape.
 | Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
 | Group fan-out membership semantics | Fader-group cell write | `cell_followup` (0x14001bf10) is partially decoded: call sites, delta rule and constants (0.5, −65, −130) are verified against the binary. The group table at 0x140174a60 is decoded (single bits 0–4 and 6–16, aggregate masks at indices 5, 6, 12, 13). The per-bit model words, the four Main-row model words, and the `cell_helper_c` gate at 0x14062c970 are not yet traced. |
 | Full Mode cue routing | Cue channel, Full Mode | Block-3 `0x0018` is the cued output display channel in Full Mode. Which output signal the cue routes in Full Mode has no decode statement beyond the assignment mirror. |
+| Talkback dim interaction | Dim write, Talkback on | The dim interaction with Talkback has no decided statement. A capture through the Remote client set path decides it. |
 | UC mixer laws | UC cell, link and fader writes | Only raw setter dumps exist (`uc_setters/`). The UC output join rule, UC matrix level packing and UC phase storage in the cell law are not annotated. |
 
 ### 14.2 Review questions
