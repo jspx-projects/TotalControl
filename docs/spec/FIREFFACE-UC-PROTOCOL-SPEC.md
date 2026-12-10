@@ -562,13 +562,17 @@ Request `0x17` is a 16-bit register:
 | 6–7 | Line output reference |
 | 8–9 | Line input reference |
 | 10–11 | Phones reference |
+| 12 | Pair-link field Link0 |
+| 13 | Pair-link field Link1 |
 
 Switch writes use mask `0xf03f`.  Reference writes use mask `0x0fc0`.
 The decoded Mac host paths write the masked value directly, with no
 preceding read: the settings app builds the levels word from its
 settings struct, and TMFX `WriteDWORD` writes mask-or-zero per switch.
-The device-side mask preserves the fields outside the mask.  Whether
-the Windows host reads the register back before writing is open.
+The Windows driver composes the complete `0x17` word from its settings
+shadow, bits 12 and 13 from the Link0 and Link1 shadow fields, and
+writes it under the same two masks with no preceding register read.
+The device-side mask preserves the fields outside the mask.
 
 Reference codes:
 
@@ -1454,6 +1458,10 @@ post-fader: the header and RMS-page output RMS words follow the row's
 2. Pair ordering under the UC's Mac (`ISO`) device mode.  Alternation is
    verified in that mode; the RMS-then-peak pair order is verified live
    in the PC mode `INT` transport and is carried by the same DSP firmware.
+   Both TMFX Mac classes and the Mac kext read the pair positionally,
+   first page RMS and second page peak, with no shape test and no
+   resynchronisation.  The device-side anchor that makes the Mac
+   assumption hold in AP mode is not decoded.
 3. Full inventory of the header's status-slot values and of the RMS
    banks' slot-internal engine fields.  These fields drift within a
    session and do not track the input signal under first-difference
@@ -1478,6 +1486,10 @@ post-fader: the header and RMS-page output RMS words follow the row's
    records and RMS bank power words, and as a beat-word value in some
    sessions.  Whether the DSP uses one code for all three roles on
    purpose is unknown; the roles are distinct field positions.
+7. The analog, playback and output over count carries past 15 in the
+   count's low byte.  Both TMFX Mac classes mask the record to its low
+   nibble for every bank and never read the `0xff` event byte.  Whether
+   a count above 15 occurs on the device is unverified.
 
 ## 13. Code map
 
