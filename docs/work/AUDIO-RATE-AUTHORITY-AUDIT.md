@@ -237,6 +237,46 @@ next start. The running graph keeps its frame count across the change.
 Not recommended now: card-scoping the source/conductor lists through
 the link graph. R2 gives the needed protection at kernel cost only.
 
+## Incident 2026-12-10: aliasing at a forced rate change
+
+Sequence, all observed live with the TCS server from this branch:
+
+1. DeaDBeeF started a 192 kHz track. The graph stayed at 48 kHz.
+   Verified at the time: DeaDBeeF node carried `node.rate=1/192000`,
+   no conductor existed, the allowed-rates list contained 192000,
+   the PCM was RUNNING at 48000, and DeaDBeeF's stream node was in
+   the running state. Rate decision row 4 (driver running) kept the
+   incumbent rate. The source was resampled.
+2. Clicking the source-rate lock engaged `clock.force-rate=192000`.
+   The device rate became correct. The audio aliased badly.
+3. Stopping and starting the same track again was clean.
+4. The next track (44.1 kHz) aliased again at the correct rate and
+   the correct negotiated format (S24LE stereo at the graph rate,
+   `pw-top` stream ERR 0). The aliasing then solved itself after a
+   while, with no intervention.
+
+Driver counters read during the incident (`ff-lab stats`, read-only):
+`out_underruns 0`, `out_gaps 0`, `ring_starved 0`, `recoveries 0`,
+every ISO packet-error counter 0, `out_prefills 31` with no timeouts.
+Cumulative `ring_missed 51` and `events_dropped 67789` were present.
+
+Conclusion: the aliasing is a transient host-side renegotiation
+effect. Plugin and graph follower buffers holds samples staged for
+the previous format while the rate switch re-prepares the driver.
+Those buffers flush, and the audio becomes clean. The kernel driver
+transport stayed clean throughout. This matches the open items
+B5 (DeaDBeeF/graph-side supply behaviour not isolated; plain WAV
+clean) and B6 (quantum-change renegotiation transient) in the
+consolidated TODO. The driver priming re-anchor (R7) is verified;
+the open lead-seed constant and the start-alignment measurement
+(A8) do not produce this symptom.
+
+Prevention decision is open and paused. The candidate is the
+boundary-only force from the discussion: never switch the graph
+rate under a flowing stream. Apply a needed force only when the
+source is not running or its stream boundary is reached. Until
+then, the Manual states the restart-the-track remedy.
+
 ## Deferred live tests (do not disturb running tests)
 
 Run when the card is free, in this order:
