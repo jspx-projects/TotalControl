@@ -61,6 +61,8 @@ tm-diff — differential between two TotalMix Remote endpoints
     --checkpoint-from <n>  in full-speed mode, start a full-state check after
                            every action from action n onward
     --no-reset             keep the current state instead of a Total Reset
+    --expect-start-hash <n> fail unless the start state hashes to n
+                           (pin a recorded start_hash for reproducible reruns)
     --report <path>        write the JSON report
     --show <n>             rows per action in the summary (default: 8)
 
@@ -105,6 +107,7 @@ struct Config {
     live: bool,
     checkpoint_from: usize,
     reset: bool,
+    expect_start_hash: Option<u64>,
     report: Option<PathBuf>,
     show: usize,
 }
@@ -171,6 +174,7 @@ impl Config {
             live: false,
             checkpoint_from: 0,
             reset: true,
+            expect_start_hash: None,
             report: None,
             show: 8,
         };
@@ -198,6 +202,10 @@ impl Config {
                         value()?.parse().map_err(|_| "bad --checkpoint-from")?
                 }
                 "--no-reset" => config.reset = false,
+                "--expect-start-hash" => {
+                    config.expect_start_hash =
+                        Some(value()?.parse().map_err(|_| "bad --expect-start-hash")?)
+                }
                 "--report" => config.report = Some(PathBuf::from(value()?)),
                 "--show" => config.show = value()?.parse().map_err(|_| "bad --show")?,
                 "--help" | "-h" => {
@@ -1030,6 +1038,15 @@ fn run(config: Config) -> Result<bool, String> {
         ),
     };
     let start_hash = state_hash(&shadow_a);
+    if let Some(expected) = config.expect_start_hash {
+        if expected != start_hash {
+            return Err(format!(
+                "start hash {start_hash} does not match --expect-start-hash {expected}; \
+                 the start state is not the pinned one"
+            ));
+        }
+    }
+    let mut settle_timeouts = 0usize;
     let mut end_a_hash: Option<u64> = None;
     let mut end_b_hash: Option<u64> = None;
     let mut index = 1;
@@ -1097,12 +1114,17 @@ fn run(config: Config) -> Result<bool, String> {
             b.send_set(&action.set)
                 .map_err(|error| format!("{}: set: {error}", config.b.label))?;
             if full_speed {
-                let _ = a.wait_for_settled_with(
+                if a.wait_for_settled_with(
                     action_mark_a,
                     Duration::from_millis(80),
                     Duration::from_millis(300),
                     Duration::from_secs(3),
-                );
+                )
+                .is_none()
+                {
+                    settle_timeouts += 1;
+                    println!("{action_index:02} settle timeout after set");
+                }
             }
             for (key, value) in &action.set {
                 shadow_a.insert(*key, *value);
@@ -1135,13 +1157,23 @@ fn run(config: Config) -> Result<bool, String> {
             // quiesced; this is not a fixed delay.  Without it the reference
             // endpoint can be read while a derived value (and the gate that
             // reads it) is still the previous one.
-            let _ = a.wait_for_settled(a.delta_count(), Duration::from_secs(5));
+            let settled = a
+                .wait_for_settled(a.delta_count(), Duration::from_secs(5))
+                .is_some();
+            if !settled {
+                settle_timeouts += 1;
+                println!("{index:02}-{end:02} settle timeout before fetch");
+            }
             let post_a = fetch(&a, &config.a.label)?;
             let post_b = fetch(&b, &config.b.label)?;
             end_a_hash = Some(state_hash(&post_a));
             end_b_hash = Some(state_hash(&post_b));
+            // Resync the shadows from ground truth: a refused or clamped
+            // sent value must not steer later action choices.
+            shadow_a = post_a.clone();
+            shadow_b = post_b.clone();
             let rows = all_diff(&post_a, &post_b);
-            clean &= rows.is_empty();
+            clean &= rows.is_empty() && settled;
             count_classes(&mut totals, &rows);
             println!(
                 "{:02}-{:02} full state: {} differences",
@@ -1155,6 +1187,7 @@ fn run(config: Config) -> Result<bool, String> {
                 "index_end": end,
                 "actions": sent,
                 "mode": "full-state",
+                "settle_timeouts": settle_timeouts,
                 "effects": rows.iter().map(row_json).collect::<Vec<_>>(),
                 "cells": [],
             }));
@@ -1240,6 +1273,7 @@ fn run(config: Config) -> Result<bool, String> {
         index = end + 1;
     }
 
+    clean &= settle_timeouts == 0;
     let mut final_rows = Vec::new();
     if config.reset {
         let (state_a, state_b) = reset_and_confirm(&mut a, &mut b, &config.a.label, &config.b.label)?;
@@ -1266,6 +1300,7 @@ fn run(config: Config) -> Result<bool, String> {
             "b": {"label": config.b.label, "device": b.device, "id": b.id},
             "seed": config.seed,
             "start_hash": start_hash,
+            "settle_timeouts": settle_timeouts,
             "end_a_hash": end_a_hash,
             "end_b_hash": end_b_hash,
             "reset": reset_rows.iter().map(row_json).collect::<Vec<_>>(),
