@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * RME Fireface USB - MIDI over interface 2.
+ * RME Fireface USB - MIDI.
  *
- * The MIDI function is one interface with one bulk pair: OUT 0x07 and IN
- * 0x86.  Transfers are series of 4-byte packets:
+ * The MIDI function is one bulk pair (OUT 0x07, IN 0x86 on every unit
+ * observed), on an interface unrelated to the audio transport.  Transfers are series of 4-byte packets:
  *
  *	[port:4 | code:4] [b1] [b2] [b3]
  *
@@ -31,6 +31,7 @@
 #include <linux/delay.h>
 #include <linux/slab.h>
 #include <linux/usb.h>
+#include <linux/usb/audio.h>
 #include <sound/core.h>
 #include <sound/rawmidi.h>
 
@@ -398,8 +399,8 @@ void ff_midi_init(struct ff *chip)
 	}
 }
 
-static bool ff_midi_interface(const struct usb_interface *intf,
-				const struct ff_device_desc *desc)
+static bool ff_midi_interface(const struct usb_interface *intf, u8 in_ep,
+			      u8 out_ep)
 {
 	const struct usb_host_interface *alt = intf->cur_altsetting;
 	const struct usb_endpoint_descriptor *ep;
@@ -409,13 +410,59 @@ static bool ff_midi_interface(const struct usb_interface *intf,
 	for (i = 0; i < alt->desc.bNumEndpoints; i++) {
 		ep = &alt->endpoint[i].desc;
 		if (usb_endpoint_is_bulk_in(ep) &&
-		    ep->bEndpointAddress == desc->midi_in_ep)
+		    ep->bEndpointAddress == in_ep)
 			in = true;
 		else if (usb_endpoint_is_bulk_out(ep) &&
-			 ep->bEndpointAddress == desc->midi_out_ep)
+			 ep->bEndpointAddress == out_ep)
 			out = true;
 	}
 	return in && out;
+}
+
+/* The MIDI function is the same on every RME unit in both device
+ * personalities: one bulk pair, unrelated to the audio transport
+ * interface.  A device descriptor may name it explicitly.  Without
+ * a naming descriptor, discover it generically: an Audio-class
+ * MIDIStreaming interface, or a vendor interface carrying the
+ * 0x07 OUT / 0x86 IN bulk pair.  Interfaces the audio, state and
+ * meter paths own are skipped. */
+static struct usb_interface *ff_midi_discover(struct ff *chip, u8 *out_ep,
+					      u8 *in_ep)
+{
+	struct usb_interface *intf;
+	int i, j;
+
+	*out_ep = 0;
+	*in_ep = 0;
+	for (i = 0; i < chip->dev->actconfig->desc.bNumInterfaces; i++) {
+		const struct usb_host_interface *alt;
+		const struct usb_endpoint_descriptor *ep;
+		u8 out = 0, in = 0;
+
+		if (i == chip->desc->audio_iface || i == chip->desc->state_iface)
+			continue;
+		intf = usb_ifnum_to_if(chip->dev, i);
+		if (!intf)
+			continue;
+		alt = intf->cur_altsetting;
+		for (j = 0; j < alt->desc.bNumEndpoints; j++) {
+			ep = &alt->endpoint[j].desc;
+			if (usb_endpoint_is_bulk_in(ep))
+				in = ep->bEndpointAddress;
+			else if (usb_endpoint_is_bulk_out(ep))
+				out = ep->bEndpointAddress;
+		}
+		if (!in || !out)
+			continue;
+		if ((alt->desc.bInterfaceClass == USB_CLASS_AUDIO &&
+		     alt->desc.bInterfaceSubClass == USB_SUBCLASS_MIDISTREAMING) ||
+		    (out == 0x07 && in == 0x86)) {
+			*out_ep = out;
+			*in_ep = in;
+			return intf;
+		}
+	}
+	return NULL;
 }
 
 static void ff_midi_release_ports(struct ff *chip)
@@ -478,11 +525,19 @@ int ff_midi_create(struct ff *chip)
 	unsigned int i;
 	int ret;
 
-	if (!chip->desc->midi_out_ep || !chip->desc->midi_in_ep)
-		return 0;
-	intf = usb_ifnum_to_if(chip->dev, chip->desc->midi_iface);
-	if (!intf || !ff_midi_interface(intf, chip->desc))
-		return -ENODEV;
+	if (chip->desc->midi_out_ep && chip->desc->midi_in_ep) {
+		intf = usb_ifnum_to_if(chip->dev, chip->desc->midi_iface);
+		if (!intf ||
+		    !ff_midi_interface(intf, chip->desc->midi_in_ep,
+				       chip->desc->midi_out_ep))
+			return -ENODEV;
+	} else {
+		u8 out_ep, in_ep;
+
+		intf = ff_midi_discover(chip, &out_ep, &in_ep);
+		if (!intf)
+			return 0;
+	}
 
 	if (ff_claim_interface(intf) < 0)
 		return -EBUSY;
