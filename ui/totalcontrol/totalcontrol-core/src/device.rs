@@ -1210,6 +1210,16 @@ pub trait RmeDevice {
         Ok(())
     }
 
+    /// The server-free idle device-rate write: no PCM owner may hold the
+    /// device.  Returns the confirmed device rate.  The default refuses,
+    /// so a backend without the command fails loudly instead of storing
+    /// the requested rate as fact.
+    fn set_sample_rate_idle(&mut self, _rate: u32) -> Result<u32, Error> {
+        Err(Error::InvalidChannel(
+            "this backend has no idle device-rate write".into(),
+        ))
+    }
+
     // ── §9 controls (decoded on Windows 2026-08-23; see PROTOCOL.md) ──
     // These default to an error so a backend that hasn't mapped them
     // fails loudly instead of silently doing nothing.
