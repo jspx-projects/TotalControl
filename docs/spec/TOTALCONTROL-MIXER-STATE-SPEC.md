@@ -703,9 +703,11 @@ The Main display derivation and the link/split rebuild read the working cell
 leaves. The model is reconciled from those leaves after the transition.
 
 A linked source pair stores both mono source columns; the odd side mirrors the
-even side. A split output pair stores both mono destination rows. A join folds
-the two rows into the even row and removes the odd row. The model collapses a
-linked pair only in the protocol read projection.
+even side. A split output pair stores both mono destination rows. A join writes
+the folded cell to the even row only. The odd row keeps its stored level, pan
+and flags. The read projection hides the odd row while the pair is linked. A
+later split reveals the stored odd leaves again. The split body rewrites the
+row levels and preserves the row pans.
 
 A split destination has one mono cell per side. A cell write addresses that
 side's source: a linked source pair uses its even channel on the left and its
@@ -719,8 +721,8 @@ stored at the matching display value. The fader maximum is linear `2.0`,
 out-of-range stored level cannot stop the write plan.
 
 The split shape of an output pair is two materialised destination rows with
-different pans. A missing odd row is the joined shape. The repair folds a
-split-shaped pair once; a joined pair is not folded again.
+different pans. The joined shape serves only the even row. The stored model
+keeps both rows in either shape.
 
 A split or re-link of an output pair writes the cells of that pair's
 **display** destinations, `2 + 2p` and `3 + 2p`. The internal device pair is
@@ -915,7 +917,8 @@ The device reports the off send at `-65 dB`. The startup comparison treats
 An input or playback pair link or split writes the link through the write
 plan and rebuilds the derived cells, pans, flags and the Main display. An
 input-pair link or split writes the two input link registers `0x0402` and
-`0x0502`; it does not rewrite the matrix. The cell rebuild is host-side.
+`0x0502`. The host cell rebuild then runs for every destination row. Device
+matrix coefficients follow the rebuilt cells through the write plan.
 
 The model owns the link leaves of the input, playback and output families,
 including the hidden odd side, and the rebuilt cells. A link write follows the
