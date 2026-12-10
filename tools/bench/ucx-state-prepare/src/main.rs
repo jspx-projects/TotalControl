@@ -85,10 +85,183 @@ fn capture(dev: &mut Fireface) -> HashMap<u16, u16> {
     dev.flush_control_writes().expect("flush");
     dev.capture_state_dump(Duration::from_secs(4))
         .expect("state dump");
-    dev.state_words().clone()
+    let words = dev.state_words().clone();
+    if !dump_complete(&words) {
+        panic!(
+            "incomplete state dump ({} words); refusing to report the prepared state",
+            words.len()
+        );
+    }
+    words
 }
 
+/// The capture heuristic the device uses for a complete upload: the end
+/// marker word is present and the upload carries a full word count. A
+/// partial dump must never be reported as the prepared state.
+fn dump_complete(words: &HashMap<u16, u16>) -> bool {
+    words.contains_key(&0x3d00) && words.len() > 1500
+}
+
+/// One validated spec step. Validation runs before the unit is opened, so
+/// a malformed spec fails without touching hardware.
+#[derive(Debug)]
+enum Step {
+    Cell {
+        block: u8,
+        source: u8,
+        dest: u8,
+        level: f32,
+        pan: f32,
+    },
+    LinkInput {
+        pair: usize,
+        on: bool,
+    },
+    LinkOutput {
+        pair: usize,
+        on: bool,
+    },
+    MuteInput {
+        channel: u8,
+        on: bool,
+    },
+    TrimInput {
+        channel: usize,
+        db: f32,
+    },
+    NoTrim {
+        output: usize,
+        on: bool,
+    },
+}
+
+fn field_u64(step: &serde_json::Value, key: &str, what: &str) -> Result<u64, String> {
+    step.get(key)
+        .and_then(|value| value.as_u64())
+        .ok_or_else(|| format!("{what}: missing or non-integer {key}"))
+}
+
+fn field_bool(step: &serde_json::Value, key: &str, what: &str) -> Result<bool, String> {
+    step.get(key)
+        .and_then(|value| value.as_bool())
+        .ok_or_else(|| format!("{what}: missing or non-boolean {key}"))
+}
+
+fn field_f64(step: &serde_json::Value, key: &str, what: &str) -> Result<f64, String> {
+    step.get(key)
+        .and_then(|value| value.as_f64())
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| format!("{what}: missing or non-finite {key}"))
+}
+
+fn ranged(value: u64, max: u64, what: &str) -> Result<u64, String> {
+    if value > max {
+        return Err(format!("{what}: {value} out of range 0..={max}"));
+    }
+    Ok(value)
+}
+
+/// Parse and validate a spec file into steps. Nothing here touches the
+/// unit; `run.sh` relies on a bad spec failing before any write.
+fn parse_spec(text: &str) -> Result<Vec<Step>, String> {
+    let spec: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("spec is not JSON: {error}"))?;
+    let array = spec
+        .as_array()
+        .ok_or_else(|| "spec must be a bare array of steps".to_string())?;
+    let mut steps = Vec::new();
+    for (index, step) in array.iter().enumerate() {
+        let what = format!("step {index}");
+        let object = step
+            .as_object()
+            .ok_or_else(|| format!("{what}: step must be an object"))?;
+        if object.len() != 1 {
+            return Err(format!("{what}: step must carry exactly one action"));
+        }
+        if let Some(cell) = step.get("cell") {
+            let block = match cell.get("block") {
+                Some(value) => ranged(
+                    value
+                        .as_u64()
+                        .ok_or_else(|| format!("{what} cell: block must be an integer"))?,
+                    1,
+                    &format!("{what} cell block"),
+                )?,
+                None => 0,
+            };
+            let source = ranged(field_u64(cell, "source", &what)?, 17, &what)?;
+            let dest = field_u64(cell, "dest", &what)?;
+            if !(2..=19).contains(&dest) {
+                return Err(format!("{what} cell dest: {dest} out of range 2..=19"));
+            }
+            let level = field_f64(cell, "level", &what)? as f32;
+            if !(-300.0..=6.0).contains(&level) {
+                return Err(format!("{what} cell level: {level} out of range -300..=6 dB"));
+            }
+            let pan = match cell.get("pan") {
+                Some(_) => field_f64(cell, "pan", &what)? as f32,
+                None => 0.0,
+            };
+            if !(-100.0..=100.0).contains(&pan) {
+                return Err(format!("{what} cell pan: {pan} out of range -100..=100"));
+            }
+            steps.push(Step::Cell {
+                block: block as u8,
+                source: source as u8,
+                dest: dest as u8,
+                level,
+                pan,
+            });
+        } else if let Some(link) = step.get("link_input") {
+            steps.push(Step::LinkInput {
+                pair: ranged(field_u64(link, "pair", &what)?, 8, &what)? as usize,
+                on: field_bool(link, "on", &what)?,
+            });
+        } else if let Some(link) = step.get("link_output") {
+            steps.push(Step::LinkOutput {
+                pair: ranged(field_u64(link, "pair", &what)?, 8, &what)? as usize,
+                on: field_bool(link, "on", &what)?,
+            });
+        } else if let Some(mute) = step.get("mute_input") {
+            steps.push(Step::MuteInput {
+                channel: ranged(field_u64(mute, "channel", &what)?, 17, &what)? as u8,
+                on: field_bool(mute, "on", &what)?,
+            });
+        } else if let Some(trim) = step.get("trim_input") {
+            let db = field_f64(trim, "db", &what)? as f32;
+            if !(-65.0..=0.0).contains(&db) {
+                return Err(format!("{what} trim db: {db} out of range -65..=0 dB"));
+            }
+            steps.push(Step::TrimInput {
+                channel: ranged(field_u64(trim, "channel", &what)?, 17, &what)? as usize,
+                db,
+            });
+        } else if let Some(no_trim) = step.get("no_trim") {
+            steps.push(Step::NoTrim {
+                output: ranged(field_u64(no_trim, "output", &what)?, 17, &what)? as usize,
+                on: field_bool(no_trim, "on", &what)?,
+            });
+        } else {
+            return Err(format!("{what}: unknown action in {step}"));
+        }
+    }
+    Ok(steps)
+}
+
+const NAMED_CASES: [&str; 9] = [
+    "none",
+    "line_out_ref_0",
+    "phones_ref_2",
+    "reverb_pre_delay_200",
+    "line_in_ref_58_0",
+    "line_in_ref_58_1",
+    "line_in_ref_58_2",
+    "eq_pair",
+    "record",
+];
+
 fn main() {
+    env_logger::init();
     let mut args = std::env::args().skip(1);
     let mode = args
         .next()
@@ -97,6 +270,7 @@ fn main() {
     let state_path;
     let backup_path;
     let case: String;
+    let mut steps: Vec<Step> = Vec::new();
     match mode.as_str() {
         "prepare_state" => {
             state_path = args.next().expect("state path");
@@ -105,6 +279,10 @@ fn main() {
             if let Some(value) = args.next() {
                 card = value.parse().expect("card");
             }
+            if !NAMED_CASES.contains(&case.as_str()) {
+                eprintln!("unknown case {case}; expected one of {NAMED_CASES:?}");
+                std::process::exit(2);
+            }
         }
         "prepare_spec" => {
             state_path = args.next().expect("state path");
@@ -112,6 +290,21 @@ fn main() {
             case = args.next().expect("spec path");
             if let Some(value) = args.next() {
                 card = value.parse().expect("card");
+            }
+            // Validate the whole spec before the unit is opened or written.
+            let text = match std::fs::read_to_string(&case) {
+                Ok(text) => text,
+                Err(error) => {
+                    eprintln!("cannot read spec {case}: {error}");
+                    std::process::exit(2);
+                }
+            };
+            match parse_spec(&text) {
+                Ok(parsed) => steps = parsed,
+                Err(error) => {
+                    eprintln!("invalid spec {case}: {error}");
+                    std::process::exit(2);
+                }
             }
         }
         "restore_state" => {
@@ -122,8 +315,40 @@ fn main() {
             let state = std::fs::read(&state_path).expect("read state");
             let dev = open(card);
             let mut backend = CoreBackend::new(dev);
+            let links = |backend: &CoreBackend<Fireface>| {
+                (0..9)
+                    .map(|pair| backend.device().output_linked(pair))
+                    .collect::<Vec<_>>()
+            };
+            let settings = |backend: &CoreBackend<Fireface>| {
+                let s = backend.device().settings();
+                format!(
+                    "main={:?} main_b={:?} phones={:?}/{:?}/{:?}/{:?}",
+                    s.main_out, s.main_b_out, s.phones_out, s.phones_2_out, s.phones_3_out,
+                    s.phones_4_out
+                )
+            };
+            println!("settings before load: {}", settings(&backend));
+            println!("output links before load: {:?}", links(&backend));
+            // Mirror the server startup transition: capture the unit
+            // state before any write so the load judges links and
+            // monitor assignments against the unit, not defaults.
+            backend.capture_pre_connect().expect("pre-connect capture");
+            println!("output links after capture: {:?}", links(&backend));
+            println!("settings after capture: {}", settings(&backend));
             backend.load_live_state(&state).expect("load state");
+            println!("settings after load: {}", settings(&backend));
+            println!("load_failure: {:?}", backend.load_failure());
+            println!("output links after load: {:?}", links(&backend));
+            // Server startup replays the cell store after the load. A
+            // load alone skips hidden primary cells (a linked source's
+            // odd member into a split destination), leaving the unit
+            // short one send.
+            let outcome = backend.write_full_mixer();
+            println!("write_full_mixer outcome: {outcome:?}");
             backend.flush_writes().expect("flush restore");
+            let words = capture(backend.device_mut());
+            print_dump(&words, "restored");
             println!("restored {state_path}");
             return;
         }
@@ -138,50 +363,73 @@ fn main() {
 
     let mut backend = CoreBackend::new(dev);
     let state = std::fs::read(&state_path).expect("read state");
+    backend.capture_pre_connect().expect("pre-connect capture");
     backend.load_live_state(&state).expect("load state");
+    // The baseline must be the state the server startup would write,
+    // including the full-mixer replay of hidden primary cells.
+    backend.write_full_mixer();
+    backend.flush_writes().expect("flush baseline");
     if mode == "prepare_spec" {
-        let text = std::fs::read_to_string(&case).expect("read spec");
-        let spec: serde_json::Value = serde_json::from_str(&text).expect("spec json");
-        for step in spec.as_array().expect("spec array") {
-            if let Some(cell) = step.get("cell") {
-                let block = cell["block"].as_u64().unwrap_or(0) as u8;
-                let source = cell["source"].as_u64().expect("cell source") as u8;
-                let dest = cell["dest"].as_u64().expect("cell dest") as u8;
-                let level = cell["level"].as_f64().expect("cell level") as f32;
-                let pan = cell["pan"].as_f64().unwrap_or(0.0) as f32;
-                backend.apply(&[
-                    (
-                        totalcontrol_server::state_map::cell_key(source, dest, 0, block),
-                        totalcontrol_server::record::f32_value(level),
-                    ),
-                    (
-                        totalcontrol_server::state_map::cell_key(source, dest, 1, block),
-                        totalcontrol_server::record::f32_value(pan),
-                    ),
-                ]);
-            } else if let Some(link) = step.get("link_input") {
-                let pair = link["pair"].as_u64().expect("link pair") as usize;
-                let on = link["on"].as_bool().expect("link on");
-                backend.apply(&[(
-                    totalcontrol_server::state_map::channel_key(0, (pair * 2) as u8, 0x0000, 0),
-                    totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
-                )]);
-            } else if let Some(link) = step.get("link_output") {
-                let pair = link["pair"].as_u64().expect("link pair") as usize;
-                let on = link["on"].as_bool().expect("link on");
-                backend.apply(&[(
-                    totalcontrol_server::state_map::channel_key(2, (pair * 2) as u8, 0x0000, 0),
-                    totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
-                )]);
-            } else if let Some(mute) = step.get("mute_input") {
-                let channel = mute["channel"].as_u64().expect("mute channel") as u8;
-                let on = mute["on"].as_bool().expect("mute on");
-                backend.apply(&[(
-                    totalcontrol_server::state_map::channel_key(0, channel, 0x0002, 0),
-                    totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
-                )]);
-            } else {
-                panic!("unknown spec step {step}");
+        for step in &steps {
+            match *step {
+                Step::Cell {
+                    block,
+                    source,
+                    dest,
+                    level,
+                    pan,
+                } => {
+                    backend.apply(&[
+                        (
+                            totalcontrol_server::state_map::cell_key(source, dest, 0, block),
+                            totalcontrol_server::record::f32_value(level),
+                        ),
+                        (
+                            totalcontrol_server::state_map::cell_key(source, dest, 1, block),
+                            totalcontrol_server::record::f32_value(pan),
+                        ),
+                    ]);
+                }
+                Step::LinkInput { pair, on } => {
+                    backend.apply(&[(
+                        totalcontrol_server::state_map::channel_key(
+                            0,
+                            (pair * 2) as u8,
+                            0x0000,
+                            0,
+                        ),
+                        totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
+                    )]);
+                }
+                Step::LinkOutput { pair, on } => {
+                    backend.apply(&[(
+                        totalcontrol_server::state_map::channel_key(
+                            2,
+                            (pair * 2) as u8,
+                            0x0000,
+                            0,
+                        ),
+                        totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
+                    )]);
+                }
+                Step::MuteInput { channel, on } => {
+                    backend.apply(&[(
+                        totalcontrol_server::state_map::channel_key(0, channel, 0x0002, 0),
+                        totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
+                    )]);
+                }
+                Step::TrimInput { channel, db } => {
+                    backend
+                        .device_mut()
+                        .set_trim(totalcontrol_core::ChannelId::Input(channel), db)
+                        .expect("set trim");
+                }
+                Step::NoTrim { output, on } => {
+                    backend
+                        .device_mut()
+                        .set_no_trim(output, on)
+                        .expect("set no-trim");
+                }
             }
         }
         backend.flush_writes().expect("flush spec");

@@ -7227,9 +7227,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // the device's current link, which the model cache may not hold after
         // a reconnect or a configuration change.  Rebuild the cache from the
         // device before the transition; a stale cache would skip a real join
-        // and leave the pair split.  `load_rank` settles the monitor
-        // assignments before this link pass, so a saved split is judged
-        // against the chosen Main/Phones assignment.
+        // and leave the pair split.  The monitor assignments must be settled
+        // before this link pass, so a saved split is judged against the
+        // chosen Main/Phones assignment and not against the settings the
+        // device happened to open with (which fall back to the factory
+        // Main Out pair).  Only the model settings move here; the records
+        // pass below writes the assignments to the device.
+        self.apply_monitor_assignments_to_settings(&mixer);
         self.refresh_link_leaves();
         let link_records = self.mixer_link_records(&mixer, profile);
         if !link_records.is_empty() {
@@ -8526,6 +8530,49 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Apply the persisted reference-group settings to the device before a
     /// typed load.  The fields are settings, not channel leaves; they are
     /// written through the same device operations the settings app uses.
+    /// Settle the document's monitor assignments into the device settings
+    /// model, without writing the device. The typed load's link pass runs
+    /// before the records pass that writes block-3 assignments, and the
+    /// monitor-pair test in the link law must judge a saved split against
+    /// the chosen assignments, not against the settings carried over from
+    /// the open (whose missing Main Out falls back to the factory pair).
+    /// Values are internal pair numbers; -1 clears an assignment. Main Out
+    /// is always assigned, so -1 there leaves the current model value.
+    fn apply_monitor_assignments_to_settings(&mut self, mixer: &MixerState) {
+        use crate::mixer_model::MonitorPath;
+        let assignment = |kind: MonitorPath, index: u16| {
+            mixer
+                .monitor
+                .paths
+                .get(&PathId { kind, index })
+                .and_then(|channel| channel.fields.get(&FieldId::MonitorAssignment))
+                .map(value_number)
+        };
+        let order = self.device.output_display_order();
+        let settings = self.device.settings_mut();
+        if let Some(pair) = assignment(MonitorPath::Main, 0) {
+            if pair >= 0.0 {
+                settings.main_out = Some(pair as usize);
+            }
+        }
+        if let Some(pair) = assignment(MonitorPath::MainB, 0) {
+            settings.main_b_out = (pair >= 0.0).then_some(pair as usize);
+        }
+        let phones = [
+            &mut settings.phones_out,
+            &mut settings.phones_2_out,
+            &mut settings.phones_3_out,
+            &mut settings.phones_4_out,
+        ];
+        for (slot, assignment_slot) in phones.into_iter().enumerate() {
+            if let Some(pair) = assignment(MonitorPath::Phones, slot as u16) {
+                *assignment_slot = (pair >= 0.0).then_some(
+                    internal_to_display(&order, pair as usize) * 2,
+                );
+            }
+        }
+    }
+
     fn apply_mixer_settings(&mut self, mixer: &MixerState) -> Result<(), String> {
         let mut change = serde_json::Map::new();
         let profile = mixer_profile::for_device(self.device.as_device());
@@ -14333,6 +14380,60 @@ mod tests {
             -6.0,
             "the stored send is retained while the source is muted"
         );
+    }
+
+    #[test]
+    fn a_typed_load_settles_monitor_assignments_before_the_link_pass() {
+        use totalcontrol_core::RmeDevice as _;
+
+        // The saved state assigns Main Out to internal pair 1 and leaves
+        // every Phones slot unassigned, so pair 0 (Phones 7/8) is split.
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        {
+            let settings = source.device_mut().settings_mut();
+            settings.main_out = Some(1);
+            settings.main_b_out = Some(2);
+            settings.phones_out = None;
+            settings.phones_2_out = None;
+            settings.phones_3_out = None;
+            settings.phones_4_out = None;
+        }
+        source
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split the Phones pair");
+        source
+            .device_mut()
+            .set_input_pair_linked(0, true)
+            .expect("join the input pair");
+        source.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 8, -6.0, 0.0, 0.0);
+        source.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 9, -18.0, 0.0, 0.0);
+        let state = source.persist_live_state();
+
+        // The restoring backend opens with no Main Out assignment, so the
+        // factory fallback would judge pair 0 a Monitor path and refuse
+        // the saved split. The document assignments must win.
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        {
+            let settings = restored.device_mut().settings_mut();
+            settings.main_out = None;
+            settings.main_b_out = None;
+            settings.phones_out = None;
+            settings.phones_2_out = None;
+            settings.phones_3_out = None;
+            settings.phones_4_out = None;
+        }
+        restored
+            .device_mut()
+            .set_output_linked(0, true)
+            .expect("start linked");
+        restored.load_live_state(&state).expect("load");
+        assert_eq!(restored.load_failure(), None);
+        assert!(
+            !restored.device().output_linked(0),
+            "the saved Phones split survives the load"
+        );
+        assert_eq!(restored.device().settings().main_out, Some(1));
     }
 
     #[test]
