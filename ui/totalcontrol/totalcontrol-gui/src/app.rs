@@ -9544,6 +9544,7 @@ fn is_undoable(message: &Message) -> bool {
             | Message::SetKeepInTray(_)
             | Message::SetAudioPerformance(_)
             | Message::SetAudioPerfMaxSleep(_)
+            | Message::SetOvrSamples(_)
             | Message::SetAutostart(_)
             | Message::ControlRoomTalkbackInput(_)
             | Message::ControlRoomTalkbackDim(_)
