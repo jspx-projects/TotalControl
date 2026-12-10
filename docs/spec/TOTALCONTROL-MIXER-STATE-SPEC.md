@@ -961,7 +961,9 @@ button or the PFL button. Changing PFL Mode does not convert, save, clear or
 restore either state. PFL Solo Exclusive (block-3 `0x0041`) alone selects the
 PFL clear path. PFL Mode (block-3 `0x0023`) does not select the clear path.
 An exclusive PFL engage emits the clear records for the previously
-active PFL fields before the engage record.
+active PFL fields before the engage record. An exclusive Solo engage
+emits the engaged cell flags and the cleared previous cell flags in
+one delta frame, engage record first.
 
 PFL Solo Exclusive applies to both kinds independently. Engaging a PFL clears
 the PFL field on every other input and playback. Engaging a Solo clears the
@@ -2164,7 +2166,6 @@ These items need evidence. None changes the model shape.
 | Split-pan host preference | Split link normalisation | The captured reference writes hard `-1`/`+1` source pans on a fresh split, which is the preference-off branch. The `ResetBalPan` host preference selects a centred branch; no capture with it on exists. |
 | UC input reference level | Input reference level, UC | The UCX keeps and serves the leaf on every input. The UC hardware-switch path is not captured; the model refuses the leaf there. |
 | Playback PFL target | Playback PFL | The playback PFL field serves at the pair-base record (odd engagement mirrors to the even record). A TotalMix FX PFL engage rewrites no target-pair cell in the served state. The host target-pair mapping for playback (pair base to target left, odd to target right) remains a model statement without a TotalMix FX served-cell capture. |
-| Exclusive Solo wire records | Solo, exclusive on | The binary clear path is decoded: Solo on clears bit `0x40` on every other source cell of the destination. A capture of exclusive Solo across input and playback strips is not recorded. |
 | Group fan-out membership semantics | Fader-group cell write | `cell_followup` (0x14001bf10) is partially decoded: call sites, delta rule and constants (0.5, −65, −130) are verified against the binary. The group table at 0x140174a60 is decoded (single bits 0–4 and 6–16, aggregate masks at indices 5, 6, 12, 13). The per-bit model words, the four Main-row model words, and the `cell_helper_c` gate at 0x14062c970 are not yet traced. |
 | UC mixer laws | UC cell, link and fader writes | The setter dumps share a decoded conversion and write shape (level ×32768 with ±0.5 rounding, device write through the model device object). Class ownership is decoded by vtable slot +0xd8: FF800 stride 28, HDSP stride 64, HM queued, UCBF stride 20, UCXUFX stride 32 with packed words, USBH19 stride 42, CDF presence predicate. The product-to-class binding for all 43 products is decoded (factory switch table). The UFX+ cell-write slot is open. The UC output join rule, UC matrix level packing and UC phase storage in the cell law are not annotated. |
 
