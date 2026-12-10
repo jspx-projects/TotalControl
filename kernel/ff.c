@@ -28,7 +28,6 @@
 static int index[SNDRV_CARDS] = SNDRV_DEFAULT_IDX;
 static char *id[SNDRV_CARDS] = SNDRV_DEFAULT_STR;
 static bool enable[SNDRV_CARDS] = SNDRV_DEFAULT_ENABLE_PNP;
-static unsigned int urb_frames = 48;
 static unsigned int iso_packets = 4;
 static unsigned int nurbs = 2;
 static bool ucx_if5 = true;
@@ -73,8 +72,6 @@ module_param_array(id, charp, NULL, 0444);
 MODULE_PARM_DESC(id, "ID string for the Fireface sound card.");
 module_param_array(enable, bool, NULL, 0444);
 MODULE_PARM_DESC(enable, "Enable the Fireface sound card.");
-module_param(urb_frames, uint, 0444);
-MODULE_PARM_DESC(urb_frames, "Interrupt transport: frames per URB at 32-48 kHz, multiple of 8 (8..256); doubled at 2x and quadrupled at 4x.");
 module_param(iso_packets, uint, 0444);
 MODULE_PARM_DESC(iso_packets, "ISO transport: microframes (USB packets) per URB (1..8, default 4 = 0.5 ms at every rate).");
 module_param(nurbs, uint, 0444);
@@ -951,8 +948,7 @@ static const struct ff_device_desc ff_devices[] = {
 		.transport = FF_XPORT_INTERRUPT,
 		.quirks = FF_QUIRK_ALT_RESELECT |
 			  FF_QUIRK_IF5_PRE_START |
-			  FF_QUIRK_IF5_PLAYBACK_MASK |
-			  FF_QUIRK_STATUS_LATCH,
+			  FF_QUIRK_IF5_PLAYBACK_MASK,
 		.modes = ff_ucx_if5_modes,
 		.n_modes = ARRAY_SIZE(ff_ucx_if5_modes),
 		.audio_iface = 5,
@@ -1008,8 +1004,7 @@ static const struct ff_device_desc ff_devices[] = {
 		.transport = FF_XPORT_INTERRUPT,
 		.quirks = FF_QUIRK_ALT_RESELECT |
 			  FF_QUIRK_IF5_PRE_START |
-			  FF_QUIRK_IF5_PLAYBACK_MASK |
-			  FF_QUIRK_STATUS_LATCH,
+			  FF_QUIRK_IF5_PLAYBACK_MASK,
 		.modes = ff_ucx_if5_modes,
 		.n_modes = ARRAY_SIZE(ff_ucx_if5_modes),
 		.audio_iface = 5,
@@ -4454,10 +4449,11 @@ static int ff_probe(struct usb_interface *intf,
 			base = chip->iso_packets * DIV_ROUND_UP(48000, 8000);
 			chip->base_urb_frames = base;
 		} else {
-			base = (chip->caps & FF_TCAP_FIXED_URB) ?
-				short_frames : urb_frames;
+			/* Every interrupt personality uses the fixed short
+			 * URB geometry (FF_TCAP_FIXED_URB). */
+			base = short_frames;
 			chip->base_urb_frames = clamp(round_up(base, 8), 8u,
-				(chip->caps & FF_TCAP_FIXED_URB) ? 1024u : 256u);
+				1024u);
 		}
 	}
 	/* The interrupt transports (UC PC and UCX IF5) keep the configured
