@@ -75,6 +75,10 @@
 
 #define FF_STATUS_LEN		4
 #define FF_STATUS_OUT_LATCHED	0x80
+/* Status byte 3 bit 5 (dword bit 29): set marks a tick packet.  The
+ * Windows driver tests the error bits 31/30 only when this bit is
+ * clear; in tick packets the top bits carry tick data. */
+#define FF_STATUS_TICK		0x20
 #define FF_STATUS_GRACE_MS	20
 /* S/PDIF input channel status, in the low byte of capture channel 8. */
 #define FF_SPDIF_CS_CHANNEL	8

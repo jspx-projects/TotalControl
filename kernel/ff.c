@@ -2831,8 +2831,13 @@ static void ff_status_complete(struct urb *urb)
 				     FF_EVENT_MAX), 0);
 	}
 
+	/* The Windows reference (FUN_14000c530) tests the output-error
+	 * bit only in non-tick packets (byte 3 bit 5 clear).  In tick
+	 * packets the top bits of byte 3 carry tick data, so an ungated
+	 * test can false-fire on ticks. */
 	latched = (chip->desc->quirks & FF_QUIRK_STATUS_LATCH) &&
-		  chip->last_status[3] & FF_STATUS_OUT_LATCHED;
+		  (chip->last_status[3] & FF_STATUS_OUT_LATCHED) &&
+		  !(chip->last_status[3] & FF_STATUS_TICK);
 	if (latched != READ_ONCE(chip->out_latched)) {
 		WRITE_ONCE(chip->out_latched, latched);
 		ff_event_put(chip, FF_EV_LATCH, NULL, 0,
