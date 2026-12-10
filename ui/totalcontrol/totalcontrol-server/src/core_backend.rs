@@ -4849,17 +4849,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// One side of a record in dB.  A normal-shape record at a split
-    /// destination is parsed with the equal-power pan law.
+    /// destination is parsed with the equal-power pan law.  A side at or
+    /// below the off encoding (-650 tenths) is the host off sentinel in
+    /// either shape, as the normal-record branch already maps it.
     fn input_mix_side_db(record: Option<(u16, u16)>, side: MixSide) -> f32 {
         match Self::input_mix_shape(record) {
             InputMixShape::Off => serialize::CELL_OFF_DB,
             InputMixShape::Split {
                 left_tenths,
                 right_tenths,
-            } => match side {
-                MixSide::Left => left_tenths as f32 / 10.0,
-                MixSide::Right => right_tenths as f32 / 10.0,
-            },
+            } => {
+                let tenths = match side {
+                    MixSide::Left => left_tenths,
+                    MixSide::Right => right_tenths,
+                };
+                if tenths <= ucx::MINUS_INF_TENTHS {
+                    serialize::CELL_OFF_DB
+                } else {
+                    tenths as f32 / 10.0
+                }
+            }
             InputMixShape::Normal { level_tenths, pan } => {
                 if level_tenths <= ucx::MINUS_INF_TENTHS {
                     return serialize::CELL_OFF_DB;
@@ -14017,6 +14026,95 @@ mod tests {
     }
 
     #[test]
+    fn an_off_split_record_matches_an_off_linked_source_cell() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(2, true)
+            .expect("join the AN5/6 pair");
+        device
+            .set_output_linked(0, false)
+            .expect("split the Phones pair");
+        let mut backend = CoreBackend::new(device);
+        // Phones is internal pair 0; display destinations 8 (left) and 9 (right).
+        // One side cell is materialised off, the other is absent.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 4, 8, -293.98, 0.0, 0.0);
+        backend
+            .cells
+            .remove(&(serialize::BLOCK_SOURCE_INPUT, 5, 9));
+        // Split records (inputs 4 and 5 in block 0x18) with both sides at the
+        // -650 tenths off encoding: level word 0xd76d, pan word 0x0076.
+        let mut words = HashMap::new();
+        for base in [0x18a8u16, 0x18aau16] {
+            words.insert(base, 0xd76d);
+            words.insert(base + 1, 0x0076);
+        }
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.is_empty(),
+            "off split records and off cells agree: {items:?}"
+        );
+
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 4, 8);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 5, 9);
+        assert!(
+            (left.level - -293.98).abs() < 0.01,
+            "left off cell adopts the split off value, got {}",
+            left.level
+        );
+        assert!(
+            (right.level - -293.98).abs() < 0.01,
+            "right off cell adopts the split off value, got {}",
+            right.level
+        );
+
+        // A live host cell against the off record is still a difference.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 4, 8, 0.02, 0.0, 0.0);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.iter().any(|item| item
+                .contains("AN5 -> Phones 7/8 left side: device -293.98 dB")),
+            "{items:?}"
+        );
+    }
+
+    #[test]
+    fn an_off_split_record_matches_an_off_split_source_cell() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split the AN1/2 pair");
+        device
+            .set_output_linked(1, false)
+            .expect("split the AN 1/2 pair");
+        let mut backend = CoreBackend::new(device);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -300.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -300.0, 0.0, 0.0);
+        let mut words = HashMap::new();
+        words.insert(0x12a0, 0xd76d);
+        words.insert(0x12a1, 0x0076);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.is_empty(),
+            "off split record and off cells agree: {items:?}"
+        );
+
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
+        assert_eq!(left.level, -300.0, "left off cell keeps the off sentinel");
+        assert_eq!(right.level, -300.0, "right off cell keeps the off sentinel");
+    }
+
+    #[test]
     fn a_missing_host_cell_is_off_not_zero_db() {
         use totalcontrol_core::fireface::UcxDump;
 
@@ -14120,6 +14218,23 @@ mod tests {
             let dump = UcxDump::new(backend.device().state_words().clone());
             let items = backend.input_mix_differences(&dump);
             assert!(items.is_empty(), "linked source: {items:?}");
+
+            // Off sends at the split destination: both side cells off, the
+            // stored records at the off encoding, and no difference reported.
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, dest, -293.98, 0.25, 0.0);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, dest + 1, -293.98, -0.25, 0.0);
+            let previous = backend.begin_action();
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 0, dest, 0, -293.98);
+            backend.run_cell_laws(serialize::BLOCK_SOURCE_INPUT, 1, dest + 1, 0, -293.98);
+            assert_eq!(backend.finish_action(previous), WriteOutcome::Acked);
+            backend.device_mut().flush_control_writes().expect("flush");
+            backend
+                .device_mut()
+                .capture_state_dump(Duration::from_secs(4))
+                .expect("dump");
+            let dump = UcxDump::new(backend.device().state_words().clone());
+            let items = backend.input_mix_differences(&dump);
+            assert!(items.is_empty(), "linked source off: {items:?}");
         }));
         backend
             .device_mut()

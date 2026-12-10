@@ -944,8 +944,8 @@ fn open_core_unit(
     {
         if let Some(remaining) = ucx_remaining(&mut *backend, unit_model) {
             let text = format!(
-                "the unit still differs from TCS-state after the chosen write: {}",
-                remaining.join("; ")
+                "the unit still differs from TCS-state after the chosen write:\n{}",
+                remaining.join("\n")
             );
             log::warn!("{text}");
             sync_error = Some(text);
