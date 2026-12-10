@@ -1215,7 +1215,7 @@ fn spawn_engine_service(
             let mut last_rate_change_at: Option<Instant> = None;
             let mut was_running = false;
             let mut applied_policy: Option<(u32, u32, Instant)> = None;
-<            // Allowed-rates ownership (see `allowed_rates_to_restore`):
+            // Allowed-rates ownership (see `allowed_rates_to_restore`):
             // the list TCS wrote, and the list it replaced.
             let mut allowed_saved: Option<Vec<u32>> = None;
             let mut allowed_written: Option<Vec<u32>> = None;
