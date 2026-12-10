@@ -2161,7 +2161,7 @@ These items need evidence. None changes the model shape.
 | Group fan-out membership semantics | Fader-group cell write | `cell_followup` (0x14001bf10) is partially decoded: call sites, delta rule and constants (0.5, −65, −130) are verified against the binary. The group table at 0x140174a60 is decoded (single bits 0–4 and 6–16, aggregate masks at indices 5, 6, 12, 13). The per-bit model words, the four Main-row model words, and the `cell_helper_c` gate at 0x14062c970 are not yet traced. |
 | Full Mode cue routing | Cue channel, Full Mode | Block-3 `0x0018` is the cued output display channel in Full Mode. Which output signal the cue routes in Full Mode has no decode statement beyond the assignment mirror. |
 | Talkback dim interaction | Dim write, Talkback on | The dim interaction with Talkback has no decided statement. A capture through the Remote client set path decides it. |
-| UC mixer laws | UC cell, link and fader writes | Only raw setter dumps exist (`uc_setters/`). The UC output join rule, UC matrix level packing and UC phase storage in the cell law are not annotated. |
+| UC mixer laws | UC cell, link and fader writes | The UC setter dumps share a decoded conversion and write shape (level ×32768 with ±0.5 rounding, device write through the model device object, per-class matrix strides 20/28/32/64 and one queued variant). Which model class owns each setter is not established. The UC output join rule, UC matrix level packing and UC phase storage in the cell law are not annotated. |
 
 ### 14.2 Review questions
 
