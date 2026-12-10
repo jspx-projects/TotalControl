@@ -263,6 +263,11 @@ Cumulative `ring_missed 51` and `events_dropped 67789` were present.
 Conclusion: the aliasing is a transient host-side renegotiation
 effect. Plugin and graph follower buffers holds samples staged for
 the previous format while the rate switch re-prepares the driver.
+The differential argument is decisive: the legacy GUI drives the
+same driver, device and PipeWire daemon without this symptom.
+Only the host behaviour differs. The legacy GUI never forces the
+graph rate. The TCS fallback force switches the format under a
+flowing stream.
 Those buffers flush, and the audio becomes clean. The kernel driver
 transport stayed clean throughout. This matches the open items
 B5 (DeaDBeeF/graph-side supply behaviour not isolated; plain WAV
