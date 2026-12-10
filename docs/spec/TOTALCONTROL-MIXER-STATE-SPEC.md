@@ -2036,7 +2036,7 @@ same identities.
 | `OutputStripLeaf` | Event | output DSP strip leaf | the strip leaf follows its own write path | `cell_main_law_ucx.c` §6.4.7; DSP tests |
 | `OutputReference` | Event | output reference-level group | one code writes AN 1/2, AN 3/4, AN 5/6 or the Phones pair and every member | `strip_fields_ucx.c` §6; group tests |
 | `ReferenceGroup` | Derivation | the other members of a reference group | every member and the group setting take the written code | `strip_fields_ucx.c` §6; group tests |
-| `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | `model_setter.c`; `solo_pfl_exclusive_law.c`; exclusive PFL and Solo tests |
+| `SoloPflExclusive` | Event | the other PFL fields of both source families, or the other Solo cells of one destination | an exclusive PFL or Solo engage leaves one control active in its own kind; Solo and PFL do not cross-clear | `model_setter.c`; `monitor_global_law.c` (PFL clear path; selecting test open, §14.1); exclusive PFL and Solo tests |
 | `SetFieldStore` | Event | one channel field | the addressed field takes the requested value | §7.1; channel set tests |
 | `SetLinkedMirror` | Derivation | partner channel field | a linked pair keeps the pair-wide field equal, including every EQ and dynamics numeric field; reference levels use `ReferenceGroup` instead | linked-strip and linked-EQ tests |
 | `SetDerivedReconcile` | Derivation | derived cells or Main row | a dependent send or display is refreshed | §7.1 and `Cell` row |
