@@ -7019,6 +7019,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.generation = self.generation.wrapping_add(1);
     }
 
+    fn group_flags(&self) -> [(bool, bool, bool); 4] {
+        std::array::from_fn(|slot| {
+            (
+                self.groups.flag(crate::groups::GroupKind::Mute, slot),
+                self.groups.flag(crate::groups::GroupKind::Solo, slot),
+                self.groups.flag(crate::groups::GroupKind::Fader, slot),
+            )
+        })
+    }
+
+    fn active_snapshot(&self) -> u8 {
+        self.snapshot_current as u8
+    }
+
     fn group_set_members(
         &mut self,
         kind: &str,

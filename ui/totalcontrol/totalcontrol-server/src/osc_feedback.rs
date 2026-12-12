@@ -1,0 +1,596 @@
+//! Classic OSC 1.96 feedback builders, ported from the GUI's
+//! `notify_rme_*` family onto a projected scene.  Page resends are
+//! whole-page (the GUI sends per-change hints; the wire result for a
+//! polling client is the same state).
+
+use rosc::{OscMessage, OscPacket, OscType};
+
+use totalcontrol_core::channel::EqBandType;
+use totalcontrol_core::{ChannelId, Scene};
+
+use crate::osc_rme::{gain_to_fader, hz_freq, pan_norm, Bus, RmeState};
+
+pub struct FbCtx<'a> {
+    pub scene: &'a Scene,
+    pub rme: &'a RmeState,
+    pub talkback_on: bool,
+    pub meters_in: &'a [f32],
+    pub meters_pb: &'a [f32],
+    pub meters_out: &'a [f32],
+    pub out: Vec<OscPacket>,
+}
+
+impl<'a> FbCtx<'a> {
+    pub fn value(&mut self, addr: String, value: f32) {
+        self.out.push(OscPacket::Message(OscMessage {
+            addr,
+            args: vec![OscType::Float(value)],
+        }));
+    }
+    pub fn string(&mut self, addr: String, value: String) {
+        self.out.push(OscPacket::Message(OscMessage {
+            addr,
+            args: vec![OscType::String(value)],
+        }));
+    }
+    pub fn boolean(&mut self, addr: String, on: bool) {
+        self.value(addr, if on { 1.0 } else { 0.0 });
+    }
+    pub fn send(&mut self, addr: String, args: Vec<OscType>) {
+        self.out.push(OscPacket::Message(OscMessage { addr, args }));
+    }
+}
+
+fn trim_factor(db: f32) -> f32 {
+    10f32.powf(db.clamp(-65.0, 0.0) / 20.0)
+}
+
+fn muted(scene: &Scene, cid: ChannelId) -> bool {
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).is_some_and(|c| c.mute),
+        ChannelId::Playback(i) => scene.playbacks.get(i).is_some_and(|c| c.mute),
+        ChannelId::Output(i) => scene.outputs.get(i).is_some_and(|c| c.mute),
+    }
+}
+
+fn soloed(scene: &Scene, cid: ChannelId) -> bool {
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).is_some_and(|c| c.solo),
+        ChannelId::Playback(i) => scene.playbacks.get(i).is_some_and(|c| c.solo),
+        ChannelId::Output(i) => scene.outputs.get(i).is_some_and(|c| c.solo),
+    }
+}
+
+fn pair_linked(scene: &Scene, cid: ChannelId) -> bool {
+    let pair = match cid {
+        ChannelId::Input(i) => return scene.settings.input_pair_link.get(i / 2).copied().unwrap_or(true),
+        ChannelId::Playback(i) => return scene.playbacks.get(i).is_some_and(|c| !c.split),
+        ChannelId::Output(i) => return scene.settings.output_link.get(i / 2).copied().unwrap_or(true),
+    };
+    let _ = pair;
+    false
+}
+
+fn scene_name(scene: &Scene, cid: ChannelId) -> String {
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).map(|c| c.name.clone()),
+        ChannelId::Playback(i) => scene.playbacks.get(i).map(|c| c.name.clone()),
+        ChannelId::Output(i) => scene.outputs.get(i).map(|c| c.name.clone()),
+    }
+    .unwrap_or_default()
+}
+
+fn rme_db_string(gain: f32) -> String {
+    if gain <= 0.0 {
+        "-oo".into()
+    } else {
+        format!("{:.1} dB", 20.0 * gain.log10())
+    }
+}
+
+fn rme_pan_string(pan: i8) -> String {
+    match pan {
+        0 => "C".into(),
+        p if p < 0 => format!("L{}", -p),
+        p => format!("R{p}"),
+    }
+}
+
+fn gain_db(idx: usize, raw: u32) -> f32 {
+    if idx < 2 {
+        raw as f32
+    } else {
+        raw as f32 * 0.5
+    }
+}
+
+fn gain_norm(ctx: &FbCtx, idx: usize, raw: u32) -> f32 {
+    let max = ctx
+        .scene
+        .inputs
+        .get(idx)
+        .and_then(|c| c.gain_max)
+        .unwrap_or(if idx < 2 { 65 } else { ctx.rme.gain_max_34 });
+    (raw as f32 / max.max(1) as f32).clamp(0.0, 1.0)
+}
+
+fn channel_volume(ctx: &FbCtx, cid: ChannelId) -> (f32, usize) {
+    match cid {
+        ChannelId::Output(i) => {
+            (ctx.scene.outputs.get(i).map(|o| o.volume).unwrap_or(0.0), i)
+        }
+        ChannelId::Input(i) => {
+            let c = ctx.scene.inputs.get(i);
+            (
+                c.and_then(|c| c.volumes.get(ctx.rme.submix)).copied().unwrap_or(0.0)
+                    * trim_factor(c.map(|c| c.trim).unwrap_or(0.0)),
+                ctx.rme.submix,
+            )
+        }
+        ChannelId::Playback(i) => {
+            let c = ctx.scene.playbacks.get(i);
+            (
+                c.and_then(|c| c.volumes.get(ctx.rme.submix)).copied().unwrap_or(0.0)
+                    * trim_factor(c.map(|c| c.trim).unwrap_or(0.0)),
+                ctx.rme.submix,
+            )
+        }
+    }
+}
+
+/// Pan for feedback: the pair pan for a linked source, the block
+/// balance for a split source into a split destination block's even
+/// side approximated by the pair pan otherwise.  (The GUI derives
+/// the linked-into-mono balance from split cell levels; the served
+/// record set carries those cells, but the projection folds them
+/// into pair volume + balance — this reads the pair pan.)
+fn channel_pan(ctx: &FbCtx, cid: ChannelId) -> i8 {
+    let (_, out) = channel_volume(ctx, cid);
+    match cid {
+        ChannelId::Input(i) => ctx
+            .scene
+            .inputs
+            .get(i)
+            .and_then(|c| c.pans.get(out))
+            .copied()
+            .unwrap_or(0),
+        ChannelId::Playback(i) => ctx
+            .scene
+            .playbacks
+            .get(i)
+            .and_then(|c| c.pans.get(out))
+            .copied()
+            .unwrap_or(0),
+        ChannelId::Output(i) => ctx.scene.outputs.get(i).map(|c| c.balance).unwrap_or(0),
+    }
+}
+
+fn page1_meter(ctx: &FbCtx, idx: usize) -> f32 {
+    let arr = match ctx.rme.bus {
+        Bus::Input => ctx.meters_in,
+        Bus::Playback => ctx.meters_pb,
+        Bus::Output => ctx.meters_out,
+    };
+    arr.get(idx).copied().unwrap_or(0.0)
+}
+
+fn selected_meter(ctx: &FbCtx) -> f32 {
+    page1_meter(ctx, ctx.rme.channel)
+}
+
+pub fn page1(ctx: &mut FbCtx) {
+    let end = (ctx.rme.bank + ctx.rme.bank_size.max(1)).min(crate::osc_rme::CHANNELS);
+    for idx in ctx.rme.bank..end {
+        let n = idx - ctx.rme.bank + 1;
+        let cid = match ctx.rme.bus {
+            Bus::Input => ChannelId::Input(idx),
+            Bus::Playback => ChannelId::Playback(idx),
+            Bus::Output => ChannelId::Output(idx),
+        };
+        page1_channel(ctx, cid, n);
+    }
+    if let Some(pair) = ctx.scene.settings.main_out {
+        if let Some(volume) = ctx.scene.outputs.get(pair * 2).map(|ch| ch.volume) {
+            ctx.value("/1/mastervolume".into(), gain_to_fader(volume));
+            ctx.string("/1/mastervolumeVal".into(), rme_db_string(volume));
+        }
+    }
+    if let Some(name) = ctx.scene.outputs.get(ctx.rme.submix * 2).map(|out| out.name.clone()) {
+        ctx.string("/1/labelSubmix".into(), name);
+    }
+    let s = &ctx.scene.settings;
+    ctx.boolean("/1/mainDim".into(), s.dim);
+    ctx.boolean("/1/mainRecall".into(), false);
+    ctx.boolean("/1/mainSpeakerB".into(), s.speaker_b);
+    ctx.boolean("/1/speakerBLinked".into(), s.speaker_b_linked);
+    ctx.boolean("/1/mainMuteFx".into(), s.mute_fx);
+    ctx.boolean("/1/mainMono".into(), s.mono);
+    ctx.boolean("/1/mainTalkback".into(), ctx.talkback_on);
+    ctx.boolean("/1/globalMute".into(), any_muted(ctx.scene));
+    ctx.boolean("/1/globalSolo".into(), any_soloed(ctx.scene));
+    ctx.boolean("/1/trim".into(), false);
+}
+
+pub fn page2(ctx: &mut FbCtx) {
+    let idx = ctx.rme.channel;
+    let cid = match ctx.rme.bus {
+        Bus::Input => ChannelId::Input(idx),
+        Bus::Playback => ChannelId::Playback(idx),
+        Bus::Output => ChannelId::Output(idx),
+    };
+    page2_channel(ctx, cid);
+    let value = selected_meter(ctx);
+    ctx.value("/2/levelLeft".into(), value);
+    ctx.value("/2/levelRight".into(), value);
+    if let Some(out) = ctx.scene.outputs.get(ctx.rme.submix * 2) {
+        ctx.string("/2/labelSubmix".into(), out.name.clone());
+    }
+}
+
+pub fn meters(ctx: &mut FbCtx) {
+    let end = (ctx.rme.bank + ctx.rme.bank_size.max(1)).min(crate::osc_rme::CHANNELS);
+    for idx in ctx.rme.bank..end {
+        let n = idx - ctx.rme.bank + 1;
+        let value = page1_meter(ctx, idx);
+        ctx.value(format!("/1/level{n}Left"), value);
+        ctx.value(format!("/1/level{n}Right"), value);
+    }
+    let selected = selected_meter(ctx);
+    ctx.value("/2/levelLeft".into(), selected);
+    ctx.value("/2/levelRight".into(), selected);
+}
+
+fn any_muted(scene: &Scene) -> bool {
+    scene.inputs.iter().any(|c| c.mute)
+        || scene.playbacks.iter().any(|c| c.mute)
+        || scene.outputs.iter().any(|c| c.mute)
+}
+
+fn any_soloed(scene: &Scene) -> bool {
+    scene.inputs.iter().any(|c| c.solo)
+        || scene.playbacks.iter().any(|c| c.solo)
+        || scene.outputs.iter().any(|c| c.solo)
+}
+
+pub fn page3(
+    ctx: &mut FbCtx,
+    groups: &[(bool, bool, bool); 4],
+    active_snapshot: u8,
+) {
+    let r = ctx.scene.settings.reverb.clone().unwrap_or_default();
+    ctx.boolean("/3/reverbEnable".into(), r.on);
+    ctx.value("/3/reverbType".into(), r.kind as f32);
+    ctx.value("/3/reverbPredelay".into(), r.pre_delay_ms as f32 / 999.0);
+    ctx.value("/3/reverbLowcut".into(), hz_freq(r.low_cut_hz as f32, 20.0, 500.0));
+    ctx.value("/3/reverbHighcut".into(), hz_freq(r.high_cut_hz as f32, 5000.0, 20_000.0));
+    ctx.value("/3/reverbRoomscale".into(), ((r.room_scale - 0.5) / 2.5).clamp(0.0, 1.0));
+    ctx.value("/3/reverbAttack".into(), ((r.attack_ms as f32 - 5.0) / 395.0).clamp(0.0, 1.0));
+    ctx.value("/3/reverbHold".into(), ((r.hold_ms as f32 - 5.0) / 395.0).clamp(0.0, 1.0));
+    ctx.value("/3/reverbRelease".into(), ((r.release_ms as f32 - 5.0) / 495.0).clamp(0.0, 1.0));
+    ctx.value("/3/reverbTime".into(), ((r.reverb_time_ds as f32 - 1.0) / 49.0).clamp(0.0, 1.0));
+    ctx.value("/3/reverbHighdamp".into(), hz_freq(r.high_damp_hz as f32, 1000.0, 20_000.0));
+    ctx.value("/3/reverbSmooth".into(), r.smoothness as f32 / 100.0);
+    ctx.value("/3/reverbWidth".into(), r.width as f32 / 100.0);
+    ctx.value("/3/reverbVolume".into(), ((r.volume_db + 65.0) / 65.0).clamp(0.0, 1.0));
+    let e = ctx.scene.settings.echo.clone().unwrap_or_default();
+    ctx.boolean("/3/echoEnable".into(), e.on);
+    ctx.value("/3/echoType".into(), e.kind as f32 / 2.0);
+    ctx.value("/3/echoDelaytime".into(), e.delay_ms as f32 / 2000.0);
+    ctx.value("/3/echoFeedback".into(), e.feedback as f32 / 100.0);
+    ctx.value("/3/echoWidth".into(), e.width as f32 / 100.0);
+    ctx.value("/3/echoVolume".into(), ((e.volume_db + 65.0) / 65.0).clamp(0.0, 1.0));
+    ctx.boolean("/3/globalMute".into(), any_muted(ctx.scene));
+    ctx.boolean("/3/globalSolo".into(), any_soloed(ctx.scene));
+    for n in 1..=8u8 {
+        ctx.boolean(format!("/3/snapshots/{}/1", 9 - n), active_snapshot == n);
+    }
+    for (idx, (mute_linked, solo_linked, fader_linked)) in groups.iter().enumerate() {
+        ctx.boolean(format!("/3/muteGroups/{}/1", 4 - idx), *mute_linked);
+        ctx.boolean(format!("/3/soloGroups/{}/1", 4 - idx), *solo_linked);
+        ctx.boolean(format!("/3/faderGroups/{}/1", 4 - idx), *fader_linked);
+    }
+}
+
+pub fn page(ctx: &mut FbCtx, page: u8, groups: &[(bool, bool, bool); 4], active_snapshot: u8) {
+    match page {
+        1 => page1(ctx),
+        2 => page2(ctx),
+        3 => page3(ctx, groups, active_snapshot),
+        _ => {}
+    }
+}
+
+fn page1_channel(ctx: &mut FbCtx, cid: ChannelId, n: usize) {
+    let (gain, _) = channel_volume(ctx, cid);
+    let pan = channel_pan(ctx, cid);
+    let muted = muted(ctx.scene, cid);
+    let soloed = soloed(ctx.scene, cid);
+    let fader = crate::osc_rme::gain_to_fader(gain);
+    ctx.value(format!("/1/volume{n}"), fader);
+    ctx.string(format!("/1/volume{n}Val"), rme_db_string(gain));
+    ctx.value(format!("/1/pan{n}"), crate::osc_rme::pan_norm(pan));
+    ctx.boolean(format!("/1/mute/1/{n}"), muted);
+    ctx.boolean(format!("/1/solo/1/{n}"), soloed);
+    ctx.boolean(
+        format!("/1/select/1/{n}"),
+        false,
+    );
+    match cid {
+        ChannelId::Input(i) => {
+            if let Some(ch) = ctx.scene.inputs.get(i).cloned() {
+                if let Some(raw) = ch.gain {
+                    let norm = gain_norm(ctx, i, raw);
+                    let db = gain_db(i, raw);
+                    ctx.value(format!("/1/micgain{n}"), norm);
+                    ctx.string(format!("/1/micgain{n}Val"), format!("{db:.1} dB"));
+                }
+                ctx.boolean(format!("/1/phantom/1/{n}"), ch.phantom);
+            }
+        }
+        ChannelId::Output(i) => {
+            if let Some(ch) = ctx.scene.outputs.get(i).cloned() {
+                ctx.boolean(format!("/1/cue/1/{n}"), ch.cue);
+            }
+        }
+        ChannelId::Playback(_) => {}
+    }
+    let name = scene_name(ctx.scene, cid);
+    ctx.string(format!("/1/trackname{n}"), name);
+}
+
+fn rme_channel_phase(ctx: &FbCtx, cid: ChannelId, right: bool) -> Option<bool> {
+    match cid {
+        ChannelId::Input(i) => {
+            ctx
+                .scene
+                .inputs
+                .get(i)
+                .map(|c| if right { c.phase_r } else { c.phase })
+        }
+        ChannelId::Output(i) => {
+            ctx
+                .scene
+                .outputs
+                .get(i)
+                .map(|c| if right { c.phase_r } else { c.phase_l })
+        }
+        ChannelId::Playback(_) => None,
+    }
+}
+
+fn rme_channel_low_cut(ctx: &FbCtx, cid: ChannelId) -> Option<bool> {
+    match cid {
+        ChannelId::Input(i) => ctx
+            .scene
+            .inputs
+            .get(i)
+            .and_then(|c| c.eq)
+            .map(|e| e.low_cut_enabled),
+        ChannelId::Output(i) => ctx
+            .scene
+            .outputs
+            .get(i)
+            .and_then(|c| c.eq)
+            .map(|e| e.low_cut_enabled),
+        ChannelId::Playback(_) => None,
+    }
+}
+
+fn rme_channel_eq(
+    ctx: &FbCtx,
+    cid: ChannelId,
+) -> Option<totalcontrol_core::channel::InputEq> {
+    match cid {
+        ChannelId::Input(i) => ctx.scene.inputs.get(i).and_then(|c| c.eq),
+        ChannelId::Output(i) => ctx.scene.outputs.get(i).and_then(|c| c.eq),
+        ChannelId::Playback(_) => None,
+    }
+}
+
+fn rme_eq_type_value(band: usize, ty: EqBandType) -> f32 {
+    match (band, ty) {
+        (0, EqBandType::LowShelf) => 1.0,
+        (0, _) => 0.0,
+        (2, EqBandType::HighShelf) => 0.5,
+        (2, EqBandType::LowPass) => 1.0,
+        (2, _) => 0.0,
+        _ => 0.0,
+    }
+}
+
+fn rme_eq_type_name(band: usize, ty: EqBandType) -> String {
+    match (band, ty) {
+        (0, EqBandType::LowShelf) => "Low Shelf".into(),
+        (2, EqBandType::HighShelf) => "High Shelf".into(),
+        (2, EqBandType::LowPass) => "Low Pass".into(),
+        _ => "Bell".into(),
+    }
+}
+
+fn page2_channel(ctx: &mut FbCtx, cid: ChannelId) {
+    let (gain, _) = channel_volume(ctx, cid);
+    let pan = channel_pan(ctx, cid);
+    let muted = muted(ctx.scene, cid);
+    let soloed = soloed(ctx.scene, cid);
+    let phase = rme_channel_phase(ctx, cid, false);
+    let phase_right = rme_channel_phase(ctx, cid, true);
+    let linked = pair_linked(ctx.scene, cid);
+
+    ctx.value(
+        "/2/volume".into(),
+        crate::osc_rme::gain_to_fader(gain),
+    );
+    ctx.string("/2/volumeVal".into(), rme_db_string(gain));
+    ctx.value("/2/pan".into(), crate::osc_rme::pan_norm(pan));
+    ctx.string("/2/panVal".into(), rme_pan_string(pan));
+    ctx.boolean("/2/mute".into(), muted);
+    ctx.boolean("/2/solo".into(), soloed);
+    if let Some(phase) = phase {
+        ctx.boolean("/2/phase".into(), phase);
+    }
+    if let Some(phase) = phase_right {
+        ctx.boolean("/2/phaseRight".into(), phase);
+    }
+    ctx.boolean("/2/stereo".into(), linked);
+
+    let input = match cid {
+        ChannelId::Input(i) => ctx.scene.inputs.get(i).cloned(),
+        _ => None,
+    };
+    if let Some(ch) = input {
+        if let Some(raw) = ch.gain {
+            let norm = gain_norm(ctx, ch.id, raw);
+            let db = gain_db(ch.id, raw);
+            ctx.value("/2/gain".into(), norm);
+            ctx.string("/2/gainVal".into(), format!("{db:.1} dB"));
+        }
+        if let Some(raw) = ch.gain_right {
+            let norm = gain_norm(ctx, ch.id, raw);
+            let db = gain_db(ch.id, raw);
+            ctx.value("/2/gainRight".into(), norm);
+            ctx.string("/2/gainRightVal".into(), format!("{db:.1} dB"));
+        }
+        ctx.boolean("/2/phantom".into(), ch.phantom);
+        ctx.boolean("/2/instrument".into(), ch.instrument);
+        ctx.boolean("/2/pad".into(), ch.pad);
+        ctx.boolean("/2/autoset".into(), ch.autoset);
+        let level = ch
+            .level
+            .or_else(|| totalcontrol_core::channel::InputLevel::from_code(ch.ref_level));
+        if let Some(level) = level {
+            ctx.send(
+                "/2/refLevel".into(),
+                vec![OscType::Int(level.code() as i32)],
+            );
+        }
+        ctx.boolean("/2/msProc".into(), ch.ms_proc);
+        ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
+        let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
+        ctx.value("/2/reverbSend".into(), send);
+    }
+
+    if let Some(ch) = match cid {
+        ChannelId::Playback(i) => ctx.scene.playbacks.get(i).cloned(),
+        _ => None,
+    } {
+        ctx.boolean("/2/msProc".into(), ch.ms_proc);
+        ctx.value("/2/width".into(), ch.width.clamp(0.0, 1.0));
+        let send = (1.0 + ch.fx_send_db / 65.0).clamp(0.0, 1.0);
+        ctx.value("/2/reverbSend".into(), send);
+    }
+
+    if let Some(ch) = match cid {
+        ChannelId::Output(i) => ctx.scene.outputs.get(i).cloned(),
+        _ => None,
+    } {
+        let ret = (1.0 + ch.fx_return_db / 65.0).clamp(0.0, 1.0);
+        ctx.value("/2/reverbReturn".into(), ret);
+        ctx.boolean("/2/cue".into(), ch.cue);
+        ctx.boolean("/2/talkbackSel".into(), ch.talkback);
+        ctx.boolean("/2/noTrim".into(), ch.no_trim);
+        ctx.boolean("/2/loopback".into(), ch.loopback);
+    }
+
+    let low_cut = rme_channel_low_cut(ctx, cid);
+    if let Some(on) = low_cut {
+        ctx.boolean("/2/lowcutEnable".into(), on);
+    }
+    let eq = rme_channel_eq(ctx, cid);
+    if let Some(eq) = eq {
+        ctx.boolean("/2/lowcutEnable".into(), eq.low_cut_enabled);
+        ctx.value(
+            "/2/lowcutFreq".into(),
+            crate::osc_rme::hz_freq(eq.low_cut_freq_hz as f32, 20.0, 500.0),
+        );
+        ctx.string(
+            "/2/lowcutFreqVal".into(),
+            format!("{} Hz", eq.low_cut_freq_hz),
+        );
+        let grade = ((eq.low_cut_slope_db_oct.saturating_sub(6)) as f32 / 18.0).clamp(0.0, 1.0);
+        ctx.value("/2/lowcutGrade".into(), grade);
+        ctx.string(
+            "/2/lowcutGradeVal".into(),
+            format!("{} dB/oct", eq.low_cut_slope_db_oct),
+        );
+        ctx.boolean("/2/eqEnable".into(), eq.enabled);
+        for (band, b) in eq.bands.iter().enumerate() {
+            ctx.value(
+                format!("/2/eqType{}", band + 1),
+                rme_eq_type_value(band, b.band_type),
+            );
+            ctx.string(
+                format!("/2/eqType{}Val", band + 1),
+                rme_eq_type_name(band, b.band_type),
+            );
+            ctx.value(
+                format!("/2/eqGain{}", band + 1),
+                (b.gain_db + 24.0) / 48.0,
+            );
+            ctx.string(
+                format!("/2/eqGain{}Val", band + 1),
+                format!("{:.1} dB", b.gain_db),
+            );
+            ctx.value(
+                format!("/2/eqFreq{}", band + 1),
+                crate::osc_rme::hz_freq(b.freq_hz as f32, 20.0, 20_000.0),
+            );
+            ctx.string(
+                format!("/2/eqFreq{}Val", band + 1),
+                format!("{} Hz", b.freq_hz),
+            );
+            let q = ((b.q.max(0.05).log10() + 1.0) / 2.0).clamp(0.0, 1.0);
+            ctx.value(format!("/2/eqQ{}", band + 1), q);
+            ctx.string(
+                format!("/2/eqQ{}Val", band + 1),
+                format!("{:.2}", b.q),
+            );
+        }
+    }
+
+    let dynamics = match cid {
+        ChannelId::Input(i) => ctx.scene.inputs.get(i).and_then(|c| c.dynamics),
+        ChannelId::Output(i) => ctx.scene.outputs.get(i).and_then(|c| c.dynamics),
+        ChannelId::Playback(_) => None,
+    };
+    if let Some(d) = dynamics {
+        ctx.boolean("/2/compexpEnable".into(), d.on);
+        ctx.value("/2/compexpGain".into(), (d.gain_db + 30.0) / 60.0);
+        ctx.value("/2/compexpAttack".into(), d.attack_ms as f32 / 200.0);
+        ctx.value(
+            "/2/compexpRelease".into(),
+            ((d.release_ms as f32 - 100.0) / 899.0).clamp(0.0, 1.0),
+        );
+        ctx.value(
+            "/2/compTrsh".into(),
+            ((d.comp_threshold_db + 60.0) / 60.0).clamp(0.0, 1.0),
+        );
+        ctx.value(
+            "/2/compRatio".into(),
+            ((d.comp_ratio - 1.0) / 9.0).clamp(0.0, 1.0),
+        );
+        ctx.value(
+            "/2/expTrsh".into(),
+            ((d.exp_threshold_db + 99.0) / 69.0).clamp(0.0, 1.0),
+        );
+        ctx.value(
+            "/2/expRatio".into(),
+            ((d.exp_ratio - 1.0) / 9.0).clamp(0.0, 1.0),
+        );
+        ctx.boolean("/2/alevEnable".into(), d.auto_level);
+        ctx.value(
+            "/2/alevMaxgain".into(),
+            (d.auto_max_gain_db / 18.0).clamp(0.0, 1.0),
+        );
+        ctx.value(
+            "/2/alevHeadroom".into(),
+            ((d.auto_headroom_db - 3.0) / 9.0).clamp(0.0, 1.0),
+        );
+        ctx.value(
+            "/2/alevRisetime".into(),
+            ((d.auto_rise_s - 0.1) / 9.8).clamp(0.0, 1.0),
+        );
+    }
+    let name = scene_name(ctx.scene, cid);
+    ctx.string("/2/trackname".into(), name);
+}
+

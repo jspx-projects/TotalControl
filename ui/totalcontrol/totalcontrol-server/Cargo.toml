@@ -9,9 +9,11 @@ default-run = "totalcontrol-server"
 [features]
 default = ["alsa"]
 # ALSA/hwdep backend, Linux only.
-alsa = ["totalcontrol-core/alsa"]
+alsa = ["totalcontrol-core/alsa", "dep:alsa"]
 
 [dependencies]
+rosc = "0.11"
+alsa = { version = "0.9", optional = true }
 totalcontrol-core = { path = "../totalcontrol-core", default-features = false }
 totalcontrol-link = { path = "../totalcontrol-link" }
 totalcontrol-mixer = { path = "../totalcontrol-mixer" }

@@ -363,6 +363,7 @@ TCS settings have six pages:
 | Audio engine | Desired rate, desired quantum, source-rate lock, audio performance |
 | OSC | Enabled, dialect, ports, feedback host |
 | MIDI | Enabled, debug log, per-device input/output/protocol, option values, key assignments |
+| ARC | Enabled, device key, ARC definition options. The ARC USB surface is configured separately from generic MIDI controllers. |
 | Startup | Per-unit startup policy, OVR full-scale sample count |
 | Remote and clients | Remote endpoint and port, link endpoint, the user list with rights |
 
@@ -518,7 +519,7 @@ Rules:
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
 | Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. |
 | Dialog plane | implemented for the startup mismatch: offer/accept/answer with presenter takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
-| User list, rights and submix scope | specified, not implemented |
+| User list, rights and submix scope | specified, not implemented (slice 7). OSC/MIDI surface hosting in TCS is implemented (slice 6): engines, feedback, debug logs over the link. |
 | Remote-protocol redo record | not decoded |
 
 ## 13. Open items

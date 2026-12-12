@@ -38,6 +38,7 @@ pub const KIND_DIALOG_DECLINE: u16 = 22;
 pub const KIND_DIALOG_ANSWER: u16 = 23;
 pub const KIND_DIALOG_CLOSED: u16 = 24;
 pub const KIND_ENGINE_STATUS: u16 = 25;
+pub const KIND_LOG: u16 = 26;
 
 /// Flag: more snapshot chunks follow.
 pub const FLAG_MORE: u16 = 0x0001;

@@ -1,0 +1,640 @@
+//! Recording device: setter closures run against it and become link
+//! records or actions.  Shared by the GUI link client (Mirror setter
+//! closures) and the TCS surface translators (OSC/MIDI messages).
+
+use totalcontrol_core::channel::{EqBandType, InputEq, Sensitivity};
+use totalcontrol_core::{
+    ChannelId, DeviceSettings, Dynamics, Echo, Error, InputChannel, InputLevel, MockDevice,
+    OutputChannel, PlaybackChannel, Reverb, RmeDevice, Scene, TalkbackConfig,
+};
+
+/// One non-record intent captured from a Mirror setter closure.
+pub enum RecorderAction {
+    AudioSetting(serde_json::Value),
+    Trim { block: u8, index: usize, db: f32 },
+    Scene(Box<Scene>),
+    ResetCode(i64),
+}
+
+/// A recording `RmeDevice`: setters delegate to an inner mock and
+/// translate into link records or actions.  Getters read the mock.
+pub struct Recorder {
+    inner: MockDevice,
+    pub records: Vec<crate::record::Record>,
+    pub actions: Vec<RecorderAction>,
+}
+
+fn kind_block(channel: totalcontrol_core::ChannelId) -> (u8, usize) {
+    use totalcontrol_core::ChannelId;
+    match channel {
+        ChannelId::Input(i) => (0, i),
+        ChannelId::Playback(i) => (1, i),
+        ChannelId::Output(i) => (2, i),
+    }
+}
+
+fn db_of(value: f32) -> f32 {
+    if value <= 0.0 { -300.0 } else { (20.0 * value.log10()).clamp(-65.0, 6.0) }
+}
+
+fn cell_level(
+    channel: totalcontrol_core::ChannelId,
+    block: usize,
+    gain: f32,
+) -> Option<crate::record::Record> {
+    use totalcontrol_core::ChannelId;
+    let (src, pb) = match channel {
+        ChannelId::Input(i) => (i, false),
+        ChannelId::Playback(i) => (i, true),
+        ChannelId::Output(_) => return None,
+    };
+    Some(crate::payload::cell_level_record(block as u8, src as u8, pb, db_of(gain)))
+}
+
+fn cell_pan(
+    channel: totalcontrol_core::ChannelId,
+    block: usize,
+    pan: f32,
+) -> Option<crate::record::Record> {
+    use totalcontrol_core::ChannelId;
+    let (src, pb) = match channel {
+        ChannelId::Input(i) => (i, false),
+        ChannelId::Playback(i) => (i, true),
+        ChannelId::Output(_) => return None,
+    };
+    Some(crate::payload::cell_record(block as u8, src as u8, pb, 1, pan))
+}
+
+fn cell_flags(
+    channel: totalcontrol_core::ChannelId,
+    block: usize,
+    flags: f32,
+) -> Option<crate::record::Record> {
+    use totalcontrol_core::ChannelId;
+    let (src, pb) = match channel {
+        ChannelId::Input(i) => (i, false),
+        ChannelId::Playback(i) => (i, true),
+        ChannelId::Output(_) => return None,
+    };
+    Some(crate::payload::cell_record(block as u8, src as u8, pb, 2, flags))
+}
+
+impl Recorder {
+    pub fn new(model: &str) -> Recorder {
+        let upper = model.to_ascii_uppercase();
+        let inner = if upper.contains("UCX") {
+            MockDevice::open_ucx()
+        } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
+            MockDevice::open_babyface_classic()
+        } else {
+            MockDevice::open_uc()
+        }
+        .unwrap_or_else(|_| MockDevice::open_ucx().expect("mock UCX opens"));
+        Recorder { inner, records: Vec::new(), actions: Vec::new() }
+    }
+
+
+    fn chan(&mut self, block: u8, idx: usize, prop: u16, v: f32) {
+        self.records.push(crate::payload::channel_record(block, idx as u8, prop, v));
+    }
+    fn chan_on(&mut self, block: u8, idx: usize, prop: u16, on: bool) {
+        self.chan(block, idx, prop, if on { 1.0 } else { 0.0 });
+    }
+    fn chan3(&mut self, prop: u16, v: f32) {
+        self.records.push(crate::payload::block3_record(prop, v));
+    }
+    fn audio(&mut self, key: &str, v: impl Into<serde_json::Value>) {
+        self.actions
+            .push(RecorderAction::AudioSetting(serde_json::json!({ key: v.into() })));
+    }
+
+    fn emit_eq(&mut self, block: u8, idx: usize, eq: &totalcontrol_core::channel::InputEq) {
+        self.chan_on(block, idx, 0x0016, eq.enabled);
+        self.chan_on(block, idx, 0x0015, eq.low_cut_enabled);
+        self.chan(block, idx, 0x0018, eq.low_cut_freq_hz as f32);
+        self.chan(block, idx, 0x0017, (eq.low_cut_slope_db_oct / 6).saturating_sub(1) as f32);
+        let freqs = [0x0019u16, 0x001c, 0x001f];
+        let qs = [0x001au16, 0x001d, 0x0020];
+        let gains = [0x001bu16, 0x001e, 0x0021];
+        for (i, band) in eq.bands.iter().enumerate() {
+            self.chan(block, idx, freqs[i], band.freq_hz as f32);
+            self.chan(block, idx, qs[i], band.q);
+            self.chan(block, idx, gains[i], band.gain_db);
+        }
+        use totalcontrol_core::channel::EqBandType;
+        self.chan(block, idx, 0x0022, if matches!(eq.bands[0].band_type, EqBandType::LowShelf) { 1.0 } else { 0.0 });
+        self.chan(block, idx, 0x0023, match eq.bands[2].band_type {
+            EqBandType::HighShelf => 1.0,
+            EqBandType::LowPass => 2.0,
+            _ => 0.0,
+        });
+    }
+
+    fn emit_dynamics(&mut self, block: u8, idx: usize, d: &totalcontrol_core::Dynamics) {
+        self.chan_on(block, idx, 0x0025, d.on);
+        self.chan_on(block, idx, 0x0024, d.auto_level);
+        self.chan(block, idx, 0x0029, d.gain_db);
+        self.chan(block, idx, 0x002a, d.attack_ms as f32 + 1.0);
+        self.chan(block, idx, 0x002b, d.release_ms as f32 + 1.0);
+        self.chan(block, idx, 0x002c, d.comp_threshold_db);
+        self.chan(block, idx, 0x002d, d.comp_ratio);
+        self.chan(block, idx, 0x002e, d.exp_threshold_db);
+        self.chan(block, idx, 0x002f, d.exp_ratio);
+        self.chan(block, idx, 0x0026, d.auto_max_gain_db);
+        self.chan(block, idx, 0x0027, d.auto_headroom_db);
+        self.chan(block, idx, 0x0028, d.auto_rise_s);
+    }
+
+    fn emit_reverb(&mut self, rev: &totalcontrol_core::Reverb) {
+        self.chan3(0x002c, if rev.on { 1.0 } else { 0.0 });
+        self.chan3(0x002d, rev.kind as f32);
+        self.chan3(0x002e, rev.pre_delay_ms as f32);
+        self.chan3(0x002f, rev.low_cut_hz as f32);
+        self.chan3(0x0030, rev.high_cut_hz as f32);
+        self.chan3(0x0031, rev.attack_ms as f32);
+        self.chan3(0x0032, rev.hold_ms as f32);
+        self.chan3(0x0033, rev.release_ms as f32);
+        self.chan3(0x0034, rev.room_scale);
+        self.chan3(0x0035, rev.reverb_time_ds as f32 / 10.0);
+        self.chan3(0x0036, rev.high_damp_hz as f32);
+        self.chan3(0x0037, rev.smoothness as f32);
+        self.chan3(0x0038, rev.volume_db);
+        self.chan3(0x0039, rev.width);
+    }
+
+    fn emit_echo(&mut self, echo: &totalcontrol_core::Echo) {
+        self.chan3(0x003a, if echo.on { 1.0 } else { 0.0 });
+        self.chan3(0x003b, echo.kind as f32);
+        self.chan3(0x003c, echo.delay_ms as f32);
+        self.chan3(0x003d, echo.feedback as f32);
+        self.chan3(0x003e, match echo.high_cut { 1 => 16000.0, 2 => 12000.0, 3 => 8000.0, 4 => 4000.0, 5 => 2000.0, _ => 0.0 });
+        self.chan3(0x003f, echo.volume_db);
+        self.chan3(0x0040, echo.width);
+    }
+}
+
+
+use crate::payload::{
+    block3_record, cell_level_record, cell_record, channel_record, fader_record,
+};
+
+impl RmeDevice for Recorder {
+    fn model_name(&self) -> &str { self.inner.model_name() }
+    fn input_sync_status(&self) -> [Option<totalcontrol_core::InputSyncState>; 3] { self.inner.input_sync_status() }
+    fn output_pair_count(&self) -> usize { self.inner.output_pair_count() }
+    fn open() -> Result<Self, Error> { Ok(Self::new("Fireface UCX")) }
+    fn inputs(&self) -> &[InputChannel] { self.inner.inputs() }
+    fn inputs_mut(&mut self) -> &mut [InputChannel] { self.inner.inputs_mut() }
+    fn playbacks(&self) -> &[PlaybackChannel] { self.inner.playbacks() }
+    fn playbacks_mut(&mut self) -> &mut [PlaybackChannel] { self.inner.playbacks_mut() }
+    fn outputs(&self) -> &[OutputChannel] { self.inner.outputs() }
+    fn outputs_mut(&mut self) -> &mut [OutputChannel] { self.inner.outputs_mut() }
+    fn settings(&self) -> &DeviceSettings { self.inner.settings() }
+    fn settings_mut(&mut self) -> &mut DeviceSettings { self.inner.settings_mut() }
+    fn volume(&self, channel: ChannelId, output: usize) -> Result<f32, Error> { self.inner.volume(channel, output) }
+    fn matrix_blocks_for_pair(&self, pair: usize) -> [usize; 2] { self.inner.matrix_blocks_for_pair(pair) }
+    fn pan(&self, channel: ChannelId, output: usize) -> Result<i8, Error> { self.inner.pan(channel, output) }
+    fn mute(&self, channel: ChannelId) -> Result<bool, Error> { self.inner.mute(channel) }
+    fn solo(&self, channel: ChannelId) -> Result<bool, Error> { self.inner.solo(channel) }
+    fn capture_scene(&self) -> Scene { self.inner.capture_scene() }
+    fn poll_events(&mut self) -> Result<(), Error> { self.inner.poll_events() }
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        self.audio("word_clock_single_speed", on);
+        self.inner.set_word_clock_single_speed(on)
+    }
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        self.audio("word_clock_termination", on);
+        self.inner.set_word_clock_termination(on)
+    }
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        self.audio("spdif_professional", on);
+        self.inner.set_spdif_professional(on)
+    }
+    fn set_line_in_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.audio("line_in_ref", code);
+        self.inner.set_line_in_ref(code)
+    }
+    fn set_line_in_ref_58(&mut self, code: u16) -> Result<(), Error> {
+        self.audio("line_in_ref_58", code);
+        self.inner.set_line_in_ref_58(code)
+    }
+    fn set_line_out_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.audio("line_out_ref", code);
+        self.inner.set_line_out_ref(code)
+    }
+    fn set_phones_ref(&mut self, code: u16) -> Result<(), Error> {
+        self.audio("phones_ref", code);
+        self.inner.set_phones_ref(code)
+    }
+    fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
+        match channel {
+            ChannelId::Input(i) => {
+                self.records.push(cell_level_record((output * 2) as u8, i as u8, false, db_of(volume)));
+            }
+            ChannelId::Playback(i) => {
+                self.records.push(cell_level_record((output * 2) as u8, i as u8, true, db_of(volume)));
+            }
+            ChannelId::Output(i) => {
+                self.records.push(fader_record(i as u8, 0, db_of(volume)));
+            }
+        }
+        self.inner.set_volume(channel, output, volume)
+    }
+    fn clear_all_routings(&mut self) {
+        self.actions.push(RecorderAction::ResetCode(1000));
+        self.inner.clear_all_routings()
+    }
+    fn set_matrix_cell(&mut self, channel: ChannelId, block: usize, gain: f32) -> Result<(), Error> {
+        { if let Some(r) = cell_level(channel, block, gain) { self.records.push(r); } }
+        self.inner.set_matrix_cell(channel, block, gain)
+    }
+    fn set_split_source_fader(&mut self, channel: ChannelId, block: usize, gain: f32) -> Result<(), Error> {
+        { if let Some(r) = cell_level(channel, block, gain) { self.records.push(r); } }
+        self.inner.set_split_source_fader(channel, block, gain)
+    }
+    fn set_matrix_coefficient(&mut self, channel: ChannelId, block: usize, gain: f32) -> Result<(), Error> {
+        { if let Some(r) = cell_level(channel, block, gain) { self.records.push(r); } }
+        self.inner.set_matrix_coefficient(channel, block, gain)
+    }
+    fn set_pair_block_balance(&mut self, channel: ChannelId, block: usize, balance: i8) -> Result<(), Error> {
+        { if let Some(r) = cell_pan(channel, block, balance as f32 / 100.0) { self.records.push(r); } }
+        self.inner.set_pair_block_balance(channel, block, balance)
+    }
+    fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
+        { if let Some(r) = cell_pan(channel, output * 2, pan as f32 / 100.0) { self.records.push(r); } }
+        self.inner.set_pan(channel, output, pan)
+    }
+    fn set_mute(&mut self, channel: ChannelId, mute: bool) -> Result<(), Error> {
+        let (block, idx) = kind_block(channel);
+        self.chan_on(block, idx, 0x0002, mute);
+        self.inner.set_mute(channel, mute)
+    }
+    fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
+        self.inner.set_solo(channel, solo)
+    }
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        { if let Some(r) = cell_flags(channel, pair * 2, if solo { 64.0 } else { 0.0 }) { self.records.push(r); } }
+        self.inner.set_solo_at(channel, pair, solo)
+    }
+    fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x000d, on);
+        self.inner.set_phantom(idx, on)
+    }
+    fn set_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x0014, on);
+        self.inner.set_pad(idx, on)
+    }
+    fn set_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x000e, on);
+        self.inner.set_instrument(idx, on)
+    }
+    fn set_input_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x000e, on);
+        self.inner.set_input_instrument(idx, on)
+    }
+    fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
+        self.chan(0, idx, 0x0005, gain as f32);
+        self.inner.set_gain(idx, gain)
+    }
+    fn set_input_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x000d, on);
+        self.inner.set_input_phantom(idx, on)
+    }
+    fn set_input_pad(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x0014, on);
+        self.inner.set_input_pad(idx, on)
+    }
+    fn set_input_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
+        self.chan(0, idx, 0x0005, gain as f32);
+        self.inner.set_input_gain(idx, gain)
+    }
+    fn set_input_level(&mut self, idx: usize, level: InputLevel) -> Result<(), Error> {
+        self.chan(0, idx, 0x0004, level.code() as f32);
+        self.inner.set_input_level(idx, level)
+    }
+    fn set_autoset(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x0010, on);
+        self.inner.set_autoset(idx, on)
+    }
+    fn set_dynamics(&mut self, channel: ChannelId, dynamics: &Dynamics) -> Result<(), Error> {
+        { let (b, i) = kind_block(channel); self.emit_dynamics(b, i, dynamics); }
+        self.inner.set_dynamics(channel, dynamics)
+    }
+    fn set_reverb(&mut self, reverb: &Reverb) -> Result<(), Error> {
+        self.emit_reverb(reverb);
+        self.inner.set_reverb(reverb)
+    }
+    fn set_echo(&mut self, echo: &Echo) -> Result<(), Error> {
+        self.emit_echo(echo);
+        self.inner.set_echo(echo)
+    }
+    fn set_fx_return(&mut self, output: usize, db: f32) -> Result<(), Error> {
+        self.chan(2, output, 0x0003, db);
+        self.inner.set_fx_return(output, db)
+    }
+    fn set_pitch(&mut self, pitch_percent: f32) -> Result<(), Error> {
+        self.audio("pitch_percent", pitch_percent);
+        self.inner.set_pitch(pitch_percent)
+    }
+    fn write_pitch_clock(&mut self, pitch_percent: f32) -> Result<(), Error> {
+        self.audio("pitch_percent", pitch_percent);
+        self.inner.write_pitch_clock(pitch_percent)
+    }
+    fn store_pitch_setting(&mut self, pitch_percent: f32) {
+        self.audio("pitch_percent", pitch_percent);
+        self.inner.store_pitch_setting(pitch_percent)
+    }
+    fn set_sample_rate(&mut self, rate: u32) -> Result<(), Error> {
+        self.audio("sample_rate", rate);
+        self.inner.set_sample_rate(rate)
+    }
+    fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
+        self.audio("sample_rate", rate);
+        self.inner.set_sample_rate_idle(rate)
+    }
+    fn set_loopback(&mut self, out: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(2, out, 0x000c, on);
+        self.inner.set_loopback(out, on)
+    }
+    fn set_loopback_channel(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(2, channel, 0x000c, on);
+        self.inner.set_loopback_channel(channel, on)
+    }
+    fn set_ms_proc(&mut self, on: bool) -> Result<(), Error> {
+        self.inner.set_ms_proc(on)
+    }
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x000f, on);
+        self.inner.set_input_record(idx, on)
+    }
+    fn set_input_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x0008, on);
+        self.inner.set_input_ms_proc(idx, on)
+    }
+    fn set_playback_ms_proc(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(1, idx, 0x0008, on);
+        self.inner.set_playback_ms_proc(idx, on)
+    }
+    fn set_an12(&mut self, on: bool) -> Result<(), Error> {
+        self.audio("an12", on);
+        self.inner.set_an12(on)
+    }
+    fn set_dim(&mut self, on: bool) -> Result<(), Error> {
+        self.chan3(0x001a, if on { 1.0 } else { 0.0 });
+        self.inner.set_dim(on)
+    }
+    fn set_dim_with(&mut self, on: bool, amount_db: f32) -> Result<(), Error> {
+        self.chan3(0x001a, if on { 1.0 } else { 0.0 });
+        self.chan3(0x001b, amount_db);
+        self.inner.set_dim_with(on, amount_db)
+    }
+    fn set_main_recall(&mut self, db: f32) -> Result<(), Error> {
+        self.chan3(0x001f, db);
+        self.inner.set_main_recall(db)
+    }
+    fn set_main_out(&mut self, pair: Option<usize>) -> Result<(), Error> {
+        self.chan3(0x0011, pair.map(|p| (p * 2) as f32).unwrap_or(-1.0));
+        self.inner.set_main_out(pair)
+    }
+    fn set_main_out_b(&mut self, pair: Option<usize>) -> Result<(), Error> {
+        self.chan3(0x0012, pair.map(|p| (p * 2) as f32).unwrap_or(-1.0));
+        self.inner.set_main_out_b(pair)
+    }
+    fn set_mute_fx(&mut self, on: bool) -> Result<(), Error> {
+        self.chan3(0x0020, if on { 1.0 } else { 0.0 });
+        self.inner.set_mute_fx(on)
+    }
+    fn set_external_input(&mut self, on: bool, source: Option<usize>, gain_db: f32) -> Result<(), Error> {
+        self.chan3(0x0024, if on { 1.0 } else { 0.0 });
+        self.chan3(0x0025, source.map(|s| s as f32).unwrap_or(-1.0));
+        self.chan3(0x0026, gain_db);
+        self.inner.set_external_input(on, source, gain_db)
+    }
+    fn set_cue_target(&mut self, pair: Option<usize>) -> Result<(), Error> {
+        self.chan3(0x0019, pair.map(|p| (p + 1) as f32).unwrap_or(0.0));
+        self.inner.set_cue_target(pair)
+    }
+    fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
+        { let (b, i) = kind_block(channel); self.chan_on(b, i, 0x000a, on); }
+        self.inner.set_pfl(channel, on)
+    }
+    fn clear_pfl_except(&mut self, keep: ChannelId) {
+        let _ = keep;
+        self.inner.clear_pfl_except(keep)
+    }
+
+    fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
+        self.chan3(0x0023, if pfl { 1.0 } else { 0.0 });
+        self.chan3(0x0041, if exclusive { 1.0 } else { 0.0 });
+        self.inner.set_pfl_mode(pfl, exclusive)
+    }
+    fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
+        self.chan3(0x0027, if on { 1.0 } else { 0.0 });
+        self.inner.set_talkback(on)
+    }
+    fn set_talkback_with(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
+        self.chan3(0x0027, if on { 1.0 } else { 0.0 });
+        self.chan3(0x0028, config.source.map(|s| s as f32).unwrap_or(-1.0));
+        self.chan3(0x002a, config.dim_db);
+        self.inner.set_talkback_with(on, config)
+    }
+    fn set_speaker_b(&mut self, on: bool) -> Result<(), Error> {
+        self.chan3(0x0017, if on { 1.0 } else { 0.0 });
+        self.inner.set_speaker_b(on)
+    }
+    fn set_mono(&mut self, on: bool) -> Result<(), Error> {
+        self.chan3(0x0022, if on { 1.0 } else { 0.0 });
+        self.inner.set_mono(on)
+    }
+    fn set_speaker_b_linked(&mut self, on: bool) -> Result<(), Error> {
+        self.chan3(0x0010, if on { 1.0 } else { 0.0 });
+        self.inner.set_speaker_b_linked(on)
+    }
+    fn set_eq_for_record(&mut self, on: bool) -> Result<(), Error> {
+        self.audio("eq_for_record", on);
+        self.inner.set_eq_for_record(on)
+    }
+    fn set_optical_out_format(&mut self, spdif: bool) -> Result<(), Error> {
+        self.audio("optical_out_spdif", spdif);
+        self.inner.set_optical_out_format(spdif)
+    }
+    fn set_cue(&mut self, channel: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(2, channel, 0x000a, on);
+        self.inner.set_cue(channel, on)
+    }
+    fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
+        self.audio("input_link", linked);
+        self.inner.set_input_link(linked)
+    }
+    fn set_output_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        self.chan_on(2, pair * 2, 0x0000, linked);
+        self.inner.set_output_linked(pair, linked)
+    }
+    fn set_output_volume(&mut self, pair: usize, which: usize, volume: f32) -> Result<(), Error> {
+        self.records.push(fader_record((pair * 2 + which) as u8, 0, db_of(volume)));
+        self.inner.set_output_volume(pair, which, volume)
+    }
+    fn write_full_mixer(&mut self) -> Result<(), Error> {
+        self.inner.write_full_mixer()
+    }
+    fn set_output_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
+        self.chan_on(2, pair * 2 + which, 0x0002, mute);
+        self.inner.set_output_mute(pair, which, mute)
+    }
+    fn set_output_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
+        self.inner.set_output_solo(pair, which, solo)
+    }
+    fn apply_input_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
+        self.emit_eq(0, idx, eq);
+        self.inner.apply_input_eq(idx, eq)
+    }
+    fn set_input_pair_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        self.chan_on(0, pair * 2, 0x0000, linked);
+        self.inner.set_input_pair_linked(pair, linked)
+    }
+    fn set_input_volume(&mut self, pair: usize, which: usize, output: usize, volume: f32) -> Result<(), Error> {
+        self.records.push(cell_level_record((output * 2 + which) as u8, (pair * 2 + which) as u8, false, db_of(volume)));
+        self.inner.set_input_volume(pair, which, output, volume)
+    }
+    fn set_input_balance(&mut self, pair: usize, output: usize, balance: i8) -> Result<(), Error> {
+        self.records.push(cell_record((output * 2) as u8, (pair * 2) as u8, false, 1, balance as f32 / 100.0));
+        self.inner.set_input_balance(pair, output, balance)
+    }
+    fn set_input_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
+        self.chan_on(0, pair * 2 + which, 0x0002, mute);
+        self.inner.set_input_mute(pair, which, mute)
+    }
+    fn set_input_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
+        self.inner.set_input_solo(pair, which, solo)
+    }
+    fn set_playback_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
+        self.chan_on(1, pair * 2, 0x0000, linked);
+        self.inner.set_playback_linked(pair, linked)
+    }
+    fn set_playback_volume(&mut self, pair: usize, which: usize, output: usize, volume: f32) -> Result<(), Error> {
+        self.records.push(cell_level_record((output * 2 + which) as u8, (pair * 2 + which) as u8, true, db_of(volume)));
+        self.inner.set_playback_volume(pair, which, output, volume)
+    }
+    fn set_playback_balance(&mut self, pair: usize, output: usize, balance: i8) -> Result<(), Error> {
+        self.records.push(cell_record((output * 2) as u8, (pair * 2) as u8, true, 1, balance as f32 / 100.0));
+        self.inner.set_playback_balance(pair, output, balance)
+    }
+    fn set_playback_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
+        self.chan_on(1, pair * 2 + which, 0x0002, mute);
+        self.inner.set_playback_mute(pair, which, mute)
+    }
+    fn set_playback_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
+        self.inner.set_playback_solo(pair, which, solo)
+    }
+    fn set_trim(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
+        { let (b, i) = kind_block(channel); self.actions.push(RecorderAction::Trim { block: b, index: i, db }); }
+        self.inner.set_trim(channel, db)
+    }
+    fn set_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x0007, invert);
+        self.inner.set_phase(idx, invert)
+    }
+    fn set_input_phase_right(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
+        self.inner.set_input_phase_right(idx, invert)
+    }
+    fn set_input_gain_right(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
+        self.inner.set_input_gain_right(idx, gain)
+    }
+    fn set_output_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
+        self.chan_on(2, idx, 0x0007, invert);
+        self.inner.set_output_phase(idx, invert)
+    }
+    fn set_talkback_receive(&mut self, output: usize, on: bool) -> Result<(), Error> {
+        self.chan(2, output, 0x0011, if on { self.inner.settings().talk_channel.map(|c| c as f32).unwrap_or(0.0) } else { -1.0 });
+        self.inner.set_talkback_receive(output, on)
+    }
+    fn set_no_trim(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(2, idx, 0x0012, on);
+        self.inner.set_no_trim(idx, on)
+    }
+    fn set_fx_send(&mut self, db: f32) -> Result<(), Error> {
+        self.inner.set_fx_send(db)
+    }
+    fn set_channel_fx_send(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
+        { let (b, i) = kind_block(channel); self.chan(b, i, 0x000b, if db <= -65.0 { -300.0 } else { db }); }
+        self.inner.set_channel_fx_send(channel, db)
+    }
+    fn set_stereo_split(&mut self, pb: usize, split: bool) -> Result<(), Error> {
+        self.chan_on(1, pb, 0x0000, !split);
+        self.inner.set_stereo_split(pb, split)
+    }
+    fn set_width(&mut self, width: f32) -> Result<(), Error> {
+        self.audio("width", width);
+        self.inner.set_width(width)
+    }
+    fn set_channel_width(&mut self, channel: ChannelId, width: f32) -> Result<(), Error> {
+        { let (b, i) = kind_block(channel); self.chan(b, i, 0x0009, width); }
+        self.inner.set_channel_width(channel, width)
+    }
+    fn set_ref_level(&mut self, idx: usize, raw: u16) -> Result<(), Error> {
+        self.chan(0, idx, 0x0004, raw as f32);
+        self.inner.set_ref_level(idx, raw)
+    }
+    fn set_eq_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x0016, on);
+        self.inner.set_eq_enabled(idx, on)
+    }
+    fn set_eq_band_type(&mut self, idx: usize, band: usize, band_type: EqBandType) -> Result<(), Error> {
+        { match band.min(2) {
+            0 => self.chan(0, idx, 0x0022, if matches!(band_type, EqBandType::LowShelf) { 1.0 } else { 0.0 }),
+            _ => self.chan(0, idx, 0x0023, match band_type { EqBandType::HighShelf => 1.0, EqBandType::LowPass => 2.0, _ => 0.0 }),
+        } }
+        self.inner.set_eq_band_type(idx, band, band_type)
+    }
+    fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
+        { let p = [0x0019u16,0x001cu16,0x001fu16][band.min(2)]; self.chan(0, idx, p, freq_hz as f32); }
+        self.inner.set_eq_band_freq(idx, band, freq_hz)
+    }
+    fn set_eq_band_q(&mut self, idx: usize, band: usize, q: f32) -> Result<(), Error> {
+        { let p = [0x001au16,0x001du16,0x0020u16][band.min(2)]; self.chan(0, idx, p, q); }
+        self.inner.set_eq_band_q(idx, band, q)
+    }
+    fn set_eq_band_gain(&mut self, idx: usize, band: usize, gain_db: f32) -> Result<(), Error> {
+        { let p = [0x001bu16,0x001eu16,0x0021u16][band.min(2)]; self.chan(0, idx, p, gain_db); }
+        self.inner.set_eq_band_gain(idx, band, gain_db)
+    }
+    fn set_eq_low_cut_enabled(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.chan_on(0, idx, 0x0015, on);
+        self.inner.set_eq_low_cut_enabled(idx, on)
+    }
+    fn set_eq_low_cut_freq(&mut self, idx: usize, freq_hz: u16) -> Result<(), Error> {
+        self.chan(0, idx, 0x0018, freq_hz as f32);
+        self.inner.set_eq_low_cut_freq(idx, freq_hz)
+    }
+    fn set_eq_low_cut_slope(&mut self, idx: usize, slope_db_oct: u8) -> Result<(), Error> {
+        self.chan(0, idx, 0x0017, (slope_db_oct as f32 / 6.0 - 1.0).max(0.0));
+        self.inner.set_eq_low_cut_slope(idx, slope_db_oct)
+    }
+    fn set_output_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
+        self.emit_eq(2, idx, eq);
+        self.inner.set_output_eq(idx, eq)
+    }
+    fn set_sensitivity(&mut self, idx: usize, sensitivity: Sensitivity) -> Result<(), Error> {
+        self.chan(0, idx, 0x0004, match sensitivity { Sensitivity::Minus10dBV => 0.0, Sensitivity::Plus4dBu => 1.0 });
+        self.inner.set_sensitivity(idx, sensitivity)
+    }
+    fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
+        self.audio("clock_source", source);
+        self.inner.set_clock_source(source)
+    }
+    fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
+        self.actions.push(RecorderAction::Scene(Box::new(scene.clone())));
+        self.inner.apply_scene(scene)
+    }
+}
+
+pub fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A typed scene as the blob_hex parameter of apply_scene_records.
+pub fn scene_blob_hex(scene: &Scene) -> String {
+    let records = crate::unproject::scene_to_records(scene);
+    hex_encode(&crate::record::encode_records(&records))
+}
+

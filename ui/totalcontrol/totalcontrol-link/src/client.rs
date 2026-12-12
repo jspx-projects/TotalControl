@@ -26,6 +26,7 @@ pub enum ClientEvent {
     DialogShow(crate::payload::DialogShow),
     DialogClosed(crate::payload::DialogClosedMsg),
     EngineStatus(serde_json::Value),
+    Log { source: String, line: String },
     Event(Event),
     /// A delta arrived whose base revision is not the held cursor.
     /// A resync request was sent; a fresh snapshot follows.
@@ -280,6 +281,13 @@ fn reader_loop<R: Read>(
             KIND_ENGINE_STATUS => {
                 if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&frame.payload) {
                     if tx.send(ClientEvent::EngineStatus(value)).is_err() { return; }
+                }
+            }
+            KIND_LOG => {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&frame.payload) {
+                    let source = v.get("source").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let line = v.get("line").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    if tx.send(ClientEvent::Log { source, line }).is_err() { return; }
                 }
             }
             KIND_EVENT => {

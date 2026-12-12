@@ -214,6 +214,16 @@ pub trait Backend: Send {
 
     fn set_surround(&mut self, _which: u8, _on: bool) {}
 
+    /// Group link flags per slot: (mute, solo, fader) linked.
+    fn group_flags(&self) -> [(bool, bool, bool); 4] {
+        [(false, false, false); 4]
+    }
+
+    /// The current snapshot slot (1-based), 0 when none is current.
+    fn active_snapshot(&self) -> u8 {
+        0
+    }
+
     /// Apply records and return the ones that actually changed.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 
