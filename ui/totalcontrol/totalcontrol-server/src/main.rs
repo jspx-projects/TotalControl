@@ -1215,6 +1215,14 @@ fn spawn_engine_service(
             let mut last_rate_change_at: Option<Instant> = None;
             let mut was_running = false;
             let mut applied_policy: Option<(u32, u32, Instant)> = None;
+            // Source-stream boundary tracking for the fallback force: a
+            // force re-prepares the driver under a flowing stream, which
+            // renegotiates its format underneath the player. The force is
+            // therefore applied only at a stream boundary (a new source
+            // serial, or a suspended-to-running edge), never mid-stream.
+            let mut last_source_serial: Option<u64> = None;
+            let mut source_was_running = false;
+            let mut source_boundary_at: Option<Instant> = None;
             // Allowed-rates ownership (see `allowed_rates_to_restore`):
             // the list TCS wrote, and the list it replaced.
             let mut allowed_saved: Option<Vec<u32>> = None;
@@ -1237,6 +1245,15 @@ fn spawn_engine_service(
                 let clock = pw_clock::read();
                 let source = pw_clock::playback_sources()
                     .and_then(|list| pw_clock::select_playback_source(&list));
+                {
+                    let serial = source.as_ref().map(|source| source.serial);
+                    let running = source.as_ref().is_some_and(|source| source.running);
+                    if serial != last_source_serial || (running && !source_was_running) {
+                        source_boundary_at = Some(Instant::now());
+                    }
+                    last_source_serial = serial;
+                    source_was_running = running;
+                }
                 let conductors = pw_clock::conductors().unwrap_or_default();
                 let (card, run_seq) = served_card_and_run_seq(&backend);
                 let card_rate = card
@@ -1371,13 +1388,37 @@ fn spawn_engine_service(
                     }
                 }
                 // Owner release: write the stored defaults so the next start
-                // opens at them.
+                // opens at them. The quantum default is sanitized to the
+                // pitch-safe minimum at the desired rate: a stored value
+                // below it (an old discretionary choice) must not become the
+                // graph default the next start inherits.
                 if was_running && !running_now {
-                    if let Ok(guard) = settings.lock() {
+                    if let Ok(mut guard) = settings.lock() {
                         if let Some(rate) = guard.desired_rate() {
                             let _ = pw_clock::set_default_rate(rate);
                         }
-                        if let Some(quantum) = guard.desired_quantum() {
+                        let sanitized = totalcontrol_server::settings::served_card_id(&backend)
+                            .as_deref()
+                            .and_then(audio_path::RateCaps::for_card)
+                            .and_then(|caps| {
+                                let rate = guard.desired_rate().unwrap_or(0);
+                                let period = totalcontrol_server::settings::policy_period(
+                                    &caps,
+                                    rate,
+                                    None,
+                                    guard.desired_quantum(),
+                                );
+                                (period > 0).then_some(period)
+                            });
+                        if let Some(period) = sanitized {
+                            if guard.desired_quantum().is_some_and(|q| q < period) {
+                                guard.set_desired_quantum(Some(period));
+                                if let Err(error) = guard.save() {
+                                    warn!("tcs settings write failed: {error}");
+                                }
+                            }
+                            let _ = pw_clock::set_default_quantum(period);
+                        } else if let Some(quantum) = guard.desired_quantum() {
                             let _ = pw_clock::set_default_quantum(quantum);
                         }
                     }
@@ -1390,16 +1431,41 @@ fn spawn_engine_service(
                     .unwrap_or(0);
 
                 // The scheduling policy is the host's, not the graph's. Pin
-                // the period to the desired quantum on the served unit's
-                // nodes, size the cushion from it and keep both nodes on
-                // interrupt scheduling. Re-assert on a rate, quantum or node
-                // change, and periodically: the props land at the bounded
-                // transfer or the next re-prepare, and a failed write is
-                // retried rather than marked applied.
+                // the period on the served unit's nodes, size the cushion
+                // from it and keep both nodes on interrupt scheduling.
+                // While a PCM runs the pin is the running period (the SPA
+                // node's sticky period): re-asserting it changes nothing at
+                // the next re-prepare. While idle the pin is the stored
+                // desired quantum raised to the pitch-safe minimum, so the
+                // next start opens at a safe period instead of collapsing
+                // to an old stored value between tracks. Re-assert on a
+                // rate, quantum or node change, and periodically: the props
+                // land at the bounded transfer or the next re-prepare, and
+                // a failed write is retried rather than marked applied.
+                let running_period = card
+                    .as_deref()
+                    .and_then(pw_clock::card_stream)
+                    .map(|stream| stream.period)
+                    .filter(|period| *period > 0);
                 let policy_period = settings
                     .lock()
                     .ok()
-                    .and_then(|settings| settings.desired_quantum())
+                    .and_then(|settings| {
+                        let desired = settings.desired_quantum();
+                        let caps = card
+                            .as_deref()
+                            .and_then(audio_path::RateCaps::for_card);
+                        let period = match caps {
+                            Some(caps) => totalcontrol_server::settings::policy_period(
+                                &caps,
+                                quantum_rate,
+                                running_period,
+                                desired,
+                            ),
+                            None => running_period.unwrap_or(0),
+                        };
+                        (period > 0).then_some(period)
+                    })
                     .unwrap_or(0);
                 let policy_stale = applied_policy.is_none_or(|(rate, period, at)| {
                     rate != quantum_rate
@@ -1428,7 +1494,13 @@ fn spawn_engine_service(
                 // The source rate is the graph default. A source that is the
                 // only active stream may make PipeWire renegotiate the device
                 // on its own; a source that is resampled behind another
-                // running stream needs the fallback force.
+                // running stream needs the fallback force. The force is
+                // applied only at a stream boundary (see the boundary
+                // tracking above): a mid-stream force renegotiates the
+                // format under the flowing stream and can leave it sounding
+                // wrong until restarted. A source that changes rate
+                // mid-stream without restarting stays resampled until its
+                // next boundary.
                 if clock.as_ref().map(|clock| clock.rate) != Some(rate) {
                     if let Err(error) = pw_clock::set_default_rate(rate) {
                         warn!(
@@ -1446,7 +1518,10 @@ fn spawn_engine_service(
                 if own_force == Some(rate) {
                     // TCS is holding the source at its rate.
                     waiting = None;
-                } else if audio_path::source_force_needed(rate, card_rate, own_force) {
+                } else if source_boundary_at
+                    .is_some_and(|at| at.elapsed() <= Duration::from_secs(2))
+                    && audio_path::source_force_needed(rate, card_rate, own_force)
+                {
                     match waiting {
                         Some((pending, since)) if pending == rate => {
                             if since.elapsed() >= Duration::from_millis(300) {
