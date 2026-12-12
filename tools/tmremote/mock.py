@@ -52,36 +52,31 @@ class Model:
 
 def handle_conn(conn: socket.socket, model: Model, log) -> None:
     try:
+        conn.settimeout(10.0)
         data = b""
-        while b"\r\n\r\n" not in data and len(data) < 4096:
-            chunk = conn.recv(1024)
-            if not chunk:
-                break
-            data += chunk
-        line = data.split(b"\r\n", 1)[0].decode("latin-1", "replace")
-        path = line.split(" ")[1] if " " in line else ""
-        log(f"GET {path}")
-        model.load()
-        body = None
-        if "t=deviceList" in path:
-            body = json.dumps([model.device, model.id],
-                              separators=(",", ":")).encode()
-        elif path.startswith("/totalmix/"):
-            body = model.blob
-            log(f"state {len(body)} bytes, {len(model.records)} records, "
-                f"id {model.id}")
-        if body is None:
-            conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n")
-        else:
+        while True:
+            while b"\r\n\r\n" not in data and len(data) < 4096:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    return
+                data += chunk
+            head, data = data.split(b"\r\n\r\n", 1)
+            line = head.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+            path = line.split(" ")[1] if " " in line else ""
+            log(f"GET {path}")
+            model.load()
+            if "t=deviceList" in path:
+                body = json.dumps([model.device, model.id],
+                                  separators=(",", ":")).encode()
+            elif path.startswith("/totalmix/"):
+                body = model.blob
+                log(f"state {len(body)} bytes, {len(model.records)} records, "
+                    f"id {model.id}")
+            else:
+                body = b""
             head = (b"HTTP/1.1 200 OK\r\nContent-length: %d\r\n\r\n"
                     % len(body))
             conn.sendall(head + body)
-        conn.settimeout(10.0)
-        try:
-            while conn.recv(1024):
-                pass
-        except OSError:
-            pass
     except OSError:
         pass
     finally:
@@ -100,11 +95,16 @@ def http_serve(listener: socket.socket, model: Model, log) -> None:
 
 def udp_serve(sock: socket.socket, model: Model, meters: bytes,
               seq: list, log) -> None:
+    server_port = sock.getsockname()[1]
+    pending: list[bytes] = []
     while True:
         data, peer = sock.recvfrom(65536)
         if len(data) < 8:
             log(f"short datagram {len(data)} from {peer}")
             continue
+        # Replies go to the client address at the server port, never to
+        # the datagram source port (spec section 2).
+        reply = (peer[0], server_port)
         cmd = data[0]
         magic = data[1:4]
         log(f"udp cmd={cmd:02x} len={len(data)} from {peer[0]}:{peer[1]}")
@@ -116,20 +116,25 @@ def udp_serve(sock: socket.socket, model: Model, meters: bytes,
                 value = data[12 + 8 * i:16 + 8 * i]
                 model.records[key] = value
                 records.append((key, value))
-            sock.sendto(bytes([0x09]) + magic + data[4:8], peer)
+            sock.sendto(bytes([0x09]) + magic + data[4:8], reply)
             if records:
-                seq[0] = (seq[0] + 1) & 0xFFFF
-                body = b"".join(k + v for k, v in records)
-                frame = (bytes([0x0B]) + magic + struct.pack("<H", seq[0]) +
-                         struct.pack("<H", 8 + len(body)) + body)
-                sock.sendto(frame, peer)
+                # The delta is drained by the next heartbeat, not echoed
+                # immediately (spec section 6.2).
+                pending.extend(k + v for k, v in records)
                 keys = " ".join(k.hex() for k, _ in records[:8])
                 log(f"set {len(records)}: {keys}")
         elif cmd == 0x01:
             if meters:
-                sock.sendto(meters, peer)
-        elif cmd == 0x0B:
-            log(f"client delta {len(data)} bytes")
+                sock.sendto(meters, reply)
+            if pending:
+                seq[0] = (seq[0] + 1) & 0x0FFF
+                body = b"".join(pending)
+                pending.clear()
+                frame = (bytes([0x0B]) + magic + struct.pack("<H", seq[0]) +
+                         struct.pack("<H", 8 + len(body)) + body)
+                sock.sendto(frame, reply)
+        elif cmd == 0x0E:
+            log(f"client delta ack {len(data)} bytes")
 
 
 def main(argv=None) -> None:

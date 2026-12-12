@@ -144,9 +144,9 @@ pub fn header(data: &[u8]) -> Option<Header> {
     })
 }
 
-/// How long a delta waits for its acknowledgement before a retransmit.
-const DELTA_RETRY_AFTER: Duration = Duration::from_millis(150);
-/// How many times a delta is retransmitted before the session is closed.
+/// Heartbeats a delta waits before each retransmit, as on the host.
+const DELTA_WAIT_MAX: u16 = 5;
+/// How many times a delta is retransmitted before the session is freed.
 const DELTA_RETRY_MAX: u16 = 15;
 /// How many unacknowledged deltas one session keeps.
 const DELTA_QUEUE_MAX: usize = 32;
@@ -159,8 +159,10 @@ const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 struct PendingDelta {
     sequence: u16,
     body: Vec<u8>,
-    sent_at: Instant,
+    /// Retransmits already sent.
     retries: u16,
+    /// Heartbeats counted since the last send.
+    waits: u16,
 }
 
 /// The session key a frame names: its client IPv4 address and nonce.
@@ -203,6 +205,9 @@ struct Session {
     last_set_sequence: Option<u16>,
     /// The session received its close frame and is dropped.
     closed: bool,
+    /// Drop the session without sending `0x11`.  The host frees the UDP
+    /// entry silently when a delta exhausts its retransmits.
+    silent_close: bool,
 }
 
 impl Session {
@@ -217,8 +222,8 @@ impl Session {
         self.pending.push_back(PendingDelta {
             sequence,
             body,
-            sent_at: Instant::now(),
             retries: 0,
+            waits: 0,
         });
         while self.pending.len() > DELTA_QUEUE_MAX {
             self.pending.pop_front();
@@ -270,51 +275,34 @@ impl Session {
     }
 }
 
-/// Retransmit the oldest unacknowledged delta of every session.
+/// Count one heartbeat against the oldest unacknowledged delta.
 ///
-/// A delta that is not acknowledged after five ticks is repeated as `0x0b`
-/// with the same sequence.  After fifteen retries the session is closed with
-/// `0x11` and dropped.
-fn retransmit_all(
-    sessions: &mut HashMap<ClientKey, Session>,
-    remote: &Arc<Mutex<RemoteSessions>>,
-) {
-    let now = Instant::now();
-    for session in sessions.values_mut() {
-        let Some(pending) = session.pending.front_mut() else {
-            continue;
-        };
-        if now.duration_since(pending.sent_at) < DELTA_RETRY_AFTER {
-            continue;
-        }
-        if pending.retries >= DELTA_RETRY_MAX {
-            session.closed = true;
-            continue;
-        }
-        pending.retries += 1;
-        pending.sent_at = now;
-        let frame = frame(
-            CMD_DELTA_RETRY,
-            session.magic,
-            pending.sequence,
-            &pending.body,
-        );
-        let _ = session.send(&frame);
+/// The host counts heartbeats, not wall-clock time: the first five
+/// heartbeats pass, the sixth retransmits the pending delta as `0x0b`
+/// with the same sequence.  After fifteen retransmits the next counted
+/// heartbeat frees the session silently: no frame is sent.
+fn tick_pending_delta(session: &mut Session) {
+    let Some(pending) = session.pending.front_mut() else {
+        return;
+    };
+    if pending.waits < DELTA_WAIT_MAX {
+        pending.waits += 1;
+        return;
     }
-    let closed: Vec<ClientKey> = sessions
-        .iter()
-        .filter(|(_, session)| session.closed)
-        .map(|(key, _)| *key)
-        .collect();
-    for key in closed {
-        if let Some(session) = sessions.remove(&key) {
-            if let Ok(mut remote) = remote.lock() {
-                remote.remove_udp(key);
-            }
-            let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
-            let _ = session.send(&close);
-        }
+    if pending.retries >= DELTA_RETRY_MAX {
+        session.closed = true;
+        session.silent_close = true;
+        return;
     }
+    pending.retries += 1;
+    pending.waits = 0;
+    let frame = frame(
+        CMD_DELTA_RETRY,
+        session.magic,
+        pending.sequence,
+        &pending.body,
+    );
+    let _ = session.send(&frame);
 }
 
 /// Send one delta and keep it for acknowledgement.
@@ -782,7 +770,6 @@ fn serve_with_stop(
                         let _ = session.send(&close);
                     }
                 }
-                retransmit_all(&mut sessions, &remote);
                 continue;
             }
             Err(error) => return Err(error),
@@ -801,276 +788,304 @@ fn serve_with_stop(
             save_now.store(true, Ordering::Relaxed);
             continue;
         }
-        let data = &buf[..read];
-        let Some(parsed) = header(data) else {
-            warn!("short datagram from {peer}: {read} bytes");
-            continue;
-        };
-        if parsed.length as usize != read {
-            warn!(
-                "frame length {} does not match {} bytes from {peer}",
-                parsed.length, read
-            );
-            continue;
-        }
-        let Some(key) = client_key(peer, parsed.magic) else {
-            debug!("frame with a bad fixed byte from {peer} dropped");
-            continue;
-        };
-        // A UDP frame is accepted only when its nonce and client IPv4
-        // address match a session entry created by `?t=all`.  A stale nonce
-        // is dropped without a reply, so the client refetches the state.
-        if !remote
-            .lock()
-            .map(|remote| remote.contains(key))
-            .unwrap_or(false)
-        {
-            debug!("frame from {peer} has no live session for {key:?}; dropped");
-            continue;
-        }
-        // Device-originated changes (front panel, another controller) are one
-        // shared change.  Poll once and append the records to the shared log;
-        // the client's own writes are absorbed into the poll baseline by the
-        // backend, so they are not echoed here.
-        if parsed.command == CMD_HEARTBEAT
-            && last_poll.elapsed() >= Duration::from_millis(100)
-            && !sessions.is_empty()
-        {
-            let mut changed = Vec::new();
-            match backend.try_lock() {
-                Ok(mut backend) => {
-                    last_poll = Instant::now();
-                    changed = backend.poll_changes();
+        let datagram = &buf[..read];
+        let mut offset = 0usize;
+        while offset < datagram.len() {
+            let Some(parsed) = header(&datagram[offset..]) else {
+                warn!("short datagram from {peer}: {} bytes", datagram.len() - offset);
+                break;
+            };
+            let frame_len = parsed.length as usize;
+            if frame_len < HEADER_LEN || frame_len > datagram.len() - offset {
+                warn!(
+                    "frame length {frame_len} does not fit {} bytes from {peer}",
+                    datagram.len() - offset
+                );
+                break;
+            }
+            let data = &datagram[offset..offset + frame_len];
+            offset += frame_len;
+            let Some(key) = client_key(peer, parsed.magic) else {
+                debug!("frame with a bad fixed byte from {peer} dropped");
+                continue;
+            };
+            // A UDP frame is accepted only when its nonce and client IPv4
+            // address match a session entry created by `?t=all`.  A stale nonce
+            // is dropped without a reply, so the client refetches the state.
+            if !remote
+                .lock()
+                .map(|remote| remote.contains(key))
+                .unwrap_or(false)
+            {
+                debug!("frame from {peer} has no live session for {key:?}; dropped");
+                continue;
+            }
+            // Device-originated changes (front panel, another controller) are one
+            // shared change.  Poll once and append the records to the shared log;
+            // the client's own writes are absorbed into the poll baseline by the
+            // backend, so they are not echoed here.
+            if parsed.command == CMD_HEARTBEAT
+                && last_poll.elapsed() >= Duration::from_millis(100)
+                && !sessions.is_empty()
+            {
+                let mut changed = Vec::new();
+                match backend.try_lock() {
+                    Ok(mut backend) => {
+                        last_poll = Instant::now();
+                        changed = backend.poll_changes();
+                    }
+                    Err(TryLockError::WouldBlock) => {}
+                    Err(TryLockError::Poisoned(_)) => {
+                        last_poll = Instant::now();
+                    }
                 }
-                Err(TryLockError::WouldBlock) => {}
-                Err(TryLockError::Poisoned(_)) => {
-                    last_poll = Instant::now();
+                if !changed.is_empty() {
+                    if let Ok(mut remote) = remote.lock() {
+                        remote.record(&changed, None);
+                    }
                 }
             }
-            if !changed.is_empty() {
-                if let Ok(mut remote) = remote.lock() {
-                    remote.record(&changed, None);
-                }
-            }
-        }
-        let session = match sessions.entry(key) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let target = reply_target(peer, reply_port);
-                let client = match open_session_socket(&socket, target) {
-                    Ok(socket) => socket,
-                    Err(error) => {
-                        warn!("cannot open session socket for {peer}: {error}");
-                        continue;
-                    }
-                };
-                entry.insert(Session {
-                    magic: parsed.magic,
-                    peer,
-                    socket: client,
-                    sequence: 0,
-                    last_seen: Instant::now(),
-                    pending: VecDeque::new(),
-                    registration: Vec::new(),
-                    last_set_sequence: None,
-                    closed: false,
-                })
-            }
-        };
-        session.magic = parsed.magic;
-        session.peer = peer;
-        session.last_seen = Instant::now();
-        if let Ok(mut remote) = remote.lock() {
-            remote.note_frame(key);
-        }
-        let target = reply_target(peer, reply_port);
-
-        match parsed.command {
-            CMD_SET => {
-                // The client registers the session with one record and needs
-                // to see it echoed; the model keeps it so a later state fetch
-                // confirms the registration.
-                let writes = decode_records(&data[HEADER_LEN..]);
-                for (key, value) in &writes {
-                    debug!(
-                        "set {:02x}{:02x}{:02x}{:02x} = {}",
-                        key[0],
-                        key[1],
-                        key[2],
-                        key[3],
-                        crate::record::value_f32(value)
-                    );
-                }
-                let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
-                let sent = match session.send(&ack) {
-                    Ok(sent) => sent,
-                    Err(error) => {
-                        // A closed client port reports ECONNREFUSED on the
-                        // connected session socket.  The session is gone;
-                        // the receive loop keeps serving the other clients.
-                        warn!("ack to {target} failed: {error}");
-                        session.closed = true;
-                        0
-                    }
-                };
-                debug!("ack {sent} bytes -> {target}");
-                // A repeated sequence is the client's retransmit.  The host
-                // acknowledges it and does not apply the parameter records
-                // again.  A repeated frame that carries the registration is
-                // still echoed: only a 0x0b delta clears the client session
-                // watchdog.
-                let repeated = session.last_set_sequence == Some(parsed.sequence);
-                session.last_set_sequence = Some(parsed.sequence);
-                let registration_only = writes.iter().all(|(key, _)| is_session_record(key));
-                if repeated || registration_only {
-                    // No backend write is needed: a repeated frame applies
-                    // nothing, and a registration is only echoed.
-                    let delta: Vec<Record> = writes
-                        .iter()
-                        .filter(|(key, _)| is_session_record(key))
-                        .copied()
-                        .collect();
-                    if delta.is_empty() {
-                        continue;
-                    }
-                    debug!(
-                        "set {} record(s), {} echoed (seq {}, repeated {})",
-                        writes.len(),
-                        delta.len(),
-                        parsed.sequence,
-                        repeated
-                    );
-                    session.registration.extend(delta);
-                } else {
-                    let request = ApplyRequest {
-                        key,
-                        epoch: last_epoch,
-                        sequence: parsed.sequence,
-                        writes,
+            let session = match sessions.entry(key) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let target = reply_target(peer, reply_port);
+                    let client = match open_session_socket(&socket, target) {
+                        Ok(socket) => socket,
+                        Err(error) => {
+                            warn!("cannot open session socket for {peer}: {error}");
+                            continue;
+                        }
                     };
-                    barrier.accept();
-                    if let Err(mpsc::SendError(request)) = job_tx.send(request) {
-                        // The worker is gone.  Apply on the receive loop
-                        // rather than drop an accepted set; the protocol
-                        // keeps acking and ordering, at the cost of the
-                        // responsiveness the worker provides.
-                        warn!("apply worker unavailable; applying set inline");
-                        if let Some(delta) = apply_job(&backend, &request.writes, None) {
-                            let registration: Vec<Record> = delta
-                                .iter()
-                                .filter(|(key, _)| is_session_record(key))
-                                .copied()
-                                .collect();
-                            if !registration.is_empty() {
-                                session.registration.extend(registration);
-                            }
-                            let parameters: Vec<Record> = delta
-                                .iter()
-                                .filter(|(key, _)| !is_session_record(key))
-                                .copied()
-                                .collect();
-                            if !parameters.is_empty() {
-                                let direct: Vec<Key> = request
-                                    .writes
+                    entry.insert(Session {
+                        magic: parsed.magic,
+                        peer,
+                        socket: client,
+                        sequence: 0,
+                        last_seen: Instant::now(),
+                        pending: VecDeque::new(),
+                        registration: Vec::new(),
+                        last_set_sequence: None,
+                        closed: false,
+                        silent_close: false,
+                    })
+                }
+            };
+            session.magic = parsed.magic;
+            session.peer = peer;
+            session.last_seen = Instant::now();
+            if let Ok(mut remote) = remote.lock() {
+                remote.note_frame(key);
+            }
+            let target = reply_target(peer, reply_port);
+
+            match parsed.command {
+                CMD_SET => {
+                    // The client registers the session with one record and needs
+                    // to see it echoed; the model keeps it so a later state fetch
+                    // confirms the registration.  The set sequence is twelve
+                    // bits on the wire; the host compares the masked value.
+                    let set_sequence = parsed.sequence & 0x0fff;
+                    // A body whose length is not a multiple of eight is
+                    // acknowledged and its sequence stored, but not applied.
+                    let writes = if (data.len() - HEADER_LEN) % 8 == 0 {
+                        decode_records(&data[HEADER_LEN..])
+                    } else {
+                        Vec::new()
+                    };
+                    for (key, value) in &writes {
+                        debug!(
+                            "set {:02x}{:02x}{:02x}{:02x} = {}",
+                            key[0],
+                            key[1],
+                            key[2],
+                            key[3],
+                            crate::record::value_f32(value)
+                        );
+                    }
+                    let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
+                    let sent = match session.send(&ack) {
+                        Ok(sent) => sent,
+                        Err(error) => {
+                            // A closed client port reports ECONNREFUSED on the
+                            // connected session socket.  The session is gone;
+                            // the receive loop keeps serving the other clients.
+                            warn!("ack to {target} failed: {error}");
+                            session.closed = true;
+                            0
+                        }
+                    };
+                    debug!("ack {sent} bytes -> {target}");
+                    // A repeated sequence is the client's retransmit.  The host
+                    // acknowledges it and does not apply the parameter records
+                    // again.  A repeated frame that carries the registration is
+                    // still echoed: only a 0x0b delta clears the client session
+                    // watchdog.
+                    let repeated = session.last_set_sequence == Some(set_sequence);
+                    session.last_set_sequence = Some(set_sequence);
+                    let registration_only = writes.iter().all(|(key, _)| is_session_record(key));
+                    if repeated || registration_only {
+                        // No backend write is needed: a repeated frame applies
+                        // nothing, and a registration is only echoed.
+                        let delta: Vec<Record> = writes
+                            .iter()
+                            .filter(|(key, _)| is_session_record(key))
+                            .copied()
+                            .collect();
+                        if delta.is_empty() {
+                            continue;
+                        }
+                        debug!(
+                            "set {} record(s), {} echoed (seq {}, repeated {})",
+                            writes.len(),
+                            delta.len(),
+                            set_sequence,
+                            repeated
+                        );
+                        session.registration.extend(delta);
+                    } else {
+                        let request = ApplyRequest {
+                            key,
+                            epoch: last_epoch,
+                            sequence: set_sequence,
+                            writes,
+                        };
+                        barrier.accept();
+                        if let Err(mpsc::SendError(request)) = job_tx.send(request) {
+                            // The worker is gone.  Apply on the receive loop
+                            // rather than drop an accepted set; the protocol
+                            // keeps acking and ordering, at the cost of the
+                            // responsiveness the worker provides.
+                            warn!("apply worker unavailable; applying set inline");
+                            if let Some(delta) = apply_job(&backend, &request.writes, None) {
+                                let registration: Vec<Record> = delta
+                                    .iter()
+                                    .filter(|(key, _)| is_session_record(key))
+                                    .copied()
+                                    .collect();
+                                if !registration.is_empty() {
+                                    session.registration.extend(registration);
+                                }
+                                let parameters: Vec<Record> = delta
                                     .iter()
                                     .filter(|(key, _)| !is_session_record(key))
-                                    .map(|(key, _)| *key)
+                                    .copied()
                                     .collect();
-                                if let Ok(mut remote) = remote.lock() {
-                                    remote.record_apply(&parameters, key.nonce, &direct);
+                                if !parameters.is_empty() {
+                                    let direct: Vec<Key> = request
+                                        .writes
+                                        .iter()
+                                        .filter(|(key, _)| !is_session_record(key))
+                                        .map(|(key, _)| *key)
+                                        .collect();
+                                    if let Ok(mut remote) = remote.lock() {
+                                        remote.record_apply(&parameters, key.nonce, &direct);
+                                    }
                                 }
                             }
+                            // The inline apply has reached the change log.
+                            barrier.complete();
                         }
-                        // The inline apply has reached the change log.
-                        barrier.complete();
                     }
                 }
-            }
-            CMD_SET_RETRY => {
-                // The client repeats a set it has not seen acknowledged.
-                // The records were applied on the first frame, so only the
-                // acknowledgement and the pending delta are repeated.
-                let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
-                let _ = session.send(&ack);
-                if let Some(pending) = session.pending.front() {
-                    let retry = frame(
-                        CMD_DELTA_RETRY,
-                        session.magic,
-                        pending.sequence,
-                        &pending.body,
-                    );
-                    let _ = session.send(&retry);
-                }
-            }
-            CMD_HEARTBEAT => {
-                // The device poll ran before the session lookup and queued
-                // any device-originated changes to every session.  A
-                // heartbeat must still be answered while the apply worker
-                // holds the backend lock, so the meter read never waits for
-                // that lock.
-                let frame = match meter_path
-                    .as_ref()
-                    .and_then(|path| std::fs::read(path).ok())
-                    .filter(|data| data.len() == meter::FRAME_LEN)
-                {
-                    Some(mut copy) => {
-                        copy[1..4].copy_from_slice(&session.magic);
-                        Some(copy)
+                CMD_SET_RETRY => {
+                    // The client repeats a set it has not seen acknowledged.
+                    // The records were applied on the first frame, so only the
+                    // acknowledgement and the pending delta are repeated.
+                    let ack = frame(CMD_ACK, session.magic, parsed.sequence, &[]);
+                    let _ = session.send(&ack);
+                    if let Some(pending) = session.pending.front() {
+                        let retry = frame(
+                            CMD_DELTA_RETRY,
+                            session.magic,
+                            pending.sequence,
+                            &pending.body,
+                        );
+                        let _ = session.send(&retry);
                     }
-                    None => match backend.try_lock() {
-                        Ok(mut backend) => {
-                            let words = backend.meters();
-                            let body = meter::encode(&words);
-                            meter_body = Some(body.clone());
-                            Some(frame(CMD_METERS, session.magic, 0, &body))
-                        }
-                        // A synthetic or zero frame is not a device reading.
-                        // Reuse the last real body, or send no meter frame
-                        // until one exists; the client still gets the ack and
-                        // the delta.
-                        Err(TryLockError::WouldBlock) | Err(TryLockError::Poisoned(_)) => {
-                            meter_body
-                                .as_ref()
-                                .map(|body| frame(CMD_METERS, session.magic, 0, body))
-                        }
-                    },
-                };
-                if let Ok(mut remote) = remote.lock() {
-                    remote.note_heartbeat(key);
                 }
-                match frame {
-                    Some(frame) => match session.send(&frame) {
-                        Ok(sent) => debug!("meters {sent} bytes -> {target}"),
-                        Err(error) => {
-                            // A closed client port reports ECONNREFUSED on
-                            // the connected session socket.  Drop the
-                            // session and keep the receive loop alive.
-                            warn!("meters to {target} failed: {error}");
-                            session.closed = true;
+                CMD_HEARTBEAT => {
+                    // The device poll ran before the session lookup and queued
+                    // any device-originated changes to every session.  A
+                    // heartbeat must still be answered while the apply worker
+                    // holds the backend lock, so the meter read never waits for
+                    // that lock.
+                    let frame = match meter_path
+                        .as_ref()
+                        .and_then(|path| std::fs::read(path).ok())
+                        .filter(|data| data.len() == meter::FRAME_LEN)
+                    {
+                        Some(mut copy) => {
+                            copy[1..4].copy_from_slice(&session.magic);
+                            Some(copy)
                         }
-                    },
-                    None => debug!("meters skipped: no real reading yet"),
+                        None => match backend.try_lock() {
+                            Ok(mut backend) => {
+                                let words = backend.meters();
+                                let body = meter::encode(&words);
+                                meter_body = Some(body.clone());
+                                Some(frame(CMD_METERS, session.magic, 0, &body))
+                            }
+                            // A synthetic or zero frame is not a device reading.
+                            // Reuse the last real body, or send no meter frame
+                            // until one exists; the client still gets the ack and
+                            // the delta.
+                            Err(TryLockError::WouldBlock) | Err(TryLockError::Poisoned(_)) => {
+                                meter_body
+                                    .as_ref()
+                                    .map(|body| frame(CMD_METERS, session.magic, 0, body))
+                            }
+                        },
+                    };
+                    if let Ok(mut remote) = remote.lock() {
+                        remote.note_heartbeat(key);
+                    }
+                    match frame {
+                        Some(frame) => match session.send(&frame) {
+                            Ok(sent) => debug!("meters {sent} bytes -> {target}"),
+                            Err(error) => {
+                                // A closed client port reports ECONNREFUSED on
+                                // the connected session socket.  Drop the
+                                // session and keep the receive loop alive.
+                                warn!("meters to {target} failed: {error}");
+                                session.closed = true;
+                            }
+                        },
+                        None => debug!("meters skipped: no real reading yet"),
+                    }
+                    // A delta that was already in flight before this heartbeat
+                    // counts the heartbeat; a delta sent by this heartbeat
+                    // starts counting at the next one.
+                    let in_flight = session.pending.front().map(|pending| pending.sequence);
+                    flush_outbox(session, key, &remote, &backend);
+                    if in_flight.is_some()
+                        && session
+                            .pending
+                            .front()
+                            .is_some_and(|pending| Some(pending.sequence) == in_flight)
+                    {
+                        tick_pending_delta(session);
+                    }
                 }
-                flush_outbox(session, key, &remote, &backend);
+                CMD_DELTA_ACK => {
+                    session.acknowledge(parsed.sequence);
+                    debug!("delta ack {} from {peer}", parsed.sequence);
+                }
+                other => debug!("ignored command {other:#04x} from {peer}"),
             }
-            CMD_DELTA_ACK => {
-                session.acknowledge(parsed.sequence);
-                debug!("delta ack {} from {peer}", parsed.sequence);
+            let closed = session.closed;
+            if closed {
+                if let Some(session) = sessions.remove(&key) {
+                    if let Ok(mut remote) = remote.lock() {
+                        remote.remove_udp(key);
+                    }
+                    if !session.silent_close {
+                        let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
+                        let _ = session.send(&close);
+                    }
+                }
+                save_now.store(true, Ordering::Relaxed);
             }
-            other => debug!("ignored command {other:#04x} from {peer}"),
         }
-        let closed = session.closed;
-        if closed {
-            if let Some(session) = sessions.remove(&key) {
-                if let Ok(mut remote) = remote.lock() {
-                    remote.remove_udp(key);
-                }
-                let close = frame(CMD_SESSION_CLOSE, session.magic, 0, &[]);
-                let _ = session.send(&close);
-            }
-            save_now.store(true, Ordering::Relaxed);
-        }
-        retransmit_all(&mut sessions, &remote);
     }
 }
 
@@ -1334,6 +1349,7 @@ mod tests {
             registration: Vec::new(),
             last_set_sequence: None,
             closed: false,
+            silent_close: false,
         }
     }
 
@@ -2242,22 +2258,24 @@ mod tests {
             .set_read_timeout(Some(Duration::from_millis(500)))
             .unwrap();
         let peer = receiver.local_addr().unwrap();
-        let remote = test_remote();
         let magic = [0x5a, 1, 2];
-        let key = register(&remote, magic);
         let mut session = blank_session(magic, 0);
         session.peer = peer;
         attach(&mut session, peer);
         session.queue_delta(7, vec![0]);
-        session.pending.front_mut().unwrap().sent_at = Instant::now() - Duration::from_millis(200);
-        let mut sessions = HashMap::new();
-        sessions.insert(key, session);
-        retransmit_all(&mut sessions, &remote);
+        // Five heartbeats pass; the sixth retransmits.
+        for _ in 0..5 {
+            tick_pending_delta(&mut session);
+        }
         let mut buf = [0u8; 64];
+        receiver.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        assert!(receiver.recv_from(&mut buf).is_err());
+        tick_pending_delta(&mut session);
         let (len, _) = receiver.recv_from(&mut buf).unwrap();
         let parsed = header(&buf[..len]).unwrap();
         assert_eq!(parsed.command, CMD_DELTA);
         assert_eq!(parsed.sequence, 7);
+        assert_eq!(session.pending.front().unwrap().retries, 1);
     }
 
     #[test]
@@ -2265,28 +2283,106 @@ mod tests {
         let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
         let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
         receiver
-            .set_read_timeout(Some(Duration::from_millis(500)))
+            .set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
         let peer = receiver.local_addr().unwrap();
-        let remote = test_remote();
         let magic = [0x5a, 1, 2];
-        let key = register(&remote, magic);
         let mut session = blank_session(magic, 0);
         session.peer = peer;
         attach(&mut session, peer);
         session.queue_delta(9, vec![0]);
-        {
-            let pending = session.pending.front_mut().unwrap();
-            pending.retries = DELTA_RETRY_MAX;
-            pending.sent_at = Instant::now() - Duration::from_millis(200);
-        }
-        let mut sessions = HashMap::new();
-        sessions.insert(key, session);
-        retransmit_all(&mut sessions, &remote);
+        session.pending.front_mut().unwrap().retries = DELTA_RETRY_MAX;
+        session.pending.front_mut().unwrap().waits = DELTA_WAIT_MAX;
+        tick_pending_delta(&mut session);
+        // Exhaustion frees the session silently: no frame is sent.
+        assert!(session.closed);
+        assert!(session.silent_close);
         let mut buf = [0u8; 64];
-        let (len, _) = receiver.recv_from(&mut buf).unwrap();
-        assert_eq!(header(&buf[..len]).unwrap().command, CMD_SESSION_CLOSE);
-        assert!(sessions.is_empty());
+        assert!(receiver.recv_from(&mut buf).is_err());
+    }
+
+    #[test]
+    fn concatenated_frames_in_one_datagram_are_each_handled() {
+        use crate::core_backend::CoreBackend;
+        use totalcontrol_core::mock::MockDevice;
+
+        let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(
+            CoreBackend::new(MockDevice::open_ucx().expect("mock opens")),
+        )));
+        let server = UdpSocket::bind("127.0.0.1:0").expect("server socket");
+        let server_addr = server.local_addr().expect("server address");
+        let client = UdpSocket::bind("127.0.0.1:0").expect("client socket");
+        client
+            .set_read_timeout(Some(Duration::from_millis(3000)))
+            .expect("client timeout");
+        let stop = Arc::new(AtomicBool::new(false));
+        let save_now = Arc::new(AtomicBool::new(false));
+        let remote = test_remote();
+        let magic = [0x5a, 0x33, 0x44];
+        register(&remote, magic);
+        let server_remote = Arc::clone(&remote);
+        let server_stop = Arc::clone(&stop);
+        let server_thread = std::thread::spawn(move || {
+            serve_with_stop(
+                server,
+                backend,
+                server_remote,
+                None,
+                None,
+                save_now,
+                Some(server_stop),
+                None,
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(ApplyBarrier::new()),
+                None,
+            )
+            .expect("server");
+        });
+
+        // One datagram carries a heartbeat and a registration set.
+        let mut datagram = frame(CMD_HEARTBEAT, magic, 0, &[]);
+        datagram.extend(frame(
+            CMD_SET,
+            magic,
+            1,
+            &encode_records(&[(SESSION_KEY, crate::record::f32_value(0.0))]),
+        ));
+        client.send_to(&datagram, server_addr).expect("send frames");
+        let _ = recv_command(&client, CMD_METERS);
+        let (ack, _) = recv_command(&client, CMD_ACK);
+        assert_eq!(ack.sequence, 1);
+
+        // Drain the registration echo so nothing is pending.
+        client
+            .send_to(&frame(CMD_HEARTBEAT, magic, 0, &[]), server_addr)
+            .expect("heartbeat");
+        let _ = recv_command(&client, CMD_METERS);
+        let (delta, _) = recv_command(&client, CMD_DELTA);
+        client
+            .send_to(
+                &frame(CMD_DELTA_ACK, magic, delta.sequence, &[]),
+                server_addr,
+            )
+            .expect("delta ack");
+
+        // A set body that is not a multiple of eight bytes is acknowledged
+        // and not applied: the next heartbeat answers meters only.
+        let malformed = frame(CMD_SET, magic, 2, &[1, 2, 3, 4]);
+        client.send_to(&malformed, server_addr).expect("send malformed");
+        let (ack, _) = recv_command(&client, CMD_ACK);
+        assert_eq!(ack.sequence, 2);
+        client
+            .send_to(&frame(CMD_HEARTBEAT, magic, 0, &[]), server_addr)
+            .expect("heartbeat");
+        let _ = recv_command(&client, CMD_METERS);
+        client
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let mut buf = [0u8; 64];
+        assert!(client.recv_from(&mut buf).is_err(), "no delta expected");
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server_thread.join();
     }
 
     #[test]

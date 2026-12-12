@@ -1,8 +1,11 @@
-//! The HTTP requests the Remote client makes.
+//! The HTTP requests the Remote client makes, and the TCP control
+//! fallback channel.
 //!
-//! The client opens one connection per request, sends a request line and an
-//! empty line, and reads the body by `Content-length`.  There is no `Host`
-//! header and no other header.
+//! Requests arrive on a persistent connection: a request line, headers
+//! and an empty line, answered by a `Content-length` body.  A connection
+//! whose first bytes are a control frame instead carries set frames until
+//! it closes; those sets go through the same session gate and change log
+//! as the UDP channel.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
@@ -228,8 +231,10 @@ fn handle_control(
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     head: &mut Vec<u8>,
     peer: &str,
+    peer_ip: IpAddr,
     opened: Instant,
     control: &Arc<Mutex<ControlRegistry>>,
+    remote: &Arc<Mutex<RemoteSessions>>,
 ) {
     let _ = stream.set_read_timeout(Some(CONTROL_TIMEOUT));
     let mut chunk = [0u8; 2048];
@@ -259,6 +264,23 @@ fn handle_control(
         }
         frames = frames.wrapping_add(1);
         if parsed.command == udp::CMD_SET {
+            // The control channel takes the same session gate as UDP: the
+            // frame's nonce and the connection's IPv4 address must name a
+            // live UDP session entry.  Anything else is dropped silently.
+            let key = crate::remote_session::ClientKey {
+                ip: peer_ip,
+                nonce: u16::from_le_bytes([parsed.magic[1], parsed.magic[2]]),
+            };
+            let live = parsed.magic[0] == 0x5a
+                && remote
+                    .lock()
+                    .map(|remote| remote.contains(key))
+                    .unwrap_or(false);
+            if !live {
+                debug!("tcp set from {peer} has no live session; dropped");
+                head.drain(..length);
+                continue;
+            }
             let writes = decode_records(&head[udp::HEADER_LEN..length]);
             let delta = match backend.lock() {
                 Ok(mut backend) => udp::apply_set(&mut **backend, &writes),
@@ -269,13 +291,30 @@ fn handle_control(
                 writes.len(),
                 delta.len()
             );
+            // Record the parameter changes in the shared change log so
+            // UDP sessions receive them, in apply order.
+            let parameters: Vec<_> = delta
+                .iter()
+                .filter(|(record_key, _)| !udp::is_session_record(record_key))
+                .copied()
+                .collect();
+            if !parameters.is_empty() {
+                let direct: Vec<_> = writes
+                    .iter()
+                    .filter(|(record_key, _)| !udp::is_session_record(record_key))
+                    .map(|(record_key, _)| *record_key)
+                    .collect();
+                if let Ok(mut remote) = remote.lock() {
+                    remote.record_apply(&parameters, key.nonce, &direct);
+                }
+            }
             // Mirror the UDP channel: acknowledge the write, then echo the
             // session registration and the changed records.  A client that
             // waits for the registration echo drops the session otherwise.
             let ack = udp::frame(udp::CMD_ACK, parsed.magic, parsed.sequence, &[]);
             let _ = stream.write_all(&ack);
             if !delta.is_empty() {
-                delta_sequence = delta_sequence.wrapping_add(1);
+                delta_sequence = delta_sequence.wrapping_add(1) & 0x0fff;
                 let body = encode_records(&delta);
                 let delta = udp::frame(udp::CMD_DELTA, parsed.magic, delta_sequence, &body);
                 let _ = stream.write_all(&delta);
@@ -362,7 +401,16 @@ fn handle(
         if !present.load(Ordering::SeqCst) {
             return;
         }
-        handle_control(&mut stream, &backend, &mut head, &peer, opened, &control);
+        handle_control(
+            &mut stream,
+            &backend,
+            &mut head,
+            &peer,
+            peer_ip,
+            opened,
+            &control,
+            &remote,
+        );
         // The client may follow the control frames with an HTTP state
         // request on the same connection.  Serve what remains; an empty
         // remainder continues to the next request on this connection.

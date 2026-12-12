@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import struct
 import subprocess
@@ -103,11 +102,20 @@ def parse_banks(body: bytes):
 
 
 def meter(slot: bytes):
+    """Decode one meter word (spec section 6.4).
+
+    Returns (rms_db, peak_db, over): the RMS code is sine-normalised as
+    carried, both levels are (code - 2048) * 0.1 dB, and the low byte is
+    the over flag.  Code 0x030 in either field is the -200 dB silence
+    sentinel.
+    """
     word = struct.unpack("<I", slot)[0]
-    level = (word >> 8) & 0xFFFFFF
-    count = word & 0xFF
-    db = 20 * math.log10(level / float(1 << 23)) if level else None
-    return level, count, db
+    over = word & 0xFF
+    peak_code = (word >> 8) & 0xFFF
+    rms_code = (word >> 20) & 0xFFF
+    peak_db = (peak_code - 2048) * 0.1
+    rms_db = (rms_code - 2048) * 0.1
+    return rms_db, peak_db, over
 
 
 def read_trace(path: str):
