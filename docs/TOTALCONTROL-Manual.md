@@ -643,9 +643,11 @@ that force on the next track change, when the source stops, when you clear the
 checkbox, or when a client forces the rate itself. A client that sets a force or
 lock is the authority and the checkbox has no effect, even while it stays
 checked. If several sources play at once, TCS follows the most recently started
-one. If the force engages while a track is already playing, restart the
-track: the stream renegotiates its format mid-playback and can sound wrong
-until it does. The checkbox is off by default. It is intended for a player that selects
+one. The force is applied only when a track or stream starts, never in the
+middle of a playing track: a force in the middle renegotiates the format
+under the flowing stream. A player that changes rate mid-track without
+restarting its stream stays resampled to the graph rate until the next
+track. The checkbox is off by default. It is intended for a player that selects
 the bitrate per track on an RME unit whose rate follows the host (auto bitrate
 select). Leave it off when the source is a DAW: a DAW conducts its own
 graph and must win.
@@ -674,8 +676,8 @@ applies that request when the new stream starts while the graph is idle.
 While the graph keeps playing, the new track is resampled until the graph
 stops or restarts. With the
 source-rate lock on, TCS writes the track rate as the graph default and, if the
-running card stays elsewhere for 300 ms, applies a fallback force until the
-next track change. The interface publishes its supported rates to PipeWire, so
+running card stays elsewhere for 300 ms after a track start, applies a
+fallback force until the next track change. The interface publishes its supported rates to PipeWire, so
 a DAW's device rate list shows the rates the interface runs.
 
 The **host stream is the hub**. It sets the device rate, and the graph rate and

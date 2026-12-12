@@ -62,8 +62,9 @@ authority.
   decides this.
 - The source-rate lock is a follow: while it is enabled, TCS writes the
   source rate as `clock.rate` (the graph default). If a running PCM stays at
-  another rate for 300 ms, and no node or global force conducts the rate, TCS
-  writes `clock.force-rate` as a fallback.
+  another rate for 300 ms at a stream boundary (a new source-stream serial
+  or a suspended-to-running edge), and no node or global force conducts the
+  rate, TCS writes `clock.force-rate` as a fallback.
 - TCS releases its fallback force when the source rate changes, the source
   stops, the lock is turned off, or a conductor appears. It never clears a
   global force another client wrote.
@@ -277,7 +278,12 @@ mechanism above. They are not PipeWire rules.
   that starts from idle, or recreates its stream per track, gets its rate by
   rows 5–6 with no TCS force. The force re-prepares the driver. That suspends
   and resumes the graph. Every other stream resamples to the forced rate.
-  The force is therefore opt-in, off by default, and released promptly (§4).
+  The force is therefore opt-in, off by default, released promptly (§4), and
+  applied only at a stream boundary: a new source-stream serial, or a
+  suspended-to-running edge of the active source. A mid-stream force
+  renegotiates the format under a flowing stream. A source that changes
+  rate mid-stream without restarting stays resampled until its next
+  boundary.
 - The source-rate lock is off by default. While it is on and a running source
   reports a rate, TCS writes that rate as `clock.rate`. If the running PCM
   stays at another rate for 300 ms and no conductor owns the rate, TCS writes
@@ -314,9 +320,13 @@ mechanism above. They are not PipeWire rules.
 - A default change with no stream applies at the next graph start. Until the
   actual value changes, the UI reports the request as pending and names the
   source or conductor.
-- The scheduling policy is applied to the Pro Audio nodes. A policy change
-  that cannot reach a running stream is reported as pending until the next
-  re-prepare.
+- The scheduling policy is applied to the Pro Audio nodes. While a PCM runs,
+  the pinned period is the running period: the SPA ALSA node keeps its last
+  negotiated period as `api.alsa.period-size`, and re-asserting that value
+  changes nothing at the next re-prepare. While idle, the pinned period is
+  the stored desired quantum raised to the pitch-safe minimum at the idle
+  rate. A policy change that cannot reach a running stream is reported as
+  pending until the next re-prepare.
 - The engine heading is `AUDIO ENGINE · PIPEWIRE`.
 
 ### 5.3 JACK
@@ -499,8 +509,8 @@ The GUI specification owns the layout. This section owns the meaning.
 | Desired quantum change | No stream runs | Write `clock.quantum` default, pin the policy, force the target quantum to activate, confirm the running period, release the force | Actual period confirmed, or reported as pending |
 | Desired quantum change while running | A stream runs | Store the value only; write nothing to the running graph | Stored default applies at the next stream start |
 | Graph rate change | A source, conductor or idle change moves the rate | Adopt the running rate as the desired rate and graph default; raise a stored desired quantum below the new pitch-safe minimum to that minimum (persisted; the `clock.quantum` default is written only while no stream runs); update the policy props for the next re-prepare; no re-prepare is forced | Stored defaults carry the new rate and a safe buffer; the running graph is undisturbed |
-| Source lock on | PipeWire is present; a running source reports a rate; no node or global force conducts the rate | Write the source rate as `clock.rate`; apply a fallback force only if the running PCM stays elsewhere for 300 ms | The graph runs at the source rate with no persistent force from a previous rate |
-| Source rate change | Lock on; the source reports a new rate | Write the new `clock.rate` default; release the old fallback force; apply a new fallback force only if the running PCM stays elsewhere for 300 ms | The graph follows the new rate; the previous force is released |
+| Source lock on | PipeWire is present; a running source reports a rate; no node or global force conducts the rate | Write the source rate as `clock.rate`; apply a fallback force only at a stream boundary and only if the running PCM stays elsewhere for 300 ms | The graph runs at the source rate with no persistent force from a previous rate |
+| Source rate change | Lock on; the source reports a new rate | Write the new `clock.rate` default; release the old fallback force; apply a new fallback force only at the next stream boundary and only if the running PCM stays elsewhere for 300 ms | The graph follows the new rate at the next boundary; the previous force is released |
 | Source lock off or source stops | Lock off, no running source, or a node or global force conducts the rate | Release the fallback force when TCS applied it | No TCS rate force remains |
 | External clock change | Audio stopped or owner present | No rate write; read the device rate | Device rate reported; mismatch line raised if the graph/DAW differs |
 | Reconnect | Unit reappears | Run the fresh-start path | The same state as a fresh start |
