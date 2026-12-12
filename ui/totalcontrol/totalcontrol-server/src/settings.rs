@@ -312,6 +312,49 @@ pub fn allowed_rates_to_restore(
     }
 }
 
+/// The scheduling-policy period for one engine-service pass.
+///
+/// While a PCM runs, the running period is the pin: the SPA ALSA node keeps
+/// its last negotiated period as `api.alsa.period-size`, and pinning that
+/// same value re-asserts the running geometry without a quantum jump at the
+/// next re-prepare. Pinning the stored desired quantum instead makes the
+/// period collapse to the stored value (below the pitch-safe minimum when
+/// the stored value is old) whenever the graph re-prepares between tracks.
+///
+/// While idle, the pin is the stored desired quantum raised to the
+/// pitch-safe minimum at `rate` (the automatic-adoption floor), rounded up
+/// to a multiple of the largest period floor in the envelope: the next
+/// start may open at any rate, and a pin that is a whole URB at the desired
+/// rate only (96 at 44.1 kHz) is rejected by the driver at 2x/4x rates,
+/// which stalls the graph open entirely. `0` means no pin can be derived.
+pub fn policy_period(
+    caps: &audio_path::RateCaps,
+    rate: u32,
+    running_period: Option<u32>,
+    desired: Option<u32>,
+) -> u32 {
+    if let Some(period) = running_period.filter(|period| *period > 0) {
+        return period;
+    }
+    if rate == 0 {
+        return 0;
+    }
+    let floor = caps.pitch_safe_quantum(rate);
+    let quantum = match desired {
+        Some(q) if q >= floor => q,
+        Some(_) => floor,
+        None => return 0,
+    };
+    let step = caps
+        .rates()
+        .iter()
+        .map(|&r| caps.period_floor(r))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    quantum.div_ceil(step) * step
+}
+
 /// The default desired quantum when the user has stored none: 512 frames
 /// when the driver accepts it at `rate`, else the pitch-safe minimum.
 /// The default is a system choice, so it carries the safe buffer.
@@ -1122,6 +1165,69 @@ mod tests {
         assert_eq!(
             super::allowed_rates_to_restore(None, Some(&device), Some(&stock)),
             None
+        );
+    }
+
+    fn caps_if5() -> totalcontrol_core::audio_path::RateCaps {
+        // UCX interrupt envelope: period floor one URB per rate band.
+        totalcontrol_core::audio_path::RateCaps::new(
+            totalcontrol_core::pw_clock::DEVICE_SAMPLE_RATES.to_vec(),
+            vec![
+                (32_000, 16),
+                (44_100, 16),
+                (48_000, 16),
+                (64_000, 32),
+                (88_200, 32),
+                (96_000, 32),
+                (128_000, 64),
+                (176_400, 64),
+                (192_000, 64),
+            ],
+            16,
+        )
+    }
+
+    #[test]
+    fn policy_period_prefers_the_running_period() {
+        let caps = caps_if5();
+        // A running PCM at 1024 pins 1024 whatever the stored desired is:
+        // pinning the stored 48 would collapse the period at the next
+        // re-prepare between tracks.
+        assert_eq!(
+            super::policy_period(&caps, 48_000, Some(1024), Some(48)),
+            1024
+        );
+        assert_eq!(
+            super::policy_period(&caps, 96_000, Some(1024), Some(512)),
+            1024
+        );
+    }
+
+    #[test]
+    fn policy_period_sanitizes_the_stored_desired_while_idle() {
+        let caps = caps_if5();
+        // Idle: the stored value raised to the pitch-safe minimum at the
+        // rate (96 at 44.1 kHz, 384 at 192 kHz), rounded up to a whole-URB
+        // multiple at every rate (96 is not a multiple of the 64-frame URB
+        // at 192 kHz, so the pin becomes 128).
+        assert_eq!(super::policy_period(&caps, 44_100, None, Some(48)), 128);
+        assert_eq!(super::policy_period(&caps, 48_000, None, Some(96)), 128);
+        assert_eq!(
+            super::policy_period(&caps, 192_000, None, Some(48)),
+            384
+        );
+        // A stored value at or above the floor is kept as chosen.
+        assert_eq!(
+            super::policy_period(&caps, 48_000, None, Some(512)),
+            512
+        );
+        // Nothing stored and nothing running: no pin.
+        assert_eq!(super::policy_period(&caps, 48_000, None, None), 0);
+        assert_eq!(super::policy_period(&caps, 0, None, Some(512)), 0);
+        // A zero running period is not a pin.
+        assert_eq!(
+            super::policy_period(&caps, 48_000, Some(0), Some(512)),
+            512
         );
     }
 }
