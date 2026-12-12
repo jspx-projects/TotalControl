@@ -3847,6 +3847,7 @@ dependencies = [
  "tokio",
  "totalcontrol-core",
  "totalcontrol-layout",
+ "totalcontrol-link",
 ]
 
 [[package]]
@@ -3855,6 +3856,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "totalcontrol-link"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "totalcontrol-core",
 ]
 
 [[package]]
@@ -3879,6 +3889,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "totalcontrol-core",
+ "totalcontrol-link",
  "totalcontrol-mixer",
  "totalcontrol-protocol",
 ]

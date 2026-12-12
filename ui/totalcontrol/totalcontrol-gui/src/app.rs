@@ -346,6 +346,9 @@ pub enum DeviceHandle {
     Mock(MockDevice),
     /// A UI-side copy of a device owned by the device service.
     Mirror(crate::device_service::Mirror),
+    /// A recording device for the link client: Mirror setter closures
+    /// run against it and become link records/actions (slice 3).
+    LinkRecorder(crate::link_client::Recorder),
 }
 
 impl DeviceHandle {
@@ -404,6 +407,7 @@ macro_rules! delegate {
     ($self:expr, $method:ident($($arg:expr),*)) => { match $self {
         DeviceHandle::Mock(d) => d.$method($($arg),*),
         DeviceHandle::Mirror(d) => d.$method($($arg),*),
+        DeviceHandle::LinkRecorder(d) => d.$method($($arg),*),
         DeviceHandle::ControlOnly(d) => d.backend.$method($($arg),*),
         #[cfg(feature = "alsa")]
         DeviceHandle::Fireface(d) => d.$method($($arg),*),
@@ -413,6 +417,7 @@ macro_rules! delegate {
     ($self:expr, $method:ident) => { match $self {
         DeviceHandle::Mock(d) => d.$method(),
         DeviceHandle::Mirror(d) => d.$method(),
+        DeviceHandle::LinkRecorder(d) => d.$method(),
         DeviceHandle::ControlOnly(d) => d.backend.$method(),
         #[cfg(feature = "alsa")]
         DeviceHandle::Fireface(d) => d.$method(),
@@ -965,6 +970,7 @@ impl DeviceHandle {
                 }
             }
             DeviceHandle::Mirror(d) => d.info().kind,
+            DeviceHandle::LinkRecorder(d) => d.kind(),
             DeviceHandle::ControlOnly(d) => d.kind,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => match d.model() {
@@ -990,6 +996,7 @@ impl DeviceHandle {
                 }
             }
             DeviceHandle::Mirror(d) => d.info().card_id.clone(),
+            DeviceHandle::LinkRecorder(_) => String::new(),
             DeviceHandle::ControlOnly(d) => d.audio_card_id(),
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.card_id(),
@@ -1100,6 +1107,7 @@ impl DeviceHandle {
                 DeviceKind::MockUcx
             }),
             DeviceHandle::Mirror(d) => d.info().target.clone(),
+            DeviceHandle::LinkRecorder(d) => DeviceTarget::kind_only(d.kind()),
             DeviceHandle::ControlOnly(d) => d.target(),
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => DeviceTarget::from_identity(d.identity()),
@@ -1138,6 +1146,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(d) => (0..n).map(|i| d.input_meter(i)).collect(),
             DeviceHandle::Mirror(d) => d.meters().inputs.to_vec(),
+            DeviceHandle::LinkRecorder(_) => vec![0.0; n],
             DeviceHandle::ControlOnly(_) => vec![0.0; n],
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
@@ -1150,6 +1159,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(d) => (0..n).map(|i| d.playback_meter(i)).collect(),
             DeviceHandle::Mirror(d) => d.meters().playbacks.to_vec(),
+            DeviceHandle::LinkRecorder(_) => vec![0.0; n],
             DeviceHandle::ControlOnly(_) => vec![0.0; n],
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.playback_meters().unwrap_or_else(|| vec![0.0; n]),
@@ -1382,6 +1392,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(_) => true,
             DeviceHandle::Mirror(d) => d.info().input_meters.get(idx).copied().unwrap_or(false),
+            DeviceHandle::LinkRecorder(_) => false,
             DeviceHandle::ControlOnly(_) => false,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => idx < d.inputs().len(),
@@ -1782,6 +1793,7 @@ impl DeviceHandle {
     pub fn set_sample_rate_idle(&mut self, rate: u32) -> Result<(), totalcontrol_core::Error> {
         match self {
             DeviceHandle::Mirror(d) => d.set_sample_rate_idle(rate),
+            DeviceHandle::LinkRecorder(d) => d.set_sample_rate_idle(rate).map(|_| ()),
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.set_sample_rate_idle(rate).map(|_| ()),
             #[cfg(feature = "alsa")]
@@ -1795,6 +1807,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(_) => true,
             DeviceHandle::Mirror(d) => d.info().has_sensitivity,
+            DeviceHandle::LinkRecorder(_) => true,
             DeviceHandle::ControlOnly(_) => false,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(_) => false,
@@ -1816,6 +1829,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(_) => None,
             DeviceHandle::Mirror(d) => d.panel_selection(),
+            DeviceHandle::LinkRecorder(_) => None,
             DeviceHandle::ControlOnly(_) => None,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(_) => None,
@@ -3254,6 +3268,9 @@ pub struct TotalControl {
     /// The device service, when the split is enabled.
     pub device_service: Option<crate::device_service::DeviceService>,
     pub device_updates: Option<std::sync::mpsc::Receiver<crate::device_service::Snapshot>>,
+    /// The TCS link session in `--connect` mode.  Its thread publishes
+    /// scene generations the Tick handler pulls into the Mirror.
+    pub link: Option<crate::link_client::LinkHandle>,
     /// Shared meter values for the canvases (stage 3).
     pub meter_bus: Option<std::sync::Arc<std::sync::Mutex<crate::device_service::MeterSnapshot>>>,
     /// The kernel driver's period floor (`urb_frames` for the UC), read at
@@ -3566,7 +3583,33 @@ pub fn new_with_device(
     preferred: Option<DeviceKind>,
     preferred_serial: Option<String>,
 ) -> TotalControl {
-    let device = if mock {
+    let device = open_startup_device(mock, preferred, preferred_serial);
+    new_with_device_handle(device, mock, osc_config, None)
+}
+
+/// Build the application state against a TCS link session (`--connect`).
+/// The GUI opens no device.  On connection failure it falls back to the
+/// simulation with the failure as its first notice.
+pub fn new_with_link(path: std::path::PathBuf) -> TotalControl {
+    match crate::link_client::connect(&path) {
+        Ok(init) => new_with_device_handle(init.device, false, None, Some(init.handle)),
+        Err(error) => {
+            eprintln!("{error}; falling back to the simulation");
+            let mut state = new_with_device_handle(DeviceHandle::open_mock(), true, None, None);
+            state.notice = Some((error, Instant::now()));
+            state
+        }
+    }
+}
+
+/// Open the startup device: the requested mock, the preferred real unit,
+/// or the only visible Fireface.
+fn open_startup_device(
+    mock: bool,
+    preferred: Option<DeviceKind>,
+    preferred_serial: Option<String>,
+) -> DeviceHandle {
+    if mock {
         DeviceHandle::open_mock()
     } else {
         let available = DeviceHandle::available_targets();
@@ -3588,7 +3631,17 @@ pub fn new_with_device(
                 DeviceHandle::open_mock()
             }
         }
-    };
+    }
+}
+
+/// Build the application state around an already-open device handle.
+/// `link` is the TCS link session in `--connect` mode.
+fn new_with_device_handle(
+    device: DeviceHandle,
+    mock: bool,
+    osc_config: Option<OscConfig>,
+    link: Option<crate::link_client::LinkHandle>,
+) -> TotalControl {
     // The saved scene is loaded in `apply_startup_sync`, after the
     // preferences are known, so the UC mismatch prompt and the
     // "Always init DSP devices" preference can run first.
@@ -3620,7 +3673,7 @@ pub fn new_with_device(
     // Mock generates its own playback levels; the UCX has the driver's
     // IF5 OUT peaks.  The other real backends still need the PipeWire
     // sink monitor (see `pw_meter`).
-    let playback_tap = if device.is_mock() || device.has_device_playback_meters() {
+    let playback_tap = if link.is_some() || device.is_mock() || device.has_device_playback_meters() {
         pw_meter::PlaybackTap::disabled()
     } else {
         pw_meter::PlaybackTap::start()
@@ -3859,6 +3912,7 @@ pub fn new_with_device(
         host_volume: None,
         device_service: None,
         device_updates: None,
+        link,
         meter_bus: None,
         // The mock stands for the stock driver.
         driver_floor: simulated.then_some(32),
@@ -7010,12 +7064,61 @@ fn propagation_set(
     set
 }
 
+/// Send one action to TCS in link mode.  No-op without a link.
+fn link_action(state: &TotalControl, name: &str, params: serde_json::Value) {
+    if let Some(link) = &state.link {
+        link.action(name, params);
+    }
+}
+
+/// Reset Mix in link mode: the server runs the reset transition.
+fn link_reset_mix(state: &mut TotalControl, kind: ResetMix) {
+    match kind {
+        ResetMix::ResetNames => link_action(state, "reset_names", serde_json::json!({})),
+        code => {
+            let code = match code {
+                ResetMix::StraightToMain => 3000,
+                ResetMix::StraightPlayback => 2000,
+                ResetMix::ClearSubmixes => 1000,
+                ResetMix::ClearEffects => 1,
+                ResetMix::SetOutputVolumes => 4000,
+                ResetMix::AllMono => 4,
+                ResetMix::AllStereo => 5,
+                ResetMix::InputsMonoOutputsStereo => 6,
+                ResetMix::TotalReset => 5002,
+                ResetMix::ResetNames => unreachable!(),
+            };
+            link_action(state, "reset_mix", serde_json::json!({ "code": code }));
+        }
+    }
+}
+
 fn apply_group_edit(
     state: &mut TotalControl,
     group: usize,
     link: sidebar::GroupLink,
     members: Vec<ChannelId>,
 ) {
+    if state.link.is_some() {
+        let kind = match link {
+            sidebar::GroupLink::Mute => "mute",
+            sidebar::GroupLink::Solo => "solo",
+            sidebar::GroupLink::Fader => "fader",
+        };
+        let members: Vec<serde_json::Value> = members
+            .iter()
+            .map(|c| match c {
+                ChannelId::Input(i) => serde_json::json!([0, i]),
+                ChannelId::Playback(i) => serde_json::json!([1, i]),
+                ChannelId::Output(i) => serde_json::json!([2, i]),
+            })
+            .collect();
+        link_action(
+            state,
+            "group_set_members",
+            serde_json::json!({ "kind": kind, "slot": group, "members": members }),
+        );
+    }
     if let Some(g) = state.groups.get_mut(group) {
         g.members = members;
         match link {
@@ -10015,6 +10118,28 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     {
         return Task::none();
     }
+    // Link mode: undo/redo and Reset Mix are server actions.
+    if state.link.is_some() {
+        match &message {
+            Message::Undo => {
+                state.undo_gesture = None;
+                link_action(state, "undo", serde_json::json!({}));
+                return Task::none();
+            }
+            Message::Redo => {
+                state.undo_gesture = None;
+                link_action(state, "redo", serde_json::json!({}));
+                return Task::none();
+            }
+            Message::ResetMix(kind) => {
+                state.options_menu = OptionsMenu::Closed;
+                let kind = *kind;
+                link_reset_mix(state, kind);
+                return Task::none();
+            }
+            _ => {}
+        }
+    }
     // A host change whose confirming snapshot never arrived (a rejected
     // command, or a stopped service) must not capture a later snapshot.
     if state
@@ -10404,6 +10529,30 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         // the canvases read the now-active snapshot and schedule a frame.
         Message::MeterWake => {}
         Message::Tick => {
+            // Link mode: pull the session thread's newest scene into the
+            // Mirror.  The update stream carries nothing in this mode.
+            if let Some(link) = &state.link {
+                if let Some(document) = link.take_export() {
+                    if let Some(path) = workspace_save_dialog(state) {
+                        if let Err(e) = std::fs::write(&path, document) {
+                            state.notice = Some((format!("Could not save scene file: {e}"), Instant::now()));
+                        }
+                    }
+                }
+                if let Some((scene, connected, notice)) = link.take_update() {
+                    if let DeviceHandle::Mirror(m) = &mut state.device {
+                        m.update(crate::device_service::Snapshot {
+                            scene,
+                            info: m.info().clone(),
+                            connected,
+                            hardware_volume: m.hardware_volume(),
+                            panel_selection: m.panel_selection(),
+                            at: Instant::now(),
+                            errors: notice.into_iter().collect(),
+                        });
+                    }
+                }
+            }
             // Controller housekeeping: the loopback-detection note at its
             // period while online, and meter feedback at ~25 Hz.
             for inst in 0..state.controller_instances.len() {
@@ -12728,11 +12877,42 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::CloseWorkspace => state.workspace_menu = WorkspaceMenu::Closed,
         Message::WorkspaceOpen => {
             state.workspace_menu = WorkspaceMenu::Closed;
+            if state.link.is_some() {
+                if let Some(path) = workspace_open_dialog(state) {
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => {
+                            let typed = serde_json::from_str::<serde_json::Value>(&text)
+                                .ok()
+                                .and_then(|v| v.as_object().map(|o| o.contains_key("mixer")))
+                                .unwrap_or(false);
+                            if typed {
+                                link_action(state, "apply_scene", serde_json::json!({ "document": text }));
+                            } else if let Ok(scene) = Scene::from_json(&text) {
+                                link_action(
+                                    state,
+                                    "apply_scene_records",
+                                    serde_json::json!({ "blob_hex": crate::link_client::scene_blob_hex(&scene) }),
+                                );
+                            } else {
+                                state.notice = Some(("Scene file is not a TotalControl scene.".into(), Instant::now()));
+                            }
+                        }
+                        Err(e) => {
+                            state.notice = Some((format!("Could not read scene file: {e}"), Instant::now()));
+                        }
+                    }
+                }
+                return Task::none();
+            }
             state.workspace_pending = Some(WorkspacePending::Open);
             return Task::none();
         }
         Message::WorkspaceSave => {
             state.workspace_menu = WorkspaceMenu::Closed;
+            if state.link.is_some() {
+                link_action(state, "export_scene", serde_json::json!({}));
+                return Task::none();
+            }
             if let Some(path) = state.workspace_path.clone() {
                 if let Err(e) = save_workspace_to(state, path) {
                     state.notice = Some((e, Instant::now()));
@@ -12745,6 +12925,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::WorkspaceSaveAs => {
             state.workspace_menu = WorkspaceMenu::Closed;
+            if state.link.is_some() {
+                link_action(state, "export_scene", serde_json::json!({}));
+                return Task::none();
+            }
             if let Some(path) = workspace_save_dialog(state) {
                 if let Err(e) = save_workspace_to(state, path) {
                     state.notice = Some((e, Instant::now()));
@@ -13578,6 +13762,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::SnapshotClicked(n) => {
+            if state.link.is_some() {
+                state.active_snapshot = Some(n as usize);
+                state.snapshot_dirty = false;
+                link_action(state, "snapshot_recall", serde_json::json!({ "slot": n as usize - 1 }));
+                return Task::none();
+            }
             state.active_snapshot = Some(n as usize);
             state.snapshot_dirty = false;
             let scene = state.snapshots.get(n as usize - 1).cloned().flatten();
@@ -13593,6 +13783,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             notify_osc_raw(state, "/snapshot/active", vec![OscType::Int(n as i32)]);
         }
         Message::SnapshotStore => {
+            if state.link.is_some() {
+                if let Some(n) = state.active_snapshot {
+                    link_action(state, "snapshot_store", serde_json::json!({ "slot": n - 1 }));
+                    state.snapshot_dirty = false;
+                }
+                return Task::none();
+            }
             if let Some(n) = state.active_snapshot {
                 let scene = state
                     .host_scene
@@ -13639,10 +13836,31 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     pending: seeded,
                 });
             } else if let Some(g) = state.groups.get_mut(idx) {
-                match link {
-                    sidebar::GroupLink::Mute => g.mute_linked = !g.mute_linked,
-                    sidebar::GroupLink::Solo => g.solo_linked = !g.solo_linked,
-                    sidebar::GroupLink::Fader => g.fader_linked = !g.fader_linked,
+                let on = match link {
+                    sidebar::GroupLink::Mute => {
+                        g.mute_linked = !g.mute_linked;
+                        g.mute_linked
+                    }
+                    sidebar::GroupLink::Solo => {
+                        g.solo_linked = !g.solo_linked;
+                        g.solo_linked
+                    }
+                    sidebar::GroupLink::Fader => {
+                        g.fader_linked = !g.fader_linked;
+                        g.fader_linked
+                    }
+                };
+                if state.link.is_some() {
+                    let kind = match link {
+                        sidebar::GroupLink::Mute => "mute",
+                        sidebar::GroupLink::Solo => "solo",
+                        sidebar::GroupLink::Fader => "fader",
+                    };
+                    link_action(
+                        state,
+                        "group_link",
+                        serde_json::json!({ "kind": kind, "slot": idx, "on": on }),
+                    );
                 }
             }
             notify_rme_page3(state);
@@ -13651,10 +13869,26 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             log::debug!("groups: clear");
             state.groups = Default::default();
             state.group_edit = None;
+            if state.link.is_some() {
+                for kind in ["mute", "solo", "fader"] {
+                    for slot in 0..4 {
+                        link_action(
+                            state,
+                            "group_set_members",
+                            serde_json::json!({ "kind": kind, "slot": slot, "members": [] }),
+                        );
+                    }
+                }
+            }
             notify_rme_page3(state);
         }
         Message::GroupFlash => state.group_flash = !state.group_flash,
         Message::LayoutClicked(n) => {
+            if state.link.is_some() {
+                state.active_layout = Some(n as usize);
+                link_action(state, "layout_recall", serde_json::json!({ "slot": n as usize - 1 }));
+                return Task::none();
+            }
             state.active_layout = Some(n as usize);
             if let Some(set) = state.layouts.get((n - 1) as usize).cloned().flatten() {
                 state.collapsed = set;
@@ -13666,6 +13900,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::LayoutStore => {
+            if state.link.is_some() {
+                if let Some(n) = state.active_layout {
+                    link_action(state, "layout_store", serde_json::json!({ "slot": n - 1 }));
+                }
+                return Task::none();
+            }
             if let Some(n) = state.active_layout {
                 state.layouts[(n - 1) as usize] = Some(state.collapsed.clone());
                 state.workspace_dirty = true;

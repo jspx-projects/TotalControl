@@ -361,6 +361,7 @@ quantum or period and the source-rate lock are in
 |---|---|
 | Selected unit | The unit key TCS serves, or a request to select the only present unit |
 | Remote | Listener host and port |
+| Users | The user list: name, password token, and rights (full, view-only, or scoped to a set of submix pair indices). One list binds the link clients and the RME Remote sessions. Defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10. |
 | OSC | Enabled, dialect, ports and feedback destination address |
 | MIDI controllers | Enabled, debug log, per-device input/output enable and protocol, option values per protocol, key assignments per protocol |
 | Engine | `desired_rate`, `desired_quantum` and `source_rate_lock`. The desired values are the idle/default rate and the quantum or period; the desired quantum is at or above the pitch-safe minimum. The source-rate lock follows the active playback source's rate and applies a fallback force only while a running PCM stays elsewhere; it is off by default. These are installation settings for the host engine. While a host stream or conductor sets the rate or quantum, its running value wins and is used for the period pin and the cushion; a desired change is stored as the pending default. The legacy playback-mode key is read, ignored and written back unchanged. |

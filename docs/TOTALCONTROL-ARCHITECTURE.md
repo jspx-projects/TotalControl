@@ -67,6 +67,7 @@ contradicts a rule revises the rule.
 | `spec/DRIVER-DESIGN.md` | kernel transport contract, URB engines, hwdep ABI, quirks and driver extension |
 | `spec/TOTALCONTROL-GUI-SPEC.md` | layout, controls, panels, gestures, motion and visible state |
 | `spec/TOTALCONTROL-SERVER-SPEC.md` | TCS lifecycle, unit ownership, serving states, candidate selection, advertising and release |
+| `spec/TOTALCONTROL-CLIENT-SPEC.md` | Native TCS↔GUI link: transport, handshake, state sync, writes, actions, undo journal, meters, engine status, settings and dialog planes, client rights and submix scope |
 | `spec/TOTALCONTROL-AUDIO-PATH-SPEC.md` | audio-path authority, rate and quantum ownership, desired values, stability minimum and the TCS engine service |
 | `spec/TOTALCONTROL-STATE-SPEC.md` | TCS-state, TCS settings and GUI config ownership, autosave, restore, tray settings and layout files |
 | `spec/TOTALCONTROL-SCENE-SPEC.md` | mixer scene contents, default scene, ownership, persistence and startup sync |

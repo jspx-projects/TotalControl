@@ -9,6 +9,7 @@ members = [
     "totaldaemon",
     "totalcontrol-settings",
     "totalcontrol-layout",
+    "totalcontrol-link",
     "totalcontrol-server",
 ]
 

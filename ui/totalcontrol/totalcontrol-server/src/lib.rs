@@ -12,6 +12,7 @@ pub mod device_gate;
 pub mod driver_map;
 pub mod groups;
 pub mod http;
+pub mod link;
 pub mod live_state;
 pub mod meter;
 pub mod mismatch;

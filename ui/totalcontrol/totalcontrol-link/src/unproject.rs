@@ -1,0 +1,327 @@
+//! Typed core model (`Scene`) → served records.
+//!
+//! The inverse of [`crate::project`], for scene apply in link mode:
+//! a GUI-internal scene (undo stacks, factory builders, workspace
+//! scenes) becomes a complete record set the server loads as state.
+//! Fields with no record (trim) are not emitted; the merge load keeps
+//! the server's current value for them.
+
+use totalcontrol_core::channel::{EqBandType, InputEq};
+use totalcontrol_core::{Dynamics, Echo, InputChannel, OutputChannel, PlaybackChannel, Reverb, Scene};
+
+use crate::payload::{block3_record, cell_record, channel_record, fader_record};
+use crate::record::Record;
+
+fn db_of(value: f32) -> f32 {
+    if value <= 0.0 {
+        -300.0
+    } else {
+        20.0 * value.log10()
+    }
+}
+
+fn on(v: bool) -> f32 {
+    if v { 1.0 } else { 0.0 }
+}
+
+fn name_records(out: &mut Vec<Record>, block: u8, index: usize, name: &str) {
+    let mut bytes = [0u8; 16];
+    for (i, b) in name.bytes().take(16).enumerate() {
+        bytes[i] = b;
+    }
+    for chunk in 0..4 {
+        let mut value = [0u8; 4];
+        value.copy_from_slice(&bytes[chunk * 4..chunk * 4 + 4]);
+        out.push(channel_record(block, index as u8, 0x0001 + ((chunk as u16) << 8), f32::from_le_bytes(value)));
+    }
+}
+
+fn eq_records(out: &mut Vec<Record>, block: u8, idx: usize, eq: &InputEq) {
+    out.push(channel_record(block, idx as u8, 0x0016, on(eq.enabled)));
+    out.push(channel_record(block, idx as u8, 0x0015, on(eq.low_cut_enabled)));
+    out.push(channel_record(block, idx as u8, 0x0018, eq.low_cut_freq_hz as f32));
+    out.push(channel_record(block, idx as u8, 0x0017, (eq.low_cut_slope_db_oct / 6).saturating_sub(1) as f32));
+    let freqs = [0x0019u16, 0x001c, 0x001f];
+    let qs = [0x001au16, 0x001d, 0x0020];
+    let gains = [0x001bu16, 0x001e, 0x0021];
+    for (i, band) in eq.bands.iter().enumerate() {
+        out.push(channel_record(block, idx as u8, freqs[i], band.freq_hz as f32));
+        out.push(channel_record(block, idx as u8, qs[i], band.q));
+        out.push(channel_record(block, idx as u8, gains[i], band.gain_db));
+    }
+    out.push(channel_record(block, idx as u8, 0x0022, if matches!(eq.bands[0].band_type, EqBandType::LowShelf) { 1.0 } else { 0.0 }));
+    out.push(channel_record(block, idx as u8, 0x0023, match eq.bands[2].band_type {
+        EqBandType::HighShelf => 1.0,
+        EqBandType::LowPass => 2.0,
+        _ => 0.0,
+    }));
+}
+
+fn dynamics_records(out: &mut Vec<Record>, block: u8, idx: usize, d: &Dynamics) {
+    out.push(channel_record(block, idx as u8, 0x0025, on(d.on)));
+    out.push(channel_record(block, idx as u8, 0x0024, on(d.auto_level)));
+    out.push(channel_record(block, idx as u8, 0x0029, d.gain_db));
+    out.push(channel_record(block, idx as u8, 0x002a, d.attack_ms as f32 + 1.0));
+    out.push(channel_record(block, idx as u8, 0x002b, d.release_ms as f32 + 1.0));
+    out.push(channel_record(block, idx as u8, 0x002c, d.comp_threshold_db));
+    out.push(channel_record(block, idx as u8, 0x002d, d.comp_ratio));
+    out.push(channel_record(block, idx as u8, 0x002e, d.exp_threshold_db));
+    out.push(channel_record(block, idx as u8, 0x002f, d.exp_ratio));
+    out.push(channel_record(block, idx as u8, 0x0026, d.auto_max_gain_db));
+    out.push(channel_record(block, idx as u8, 0x0027, d.auto_headroom_db));
+    out.push(channel_record(block, idx as u8, 0x0028, d.auto_rise_s));
+}
+
+fn input_records(out: &mut Vec<Record>, c: &InputChannel) {
+    let i = c.id;
+    name_records(out, 0, i, &c.name);
+    out.push(channel_record(0, i as u8, 0x0002, on(c.mute)));
+    out.push(channel_record(0, i as u8, 0x0003, c.rev_return_db));
+    if let Some(level) = c.level {
+        out.push(channel_record(0, i as u8, 0x0004, level.code() as f32));
+    }
+    if let Some(gain) = c.gain {
+        out.push(channel_record(0, i as u8, 0x0005, gain as f32));
+    }
+    out.push(channel_record(0, i as u8, 0x0007, on(c.phase)));
+    out.push(channel_record(0, i as u8, 0x0008, on(c.ms_proc)));
+    out.push(channel_record(0, i as u8, 0x0009, c.width));
+    out.push(channel_record(0, i as u8, 0x000a, on(c.pfl)));
+    out.push(channel_record(0, i as u8, 0x000b, if c.fx_send_db <= -65.0 { -300.0 } else { c.fx_send_db }));
+    out.push(channel_record(0, i as u8, 0x000d, on(c.phantom)));
+    out.push(channel_record(0, i as u8, 0x000e, on(c.instrument)));
+    out.push(channel_record(0, i as u8, 0x000f, on(c.record)));
+    out.push(channel_record(0, i as u8, 0x0010, on(c.autoset)));
+    out.push(channel_record(0, i as u8, 0x0011, c.talkback_select));
+    out.push(channel_record(0, i as u8, 0x0014, on(c.pad)));
+    if let Some(eq) = &c.eq {
+        eq_records(out, 0, i, eq);
+    }
+    if let Some(d) = &c.dynamics {
+        dynamics_records(out, 0, i, d);
+    }
+}
+
+fn playback_records(out: &mut Vec<Record>, c: &PlaybackChannel) {
+    let i = c.id;
+    name_records(out, 1, i, &c.name);
+    out.push(channel_record(1, i as u8, 0x0000, on(!c.split)));
+    out.push(channel_record(1, i as u8, 0x0002, on(c.mute)));
+    out.push(channel_record(1, i as u8, 0x0003, c.rev_return_db));
+    out.push(channel_record(1, i as u8, 0x0005, c.gain_value));
+    out.push(channel_record(1, i as u8, 0x0007, on(c.phase)));
+    out.push(channel_record(1, i as u8, 0x0008, on(c.ms_proc)));
+    out.push(channel_record(1, i as u8, 0x0009, c.width));
+    out.push(channel_record(1, i as u8, 0x000a, on(c.pfl)));
+    out.push(channel_record(1, i as u8, 0x000b, if c.fx_send_db <= -65.0 { -300.0 } else { c.fx_send_db }));
+    out.push(channel_record(1, i as u8, 0x000f, on(c.record)));
+    out.push(channel_record(1, i as u8, 0x0011, c.talkback_select as f32));
+}
+
+fn output_records(out: &mut Vec<Record>, c: &OutputChannel) {
+    let i = c.id;
+    name_records(out, 2, i, &c.name);
+    out.push(channel_record(2, i as u8, 0x0002, on(c.mute)));
+    out.push(channel_record(2, i as u8, 0x0003, c.fx_return_db));
+    out.push(channel_record(2, i as u8, 0x0004, c.ref_level as f32));
+    out.push(channel_record(2, i as u8, 0x0005, c.gain_value));
+    out.push(channel_record(2, i as u8, 0x0007, on(c.phase_l)));
+    out.push(channel_record(2, i as u8, 0x0008, on(c.ms_proc)));
+    out.push(channel_record(2, i as u8, 0x0009, c.width));
+    out.push(channel_record(2, i as u8, 0x000a, on(c.cue)));
+    out.push(channel_record(2, i as u8, 0x000c, on(c.loopback)));
+    out.push(channel_record(2, i as u8, 0x000f, on(c.record)));
+    out.push(channel_record(2, i as u8, 0x0011, c.talkback_select as f32));
+    out.push(channel_record(2, i as u8, 0x0012, on(c.no_trim)));
+    out.push(fader_record(i as u8, 0, db_of(c.volume)));
+    out.push(fader_record(i as u8, 1, c.balance as f32 / 100.0));
+    if let Some(eq) = &c.eq {
+        eq_records(out, 2, i, eq);
+    }
+    if let Some(d) = &c.dynamics {
+        dynamics_records(out, 2, i, d);
+    }
+}
+
+fn cell_records(out: &mut Vec<Record>, scene: &Scene) {
+    let dest_pairs = scene.outputs.len().div_ceil(2).max(1);
+    // Source pairs: (base mono, playback, volumes slice, pans slice, balance slice, linked)
+    struct Src<'a> {
+        base: usize,
+        playback: bool,
+        volumes: &'a [f32],
+        pans: &'a [i8],
+        balance: &'a [i8],
+        linked: bool,
+    }
+    let mut sources: Vec<Src> = Vec::new();
+    for pair in 0..scene.inputs.len() / 2 {
+        let c = &scene.inputs[pair * 2];
+        sources.push(Src {
+            base: pair * 2,
+            playback: false,
+            volumes: &c.volumes,
+            pans: &c.pans,
+            balance: &c.balance,
+            linked: scene.settings.input_pair_link.get(pair).copied().unwrap_or(false),
+        });
+    }
+    for pair in 0..scene.playbacks.len() / 2 {
+        let c = &scene.playbacks[pair * 2];
+        sources.push(Src {
+            base: pair * 2 + 18,
+            playback: true,
+            volumes: &c.volumes,
+            pans: &c.pans,
+            balance: &c.balance,
+            linked: !c.split,
+        });
+    }
+    let has_override = |src: usize, block: usize| {
+        scene.matrix_overrides.iter().any(|o| o.source == src && o.block == block)
+    };
+    for s in &sources {
+        for dest_pair in 0..dest_pairs {
+            let vol = s.volumes.get(dest_pair).copied().unwrap_or(0.0);
+            let pan = s.pans.get(dest_pair).copied().unwrap_or(0) as f32 / 100.0;
+            for side in 0..2 {
+                let block = dest_pair * 2 + side;
+                let srcs: &[usize] = if s.linked { &[s.base] } else { &[s.base, s.base + 1] };
+                for &src in srcs {
+                    if has_override(src, block) {
+                        continue; // emitted below from matrix_overrides
+                    }
+                    let rec_src = if s.playback { src - 18 } else { src };
+                    if s.linked {
+                        out.push(cell_record(block as u8, rec_src as u8, s.playback, 0, db_of(vol)));
+                        out.push(cell_record(block as u8, rec_src as u8, s.playback, 1, pan));
+                    } else {
+                        out.push(cell_record(block as u8, rec_src as u8, s.playback, 0, -300.0));
+                    }
+                }
+            }
+        }
+    }
+    for o in &scene.matrix_overrides {
+        let playback = o.source >= 18;
+        let src = if playback { o.source - 18 } else { o.source };
+        out.push(cell_record(o.block as u8, src as u8, playback, 0, db_of(o.gain)));
+        // Balance rides on the pair's strip when the source pair is linked.
+        let pair = src / 2;
+        let balance = if playback {
+            scene.playbacks.get(pair * 2).and_then(|c| c.balance.get(o.block)).copied()
+        } else {
+            scene.inputs.get(pair * 2).and_then(|c| c.balance.get(o.block)).copied()
+        };
+        if let Some(b) = balance {
+            out.push(cell_record(o.block as u8, src as u8, playback, 1, b as f32 / 100.0));
+        }
+    }
+}
+
+fn block3_records(out: &mut Vec<Record>, scene: &Scene) {
+    let s = &scene.settings;
+    let opt = |v: Option<usize>| v.map(|x| x as f32).unwrap_or(-1.0);
+    out.push(block3_record(0x0010, on(s.speaker_b_linked)));
+    out.push(block3_record(0x0011, opt(s.main_out)));
+    out.push(block3_record(0x0012, opt(s.main_b_out)));
+    out.push(block3_record(0x0013, opt(s.phones_out)));
+    out.push(block3_record(0x0014, opt(s.phones_2_out)));
+    out.push(block3_record(0x0015, opt(s.phones_3_out)));
+    out.push(block3_record(0x0016, opt(s.phones_4_out)));
+    out.push(block3_record(0x0017, on(s.speaker_b)));
+    let cued = scene.outputs.iter().find(|o| o.cue).map(|o| o.id as f32).unwrap_or(-1.0);
+    out.push(block3_record(0x0018, cued));
+    out.push(block3_record(0x0019, s.cue_target_pair.map(|p| (p + 1) as f32).unwrap_or(0.0)));
+    out.push(block3_record(0x001a, on(s.dim)));
+    out.push(block3_record(0x001b, s.dim_amount_db));
+    out.push(block3_record(0x001f, s.recall_db));
+    out.push(block3_record(0x0020, on(s.mute_fx)));
+    out.push(block3_record(0x0022, on(s.mono)));
+    out.push(block3_record(0x0024, on(s.external_input)));
+    out.push(block3_record(0x0025, opt(s.external_input_channel)));
+    out.push(block3_record(0x0026, s.external_input_gain_db));
+    out.push(block3_record(0x0027, 0.0)); // talkback engage is transient
+    out.push(block3_record(0x0028, opt(s.talk_channel)));
+    out.push(block3_record(0x0029, opt(s.listen_channel)));
+    out.push(block3_record(0x002a, s.talkback_dim_db));
+    out.push(block3_record(0x002b, s.listenback_dim_db));
+    if let Some(rev) = &s.reverb {
+        reverb_records(out, rev);
+    }
+    if let Some(echo) = &s.echo {
+        echo_records(out, echo);
+    }
+}
+
+fn reverb_records(out: &mut Vec<Record>, rev: &Reverb) {
+    out.push(block3_record(0x002c, on(rev.on)));
+    out.push(block3_record(0x002d, rev.kind as f32));
+    out.push(block3_record(0x002e, rev.pre_delay_ms as f32));
+    out.push(block3_record(0x002f, rev.low_cut_hz as f32));
+    out.push(block3_record(0x0030, rev.high_cut_hz as f32));
+    out.push(block3_record(0x0031, rev.attack_ms as f32));
+    out.push(block3_record(0x0032, rev.hold_ms as f32));
+    out.push(block3_record(0x0033, rev.release_ms as f32));
+    out.push(block3_record(0x0034, rev.room_scale));
+    out.push(block3_record(0x0035, rev.reverb_time_ds as f32 / 10.0));
+    out.push(block3_record(0x0036, rev.high_damp_hz as f32));
+    out.push(block3_record(0x0037, rev.smoothness as f32));
+    out.push(block3_record(0x0038, rev.volume_db));
+    out.push(block3_record(0x0039, rev.width));
+}
+
+fn echo_records(out: &mut Vec<Record>, echo: &Echo) {
+    out.push(block3_record(0x003a, on(echo.on)));
+    out.push(block3_record(0x003b, echo.kind as f32));
+    out.push(block3_record(0x003c, echo.delay_ms as f32));
+    out.push(block3_record(0x003d, echo.feedback as f32));
+    out.push(block3_record(0x003e, match echo.high_cut { 1 => 16000.0, 2 => 12000.0, 3 => 8000.0, 4 => 4000.0, 5 => 2000.0, _ => 0.0 }));
+    out.push(block3_record(0x003f, echo.volume_db));
+    out.push(block3_record(0x0040, echo.width));
+}
+
+/// Emit the complete record set for one typed scene.
+pub fn scene_to_records(scene: &Scene) -> Vec<Record> {
+    let mut out = Vec::new();
+    for (pair, c) in scene.inputs.iter().enumerate() {
+        if pair % 2 == 0 {
+            let linked = scene.settings.input_pair_link.get(pair / 2).copied().unwrap_or(false);
+            out.push(channel_record(0, c.id as u8, 0x0000, on(linked)));
+        }
+        input_records(&mut out, c);
+    }
+    for c in &scene.playbacks {
+        playback_records(&mut out, c);
+    }
+    for (pair, c) in scene.outputs.iter().enumerate() {
+        if pair % 2 == 0 {
+            let linked = scene.settings.output_link.get(pair / 2).copied().unwrap_or(false);
+            out.push(channel_record(2, c.id as u8, 0x0000, on(linked)));
+        }
+        output_records(&mut out, c);
+    }
+    cell_records(&mut out, scene);
+    block3_records(&mut out, scene);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::records_to_scene;
+
+    #[test]
+    fn unproject_then_project_round_trips_straight_playback() {
+        let mut scene = records_to_scene("Fireface UCX", &[]);
+        scene.matrix_overrides.retain(|o| !(o.source == 18 && o.block < 2));
+        scene.playbacks[0].volumes[0] = 0.5;
+        scene.inputs[0].mute = true;
+        scene.inputs[0].name = "VOX".into();
+        let records = scene_to_records(&scene);
+        let back = records_to_scene("Fireface UCX", &records);
+        assert!((back.playbacks[0].volumes[0] - 0.5).abs() < 1e-3);
+        assert!(back.inputs[0].mute);
+        assert_eq!(back.inputs[0].name, "VOX");
+    }
+}
