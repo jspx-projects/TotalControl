@@ -173,6 +173,11 @@ pub struct State {
     audio_error: Option<String>,
     remote: Option<td::RemoteInfo>,
     remote_port_text: String,
+    users: Vec<serde_json::Value>,
+    user_name_text: String,
+    user_token_text: String,
+    user_pairs_text: String,
+    user_rights: u8,
     controllers: Vec<MidiDevice>,
     protocols: Vec<LoadedProtocol>,
     selected_device: usize,
@@ -254,6 +259,13 @@ pub enum Message {
     SetAudioPerfMaxSleep(i32),
     RemoteLoaded(Option<td::RemoteInfo>),
     RemotePort(String),
+    UsersLoaded(Vec<serde_json::Value>),
+    UserName(String),
+    UserToken(String),
+    UserPairs(String),
+    UserRights(u8),
+    UserAdd,
+    UserRemove(usize),
 }
 
 impl State {
@@ -267,6 +279,11 @@ impl State {
             audio_error: None,
             remote: None,
             remote_port_text: totalcontrol_core::tray_config::port().to_string(),
+            users: Vec::new(),
+            user_name_text: String::new(),
+            user_token_text: String::new(),
+            user_pairs_text: String::new(),
+            user_rights: 0,
             controllers: Vec::new(),
             protocols: Vec::new(),
             selected_device: 0,
@@ -291,6 +308,7 @@ impl State {
         Task::batch([
             Task::perform(async { td::get() }, Message::AudioLoaded),
             Task::perform(async { td::remote() }, Message::RemoteLoaded),
+            Task::perform(async { td::users().unwrap_or_default() }, Message::UsersLoaded),
             Task::perform(async { EngineSnapshot::read(None) }, Message::EngineLoaded),
         ])
     }
@@ -1095,6 +1113,46 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             state.save();
         }
         Message::RemoteLoaded(remote) => state.remote = remote,
+        Message::UsersLoaded(users) => state.users = users,
+        Message::UserName(text) => state.user_name_text = text,
+        Message::UserToken(text) => state.user_token_text = text,
+        Message::UserPairs(text) => state.user_pairs_text = text,
+        Message::UserRights(r) => state.user_rights = r,
+        Message::UserAdd => {
+            let name = state.user_name_text.trim().to_string();
+            if !name.is_empty() {
+                let rights = match state.user_rights {
+                    1 => serde_json::json!("view-only"),
+                    2 => {
+                        let pairs: Vec<u32> = state
+                            .user_pairs_text
+                            .split(|c: char| !c.is_ascii_digit())
+                            .filter_map(|t| t.parse().ok())
+                            .collect();
+                        serde_json::json!({ "submix": pairs })
+                    }
+                    _ => serde_json::json!("full"),
+                };
+                let mut list = state.users.clone();
+                list.retain(|u| u.get("name").and_then(|v| v.as_str()) != Some(name.as_str()));
+                list.push(serde_json::json!({
+                    "name": name,
+                    "token": state.user_token_text,
+                    "rights": rights,
+                }));
+                state.user_name_text.clear();
+                state.user_token_text.clear();
+                state.user_pairs_text.clear();
+                return Task::perform(async move { td::set_users(&list).unwrap_or_default() }, Message::UsersLoaded);
+            }
+        }
+        Message::UserRemove(idx) => {
+            let mut list = state.users.clone();
+            if idx < list.len() {
+                list.remove(idx);
+                return Task::perform(async move { td::set_users(&list).unwrap_or_default() }, Message::UsersLoaded);
+            }
+        }
         Message::RemotePort(text) => {
             if state.remote.is_some() {
                 return Task::none();
@@ -1270,6 +1328,91 @@ fn remote_page(state: &State) -> Element<'_, Message> {
             scale,
         ));
     }
+    // Users: one entry per client credential.  Rights are full,
+    // view-only, or scoped to a set of submix pairs.
+    body = body.push(dialog::section("USERS", scale));
+    for (idx, user) in state.users.iter().enumerate() {
+        let name = user.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let rights_label = match user.get("rights") {
+            Some(serde_json::Value::String(r)) => r.clone(),
+            Some(v) => {
+                let pairs: Vec<String> = v
+                    .get("submix")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|n| n.as_u64().map(|p| format!("{}", p + 1)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                format!("Submix {}", pairs.join(", "))
+            }
+            None => "full".into(),
+        };
+        body = body.push(
+            row![
+                caption(name.to_string(), true, LABEL_W, scale),
+                Space::new().width(Length::Fill),
+                text(rights_label).size(size),
+                button(text("Remove").size(size))
+                    .on_press(Message::UserRemove(idx))
+                    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale]),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    let rights_row = row![
+        dialog::radio_choice("Full", state.user_rights == 0, Message::UserRights(0), true, scale),
+        dialog::radio_choice("View only", state.user_rights == 1, Message::UserRights(1), true, scale),
+        dialog::radio_choice("Submix", state.user_rights == 2, Message::UserRights(2), true, scale),
+    ]
+    .spacing(theme::SPACE_MD * scale);
+    body = body.push(rights_row);
+    if state.user_rights == 2 {
+        body = body.push(
+            row![
+                caption("Submixes (1-based, comma separated)", true, LABEL_W, scale),
+                Space::new().width(Length::Fill),
+                text_input("1, 3", &state.user_pairs_text)
+                    .on_input(Message::UserPairs)
+                    .size(size)
+                    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                    .width(Length::Fixed(110.0 * scale)),
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    body = body.push(
+        row![
+            caption("Name", true, LABEL_W, scale),
+            Space::new().width(Length::Fill),
+            text_input("", &state.user_name_text)
+                .on_input(Message::UserName)
+                .size(size)
+                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                .width(Length::Fixed(150.0 * scale)),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+    );
+    body = body.push(
+        row![
+            caption("Token", true, LABEL_W, scale),
+            Space::new().width(Length::Fill),
+            text_input("", &state.user_token_text)
+                .on_input(Message::UserToken)
+                .size(size)
+                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                .width(Length::Fixed(150.0 * scale)),
+            button(text("Add user").size(size))
+                .on_press(Message::UserAdd)
+                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale]),
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .align_y(iced::Alignment::Center),
+    );
     body.into()
 }
 

@@ -377,6 +377,13 @@ ports and remote address are persisted. The command line `--osc`,
 `--osc-mode`, `--osc-port` and `--osc-send-port` remain a development
 override.
 
+The ARC part sits between the MIDI and OSC parts. It carries an `Enable`
+checkbox and a `Device key` text field for the ARC USB surface.
+The ARC surface is configured separately from the generic MIDI
+controllers (**MIDI** part above): its enablement and device choice are
+the `arc` settings page in TCS, not entries in the controller listbox.
+
+
 ### 1.5 Quick view
 
 Quick view shows one source strip and one destination strip at a larger

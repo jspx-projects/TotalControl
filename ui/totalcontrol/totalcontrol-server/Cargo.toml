@@ -12,6 +12,8 @@ default = ["alsa"]
 alsa = ["totalcontrol-core/alsa", "dep:alsa"]
 
 [dependencies]
+sha2 = "0.10"
+hmac = "0.12"
 rosc = "0.11"
 alsa = { version = "0.9", optional = true }
 totalcontrol-core = { path = "../totalcontrol-core", default-features = false }

@@ -519,7 +519,7 @@ Rules:
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
 | Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. |
 | Dialog plane | implemented for the startup mismatch: offer/accept/answer with presenter takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
-| User list, rights and submix scope | specified, not implemented (slice 7). OSC/MIDI surface hosting in TCS is implemented (slice 6): engines, feedback, debug logs over the link. |
+| User list, rights and submix scope | implemented: TCS user list in settings, TCP challenge-response, submix-scoped write enforcement on the link and on Remote sessions, token validation at `?t=all`. |
 | Remote-protocol redo record | not decoded |
 
 ## 13. Open items

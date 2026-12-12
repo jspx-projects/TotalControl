@@ -164,6 +164,12 @@ pub struct HostSettings {
     /// The generic MIDI controller settings (Settings > MIDI and OSC, MIDI
     /// part).
     pub controllers: ControllerSettings,
+    /// ARC USB surface (Settings > MIDI and OSC, ARC part in link mode;
+    /// TCS settings `arc` page is authoritative while linked).
+    #[serde(default)]
+    pub arc_enabled: bool,
+    #[serde(default)]
+    pub arc_device_key: String,
     /// The legacy Mackie block: read once and folded into `controllers`.
     #[serde(default, skip_serializing)]
     pub mackie: Option<crate::mackie::MackieConfig>,
@@ -198,6 +204,8 @@ impl Default for HostSettings {
             osc_send_port: send_port(),
             osc_send_host: send_host(),
             controllers: ControllerSettings::default(),
+            arc_enabled: false,
+            arc_device_key: String::new(),
             mackie: None,
             engine_force_rate: None,
             engine_rate_mode: None,

@@ -147,14 +147,30 @@ fn mock_handle(model: &str) -> DeviceHandle {
     }
 }
 
-/// Connect to the TCS link at `path`: synchronous handshake and first
+fn connect_session(target: &str, hello: Hello) -> Result<Session, String> {
+    if let Some(addr) = target.strip_prefix("tcp://") {
+        let token = std::env::var("TOTALCONTROL_LINK_TOKEN").ok();
+        let mut hello = hello;
+        if token.is_some() {
+            hello.user_name = Some(
+                std::env::var("TOTALCONTROL_LINK_USER").unwrap_or_else(|_| "local".into()),
+            );
+        }
+        Session::connect_tcp(addr, hello, token.as_deref())
+    } else {
+        Session::connect_unix(Path::new(target), hello)
+    }
+}
+
+/// Connect to the TCS link at `target` (a Unix socket path or a
+/// `tcp://host:port` address): synchronous handshake and first
 /// snapshot, then a session thread owns the connection.
-pub fn connect(path: &Path) -> Result<LinkInit, String> {
+pub fn connect(target: &str) -> Result<LinkInit, String> {
     let mut last_err = String::new();
     let deadline = Instant::now() + Duration::from_secs(3);
     let (mut session, hello_ack) = loop {
         let hello = Hello::new(instance_id());
-        match Session::connect_unix(path, hello) {
+        match connect_session(target, hello) {
             Ok(s) => {
                 let ack = s.hello_ack.clone();
                 break (s, ack);
@@ -162,7 +178,7 @@ pub fn connect(path: &Path) -> Result<LinkInit, String> {
             Err(e) => {
                 last_err = e;
                 if Instant::now() >= deadline {
-                    return Err(format!("cannot connect to TCS link {}: {last_err}", path.display()));
+                    return Err(format!("cannot connect to TCS link {target}: {last_err}"));
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -230,7 +246,7 @@ pub fn connect(path: &Path) -> Result<LinkInit, String> {
     ));
     let (action_tx, action_rx) = std::sync::mpsc::channel::<Outbound>();
     let handle = LinkHandle { shared: Arc::clone(&shared), action_tx };
-    let owned_path = path.to_path_buf();
+    let owned_path = target.to_string();
     std::thread::spawn(move || {
         session_loop(owned_path, session, records, model, shared, meters, inbox, action_rx);
     });
@@ -328,7 +344,7 @@ fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &
 }
 
 fn session_loop(
-    path: PathBuf,
+    path: String,
     mut session: Session,
     mut records: BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
     model: String,
@@ -471,11 +487,11 @@ fn mark_disconnected(shared: &Arc<Mutex<Shared>>) {
     s.generation += 1;
 }
 
-fn reconnect(path: &Path) -> Option<Session> {
+fn reconnect(target: &str) -> Option<Session> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let hello = Hello::new(instance_id());
-        if let Ok(s) = Session::connect_unix(path, hello) {
+        if let Ok(s) = connect_session(target, hello) {
             return Some(s);
         }
         if Instant::now() >= deadline {

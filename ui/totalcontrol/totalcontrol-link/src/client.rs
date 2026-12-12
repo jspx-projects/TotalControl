@@ -34,8 +34,41 @@ pub enum ClientEvent {
     Closed(String),
 }
 
+enum ConnWriter {
+    Unix(UnixStream),
+    Tcp(std::net::TcpStream),
+}
+
+impl Write for ConnWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            ConnWriter::Unix(s) => s.write(buf),
+            ConnWriter::Tcp(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            ConnWriter::Unix(s) => s.flush(),
+            ConnWriter::Tcp(s) => s.flush(),
+        }
+    }
+}
+
+impl ConnWriter {
+    fn shutdown_both(&mut self) {
+        match self {
+            ConnWriter::Unix(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            ConnWriter::Tcp(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+}
+
 pub struct Session {
-    writer: Arc<Mutex<UnixStream>>,
+    writer: Arc<Mutex<ConnWriter>>,
     seq: Arc<AtomicU64>,
     pub events: mpsc::Receiver<ClientEvent>,
     /// The revision cursor: advanced by Acks and applied deltas.
@@ -47,24 +80,51 @@ impl Session {
     pub fn connect_unix(path: &Path, hello: Hello) -> Result<Session, String> {
         let stream = UnixStream::connect(path)
             .map_err(|e| format!("link connect {}: {e}", path.display()))?;
-        Session::handshake(stream, hello)
+        let reader = stream.try_clone().map_err(|e| e.to_string())?;
+        Session::handshake(reader, ConnWriter::Unix(stream), hello, None)
     }
 
-    fn handshake(mut stream: UnixStream, hello: Hello) -> Result<Session, String> {
+    /// Connect over TCP.  With a token, answers the server challenge
+    /// (CLIENT-SPEC §2): proof = HMAC-SHA256(sha256(token), nonce).
+    pub fn connect_tcp(addr: &str, hello: Hello, token: Option<&str>) -> Result<Session, String> {
+        let stream = std::net::TcpStream::connect(addr)
+            .map_err(|e| format!("link connect {addr}: {e}"))?;
+        let reader = stream.try_clone().map_err(|e| e.to_string())?;
+        Session::handshake(reader, ConnWriter::Tcp(stream), hello, token)
+    }
+
+    fn handshake<R: Read + Send + 'static>(
+        mut reader: R,
+        mut writer: ConnWriter,
+        hello: Hello,
+        token: Option<&str>,
+    ) -> Result<Session, String> {
         let payload =
             serde_json::to_vec(&hello).map_err(|e| format!("link hello: {e}"))?;
-        write_frame(&mut stream, &Frame { kind: KIND_HELLO, flags: 0, seq: 0, payload })
+        write_frame(&mut writer, &Frame { kind: KIND_HELLO, flags: 0, seq: 0, payload })
             .map_err(|e| e.to_string())?;
-        let frame = read_frame(&mut stream).map_err(|e| e.to_string())?;
+        let mut frame = read_frame(&mut reader).map_err(|e| e.to_string())?;
+        if frame.kind == KIND_AUTH_CHALLENGE {
+            let Some(token) = token else {
+                return Err("link: server requires authentication".into());
+            };
+            let challenge: crate::payload::AuthChallenge =
+                serde_json::from_slice(&frame.payload).map_err(|e| e.to_string())?;
+            let nonce = crate::payload::parse_hex(&challenge.nonce);
+            let proof = crate::payload::auth_proof_for(token, &nonce);
+            let payload = serde_json::to_vec(&crate::payload::AuthProof { proof })
+                .map_err(|e| e.to_string())?;
+            write_frame(&mut writer, &Frame { kind: KIND_AUTH_PROOF, flags: 0, seq: 0, payload })
+                .map_err(|e| e.to_string())?;
+            frame = read_frame(&mut reader).map_err(|e| e.to_string())?;
+        }
         if frame.kind != KIND_HELLO_ACK {
             return Err(format!("link handshake: unexpected frame kind {}", frame.kind));
         }
         let ack: HelloAck = serde_json::from_slice(&frame.payload)
             .map_err(|e| format!("link handshake: bad HelloAck: {e}"))?;
         let resume_revision = ack.revision;
-        let writer = Arc::new(Mutex::new(
-            stream.try_clone().map_err(|e| e.to_string())?,
-        ));
+        let writer = Arc::new(Mutex::new(writer));
         let cursor = Arc::new(AtomicU64::new(resume_revision));
         let seq = Arc::new(AtomicU64::new(1));
         let (tx, rx) = mpsc::channel();
@@ -72,7 +132,7 @@ impl Session {
         let reader_seq = Arc::clone(&seq);
         let reader_cursor = Arc::clone(&cursor);
         std::thread::spawn(move || {
-            reader_loop(stream, tx, reader_writer, reader_seq, reader_cursor);
+            reader_loop(reader, tx, reader_writer, reader_seq, reader_cursor);
         });
         Ok(Session { writer, seq, events: rx, cursor, hello_ack: ack })
     }
@@ -176,14 +236,14 @@ impl Session {
     }
 
     pub fn shutdown(&self) {
-        let _ = self.writer.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        self.writer.lock().unwrap().shutdown_both();
     }
 }
 
 fn reader_loop<R: Read>(
     mut stream: R,
     tx: mpsc::Sender<ClientEvent>,
-    writer: Arc<Mutex<UnixStream>>,
+    writer: Arc<Mutex<ConnWriter>>,
     seq: Arc<AtomicU64>,
     cursor: Arc<AtomicU64>,
 ) {

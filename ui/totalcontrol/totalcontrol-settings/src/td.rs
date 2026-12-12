@@ -150,6 +150,8 @@ struct Response {
     engine: Option<EngineSettings>,
     #[serde(default)]
     mismatch: Option<MismatchPending>,
+    #[serde(default)]
+    users: Option<Vec<Value>>,
 }
 
 fn request_response(line: &str) -> Result<Response, String> {
@@ -241,6 +243,28 @@ pub fn answer_mismatch(choice: &str) -> Result<(), String> {
         Err(response
             .error
             .unwrap_or_else(|| "the daemon refused the answer".into()))
+    }
+}
+
+/// The public user list (name and rights, never secrets).
+pub fn users() -> Result<Vec<Value>, String> {
+    let response = request_response(r#"{"op":"users"}"#)?;
+    if response.ok {
+        Ok(response.users.unwrap_or_default())
+    } else {
+        Err(response.error.unwrap_or_else(|| "the daemon refused".into()))
+    }
+}
+
+/// Replace the user list.  Entries may carry a plaintext `token` for
+/// new or changed credentials; the daemon stores only hashes.
+pub fn set_users(users: &[Value]) -> Result<Vec<Value>, String> {
+    let line = serde_json::json!({ "op": "users", "users": users }).to_string();
+    let response = request_response(&line)?;
+    if response.ok {
+        Ok(response.users.unwrap_or_default())
+    } else {
+        Err(response.error.unwrap_or_else(|| "the daemon refused".into()))
     }
 }
 

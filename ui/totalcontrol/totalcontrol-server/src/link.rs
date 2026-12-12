@@ -22,7 +22,7 @@ use crate::backend::Backend;
 use crate::meter;
 use crate::mismatch::Slot as MismatchSlot;
 use crate::remote_session::{ChangesError, RemoteSessions};
-use crate::tcs_settings::Settings as TcsSettings;
+use crate::tcs_settings::{Rights, Settings as TcsSettings};
 
 pub fn socket_path(simulated: bool) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
@@ -79,6 +79,36 @@ pub fn broadcast(writers: &Writers, frame: Frame, exclude: Option<u64>) {
     }
 }
 
+/// Whether one record is inside a user's rights (CLIENT-SPEC §10).
+pub(crate) fn record_allowed(record: &Record, rights: &Rights) -> bool {
+    match rights {
+        Rights::Full => true,
+        Rights::ViewOnly => false,
+        Rights::Scoped(pairs) => {
+            let key = &record.0;
+            // Mixer cells and the output-fader block share the
+            // `00 <dest> <channel> <kind>` shape (kind bit 6 set).
+            if key[0] <= 2 && key[3] & 0x40 != 0 {
+                let pair = if key[1] >= 2 {
+                    ((key[1] - 2) / 2) as u32
+                } else {
+                    (key[2] / 2) as u32
+                };
+                return pairs.contains(&pair);
+            }
+            let element = u16::from_le_bytes([key[2], key[3]]);
+            let block = (element >> 12) & 0x7;
+            let property = u16::from_le_bytes([key[0], key[1]]);
+            let channel = ((element >> 4) & 0xff) as u32;
+            match block {
+                2 => property == 0x0002 && pairs.contains(&(channel / 2)),
+                3 => property == 0x0027,
+                _ => false,
+            }
+        }
+    }
+}
+
 /// Serve link sessions for the whole server run.
 pub fn serve(
     backend: Arc<Mutex<Box<dyn Backend>>>,
@@ -121,8 +151,21 @@ pub fn serve(
         page_revisions: Arc::new(Mutex::new(HashMap::new())),
         engine,
     });
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+    let tcp_enabled = settings
+        .lock()
+        .unwrap()
+        .extra
+        .get("link_tcp_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let tcp_port = settings
+        .lock()
+        .unwrap()
+        .extra
+        .get("link_port")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(7011) as u16;
+    {
         let backend = Arc::clone(&backend);
         let remote = Arc::clone(&remote);
         let epoch = Arc::clone(&epoch);
@@ -131,9 +174,67 @@ pub fn serve(
         let shared = Arc::clone(&shared);
         let endpoint = endpoint.clone();
         std::thread::spawn(move || {
-            let _ = session(stream, backend, remote, epoch, settings, mismatch, endpoint, shared);
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let reader = match stream.try_clone() {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                };
+                let backend = Arc::clone(&backend);
+                let remote = Arc::clone(&remote);
+                let epoch = Arc::clone(&epoch);
+                let settings = Arc::clone(&settings);
+                let mismatch = Arc::clone(&mismatch);
+                let shared = Arc::clone(&shared);
+                let endpoint = endpoint.clone();
+                std::thread::spawn(move || {
+                    let _ = session(
+                        Box::new(reader),
+                        Box::new(stream),
+                        PeerInfo { tcp: false, loopback: true },
+                        backend, remote, epoch, settings, mismatch, endpoint, shared,
+                    );
+                });
+            }
         });
     }
+    if tcp_enabled {
+        match std::net::TcpListener::bind(("0.0.0.0", tcp_port)) {
+            Ok(listener) => {
+                log::info!("link: TCP listening on 0.0.0.0:{tcp_port}");
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { continue };
+                    let peer = stream.peer_addr().ok();
+                    let loopback = peer.is_some_and(|a| a.ip().is_loopback());
+                    let reader = match stream.try_clone() {
+                        Ok(r) => r,
+                        Err(_) => continue,
+                    };
+                    let backend = Arc::clone(&backend);
+                    let remote = Arc::clone(&remote);
+                    let epoch = Arc::clone(&epoch);
+                    let settings = Arc::clone(&settings);
+                    let mismatch = Arc::clone(&mismatch);
+                    let shared = Arc::clone(&shared);
+                    let endpoint = endpoint.clone();
+                    std::thread::spawn(move || {
+                        let _ = session(
+                            Box::new(reader),
+                            Box::new(stream),
+                            PeerInfo { tcp: true, loopback },
+                            backend, remote, epoch, settings, mismatch, endpoint, shared,
+                        );
+                    });
+                }
+            }
+            Err(e) => log::error!("link: cannot bind TCP {tcp_port}: {e}"),
+        }
+    }
+}
+
+struct PeerInfo {
+    tcp: bool,
+    loopback: bool,
 }
 
 fn snapshot_records(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Vec<Record> {
@@ -264,7 +365,9 @@ fn write_ack(tx: &mpsc::Sender<Frame>, ack: &Ack) -> Result<(), String> {
 
 #[allow(clippy::too_many_arguments)]
 fn session(
-    mut stream: UnixStream,
+    mut reader: Box<dyn std::io::Read + Send>,
+    mut writer: Box<dyn std::io::Write + Send>,
+    peer: PeerInfo,
     backend: Arc<Mutex<Box<dyn Backend>>>,
     remote: Arc<Mutex<RemoteSessions>>,
     epoch: Arc<AtomicU64>,
@@ -273,7 +376,7 @@ fn session(
     endpoint: String,
     shared: Arc<Shared>,
 ) -> Result<(), String> {
-    let hello_frame = read_frame(&mut stream).map_err(|e| e.to_string())?;
+    let hello_frame = read_frame(&mut reader).map_err(|e| e.to_string())?;
     if hello_frame.kind != KIND_HELLO {
         return Err("link: first frame is not Hello".into());
     }
@@ -281,7 +384,7 @@ fn session(
         serde_json::from_slice(&hello_frame.payload).map_err(|e| format!("link: bad Hello: {e}"))?;
     if hello.version_major != VERSION_MAJOR {
         let _ = write_frame(
-            &mut stream,
+            &mut writer,
             &Frame {
                 kind: KIND_ERROR,
                 flags: 0,
@@ -291,13 +394,90 @@ fn session(
         );
         return Err("link: version refused".into());
     }
+    // Authentication and rights (CLIENT-SPEC §2, §10).
+    let mut rights = Rights::Full;
+    let mut user_name = "local".to_string();
+    if peer.tcp {
+        let named = hello.user_name.as_deref().filter(|s| !s.is_empty());
+        match named {
+            Some(name) => {
+                let users = settings.lock().unwrap().users();
+                let Some(user) = users.iter().find(|u| u.name == name) else {
+                    let _ = write_frame(
+                        &mut writer,
+                        &Frame { kind: KIND_ERROR, flags: 0, seq: 0, payload: b"unknown user".to_vec() },
+                    );
+                    return Err("link: unknown user".into());
+                };
+                let seed = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                let mut nonce = Vec::with_capacity(16);
+                nonce.extend_from_slice(&seed.to_be_bytes());
+                nonce.extend_from_slice(&(seed ^ nanos).to_be_bytes());
+                let nonce_hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+                write_frame(
+                    &mut writer,
+                    &Frame {
+                        kind: KIND_AUTH_CHALLENGE,
+                        flags: 0,
+                        seq: 0,
+                        payload: serde_json::to_vec(&totalcontrol_link::payload::AuthChallenge { nonce: nonce_hex })
+                            .map_err(|e| e.to_string())?,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                let proof_frame = read_frame(&mut reader).map_err(|e| e.to_string())?;
+                if proof_frame.kind != KIND_AUTH_PROOF {
+                    return Err("link: expected auth proof".into());
+                }
+                let proof: totalcontrol_link::payload::AuthProof =
+                    serde_json::from_slice(&proof_frame.payload).map_err(|e| e.to_string())?;
+                let expected = crate::tcs_settings::auth_proof(&user.token_hash, &nonce);
+                if proof.proof != expected {
+                    let _ = write_frame(
+                        &mut writer,
+                        &Frame { kind: KIND_ERROR, flags: 0, seq: 0, payload: b"authentication failed".to_vec() },
+                    );
+                    return Err("link: authentication failed".into());
+                }
+                rights = user.rights.clone();
+                user_name = name.to_string();
+            }
+            None if !peer.loopback => {
+                let _ = write_frame(
+                    &mut writer,
+                    &Frame { kind: KIND_ERROR, flags: 0, seq: 0, payload: b"authentication required".to_vec() },
+                );
+                return Err("link: authentication required".into());
+            }
+            None => {}
+        }
+    }
+    // Clamp a scoped right to the pairs the served unit has.
+    if let Rights::Scoped(pairs) = &mut rights {
+        let records = snapshot_records(&backend);
+        let (identity, _) = device_identity(&backend);
+        let model = if identity.model.is_empty() {
+            "Fireface UCX"
+        } else {
+            identity.model.as_str()
+        };
+        let scene = totalcontrol_link::project::records_to_scene(model, &records);
+        let pair_count = (scene.outputs.len() / 2) as u32;
+        pairs.retain(|p| *p < pair_count);
+        if pairs.is_empty() {
+            rights = Rights::ViewOnly;
+        }
+    }
     let session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let my_epoch = epoch.load(Ordering::SeqCst);
     let (link_id, cursor) = remote.lock().unwrap().link_open();
-    let reader = stream.try_clone().map_err(|e| e.to_string())?;
     let (out_tx, out_rx) = mpsc::channel::<Frame>();
     std::thread::spawn(move || {
-        let mut w = stream;
+        let mut w = writer;
         let mut seq: u32 = 0;
         for mut frame in out_rx.iter() {
             frame.seq = seq;
@@ -313,7 +493,7 @@ fn session(
     }
     let result = run_session(
         &out_tx, reader, &backend, &remote, &epoch, &settings, &mismatch, &endpoint, &shared,
-        my_epoch, link_id, cursor, session_id, &hello,
+        my_epoch, link_id, cursor, session_id, &hello, &rights, &user_name,
     );
     {
         let mut writers = shared.writers.lock().unwrap();
@@ -347,7 +527,7 @@ fn session(
 #[allow(clippy::too_many_arguments)]
 fn run_session(
     out: &mpsc::Sender<Frame>,
-    reader: UnixStream,
+    reader: Box<dyn std::io::Read + Send>,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
     epoch: &Arc<AtomicU64>,
@@ -360,6 +540,8 @@ fn run_session(
     cursor: u64,
     _session_id: u64,
     hello: &Hello,
+    rights: &Rights,
+    user_name: &str,
 ) -> Result<(), String> {
     let (device, capabilities) = device_identity(backend);
     let present_units = if device.model.is_empty() { Vec::new() } else { vec![device.clone()] };
@@ -372,10 +554,38 @@ fn run_session(
         device,
         present_units,
         capabilities,
-        user_name: "local".into(),
-        rights: "full".into(),
-        scope_pairs: Vec::new(),
-        users: Vec::new(),
+        user_name: user_name.to_string(),
+        rights: match rights {
+            Rights::Full => "full".to_string(),
+            Rights::ViewOnly => "view-only".to_string(),
+            Rights::Scoped(_) => "scoped".to_string(),
+        },
+        scope_pairs: match rights {
+            Rights::Scoped(pairs) => pairs.clone(),
+            _ => Vec::new(),
+        },
+        users: if rights.is_full() {
+            settings
+                .lock()
+                .unwrap()
+                .users()
+                .iter()
+                .map(|u| UserInfo {
+                    name: u.name.clone(),
+                    rights: match &u.rights {
+                        Rights::Full => "full".to_string(),
+                        Rights::ViewOnly => "view-only".to_string(),
+                        Rights::Scoped(_) => "scoped".to_string(),
+                    },
+                    scope_pairs: match &u.rights {
+                        Rights::Scoped(pairs) => pairs.clone(),
+                        _ => Vec::new(),
+                    },
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
     };
     send(
         out,
@@ -438,17 +648,17 @@ fn run_session(
                 }
                 KIND_SET | KIND_SET_BATCH => {
                     let gesture = parse_batch(frame).map(|b| b.gesture_id).unwrap_or(0);
-                    apply_batch(out, frame, &pending[i + 1..], backend, remote, link_id, &mut dedupe)?;
+                    apply_batch(out, frame, &pending[i + 1..], backend, remote, link_id, &mut dedupe, rights)?;
                     if gesture != 0 {
                         gesture_open = true;
                         last_gesture_touch = std::time::Instant::now();
                     }
                 }
                 KIND_ACTION => {
-                    handle_action(out, frame, backend, remote, link_id, &mut dedupe, &shared.engine)?;
+                    handle_action(out, frame, backend, remote, link_id, &mut dedupe, &shared.engine, rights)?;
                 }
                 KIND_SETTINGS => {
-                    handle_settings(out, frame, backend, settings, remote, endpoint, shared)?;
+                    handle_settings(out, frame, backend, settings, remote, endpoint, shared, rights)?;
                 }
                 KIND_DIALOG_ACCEPT => {
                     handle_dialog_accept(out, frame, link_id, shared);
@@ -483,7 +693,9 @@ fn run_session(
             return Ok(());
         }
         // Startup mismatch offer.
-        offer_mismatch(out, mismatch, link_id, shared);
+        if rights.is_full() {
+            offer_mismatch(out, mismatch, link_id, shared);
+        }
         if gesture_open && last_gesture_touch.elapsed() > Duration::from_millis(700) {
             backend.lock().unwrap().journal_close_gesture();
             gesture_open = false;
@@ -700,6 +912,7 @@ fn apply_batch(
     remote: &Arc<Mutex<RemoteSessions>>,
     link_id: u64,
     dedupe: &mut Dedupe,
+    rights: &Rights,
 ) -> Result<(), String> {
     let Some(batch) = parse_batch(frame) else {
         return Ok(());
@@ -707,6 +920,22 @@ fn apply_batch(
     let current_revision = remote.lock().unwrap().current_index();
     if let Some((ack, _)) = dedupe.get(batch.request_id) {
         let ack = ack.clone();
+        write_ack(out, &ack)?;
+        return Ok(());
+    }
+    if !rights.is_full()
+        && (matches!(rights, Rights::ViewOnly)
+            || batch.records.iter().any(|r| !record_allowed(r, rights)))
+    {
+        let ack = Ack {
+            request_id: batch.request_id,
+            outcome: AckOutcome::Refused,
+            revision: current_revision,
+            reason: Some("outside scope".into()),
+            applied: None,
+            failed: None,
+        };
+        dedupe.put(ack.clone(), None);
         write_ack(out, &ack)?;
         return Ok(());
     }
@@ -778,6 +1007,7 @@ fn handle_action(
     link_id: u64,
     dedupe: &mut Dedupe,
     engine: &EngineShared,
+    rights: &Rights,
 ) -> Result<(), String> {
     let Ok(request) = serde_json::from_slice::<ActionRequest>(&frame.payload) else {
         return Ok(());
@@ -789,6 +1019,19 @@ fn handle_action(
         if let Some(result) = &result {
             write_result(out, result)?;
         }
+        return Ok(());
+    }
+    if !rights.allows_action(&request.name) {
+        let ack = Ack {
+            request_id: request.request_id,
+            outcome: AckOutcome::Refused,
+            revision: remote.lock().unwrap().current_index(),
+            reason: Some("outside scope".into()),
+            applied: None,
+            failed: None,
+        };
+        dedupe.put(ack.clone(), None);
+        write_ack(out, &ack)?;
         return Ok(());
     }
     let (outcome, reason, applied, failed, result) =
@@ -1089,6 +1332,7 @@ fn handle_settings(
     remote: &Arc<Mutex<RemoteSessions>>,
     endpoint: &str,
     shared: &Shared,
+    rights: &Rights,
 ) -> Result<(), String> {
     let Ok(request) = serde_json::from_slice::<SettingsRequest>(&frame.payload) else {
         return Ok(());
@@ -1096,6 +1340,26 @@ fn handle_settings(
     let page = request.page.clone();
     let mut errors: Vec<String> = Vec::new();
     let mut ok = true;
+    if !rights.is_full() {
+        let result = SettingsResult {
+            request_id: request.request_id,
+            op: request.op.clone(),
+            page: page.clone(),
+            ok: false,
+            revision: 0,
+            data: None,
+            errors: vec!["outside scope".into()],
+        };
+        return send(
+            out,
+            Frame {
+                kind: KIND_SETTINGS_RESULT,
+                flags: 0,
+                seq: 0,
+                payload: serde_json::to_vec(&result).map_err(|e| e.to_string())?,
+            },
+        );
+    }
     if request.op == "set" {
         let change = request.change.clone().unwrap_or(serde_json::Value::Null);
         match apply_settings_page(&page, &change, backend, settings, remote, endpoint) {
@@ -1236,7 +1500,7 @@ fn settings_page_data(
                 "link_port": 7011,
                 "remote_clients": remote.lock().unwrap().client_ips().iter().map(|ip| ip.to_string()).collect::<Vec<_>>(),
                 "link_sessions": shared.writers.lock().unwrap().len(),
-                "users": [],
+                "users": settings.lock().unwrap().public_users(),
             })
         }
         _ => serde_json::json!({}),
@@ -1360,6 +1624,12 @@ fn apply_settings_page(
         }
         "remote_clients" => {
             let mut state = settings.lock().unwrap();
+            if let Some(users) = obj.get("users") {
+                let arr = users
+                    .as_array()
+                    .ok_or("users must be a list")?;
+                state.replace_users(arr)?;
+            }
             if let Some(port) = obj.get("remote_port") {
                 state.extra.insert("remote_port".into(), port.clone());
             }
@@ -1421,8 +1691,11 @@ mod tests {
                 let mm = Arc::clone(&mismatch);
                 let sh = Arc::clone(&shared);
                 std::thread::spawn(move || {
+                    let reader = stream.try_clone().unwrap();
                     let _ = session(
-                        stream,
+                        Box::new(reader),
+                        Box::new(stream),
+                        PeerInfo { tcp: false, loopback: true },
                         b,
                         r,
                         Arc::new(AtomicU64::new(1)),
@@ -1543,6 +1816,97 @@ mod tests {
         assert!(undone, "undo reverted the write");
         client.shutdown();
         let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+
+    #[test]
+    fn tcp_scoped_user_inside_and_outside_scope() {
+        use crate::backend::BlobBackend;
+        use totalcontrol_link::payload::cell_level_record;
+        let backend: Arc<Mutex<Box<dyn Backend>>> =
+            Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
+        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let settings = Arc::new(Mutex::new({
+            let mut st = TcsSettings::default();
+            st.set_users(&[TcsSettings::make_user(
+                "singer",
+                "pw-singer",
+                crate::tcs_settings::Rights::Scoped(vec![0]),
+            )]);
+            st
+        }));
+        let mismatch = Arc::new(MismatchSlot::new());
+        let shared = Arc::new(Shared {
+            writers: Arc::new(Mutex::new(Vec::new())),
+            dialog: Arc::new(Mutex::new(DialogState::default())),
+            page_revisions: Arc::new(Mutex::new(HashMap::new())),
+            engine: Arc::new(EngineShared::new()),
+        });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        {
+            let backend = Arc::clone(&backend);
+            let remote = Arc::clone(&remote);
+            let settings = Arc::clone(&settings);
+            let mismatch = Arc::clone(&mismatch);
+            let shared = Arc::clone(&shared);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(stream) = stream else { continue };
+                    let reader = stream.try_clone().unwrap();
+                    let backend = Arc::clone(&backend);
+                    let remote = Arc::clone(&remote);
+                    let settings = Arc::clone(&settings);
+                    let mismatch = Arc::clone(&mismatch);
+                    let shared = Arc::clone(&shared);
+                    std::thread::spawn(move || {
+                        let _ = session(
+                            Box::new(reader),
+                            Box::new(stream),
+                            PeerInfo { tcp: true, loopback: false },
+                            backend,
+                            remote,
+                            Arc::new(AtomicU64::new(1)),
+                            settings,
+                            mismatch,
+                            "127.0.0.1:7010".into(),
+                            shared,
+                        );
+                    });
+                }
+            });
+        }
+        // Wrong token refused.
+        let mut bad_hello = Hello::new("bad".into());
+        bad_hello.user_name = Some("singer".into());
+        assert!(Session::connect_tcp(&addr, bad_hello, Some("wrong")).is_err());
+        // Right token: scoped session.
+        let mut hello = Hello::new("gui".into());
+        hello.user_name = Some("singer".into());
+        let client = Session::connect_tcp(&addr, hello, Some("pw-singer")).unwrap();
+        assert_eq!(client.hello_ack.rights, "scoped");
+        assert_eq!(client.hello_ack.scope_pairs, vec![0]);
+        let _ = next_snapshot(&client);
+        // Inside scope: cell into pair 0.
+        client
+            .send_set_batch(&[cell_level_record(0, 0, false, -6.0)], 1, 0, false)
+            .unwrap();
+        // Outside scope: cell into pair 3.
+        client
+            .send_set_batch(&[cell_level_record(6, 0, false, -6.0)], 2, 0, false)
+            .unwrap();
+        let mut outcomes = std::collections::HashMap::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && outcomes.len() < 2 {
+            if let Ok(ClientEvent::Ack(ack)) =
+                client.events.recv_timeout(Duration::from_millis(200))
+            {
+                outcomes.insert(ack.request_id, ack.outcome);
+            }
+        }
+        assert!(matches!(outcomes.get(&1), Some(AckOutcome::Applied)), "inside applied: {outcomes:?}");
+        assert!(matches!(outcomes.get(&2), Some(AckOutcome::Refused)), "outside refused: {outcomes:?}");
+        client.shutdown();
     }
 
     #[test]

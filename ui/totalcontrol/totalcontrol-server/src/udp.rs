@@ -458,6 +458,7 @@ fn apply_worker(
     results: Sender<ApplyOutcome>,
     epoch: Option<Arc<AtomicU64>>,
     state_fetch_waiting: Arc<AtomicUsize>,
+    remote: Arc<Mutex<RemoteSessions>>,
 ) {
     while let Ok(job) = jobs.recv() {
         // A state fetch has priority over the set backlog.  Finish the set
@@ -496,9 +497,15 @@ fn apply_worker(
             job.key,
             job.writes.len()
         );
+        let rights = remote.lock().map(|r| r.udp_rights(job.key)).unwrap_or(crate::tcs_settings::Rights::Full);
+        let writes: Vec<_> = job
+            .writes
+            .into_iter()
+            .filter(|record| crate::link::record_allowed(record, &rights))
+            .collect();
         let Some(delta) = apply_job(
             &backend,
-            &job.writes,
+            &writes,
             epoch
                 .as_ref()
                 .map(|epoch| (epoch.as_ref(), job.epoch)),
@@ -524,8 +531,7 @@ fn apply_worker(
             epoch: job.epoch,
             sequence: job.sequence,
             delta,
-            direct: job
-                .writes
+            direct: writes
                 .iter()
                 .filter(|(key, _)| !is_session_record(key))
                 .map(|(key, _)| *key)
@@ -683,6 +689,7 @@ fn serve_with_stop(
     let worker_backend = Arc::clone(&backend);
     let worker_epoch = session_epoch.as_ref().map(Arc::clone);
     let worker_fetch_gate = Arc::clone(&state_fetch_waiting);
+    let worker_remote = Arc::clone(&remote);
     if let Err(error) = std::thread::Builder::new()
         .name("remote-apply".into())
         .spawn(move || {
@@ -692,6 +699,7 @@ fn serve_with_stop(
                 result_tx,
                 worker_epoch,
                 worker_fetch_gate,
+                worker_remote,
             )
         })
     {

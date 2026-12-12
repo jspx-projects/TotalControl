@@ -102,6 +102,18 @@ pub struct ActionResult {
     pub data: Option<String>,
 }
 
+/// Server challenge for TCP authentication (CLIENT-SPEC §2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthChallenge {
+    pub nonce: String,
+}
+
+/// Client proof answer to one challenge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthProof {
+    pub proof: String,
+}
+
 /// One settings-plane request (CLIENT-SPEC §9).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsRequest {
@@ -402,4 +414,26 @@ mod tests {
         assert_eq!(MeterFrame::decode(&frame.encode()), Some(frame));
         assert_eq!(MeterFrame::decode(&[0u8; 10]), None);
     }
+}
+
+
+pub fn parse_hex(hex: &str) -> Vec<u8> {
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = char::from(pair[0]).to_digit(16).unwrap_or(0);
+        let lo = char::from(pair[1]).to_digit(16).unwrap_or(0);
+        out.push(((hi << 4) | lo) as u8);
+    }
+    out
+}
+
+/// HMAC proof under sha256(token) over the server nonce (hex).
+pub fn auth_proof_for(token: &str, nonce: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Digest;
+    let key = sha2::Sha256::digest(token.as_bytes());
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key).expect("hmac key");
+    mac.update(nonce);
+    mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }

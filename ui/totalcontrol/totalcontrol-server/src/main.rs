@@ -2462,6 +2462,7 @@ fn main() {
         apply_barrier,
         control,
         present,
+        Arc::clone(&tcs_settings),
     );
     let _ = udp_thread.join();
 }

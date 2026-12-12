@@ -299,3 +299,243 @@ mod tests {
         assert_eq!(value["units"]["v"]["startup_sync"], "totalcontrol");
     }
 }
+
+// ---------------------------------------------------------------------
+// Users and rights (CLIENT-SPEC §10).
+
+/// One client's rights class.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Rights {
+    #[default]
+    Full,
+    ViewOnly,
+    /// May write only to these submix pair indices.
+    Scoped(Vec<u32>),
+}
+
+impl Rights {
+    pub fn from_json(v: &serde_json::Value) -> Rights {
+        match v {
+            serde_json::Value::String(s) if s == "view-only" => Rights::ViewOnly,
+            serde_json::Value::Object(o) => {
+                let pairs: Vec<u32> = o
+                    .get("submix")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect())
+                    .unwrap_or_default();
+                Rights::Scoped(pairs)
+            }
+            _ => Rights::Full,
+        }
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Rights::Full => serde_json::json!("full"),
+            Rights::ViewOnly => serde_json::json!("view-only"),
+            Rights::Scoped(pairs) => serde_json::json!({ "submix": pairs }),
+        }
+    }
+
+    pub fn is_full(&self) -> bool {
+        matches!(self, Rights::Full)
+    }
+
+    /// Whether this right may perform the named action.
+    pub fn allows_action(&self, name: &str) -> bool {
+        match self {
+            Rights::Full => true,
+            Rights::ViewOnly => false,
+            Rights::Scoped(_) => name == "set_trim" || name == "undo" || name == "redo",
+        }
+    }
+}
+
+/// One user entry: name, Remote passkey, link token hash, rights.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserEntry {
+    pub name: String,
+    /// RME passkey (word) for the Remote token check.
+    pub passkey: u32,
+    /// SHA-256 of the token, hex.  The link HMAC key.
+    pub token_hash: String,
+    pub rights: Rights,
+}
+
+fn crc_table(poly: u32) -> [u32; 256] {
+    let mut table = [0u32; 256];
+    for (i, entry) in table.iter_mut().enumerate() {
+        let mut crc = (i as u32) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ poly } else { crc << 1 };
+        }
+        *entry = crc;
+    }
+    table
+}
+
+fn crc_feed(table: &[u32; 256], mut crc: u32, bytes: &[u8]) -> u32 {
+    for &b in bytes {
+        crc = (crc << 8) ^ table[(((crc >> 24) as u8) ^ b) as usize];
+    }
+    crc
+}
+
+/// The RME passkey hash of a password token (REMOTE-PROTOCOL-SPEC §3.2).
+pub fn passkey_for(token: &str) -> u32 {
+    let table = crc_table(0x0890_61db);
+    let mut crc = crc_feed(&table, 0, &[0x28, 0x2b, 0x2e, 0x31]);
+    crc = crc_feed(&table, crc, token.as_bytes());
+    crc
+}
+
+/// The Remote token for one user under one device-list polynomial.
+pub fn remote_token(name: &str, passkey: u32, polynomial: u32) -> u32 {
+    let table = crc_table(polynomial);
+    let mut crc = crc_feed(&table, 0, name.as_bytes());
+    let passkey_bytes = [
+        ((passkey >> 16) & 0xff) as u8,
+        ((passkey >> 24) & 0xff) as u8,
+        ((passkey >> 8) & 0xff) as u8,
+        (passkey & 0xff) as u8,
+    ];
+    crc = crc_feed(&table, crc, &passkey_bytes);
+    crc & 0x7fff_ffff
+}
+
+/// SHA-256 hex of a token; the stored link credential form.
+pub fn token_hash(token: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(token.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The link challenge-response proof: HMAC-SHA256 under the stored
+/// token hash over the server nonce, hex.
+pub fn auth_proof(token_hash_hex: &str, nonce: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let key = hex_decode(token_hash_hex);
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("hmac key");
+    mac.update(nonce);
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn hex_decode(hex: &str) -> Vec<u8> {
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = char::from(pair[0]).to_digit(16).unwrap_or(0);
+        let lo = char::from(pair[1]).to_digit(16).unwrap_or(0);
+        out.push(((hi << 4) | lo) as u8);
+    }
+    out
+}
+
+impl Settings {
+    /// The user list from the settings document.
+    pub fn users(&self) -> Vec<UserEntry> {
+        let Some(arr) = self.extra.get("users").and_then(|v| v.as_array()) else {
+            return Vec::new();
+        };
+        arr.iter()
+            .filter_map(|u| {
+                Some(UserEntry {
+                    name: u.get("name")?.as_str()?.to_string(),
+                    passkey: u.get("passkey").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    token_hash: u.get("token_hash").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    rights: Rights::from_json(u.get("rights").unwrap_or(&serde_json::Value::Null)),
+                })
+            })
+            .collect()
+    }
+
+    /// Replace the user list.  Entries carry hashes only.
+    pub fn set_users(&mut self, users: &[UserEntry]) {
+        let arr: Vec<serde_json::Value> = users
+            .iter()
+            .map(|u| {
+                serde_json::json!({
+                    "name": u.name,
+                    "passkey": u.passkey,
+                    "token_hash": u.token_hash,
+                    "rights": u.rights.to_json(),
+                })
+            })
+            .collect();
+        self.extra.insert("users".into(), serde_json::Value::Array(arr));
+    }
+
+    /// Build a user entry from a plaintext token (settings write path).
+    pub fn make_user(name: &str, token: &str, rights: Rights) -> UserEntry {
+        UserEntry {
+            name: name.to_string(),
+            passkey: passkey_for(token),
+            token_hash: token_hash(token),
+            rights,
+        }
+    }
+
+    pub fn user_by_name(&self, name: &str) -> Option<UserEntry> {
+        self.users().into_iter().find(|u| u.name == name)
+    }
+}
+
+#[cfg(test)]
+mod user_tests {
+    use super::*;
+
+    #[test]
+    fn token_shapes_are_stable() {
+        // Round trip only: the CRC forms are internal-consistent;
+        // TMFX interop is verified against the captured client token.
+        let passkey = passkey_for("secret");
+        let token = remote_token("alice", passkey, 0x1234_5678);
+        assert_eq!(token, remote_token("alice", passkey, 0x1234_5678));
+        assert_ne!(token, remote_token("bob", passkey, 0x1234_5678));
+        assert_eq!(token_hash("secret").len(), 64);
+        let proof = auth_proof(&token_hash("secret"), b"nonce");
+        assert_eq!(proof.len(), 64);
+        assert_ne!(proof, auth_proof(&token_hash("other"), b"nonce"));
+    }
+}
+
+impl Settings {
+    /// Replace the user list from settings-write entries:
+    /// `[{name, token?, rights}]`.  An entry without a token keeps the
+    /// existing hashes for that name; an unknown name without a token
+    /// refuses the whole replace.
+    pub fn replace_users(&mut self, entries: &[serde_json::Value]) -> Result<(), String> {
+        let existing = self.users();
+        let mut out: Vec<UserEntry> = Vec::new();
+        for entry in entries {
+            let name = entry
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or("user entry without a name")?
+                .to_string();
+            let rights = Rights::from_json(entry.get("rights").unwrap_or(&serde_json::Value::Null));
+            if let Some(token) = entry.get("token").and_then(|v| v.as_str()).filter(|t| !t.is_empty()) {
+                out.push(Self::make_user(&name, token, rights));
+            } else if let Some(old) = existing.iter().find(|u| u.name == name) {
+                out.push(UserEntry { rights, ..old.clone() });
+            } else {
+                return Err(format!("user {name} needs a token"));
+            }
+        }
+        self.set_users(&out);
+        Ok(())
+    }
+
+    /// The public user list for display: name and rights, no secrets.
+    pub fn public_users(&self) -> Vec<serde_json::Value> {
+        self.users()
+            .iter()
+            .map(|u| serde_json::json!({ "name": u.name, "rights": u.rights.to_json() }))
+            .collect()
+    }
+}
