@@ -281,7 +281,14 @@ fn handle_control(
                 head.drain(..length);
                 continue;
             }
-            let writes = decode_records(&head[udp::HEADER_LEN..length]);
+            let rights = remote
+                .lock()
+                .map(|remote| remote.udp_rights(key))
+                .unwrap_or(crate::tcs_settings::Rights::Full);
+            let writes: Vec<_> = decode_records(&head[udp::HEADER_LEN..length])
+                .into_iter()
+                .filter(|record| crate::link::record_allowed(record, &rights))
+                .collect();
             let delta = match backend.lock() {
                 Ok(mut backend) => udp::apply_set(&mut **backend, &writes),
                 Err(_) => Vec::new(),
@@ -375,6 +382,7 @@ fn handle(
     barrier: Arc<ApplyBarrier>,
     control: Arc<Mutex<ControlRegistry>>,
     present: Arc<AtomicBool>,
+    settings: Arc<Mutex<crate::tcs_settings::Settings>>,
 ) {
     let peer_addr = stream.peer_addr().ok();
     let peer = peer_addr
@@ -469,6 +477,31 @@ fn handle(
                     stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-length: 0\r\n\r\n");
                 return;
             }
+            // User authentication (REMOTE-PROTOCOL-SPEC §3.2): when
+            // users are configured the ?t=all suffix must be a valid
+            // user token.  No users configured keeps the open behavior.
+            let rights = {
+                let users = settings.lock().unwrap().users();
+                if users.is_empty() {
+                    crate::tcs_settings::Rights::Full
+                } else {
+                    let suffix = path.split("?t=all").nth(1).unwrap_or("");
+                    let token: Option<u32> = suffix.parse().ok();
+                    match token.and_then(|t| {
+                        users
+                            .iter()
+                            .find(|u| crate::tcs_settings::remote_token(&u.name, u.passkey, device.id) == t)
+                    }) {
+                        Some(user) => user.rights.clone(),
+                        None => {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-length: 18\r\n\r\nError:UnknownUser\0",
+                            );
+                            return;
+                        }
+                    }
+                }
+            };
             // A full state pool returns an empty body, not an error.
             let has_room = match remote.lock() {
                 Ok(remote) => remote.has_state_room(),
@@ -488,7 +521,7 @@ fn handle(
                 // and the session cursor are taken together.
                 let _fetch_gate = FetchGate::enter(&state_fetch_waiting);
                 let allocation = match remote.lock() {
-                    Ok(mut remote) => remote.allocate_state(peer_ip),
+                    Ok(mut remote) => remote.allocate_state_rights(peer_ip, rights),
                     Err(_) => return,
                 };
                 match allocation {
@@ -550,6 +583,7 @@ pub fn serve(
     barrier: Arc<ApplyBarrier>,
     control: Arc<Mutex<ControlRegistry>>,
     present: Arc<AtomicBool>,
+    settings: Arc<Mutex<crate::tcs_settings::Settings>>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
@@ -567,6 +601,7 @@ pub fn serve(
                 let barrier = Arc::clone(&barrier);
                 let control = Arc::clone(&control);
                 let present = Arc::clone(&present);
+                let settings = Arc::clone(&settings);
                 let active = Arc::clone(&active);
                 thread::spawn(move || {
                     struct Active(Arc<AtomicUsize>);
@@ -585,6 +620,7 @@ pub fn serve(
                         barrier,
                         control,
                         present,
+                        settings,
                     )
                 });
             }
@@ -730,6 +766,7 @@ mod tests {
             barrier,
             Arc::new(Mutex::new(ControlRegistry::new())),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(crate::tcs_settings::Settings::default())),
         );
         let response = client.join().unwrap();
         assert!(
@@ -827,6 +864,7 @@ mod tests {
             Arc::clone(&barrier),
             Arc::new(Mutex::new(ControlRegistry::new())),
             Arc::new(AtomicBool::new(true)),
+            Arc::new(Mutex::new(crate::tcs_settings::Settings::default())),
         );
 
         let response = client.join().unwrap();
@@ -922,6 +960,7 @@ mod tests {
             Arc::clone(&barrier),
             Arc::new(Mutex::new(ControlRegistry::new())),
             Arc::new(AtomicBool::new(true)),
+            Arc::new(Mutex::new(crate::tcs_settings::Settings::default())),
         );
         let bodies = client.join().unwrap();
         assert_eq!(bodies.len(), 2);

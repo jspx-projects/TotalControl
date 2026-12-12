@@ -143,18 +143,27 @@ fn main() -> iced::Result {
     });
 
     let start_view = parse_view(&args);
-    // `--connect [path]`: run as a TCS link client (read-only in slice 1).
-    // No path means the standard runtime socket (mock socket under --mock).
-    let link_path: Option<std::path::PathBuf> = if args.iter().any(|a| a == "--connect") {
+    // `--connect [path|tcp://host:port]`: run as a TCS link client.
+    // No path means the standard runtime socket (mock socket under
+    // --mock).  Without the flag, a running TCS link socket selects
+    // link mode automatically; the direct device path remains only
+    // for machines with no TCS socket present.
+    let default_link = std::env::var_os("XDG_RUNTIME_DIR").map(|base| {
+        std::path::PathBuf::from(base)
+            .join("totalcontrol")
+            .join(if mock { "link-mock.sock" } else { "link.sock" })
+    });
+    let link_path: Option<String> = if args.iter().any(|a| a == "--connect") {
         let given = arg_value(&args, "--connect").filter(|v| !v.starts_with("--"));
         match given {
-            Some(v) => Some(std::path::PathBuf::from(v)),
-            None => std::env::var_os("XDG_RUNTIME_DIR").map(|base| {
-                std::path::PathBuf::from(base)
-                    .join("totalcontrol")
-                    .join(if mock { "link-mock.sock" } else { "link.sock" })
-            }),
+            Some(v) => Some(v),
+            None => default_link.as_ref().map(|p| p.to_string_lossy().into_owned()),
         }
+    } else if !mock {
+        default_link
+            .as_ref()
+            .filter(|p| p.exists())
+            .map(|p| p.to_string_lossy().into_owned())
     } else {
         None
     };

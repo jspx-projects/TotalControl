@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use log::warn;
 
 use crate::record::{Key, Record, Value};
+use crate::tcs_settings::Rights;
 
 /// State sessions per device.
 pub const STATE_SESSION_MAX: usize = 10;
@@ -138,18 +139,20 @@ pub struct Allocation {
     pub udp: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct StateSlot {
     id: u16,
     countdown: u32,
+    rights: Rights,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct UdpSlot {
     key: ClientKey,
     countdown: u32,
     /// The next change-log index this session has not received.
     cursor: u64,
+    rights: Rights,
 }
 
 /// Which session wrote one change-log record.
@@ -207,8 +210,8 @@ impl Default for RemoteSessions {
 impl RemoteSessions {
     pub fn new() -> Self {
         Self {
-            state: [None; STATE_SESSION_MAX],
-            udp: [None; UDP_ENTRY_MAX],
+            state: std::array::from_fn(|_| None),
+            udp: std::array::from_fn(|_| None),
             next_id: 0,
             changes: VecDeque::new(),
             write_index: 0,
@@ -248,6 +251,11 @@ impl RemoteSessions {
     /// `None` means all ten state sessions are occupied; the caller returns
     /// the empty `?t=all` body.
     pub fn allocate_state(&mut self, ip: IpAddr) -> Option<Allocation> {
+        self.allocate_state_rights(ip, Rights::Full)
+    }
+
+    /// Allocate with the authenticated user's rights attached.
+    pub fn allocate_state_rights(&mut self, ip: IpAddr, rights: Rights) -> Option<Allocation> {
         let slot = match self.state.iter().position(Option::is_none) {
             Some(slot) => slot,
             None => {
@@ -264,6 +272,7 @@ impl RemoteSessions {
         self.state[slot] = Some(StateSlot {
             id,
             countdown: STATE_SESSION_TICKS,
+            rights,
         });
         let key = ClientKey { ip, nonce: id };
         let udp = self.alloc_udp(key);
@@ -273,7 +282,7 @@ impl RemoteSessions {
     /// Add a UDP entry with an explicit nonce.  The state-session pools share
     /// the nonce; this is the test and recovery entry point.
     pub fn register_udp(&mut self, key: ClientKey) -> bool {
-        if self.udp.iter().any(|slot| slot.is_some_and(|s| s.key == key)) {
+        if self.udp.iter().any(|slot| slot.as_ref().is_some_and(|s| s.key == key)) {
             self.touch_udp(key);
             return true;
         }
@@ -284,17 +293,36 @@ impl RemoteSessions {
         let Some(slot) = self.udp.iter().position(Option::is_none) else {
             return false;
         };
+        let rights = self
+            .state
+            .iter()
+            .flatten()
+            .find(|state| state.id == key.nonce)
+            .map(|state| state.rights.clone())
+            .unwrap_or(Rights::Full);
         self.udp[slot] = Some(UdpSlot {
             key,
             countdown: UDP_ENTRY_TICKS,
             cursor: self.write_index,
+            rights,
         });
         true
     }
 
+    /// The rights of the session behind one UDP key (Full when the
+    /// session is unknown or carries no authenticated user).
+    pub fn udp_rights(&self, key: ClientKey) -> Rights {
+        self.udp
+            .iter()
+            .flatten()
+            .find(|slot| slot.key == key)
+            .map(|slot| slot.rights.clone())
+            .unwrap_or(Rights::Full)
+    }
+
     /// Whether a UDP frame with this key belongs to a live session.
     pub fn contains(&self, key: ClientKey) -> bool {
-        self.udp.iter().any(|slot| slot.is_some_and(|s| s.key == key))
+        self.udp.iter().any(|slot| slot.as_ref().is_some_and(|s| s.key == key))
     }
 
     /// A frame is about to be sent to this session; clear its 2 s countdown.
@@ -476,7 +504,7 @@ impl RemoteSessions {
 
     /// Drop a session's UDP entry.  Its state session follows its countdown.
     pub fn remove_udp(&mut self, key: ClientKey) {
-        if let Some(slot) = self.udp.iter().position(|slot| slot.is_some_and(|s| s.key == key)) {
+        if let Some(slot) = self.udp.iter().position(|slot| slot.as_ref().is_some_and(|s| s.key == key)) {
             self.udp[slot] = None;
         }
     }
@@ -517,8 +545,8 @@ impl RemoteSessions {
     }
 
     fn clear(&mut self) {
-        self.state = [None; STATE_SESSION_MAX];
-        self.udp = [None; UDP_ENTRY_MAX];
+        self.state = std::array::from_fn(|_| None);
+        self.udp = std::array::from_fn(|_| None);
         self.next_id = 0;
         self.changes.clear();
         self.write_index = 0;

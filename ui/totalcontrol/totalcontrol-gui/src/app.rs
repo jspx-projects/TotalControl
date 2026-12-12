@@ -2396,6 +2396,8 @@ pub enum Message {
     ClearOscLog,
     /// Settings sheet: start/stop the OSC surface.
     SetOscEnabled(bool),
+    SetArcEnabled(bool),
+    SetArcDevice(String),
     /// Settings sheet: choose the classic banked or Global OSC dialect.
     SetOscMode(crate::osc::OscDialect),
     OscRecvPortChanged(String),
@@ -2960,6 +2962,8 @@ pub struct TotalControl {
     /// Whether the OSC surface is enabled, independent of `osc_config` so
     /// the settings sheet can start and stop it at runtime.
     pub osc_enabled: bool,
+    pub arc_enabled: bool,
+    pub arc_device_text: String,
     pub osc_recv_port: u16,
     pub osc_send_port: u16,
     /// Feedback destination.  Loopback keeps the receive socket on
@@ -3597,8 +3601,8 @@ pub fn new_with_device(
 /// Build the application state against a TCS link session (`--connect`).
 /// The GUI opens no device.  On connection failure it falls back to the
 /// simulation with the failure as its first notice.
-pub fn new_with_link(path: std::path::PathBuf) -> TotalControl {
-    match crate::link_client::connect(&path) {
+pub fn new_with_link(target: String) -> TotalControl {
+    match crate::link_client::connect(&target) {
         Ok(init) => new_with_device_handle(init.device, false, None, Some(init.handle)),
         Err(error) => {
             eprintln!("{error}; falling back to the simulation");
@@ -3788,6 +3792,8 @@ fn new_with_device_handle(
         hovered_strip: None,
         osc_config,
         osc_enabled,
+        arc_enabled: false,
+        arc_device_text: String::new(),
         osc_recv_port,
         osc_send_port,
         osc_send_host,
@@ -4361,6 +4367,8 @@ pub fn host_settings_of(state: &TotalControl) -> crate::host_settings::HostSetti
     settings.engine_force_rate = Some(state.engine_force_rate);
     settings.engine_rate_mode = Some(state.engine_rate_mode);
     settings.osc_enabled = state.osc_enabled;
+    settings.arc_enabled = state.arc_enabled;
+    settings.arc_device_key = state.arc_device_text.clone();
     settings.osc_mode = state.osc_dialect;
     settings.osc_recv_port = state.osc_recv_port;
     settings.osc_send_port = state.osc_send_port;
@@ -4404,6 +4412,8 @@ pub fn apply_host_settings(state: &mut TotalControl, settings: crate::host_setti
         };
         state.osc_send_host = settings.osc_send_host;
         state.osc_enabled = settings.osc_enabled;
+        state.arc_enabled = settings.arc_enabled;
+        state.arc_device_text = settings.arc_device_key.clone();
         state.osc_dialect = settings.osc_mode;
         rebuild_osc_config(state);
     }
@@ -10422,6 +10432,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Startup,
         Osc,
         Midi,
+        Arc,
     }
     let link_sync = if state.link.is_some() {
         match &message {
@@ -10437,6 +10448,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             | Message::OscRecvPortChanged(_)
             | Message::OscSendPortChanged(_)
             | Message::OscSendHostChanged(_) => LinkSync::Osc,
+            Message::SetArcEnabled(_) | Message::SetArcDevice(_) => LinkSync::Arc,
             Message::SetControllersEnabled(_)
             | Message::ToggleControllerLog
             | Message::SetControllerIn(_, _)
@@ -12794,6 +12806,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.host_dirty = true;
             rebuild_osc_config(state);
         }
+        Message::SetArcEnabled(on) => {
+            state.arc_enabled = on;
+            state.host_dirty = true;
+        }
+        Message::SetArcDevice(text) => {
+            state.arc_device_text = text;
+            state.host_dirty = true;
+        }
         Message::SetOscMode(mode) => {
             state.osc_dialect = mode;
             state.host_dirty = true;
@@ -14292,6 +14312,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             "recv_port": state.osc_recv_port,
                             "send_port": state.osc_send_port,
                             "send_host": state.osc_send_host.to_string(),
+                        }),
+                    );
+                }
+            }
+            LinkSync::Arc => {
+                if let Some(link) = &state.link {
+                    link.settings_set(
+                        "arc",
+                        serde_json::json!({
+                            "enabled": state.arc_enabled,
+                            "device_key": state.arc_device_text,
                         }),
                     );
                 }
@@ -16093,9 +16124,39 @@ fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
     .spacing(theme::SPACE_MD * scale)
     .width(Length::Fill);
 
+    let arc_on = state.arc_enabled;
+    let mut arc_input = text_input("Device key", &state.arc_device_text)
+        .width(Length::Fixed(220.0 * scale))
+        .size(text_size);
+    if arc_on {
+        arc_input = arc_input.on_input(Message::SetArcDevice);
+    }
+    let arc_part = column![
+        dialog::section("ARC", scale),
+        dialog::check(
+            "Enable",
+            arc_on,
+            Message::SetArcEnabled(!arc_on),
+            true,
+            scale,
+        ),
+        dialog::help("The ARC USB control surface, configured separately from generic MIDI controllers.", scale),
+        row![
+            text("Device key")
+                .color(theme::text_primary())
+                .size(text_size),
+            arc_input,
+        ]
+        .spacing(theme::SPACE_SM * scale)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(theme::SPACE_MD * scale)
+    .width(Length::Fill);
+
     let body = column![
         header,
         midi_part,
+        arc_part,
         osc_part,
         dialog::footer(
             vec![dialog::action_button(

@@ -738,6 +738,25 @@ fn respond(
             Ok(()) => device_answer(backend, present, last_error),
             Err(error) => json!({"ok": false, "error": error}),
         }
+    } else if op == Some("users") {
+        let users = request.get("users").cloned().unwrap_or(Value::Null);
+        let mut state = match settings.lock() {
+            Ok(state) => state,
+            Err(_) => return json!({"ok": false, "error": "the settings lock is poisoned"}),
+        };
+        if let Some(arr) = users.as_array() {
+            match state.replace_users(arr) {
+                Ok(()) => {
+                    let _ = state.save();
+                    json!({ "ok": true, "users": state.public_users() })
+                }
+                Err(error) => json!({ "ok": false, "error": error }),
+            }
+        } else if users.is_null() {
+            json!({ "ok": true, "users": state.public_users() })
+        } else {
+            json!({ "ok": false, "error": "users must be a list" })
+        }
     } else if op == Some("switch") {
         let model = request.get("model").and_then(Value::as_str).unwrap_or("");
         let serial = request.get("serial").and_then(Value::as_str);
