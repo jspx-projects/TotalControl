@@ -81,6 +81,27 @@ pub struct HelloAck {
     pub users: Vec<UserInfo>,
 }
 
+/// One named action request (CLIENT-SPEC §5).  `params` is the
+/// action's typed parameter object.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionRequest {
+    pub request_id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub params: serde_json::Value,
+}
+
+/// The result payload of an action that returns data (scene export).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionResult {
+    pub request_id: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+}
+
 /// One `Ack` outcome (CLIENT-SPEC §5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -197,12 +218,28 @@ pub fn fader_record(channel: u8, property: u8, value: f32) -> Record {
 /// `dest_block` is the physical output block (0..18);
 /// `src` is the mono source index within its block.
 pub fn cell_level_record(dest_block: u8, src: u8, playback: bool, level_db: f32) -> Record {
+    cell_record(dest_block, src, playback, 0, level_db)
+}
+
+/// Encode one block-3 (monitor/settings) field write as a record.
+/// The record group follows the table index: group = 1 ^ parity(property).
+pub fn block3_record(property: u16, value: f32) -> Record {
+    let group = 1 ^ parity(property);
+    let element = 0x3000u16 | (group << 15);
+    let mut key = [0u8; 4];
+    key[0..2].copy_from_slice(&property.to_le_bytes());
+    key[2..4].copy_from_slice(&element.to_le_bytes());
+    (key, crate::record::f32_value(value))
+}
+
+/// Encode one mixer-cell field write as a record.
+/// `field`: 0 level, 1 pan, 2 flags.
+pub fn cell_record(dest_block: u8, src: u8, playback: bool, field: u8, value: f32) -> Record {
     let dest = 2 + dest_block;
     let source_block: u8 = if playback { 1 } else { 0 };
-    // The record group of a mixer cell (REMOTE-PROTOCOL-SPEC §4.11).
-    let group_bit = (parity(src as u16) ^ parity(dest as u16) ^ source_block as u16) as u8;
+    let group_bit = (parity(src as u16) ^ parity(dest as u16) ^ source_block as u16 ^ parity(field as u16)) as u8;
     let kind = 0x40 | (group_bit << 7) | source_block;
-    ([0, dest, src, kind], crate::record::f32_value(level_db))
+    ([field, dest, src, kind], crate::record::f32_value(value))
 }
 
 /// Odd parity over a whole record key (REMOTE-PROTOCOL-SPEC §4.11).

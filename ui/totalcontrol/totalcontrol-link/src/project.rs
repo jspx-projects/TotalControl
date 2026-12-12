@@ -271,7 +271,7 @@ fn is_eq_property(property: u16) -> bool {
     matches!(
         property,
         0x0015 | 0x0016 | 0x0017 | 0x0018 | 0x0019 | 0x001a | 0x001b | 0x001c | 0x001d
-            | 0x001e | 0x001f | 0x0022 | 0x0023
+            | 0x001e | 0x001f | 0x0020 | 0x0021 | 0x0022 | 0x0023
     )
 }
 
@@ -290,6 +290,7 @@ fn apply_eq(eq: &mut Option<InputEq>, property: u16, v: f32) {
         0x001e => eq.bands[1].gain_db = v,
         0x001f => eq.bands[2].freq_hz = v.round().max(0.0) as u16,
         0x0020 => eq.bands[2].q = v,
+        0x0021 => eq.bands[2].gain_db = v,
         0x0021 => eq.bands[2].gain_db = v,
         0x0022 => {
             eq.bands[0].band_type = if v >= 0.5 { EqBandType::LowShelf } else { EqBandType::Bell }

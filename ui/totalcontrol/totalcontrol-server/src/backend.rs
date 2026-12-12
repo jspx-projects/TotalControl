@@ -166,6 +166,47 @@ pub trait Backend: Send {
         crate::mixer_model::WriteOutcome::Rejected
     }
 
+    /// Open a gesture (or one-shot change) for journal grouping.
+    /// Called under the backend lock immediately before the batch it
+    /// describes applies.  `origin` distinguishes concurrent sessions.
+    fn journal_begin(&mut self, _origin: u64, _gesture: Option<u64>) {}
+
+    /// Close any open gesture (timeout or session close).
+    fn journal_close_gesture(&mut self) {}
+
+    /// Undo the newest journal entry.  Returns the records the restore
+    /// changed, for journal fan-out to clients.
+    fn undo_journal(&mut self) -> Result<Vec<Record>, String> {
+        Err("undo is not supported by this backend".into())
+    }
+
+    /// Redo the newest undone entry.
+    fn redo_journal(&mut self) -> Result<Vec<Record>, String> {
+        Err("redo is not supported by this backend".into())
+    }
+
+    /// Replace one group's membership.  Members are (family, mono index)
+    /// with family 0 input, 1 playback, 2 output.  Returns changed records.
+    fn group_set_members(
+        &mut self,
+        _kind: &str,
+        _slot: u8,
+        _members: &[(u8, u16)],
+    ) -> Result<Vec<Record>, String> {
+        Err("group membership is not supported by this backend".into())
+    }
+
+    /// Set one channel's trim (changes no record by itself on some
+    /// channels; the returned records are the served-state diff).
+    fn set_trim_value(
+        &mut self,
+        _block: u8,
+        _index: usize,
+        _db: f32,
+    ) -> Result<Vec<Record>, String> {
+        Err("trim is not supported by this backend".into())
+    }
+
     /// Apply records and return the ones that actually changed.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 

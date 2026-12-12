@@ -568,6 +568,16 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     solo_group_fanout: bool,
     /// The configuration the model was last reconciled against.
     present_signature: std::collections::BTreeSet<crate::mixer_model::ChannelId>,
+    /// Undo journal: typed live-state documents, newest last.
+    undo_stack: std::collections::VecDeque<Vec<u8>>,
+    redo_stack: Vec<Vec<u8>>,
+    /// The gesture (origin session, gesture id) whose first batch took
+    /// the pending journal snapshot, while it is open.
+    journal_gesture: Option<(u64, u64)>,
+    /// Snapshot taken at gesture begin, consumed by its first change.
+    journal_pending: Option<Vec<u8>>,
+    /// True while an undo/redo load runs: its load pushes no entry.
+    journal_suppressed: bool,
 }
 
 /// How far a scene apply reached.
@@ -969,6 +979,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             group_fanout: false,
             solo_group_fanout: false,
             present_signature: std::collections::BTreeSet::new(),
+            undo_stack: std::collections::VecDeque::new(),
+            redo_stack: Vec::new(),
+            journal_gesture: None,
+            journal_pending: None,
+            journal_suppressed: false,
         };
         let profile = mixer_profile::for_device(backend.device.as_device());
         backend.present_signature =
@@ -6888,7 +6903,203 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 }
 
+impl<D: RmeDevice + Send> CoreBackend<D> {
+    const JOURNAL_CAP: usize = 50;
+
+    fn journal_push_now(&mut self) {
+        if self.journal_suppressed {
+            return;
+        }
+        let snapshot = self.persist_live_state();
+        self.undo_stack.push_back(snapshot);
+        while self.undo_stack.len() > Self::JOURNAL_CAP {
+            self.undo_stack.pop_front();
+        }
+        self.redo_stack.clear();
+    }
+
+    fn journal_finish_entry(&mut self, entry: Option<Vec<u8>>) {
+        if let Some(entry) = entry {
+            self.undo_stack.push_back(entry);
+            while self.undo_stack.len() > Self::JOURNAL_CAP {
+                self.undo_stack.pop_front();
+            }
+            self.redo_stack.clear();
+        }
+    }
+
+    fn journal_undo_inner(&mut self) -> Result<Vec<Record>, String> {
+        let Some(entry) = self.undo_stack.pop_back() else {
+            return Err("nothing to undo".into());
+        };
+        let current = self.persist_live_state();
+        self.redo_stack.push(current);
+        self.journal_suppressed = true;
+        let result = self.load_live_state_seeded(&entry, None);
+        self.journal_suppressed = false;
+        result
+    }
+
+    fn journal_redo_inner(&mut self) -> Result<Vec<Record>, String> {
+        let Some(entry) = self.redo_stack.pop() else {
+            return Err("nothing to redo".into());
+        };
+        let current = self.persist_live_state();
+        self.undo_stack.push_back(current);
+        self.journal_suppressed = true;
+        let result = self.load_live_state_seeded(&entry, None);
+        self.journal_suppressed = false;
+        result
+    }
+
+    fn blob_diff_since(
+        &self,
+        before: &std::collections::BTreeMap<[u8; 4], [u8; 4]>,
+    ) -> Vec<Record> {
+        let mut current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        current.remove(&SEQUENCE_KEY);
+        current.remove(&SESSION_ID_KEY);
+        current
+            .iter()
+            .filter(|(key, value)| before.get(*key) != Some(*value))
+            .filter(|(key, _)| !is_static_status_record(key))
+            .map(|(key, value)| (*key, *value))
+            .collect()
+    }
+}
+
 impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
+    fn journal_begin(&mut self, origin: u64, gesture: Option<u64>) {
+        if self.journal_suppressed {
+            return;
+        }
+        match gesture {
+            Some(g) if self.journal_gesture == Some((origin, g)) => {}
+            Some(g) => {
+                self.journal_gesture = Some((origin, g));
+                self.journal_pending = Some(self.persist_live_state());
+            }
+            None => {
+                self.journal_gesture = None;
+                self.journal_pending = Some(self.persist_live_state());
+            }
+        }
+    }
+
+    fn journal_close_gesture(&mut self) {
+        self.journal_gesture = None;
+        self.journal_pending = None;
+    }
+
+    fn undo_journal(&mut self) -> Result<Vec<Record>, String> {
+        self.journal_undo_inner()
+    }
+
+    fn redo_journal(&mut self) -> Result<Vec<Record>, String> {
+        self.journal_redo_inner()
+    }
+
+    fn group_set_members(
+        &mut self,
+        kind: &str,
+        slot: u8,
+        members: &[(u8, u16)],
+    ) -> Result<Vec<Record>, String> {
+        let kind = match kind {
+            "mute" => crate::groups::GroupKind::Mute,
+            "solo" => crate::groups::GroupKind::Solo,
+            "fader" => crate::groups::GroupKind::Fader,
+            other => return Err(format!("unknown group kind {other}")),
+        };
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let set: std::collections::BTreeSet<crate::mixer_model::ChannelId> = members
+            .iter()
+            .filter_map(|(family, index)| {
+                let index = *index as usize;
+                match family {
+                    0 => mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index),
+                    1 => mixer_projection::family_id(profile, crate::mixer_model::Family::Playback, index),
+                    2 => mixer_projection::output_id(self.device.as_device(), profile, index),
+                    _ => None,
+                }
+            })
+            .collect();
+        if !self.set_group_members(kind, slot as usize, set) {
+            return Err("group membership law refused".into());
+        }
+        let changed = self.blob_diff_since(&before);
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        Ok(changed)
+    }
+
+    fn set_trim_value(
+        &mut self,
+        block: u8,
+        index: usize,
+        db: f32,
+    ) -> Result<Vec<Record>, String> {
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let (id, channel) = match block {
+            0 => (
+                mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index),
+                ChannelId::Input(index),
+            ),
+            1 => (
+                mixer_projection::family_id(profile, crate::mixer_model::Family::Playback, index),
+                ChannelId::Playback(index),
+            ),
+            2 => (
+                mixer_projection::output_id(self.device.as_device(), profile, index),
+                ChannelId::Output(index),
+            ),
+            _ => return Err(format!("trim block {block} out of range")),
+        };
+        let Some(id) = id else {
+            return Err("trim channel is not present".into());
+        };
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
+        self.state
+            .channels
+            .entry(id)
+            .or_default()
+            .fields
+            .insert(
+                crate::mixer_model::FieldId::ChannelTrim,
+                crate::mixer_model::FieldValue {
+                    value: crate::mixer_model::Value::Number(db),
+                    meta: Default::default(),
+                },
+            );
+        self.device
+            .submit_now(WriteOp::Trim { channel, db })
+            .map_err(|e| e.to_string())?;
+        let changed = self.blob_diff_since(&before);
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        Ok(changed)
+    }
+
     fn set_reset_balance_pan(&mut self, on: bool) {
         self.device.settings_mut().reset_balance_pan = on;
     }
@@ -7357,6 +7568,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         data: &[u8],
         seed: Option<&MixerState>,
     ) -> Result<Vec<Record>, String> {
+        if !self.journal_suppressed {
+            let snapshot = self.persist_live_state();
+            self.journal_pending = Some(snapshot);
+        }
         let parsed = crate::live_state::parse(data)?;
         let defaults_version = parsed.defaults_version;
         let profile = mixer_profile::for_device(self.device.as_device());
@@ -7380,7 +7595,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                     .collect();
                 records.sort_by_key(|(key, _)| rank.get(key).copied().unwrap_or(usize::MAX));
             }
+            let was_suppressed = self.journal_suppressed;
+            self.journal_suppressed = true;
             let changed = self.load_state(&records);
+            self.journal_suppressed = was_suppressed;
+            if !changed.is_empty() {
+                if let Some(entry) = self.journal_pending.take() {
+                    self.journal_finish_entry(Some(entry));
+                }
+            } else {
+                self.journal_pending = None;
+            }
             self.reconcile_links();
             self.repair_linked_output_cells();
             return Ok(changed);
@@ -7744,6 +7969,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
         self.repair_linked_output_cells();
         self.last_state = Some(decode_records(&self.blob()).into_iter().collect());
+        if !changed.is_empty() {
+            if let Some(entry) = self.journal_pending.take() {
+                self.journal_finish_entry(Some(entry));
+            }
+        } else {
+            self.journal_pending = None;
+        }
         Ok(changed)
     }
 
@@ -7798,6 +8030,13 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // between the state before and after the write.  A record that leaves
         // the state cannot be expressed in a key/value delta; the client
         // rebuilds it from the link record, as TotalMix Remote does.
+        let journal_entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
         let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let log_sets = std::env::var_os("TOTALCONTROL_LOG_SETS").is_some();
@@ -7876,6 +8115,9 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             self.last_state = Some(current);
         }
         self.generation = self.generation.wrapping_add(1);
+        if !changed.is_empty() {
+            self.journal_finish_entry(journal_entry);
+        }
         changed
     }
 
@@ -10066,10 +10308,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // recall applies a pool slot, factory applies the static
                 // table.  The action record itself is never state.
                 return match property {
-                    // Undo: the host runs its undo stack.  The server has
-                    // no remote-write undo journal, so the command is
-                    // consumed without a state change.
-                    0x0000 => true,
+                    // Undo: the host runs its undo stack (CLIENT-SPEC §6).
+                    0x0000 => self.journal_undo_inner().is_ok(),
                     0x0005 => self.run_reset(number),
                     0x0007 => self.store_snapshot(number),
                     0x0008 => self.recall_snapshot(number),

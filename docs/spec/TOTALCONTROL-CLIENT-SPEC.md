@@ -510,9 +510,10 @@ Rules:
 |---|---|
 | Remote listener (RME wire format) | implemented |
 | Settings socket (`get`, `set`, `switch`, `engine`, `mismatch`) | implemented |
-| Link transport (Unix), handshake, snapshot and delta | implemented read-only: server listener over the backend blob, GUI `--connect` client. Writes, journal deltas and TCP follow in later slices. |
-| Link sets and Acks | implemented: atomic batches, journal deltas with origin withholding, superseded and deduplicated requests. Actions and the undo journal follow in slice 3. |
-| Undo journal | specified, not implemented. The server consumes the Remote undo record as a no-op today; §6 requires it to run the journal. |
+| Link transport (Unix), handshake, snapshot and delta | implemented: server listener, GUI `--connect` client. TCP follows in slice 7. |
+| Link sets and Acks | implemented: atomic batches, journal deltas with origin withholding, superseded and deduplicated requests. |
+| Link actions | implemented: reset, snapshots, layouts, presets, group membership/link, trim, audio settings, scene apply/export, undo/redo. |
+| Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains undecoded (§13). |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | specified, not implemented |
 | Settings plane | specified, not implemented |

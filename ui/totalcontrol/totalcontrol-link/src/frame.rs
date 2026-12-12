@@ -29,6 +29,7 @@ pub const KIND_RESYNC: u16 = 11;
 pub const KIND_PING: u16 = 12;
 pub const KIND_PONG: u16 = 13;
 pub const KIND_ERROR: u16 = 16;
+pub const KIND_ACTION_RESULT: u16 = 17;
 
 /// Flag: more snapshot chunks follow.
 pub const FLAG_MORE: u16 = 0x0001;

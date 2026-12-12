@@ -21,6 +21,7 @@ pub enum ClientEvent {
     Delta { epoch: u64, base: u64, revision: u64, origin: u32, records: Vec<Record> },
     Meters(MeterFrame),
     Ack(Ack),
+    ActionResult(crate::payload::ActionResult),
     Event(Event),
     /// A delta arrived whose base revision is not the held cursor.
     /// A resync request was sent; a fresh snapshot follows.
@@ -107,6 +108,23 @@ impl Session {
         self.send(KIND_SET_BATCH, payload)
     }
 
+    /// Send one named action with its parameter object.
+    pub fn send_action(
+        &self,
+        name: &str,
+        params: serde_json::Value,
+        request_id: u64,
+    ) -> Result<(), String> {
+        let request = crate::payload::ActionRequest {
+            request_id,
+            name: name.to_string(),
+            params,
+        };
+        let payload =
+            serde_json::to_vec(&request).map_err(|e| format!("link action: {e}"))?;
+        self.send(KIND_ACTION, payload)
+    }
+
     pub fn shutdown(&self) {
         let _ = self.writer.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }
@@ -184,6 +202,13 @@ fn reader_loop<R: Read>(
                 if let Ok(ack) = serde_json::from_slice::<Ack>(&frame.payload) {
                     cursor.store(ack.revision, Ordering::Release);
                     if tx.send(ClientEvent::Ack(ack)).is_err() {
+                        return;
+                    }
+                }
+            }
+            KIND_ACTION_RESULT => {
+                if let Ok(result) = serde_json::from_slice::<crate::payload::ActionResult>(&frame.payload) {
+                    if tx.send(ClientEvent::ActionResult(result)).is_err() {
                         return;
                     }
                 }
