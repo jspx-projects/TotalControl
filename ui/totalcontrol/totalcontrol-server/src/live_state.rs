@@ -186,6 +186,15 @@ pub struct HostDocument {
     /// configuration.  It is a sparse mixer document and is never served.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained: Option<serde_json::Value>,
+    /// The eight Remote snapshot slots.  Each entry is a complete
+    /// live-state document encoded with its own snapshot slots emptied,
+    /// or an empty byte string for a slot that was never stored.
+    #[serde(default)]
+    pub snapshots: Vec<Vec<u8>>,
+    /// The one-based snapshot slot last recalled, served as block-3
+    /// property `0x0000`.  Zero means no recall since the state was built.
+    #[serde(default)]
+    pub snapshot_current: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -377,6 +377,10 @@ struct Shared {
     /// advance the count.
     delta_serial: Arc<AtomicU64>,
     registration: Vec<u8>,
+    /// The HTTP channel and device name, for the refetch that follows a
+    /// session close or a watchdog expiry.
+    http: Arc<HttpChannel>,
+    device: String,
 }
 
 /// Run the session receive loop until the client drops or the server closes.
@@ -397,10 +401,18 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
             sequence,
             delta_serial,
             registration,
+            http,
+            device,
         } = shared;
         let mut heartbeat_counter: u8 = 0;
         let mut last_delta: BTreeMap<[u8; 3], u16> = BTreeMap::new();
-        let mut last_event = Instant::now();
+        // The watchdog counts ticks without a meter frame, a full state or
+        // a delta; an acknowledgement does not clear it.  The first expiry
+        // is 250 ticks at 30 ms; the counter then reloads to 51, so later
+        // expiries take about 200 ticks.
+        let mut last_activity = Instant::now();
+        let mut watchdog_interval = Duration::from_millis(7500);
+        let mut needs_refetch = false;
         // A delta can be larger than one MTU: a Total Reset changes every
         // record and arrives as one frame.  Size the read for the largest
         // UDP datagram rather than the usual set frame.
@@ -440,8 +452,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                         if let Ok(mut registered) = registered.lock() {
                             registered.insert(frame_magic);
                         }
-                        last_event = Instant::now();
-                        heartbeat_counter = 0;
+                        last_activity = Instant::now();
                         let seen = last_delta.get(&frame_magic).copied();
                         if seen != Some(frame_sequence) {
                             last_delta.insert(frame_magic, frame_sequence);
@@ -462,7 +473,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                         );
                     }
                     udp::CMD_ACK => {
-                        last_event = Instant::now();
+                        // An acknowledgement does not clear the watchdog.
                         // The only sets in flight before the client is
                         // constructed are registrations, so an
                         // acknowledgement marks the session live.  The host
@@ -490,15 +501,16 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                     }
                     udp::CMD_SESSION_CLOSE => {
                         // A close of an old observer session only retires
-                        // that observer.  The write session's close is the
-                        // device switch or a fatal session close.
+                        // that observer.  The write session's close means
+                        // the server ended the session: refetch the state
+                        // under a new nonce and register again, as the
+                        // decoded client does on a 0x11 close.
                         let is_writer = write_magic
                             .read()
                             .map(|magic| *magic == frame_magic)
                             .unwrap_or(false);
                         if is_writer {
-                            closed.store(true, Ordering::Relaxed);
-                            running.store(false, Ordering::Relaxed);
+                            needs_refetch = true;
                             break;
                         }
                         if let Ok(mut magics) = magics.lock() {
@@ -506,6 +518,7 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                         }
                     }
                     udp::CMD_METERS => {
+                        last_activity = Instant::now();
                         heartbeat_counter = 0;
                         if let Ok(mut meters) = meters.lock() {
                             *meters = Some(buf[udp::HEADER_LEN..length].to_vec());
@@ -514,15 +527,38 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                     _ => {}
                 }
             }
-            // The decoded Remote client re-registers after 2.5 s without a
-            // delta or an acknowledgement.  The server keeps a heartbeating
-            // state session for 250 ticks (5 s), so this margin is safe.
-            if last_event.elapsed() >= Duration::from_millis(2500) {
-                let sessions = magics
-                    .lock()
-                    .map(|magics| magics.clone())
-                    .unwrap_or_default();
-                for magic in sessions {
+            // Watchdog: with no meter frame, full state or delta for one
+            // interval, the session is dead to the server (its nonce has
+            // no live entry).  Refetch the state under a new nonce and
+            // register again, as the decoded client does from its fetch
+            // state.  Re-registering on the old nonce would be dropped.
+            if needs_refetch || last_activity.elapsed() >= watchdog_interval {
+                needs_refetch = false;
+                watchdog_interval = Duration::from_millis(6000);
+                loop {
+                    if !running.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let refreshed = fetch_state(&http, &device)
+                        .ok()
+                        .and_then(|state| nonce(&state).ok().map(|magic| (state, magic)));
+                    let Some((state, magic)) = refreshed else {
+                        thread::sleep(Duration::from_millis(250));
+                        continue;
+                    };
+                    if let Ok(mut live) = live.lock() {
+                        *live = state.iter().copied().collect();
+                    }
+                    if let Ok(mut writer) = write_magic.write() {
+                        *writer = magic;
+                    }
+                    if let Ok(mut sessions) = magics.lock() {
+                        *sessions = vec![magic];
+                    }
+                    if let Ok(mut pending) = pending.lock() {
+                        *pending = None;
+                    }
+                    ready.store(false, Ordering::Relaxed);
                     let _ =
                         socket.send_to(&udp::frame(udp::CMD_HEARTBEAT, magic, 0, &[]), &target);
                     let _ = socket.send_to(
@@ -534,8 +570,13 @@ fn spawn_session(shared: Shared) -> thread::JoinHandle<()> {
                         ),
                         &target,
                     );
+                    last_activity = Instant::now();
+                    break;
                 }
-                last_event = Instant::now();
+                if !running.load(Ordering::Relaxed) {
+                    break;
+                }
+                continue;
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -547,7 +588,7 @@ pub struct Client {
     host: String,
     port: u16,
     /// The persistent HTTP connection: device list and device state.
-    http: HttpChannel,
+    http: Arc<HttpChannel>,
     pub device: String,
     pub id: u64,
     state: Vec<Record>,
@@ -634,7 +675,7 @@ impl Client {
         } else {
             Some(SocketAddr::new(bind.ip(), 0))
         };
-        let http = HttpChannel::with_bind(host, port, http_bind);
+        let http = Arc::new(HttpChannel::with_bind(host, port, http_bind));
         let devices = device_list(&http)?;
         let (name, id) = if let Some(wanted) = device {
             devices
@@ -713,6 +754,8 @@ impl Client {
             sequence: Arc::clone(&sequence),
             delta_serial: Arc::clone(&delta_serial),
             registration: registration.clone(),
+            http: Arc::clone(&http),
+            device: name.clone(),
         });
 
         // The observer session is live as soon as its registration is
@@ -1493,11 +1536,13 @@ mod tests {
             sequence: Arc::clone(&sequence),
             delta_serial: Arc::clone(&delta_serial),
             registration: Vec::new(),
+            http: Arc::new(HttpChannel::new("127.0.0.1", addr.port())),
+            device: "test".to_string(),
         });
         Client {
             host: "127.0.0.1".to_string(),
             port: addr.port(),
-            http: HttpChannel::new("127.0.0.1", addr.port()),
+            http: Arc::new(HttpChannel::new("127.0.0.1", addr.port())),
             device: "test".to_string(),
             id: 0,
             state: Vec::new(),
@@ -1789,6 +1834,109 @@ mod tests {
         assert_eq!(client.fetch_state().expect("state refetched").len(), 402);
         assert_eq!(client.fetch_state().expect("state refetched").len(), 402);
         assert_eq!(host.connections(), 1, "one connection serves the session");
+    }
+
+    #[test]
+    fn a_session_close_refetches_the_state_under_a_new_nonce() {
+        use std::net::TcpListener;
+        let (listener, udp) = host_sockets();
+        listener.set_nonblocking(true).expect("listener mode");
+        udp.set_read_timeout(Some(Duration::from_millis(20)))
+            .expect("udp timeout");
+        let port = udp.local_addr().expect("udp address").port();
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let http_thread = {
+            let fetches = Arc::clone(&fetches);
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    loop {
+                        let mut head = Vec::new();
+                        let mut byte = [0u8; 1];
+                        let mut closed = false;
+                        while !head.ends_with(b"\r\n\r\n") && head.len() <= 4096 {
+                            match stream.read(&mut byte) {
+                                Ok(1) => head.push(byte[0]),
+                                _ => {
+                                    closed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if closed || head.is_empty() {
+                            break;
+                        }
+                        let text = String::from_utf8_lossy(&head);
+                        let body = if text.contains("deviceList") {
+                            br#"["Test Device", 7]"#.to_vec()
+                        } else {
+                            // Each fetch allocates a new session id.
+                            let id = fetches.fetch_add(1, Ordering::Relaxed) + 1;
+                            encode_records(&[
+                                (SEQUENCE_KEY, f32_value(1.0)),
+                                (SESSION_ID_KEY, f32_value(id as f32)),
+                            ])
+                        };
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-length: {}\r\n\r\n",
+                            body.len()
+                        );
+                        if stream.write_all(&body).is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+        };
+        let udp_thread = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                let mut buf = vec![0u8; 65536];
+                let mut closed_first = false;
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok((len, peer)) = udp.recv_from(&mut buf) else {
+                        continue;
+                    };
+                    if len < udp::HEADER_LEN || buf[0] != udp::CMD_SET {
+                        continue;
+                    }
+                    let magic = [buf[1], buf[2], buf[3]];
+                    let sequence = u16::from_le_bytes([buf[4], buf[5]]);
+                    let _ = udp.send_to(&udp::frame(udp::CMD_ACK, magic, sequence, &[]), peer);
+                    if !closed_first && magic == [0x5a, 2, 0] {
+                        closed_first = true;
+                        let _ =
+                            udp.send_to(&udp::frame(udp::CMD_SESSION_CLOSE, magic, 0, &[]), peer);
+                    }
+                }
+            })
+        };
+
+        let client =
+            Client::connect_with_wait("127.0.0.1", port, 0, Some("Test Device"), true)
+                .expect("session connects");
+        // The server closed the writer session (id 2); the client
+        // refetches, takes the new nonce from session 3 and registers again.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline
+            && !(client.nonce() == [0x5a, 3, 0] && client.is_ready())
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(client.nonce(), [0x5a, 3, 0], "refetched under a new nonce");
+        assert!(client.is_ready(), "registered again after the close");
+        assert!(fetches.load(Ordering::Relaxed) >= 3);
+        drop(client);
+        stop.store(true, Ordering::Relaxed);
+        let _ = http_thread.join();
+        let _ = udp_thread.join();
     }
 
     #[test]

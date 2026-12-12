@@ -530,8 +530,14 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// The committed 32-byte buffer of every block 5 slot, keyed by
     /// `(base, slot)`.
     block5: std::collections::BTreeMap<(u16, u16), [u8; 32]>,
-    /// Chunks of a slot being written. A chunk-7 write commits the buffer.
-    block5_pending: std::collections::BTreeMap<(u16, u16), [u8; 32]>,
+    /// The one global block-5 name chunk buffer. A chunk-0 write zeroes
+    /// it; a chunk-7 write commits the whole buffer to that key's slot.
+    block5_pending: [u8; 32],
+    /// The eight Remote snapshot slots: a complete live-state document
+    /// per stored slot, encoded with the slots themselves emptied.
+    snapshots: Vec<Option<Vec<u8>>>,
+    /// The one-based slot last recalled; served as block-3 `0x0000`.
+    snapshot_current: u32,
     /// Device operations and read-back confirmations collected for one
     /// semantic write.
     action: Option<WriteAction>,
@@ -948,7 +954,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             last_state: None,
             device_state_known: false,
             block5,
-            block5_pending: std::collections::BTreeMap::new(),
+            block5_pending: [0u8; 32],
+            snapshots: vec![None; 8],
+            snapshot_current: 0,
             action: None,
             batch_action: false,
             current_key: None,
@@ -1327,6 +1335,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             } else {
                 Some(crate::live_state::encode_mixer(&self.retained))
             },
+            snapshots: self
+                .snapshots
+                .iter()
+                .map(|slot| slot.clone().unwrap_or_default())
+                .collect(),
+            snapshot_current: self.snapshot_current,
         }
     }
 
@@ -3863,6 +3877,48 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         }
     }
 
+    /// Forget every user label: the name buffers and every model label
+    /// field, however it was set. Served name records become empty and
+    /// the client draws its factory names, as after the host Reset
+    /// channel names action.
+    fn clear_user_labels(&mut self) {
+        let keys: Vec<(u8, u8)> = self.name_buffers.keys().copied().collect();
+        self.name_buffers.clear();
+        for (block, internal) in keys {
+            self.set_model_label(block, internal as usize, "");
+        }
+        let labelled: Vec<crate::mixer_model::ChannelId> = self
+            .state
+            .channels
+            .iter()
+            .filter(|(_, channel)| {
+                channel
+                    .fields
+                    .get(&FieldId::Label)
+                    .is_some_and(|field| match &field.value {
+                        Value::Text(text) => !text.is_empty(),
+                        _ => false,
+                    })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in labelled {
+            let channel = self.state.channels.entry(id).or_default();
+            channel.fields.insert(
+                FieldId::Label,
+                FieldValue {
+                    value: Value::Text(String::new()),
+                    meta: ValueMeta::new(
+                        Authority::Host,
+                        Sync::InSync,
+                        Storage::Primary,
+                        Persistence::Snapshot,
+                    ),
+                },
+            );
+        }
+    }
+
     /// Take the user labels from a typed mixer document into the name store.
     fn load_labels_from_mixer(&mut self, mixer: &MixerState) {
         self.name_buffers.clear();
@@ -4093,22 +4149,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self
     }
 
-    /// Store one chunk of a block 5 slot. The chunk-7 write commits it.
+    /// Store one chunk of a block 5 slot in the global name buffer. A
+    /// chunk-0 write zeroes the buffer first; a chunk-7 write commits
+    /// the whole buffer to the slot of the chunk-7 key. Chunks of other
+    /// slots written in between replace the buffer at their index and
+    /// persist into the next sequence, as on the host.
     fn write_block5_chunk(&mut self, base: u16, slot: u16, chunk: u16, value: [u8; 4]) {
-        let key = (base, slot);
-        let mut buffer = self
-            .block5_pending
-            .get(&key)
-            .copied()
-            .or_else(|| self.block5.get(&key).copied())
-            .unwrap_or([0u8; 32]);
+        if chunk == 0 {
+            self.block5_pending = [0u8; 32];
+        }
         let start = chunk as usize * 4;
-        buffer[start..start + 4].copy_from_slice(&value);
+        self.block5_pending[start..start + 4].copy_from_slice(&value);
         if chunk == 7 {
-            self.block5.insert(key, buffer);
-            self.block5_pending.remove(&key);
-        } else {
-            self.block5_pending.insert(key, buffer);
+            self.block5.insert((base, slot), self.block5_pending);
         }
     }
 
@@ -4280,6 +4333,77 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// hide state of every channel and sets the slot's bit in the channel
     /// layout mask.  A linked pair is marked on both lanes.  Layout state is
     /// not part of the mixer undo history.
+    /// Store the complete live state into a snapshot slot.  The payload
+    /// is a live-state document with the snapshot slots emptied, so
+    /// slots never nest.  The command is always consumed.
+    fn store_snapshot(&mut self, value: f32) -> bool {
+        let slot = value as i64;
+        if !(0..8).contains(&slot) {
+            return true;
+        }
+        let saved = std::mem::take(&mut self.snapshots);
+        let bytes = self.persist_live_state();
+        self.snapshots = saved;
+        self.snapshots[slot as usize] = Some(bytes);
+        true
+    }
+
+    /// Recall a snapshot slot through the typed-load transition.  The
+    /// preset pool, layouts, groups and block-5 names are host state the
+    /// snapshot does not own, so the current stores replace the payload's
+    /// before the load.  An empty slot changes nothing.  The command is
+    /// always consumed; a recall sets block-3 `0x0000` to the one-based
+    /// slot.
+    fn recall_snapshot(&mut self, value: f32) -> bool {
+        let slot = value as i64;
+        if !(0..8).contains(&slot) {
+            return true;
+        }
+        let slot = slot as usize;
+        let Some(payload) = self.snapshots[slot].clone() else {
+            return true;
+        };
+        let mut document: crate::live_state::Document =
+            match serde_json::from_slice(&payload) {
+                Ok(document) => document,
+                Err(error) => {
+                    log::warn!("snapshot slot {slot} does not parse: {error}");
+                    return true;
+                }
+            };
+        let Some(host) = document.host.as_mut() else {
+            log::warn!("snapshot slot {slot} has no host stores");
+            return true;
+        };
+        let current = self.host_document();
+        host.block5 = current.block5;
+        host.presets = current.presets;
+        host.layouts = current.layouts;
+        host.groups = current.groups;
+        host.global_fader_members = current.global_fader_members;
+        host.global_fader_enabled = current.global_fader_enabled;
+        host.free_fader = current.free_fader;
+        host.snapshots = current.snapshots;
+        host.snapshot_current = current.snapshot_current;
+        let bytes = match serde_json::to_vec(&document) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                log::warn!("snapshot slot {slot} does not encode: {error}");
+                return true;
+            }
+        };
+        match self.load_live_state(&bytes) {
+            Ok(_) => {
+                self.snapshot_current = slot as u32 + 1;
+                true
+            }
+            Err(error) => {
+                log::warn!("snapshot slot {slot} recall failed: {error}");
+                true
+            }
+        }
+    }
+
     fn store_layout(&mut self, value: f32) -> bool {
         let Some(slot) = store_layout_slot(value) else {
             return false;
@@ -7056,6 +7180,16 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
         self.overlay_group_flags(&mut records);
         self.overlay_fader_masks(&mut records);
+        // Block-3 0x0000 is the one-based snapshot slot of the last recall.
+        if self.snapshot_current > 0 {
+            let key = serialize::block3_key(0x0000);
+            let value = crate::record::f32_value(self.snapshot_current as f32);
+            if let Some(record) = records.iter_mut().find(|(existing, _)| *existing == key) {
+                record.1 = value;
+            } else {
+                records.push((key, value));
+            }
+        }
         // The registration key is a session command, not a device parameter.
         // TMFX omits it from `?t=all`; a saved state must never carry it.
         records.retain(|(key, _)| !crate::udp::is_session_record(key));
@@ -7354,7 +7488,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .iter()
             .map(|entry| ((entry.base, entry.slot), entry.bytes))
             .collect();
-        self.block5_pending.clear();
+        self.block5_pending = [0u8; 32];
+        self.snapshots = host
+            .snapshots
+            .iter()
+            .map(|bytes| {
+                if bytes.is_empty() {
+                    None
+                } else {
+                    Some(bytes.clone())
+                }
+            })
+            .collect();
+        self.snapshots.resize(8, None);
+        self.snapshot_current = host.snapshot_current;
 
         // Apply the saved link state first.  The link law's precondition is
         // the device's current link, which the model cache may not hold after
@@ -7519,7 +7666,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .iter()
             .map(|entry| ((entry.base, entry.slot), entry.bytes))
             .collect();
-        self.block5_pending.clear();
+        self.block5_pending = [0u8; 32];
+        self.snapshots = host
+            .snapshots
+            .iter()
+            .map(|bytes| {
+                if bytes.is_empty() {
+                    None
+                } else {
+                    Some(bytes.clone())
+                }
+            })
+            .collect();
+        self.snapshots.resize(8, None);
+        self.snapshot_current = host.snapshot_current;
         self.presets.clear();
         for entry in &host.presets {
             self.presets
@@ -8347,7 +8507,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 block5.insert(key, buffer);
             }
             self.block5 = block5;
-            self.block5_pending.clear();
+            self.block5_pending = [0u8; 32];
+        self.snapshots = vec![None; 8];
+        self.snapshot_current = 0;
         }
         // Apply the pair links first.  A split rewrites the mono pans hard
         // left/right; the saved pan and cell records must then win, whatever
@@ -9904,8 +10066,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // recall applies a pool slot, factory applies the static
                 // table.  The action record itself is never state.
                 return match property {
+                    // Undo: the host runs its undo stack.  The server has
+                    // no remote-write undo journal, so the command is
+                    // consumed without a state change.
+                    0x0000 => true,
                     0x0005 => self.run_reset(number),
-                    0x0006 => self.device.submit_now(WriteOp::ResetNames).is_ok(),
+                    0x0007 => self.store_snapshot(number),
+                    0x0008 => self.recall_snapshot(number),
+                    0x0006 => {
+                        if self.device.submit_now(WriteOp::ResetNames).is_ok() {
+                            self.clear_user_labels();
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     0x000a => {
                         self.recall_preset(number);
                         true
@@ -12534,6 +12709,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return true;
         }
         match property {
+            // Meter pre/post: no served profile reports the capability, so
+            // the record is not served and a set is consumed without
+            // state, as on a host unit without the capability.  The
+            // registration use of the same key is the session layer's.
+            0x001e => true,
             0x0010 => self.device.submit_now(WriteOp::SpeakerBLinked(on)).is_ok(),
             0x0011 => {
                 self.monitor_assignment_law(property, value)
@@ -21801,6 +21981,26 @@ mod tests {
     }
 
     #[test]
+    fn a_meter_pre_post_set_is_consumed_without_state() {
+        use crate::record::f32_value;
+        use crate::serialize::block3_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let key = block3_key(0x001e);
+        let changed = backend.apply(&[(key, f32_value(1.0))]);
+        assert!(
+            !changed.iter().any(|(changed_key, _)| *changed_key == key),
+            "no delta for a record the unit does not serve"
+        );
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert!(!blob.contains_key(&key), "0x001e is not served");
+        assert!(
+            !backend.extra.iter().any(|(extra_key, _)| *extra_key == key),
+            "the set is not stored opaquely"
+        );
+    }
+
+    #[test]
     fn a_reverb_block3_write_reaches_the_device_and_is_served() {
         use crate::record::{f32_value, value_f32};
         use crate::serialize::block3_key;
@@ -22325,6 +22525,102 @@ mod tests {
         let records: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(value_text(&records[&block5_key(0x0014)]), "Mix ");
+    }
+
+    #[test]
+    fn block5_name_buffer_is_global_across_slots() {
+        use crate::record::value_text;
+        use crate::serialize::block5_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Slot A chunk 0 and 1, no commit.
+        let _ = backend.apply(&[
+            (block5_key(0x0014), *b"AAAA"),
+            (block5_key(0x0114), *b"BBBB"),
+        ]);
+        // Slot B chunks 2..7 commit the global buffer: chunks 0 and 1
+        // still hold slot A's bytes.
+        let mut records = Vec::new();
+        for chunk in 2..8u16 {
+            records.push((block5_key(0x0015 + 0x100 * chunk), [0u8; 4]));
+        }
+        let _ = backend.apply(&records);
+        // Slot A chunk 0 zeroes the buffer; chunks 1..7 commit the rest.
+        let mut records = vec![(block5_key(0x0014), *b"CCCC")];
+        for chunk in 1..8u16 {
+            records.push((block5_key(0x0014 + 0x100 * chunk), [0u8; 4]));
+        }
+        let _ = backend.apply(&records);
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_text(&served[&block5_key(0x0015)]), "AAAA");
+        assert_eq!(value_text(&served[&block5_key(0x0115)]), "BBBB");
+        assert_eq!(value_text(&served[&block5_key(0x0014)]), "CCCC");
+        assert_eq!(served[&block5_key(0x0114)], [0u8; 4]);
+    }
+
+    #[test]
+    fn reset_channel_names_clears_user_labels() {
+        use crate::record::{f32_value, value_text};
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let chunks: [[u8; 4]; 4] = [*b"Voca", *b"l\0\0\0", [0; 4], [0; 4]];
+        for (chunk, value) in chunks.iter().enumerate() {
+            let key = channel_key(0, 0, 0x0001 + ((chunk as u16) << 8), 0);
+            let _ = backend.apply(&[(key, *value)]);
+        }
+        let _ = backend.apply(&[(block5_key(0x0006), f32_value(0.0))]);
+        let served = served_records(&backend.blob());
+        let name: String = (0..4)
+            .map(|chunk| {
+                let key = channel_key(0, 0, 0x0001 + ((chunk as u16) << 8), 0);
+                value_text(&served[&key])
+            })
+            .collect();
+        assert_eq!(name, "");
+        // The cleared label stays cleared through a persist round trip.
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        let served = served_records(&restored.blob());
+        let name: String = (0..4)
+            .map(|chunk| {
+                let key = channel_key(0, 0, 0x0001 + ((chunk as u16) << 8), 0);
+                value_text(&served[&key])
+            })
+            .collect();
+        assert_eq!(name, "");
+    }
+
+    #[test]
+    fn a_snapshot_store_and_recall_round_trip() {
+        use crate::record::{f32_value, value_f32};
+        use crate::serialize::{block3_key, block5_key};
+        use crate::state_map::channel_key;
+        let mute = channel_key(0, 0, 0x0002, 0);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.apply(&[(mute, f32_value(1.0))]);
+        // Store is consumed: never stored or echoed as state.
+        let changed = backend.apply(&[(block5_key(0x0007), f32_value(0.0))]);
+        assert!(
+            !changed
+                .iter()
+                .any(|(key, _)| *key == block5_key(0x0007)),
+            "the store command is not state"
+        );
+        let _ = backend.apply(&[(mute, f32_value(0.0))]);
+        let typed = backend.persist_live_state();
+
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored.load_live_state(&typed).expect("typed load");
+        let _ = restored.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        let served = served_records(&restored.blob());
+        assert_eq!(value_f32(&served[&mute]), 1.0, "recall restores the mute");
+        assert_eq!(
+            value_f32(&served[&block3_key(0x0000)]),
+            1.0,
+            "block-3 0x0000 carries the one-based slot"
+        );
     }
 
     #[test]
