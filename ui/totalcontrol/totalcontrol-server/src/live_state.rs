@@ -111,6 +111,11 @@ pub struct RuntimeDocument {
     pub pfl_mode: bool,
     #[serde(default)]
     pub pfl_exclusive: bool,
+    /// Virtual 5.1/7.1 PipeWire sink requests (bridge owned by TCS).
+    #[serde(default)]
+    pub surround_51: bool,
+    #[serde(default)]
+    pub surround_71: bool,
 }
 
 /// One channel in a group membership, by stable identity.

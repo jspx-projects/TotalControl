@@ -67,6 +67,7 @@ struct Shared {
     writers: Writers,
     dialog: Arc<Mutex<DialogState>>,
     page_revisions: Arc<Mutex<HashMap<String, u64>>>,
+    engine: Arc<EngineShared>,
 }
 
 fn broadcast(writers: &Writers, frame: Frame, exclude: Option<u64>) {
@@ -86,6 +87,7 @@ pub fn serve(
     settings: Arc<Mutex<TcsSettings>>,
     mismatch: Arc<MismatchSlot>,
     endpoint: String,
+    engine: Arc<EngineShared>,
     simulated: bool,
 ) {
     let Some(path) = socket_path(simulated) else {
@@ -116,6 +118,7 @@ pub fn serve(
         writers: Arc::new(Mutex::new(Vec::new())),
         dialog: Arc::new(Mutex::new(DialogState::default())),
         page_revisions: Arc::new(Mutex::new(HashMap::new())),
+        engine,
     });
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -407,6 +410,8 @@ fn run_session(
     let mut dedupe = Dedupe::new();
     let mut gesture_open = false;
     let mut last_gesture_touch = std::time::Instant::now();
+    let mut last_engine_build = std::time::Instant::now() - Duration::from_millis(250);
+    let mut last_engine_text: Option<String> = None;
 
     loop {
         let mut pending: Vec<Frame> = Vec::new();
@@ -439,7 +444,7 @@ fn run_session(
                     }
                 }
                 KIND_ACTION => {
-                    handle_action(out, frame, backend, remote, link_id, &mut dedupe)?;
+                    handle_action(out, frame, backend, remote, link_id, &mut dedupe, &shared.engine)?;
                 }
                 KIND_SETTINGS => {
                     handle_settings(out, frame, backend, settings, remote, endpoint, shared)?;
@@ -481,6 +486,18 @@ fn run_session(
         if gesture_open && last_gesture_touch.elapsed() > Duration::from_millis(700) {
             backend.lock().unwrap().journal_close_gesture();
             gesture_open = false;
+        }
+        if last_engine_build.elapsed() >= Duration::from_millis(250) {
+            last_engine_build = std::time::Instant::now();
+            let status = engine_status_json(backend, &shared.engine, settings);
+            let text = serde_json::to_string(&status).unwrap_or_default();
+            if last_engine_text.as_deref() != Some(text.as_str()) {
+                last_engine_text = Some(text.clone());
+                let _ = send(
+                    out,
+                    Frame { kind: KIND_ENGINE_STATUS, flags: 0, seq: 0, payload: text.into_bytes() },
+                );
+            }
         }
         match remote.lock().unwrap().link_take(link_id) {
             Ok((base, revision, changed)) => {
@@ -759,6 +776,7 @@ fn handle_action(
     remote: &Arc<Mutex<RemoteSessions>>,
     link_id: u64,
     dedupe: &mut Dedupe,
+    engine: &EngineShared,
 ) -> Result<(), String> {
     let Ok(request) = serde_json::from_slice::<ActionRequest>(&frame.payload) else {
         return Ok(());
@@ -773,7 +791,7 @@ fn handle_action(
         return Ok(());
     }
     let (outcome, reason, applied, failed, result) =
-        dispatch_action(&request, backend, remote, link_id);
+        dispatch_action(&request, backend, remote, link_id, engine);
     let ack = Ack {
         request_id: request.request_id,
         outcome,
@@ -813,6 +831,7 @@ fn dispatch_action(
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
     link_id: u64,
+    engine: &EngineShared,
 ) -> (AckOutcome, Option<String>, Option<u64>, Option<u64>, Option<ActionResult>) {
     let applied_records = |changed: Vec<Record>, direct: Vec<Key>| {
         remote.lock().unwrap().record_apply_link(&changed, link_id, &direct);
@@ -977,6 +996,45 @@ fn dispatch_action(
                 data: Some(String::from_utf8_lossy(&data).into_owned()),
             };
             (AckOutcome::Applied, None, None, None, Some(result))
+        }
+        "engine_force_rate" => {
+            let rate = num("rate").unwrap_or(0) as u32;
+            engine.send_intent(crate::audio_path_service::Intent::ForceRate(rate));
+            (AckOutcome::Applied, None, None, None, None)
+        }
+        "engine_force_quantum" => {
+            let quantum = num("quantum").unwrap_or(0) as u32;
+            engine.send_intent(crate::audio_path_service::Intent::ForceQuantum(quantum));
+            (AckOutcome::Applied, None, None, None, None)
+        }
+        "engine_sched_policy" => {
+            let policy = totalcontrol_core::pw_clock::SchedPolicy {
+                disable_tsched: request.params.get("disable_tsched").and_then(|v| v.as_bool()).unwrap_or(false),
+                headroom: num("headroom").unwrap_or(0) as u32,
+                start_delay: num("start_delay").unwrap_or(0) as u32,
+                period_num: num("period_num").unwrap_or(0) as u32,
+                period_size: num("period_size").unwrap_or(0) as u32,
+            };
+            engine.send_intent(crate::audio_path_service::Intent::SetSchedPolicy(policy));
+            (AckOutcome::Applied, None, None, None, None)
+        }
+        "engine_reprepare" => {
+            engine.send_intent(crate::audio_path_service::Intent::Reprepare);
+            (AckOutcome::Applied, None, None, None, None)
+        }
+        "engine_sink_unity" => {
+            engine.send_intent(crate::audio_path_service::Intent::SetSinkUnity);
+            (AckOutcome::Applied, None, None, None, None)
+        }
+        "engine_release" => {
+            engine.send_intent(crate::audio_path_service::Intent::Release);
+            (AckOutcome::Applied, None, None, None, None)
+        }
+        "set_surround" => {
+            let which = num("which").unwrap_or(0) as u8;
+            let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+            backend.lock().unwrap().set_surround(which, on);
+            (AckOutcome::Applied, None, None, None, None)
         }
         other => (
             AckOutcome::Refused,
@@ -1317,6 +1375,7 @@ mod tests {
             writers: Arc::new(Mutex::new(Vec::new())),
             dialog: Arc::new(Mutex::new(DialogState::default())),
             page_revisions: Arc::new(Mutex::new(HashMap::new())),
+            engine: Arc::new(EngineShared::new()),
         });
         let rig = TestRig {
             backend: Arc::clone(&backend),
@@ -1460,6 +1519,26 @@ mod tests {
     }
 
     #[test]
+    fn engine_status_arrives() {
+        let rig = blob_rig("engine");
+        let client = Session::connect_unix(&rig.path, Hello::new("engine-test".into())).unwrap();
+        let _ = next_snapshot(&client);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut saw = false;
+        while std::time::Instant::now() < deadline && !saw {
+            if let Ok(ClientEvent::EngineStatus(status)) =
+                client.events.recv_timeout(Duration::from_millis(200))
+            {
+                assert!(status.get("path").is_some());
+                saw = true;
+            }
+        }
+        assert!(saw, "engine status arrived");
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    #[test]
     fn settings_startup_round_trip_and_atomic_refusal() {
         let rig = blob_rig("settings");
         let client = Session::connect_unix(&rig.path, Hello::new("settings-test".into())).unwrap();
@@ -1548,4 +1627,223 @@ mod tests {
         client.shutdown();
         let _ = std::fs::remove_dir_all(&rig.dir);
     }
+}
+
+/// The TCS audio-path service behind the link engine plane.
+pub struct EngineShared {
+    service: Arc<Mutex<Option<Arc<crate::audio_path_service::AudioPathService>>>>,
+    /// The served unit's ALSA card id, resolved by the supervisor thread.
+    pub card: Arc<Mutex<String>>,
+}
+
+impl EngineShared {
+    pub fn new() -> EngineShared {
+        EngineShared {
+            service: Arc::new(Mutex::new(None)),
+            card: Arc::new(Mutex::new(String::new())),
+        }
+    }
+
+    fn ensure(&self) -> Option<Arc<crate::audio_path_service::AudioPathService>> {
+        let mut guard = self.service.lock().unwrap();
+        if guard.is_none() && !self.card.lock().unwrap().is_empty() {
+            *guard = Some(Arc::new(crate::audio_path_service::AudioPathService::spawn(
+                Arc::clone(&self.card),
+            )));
+        }
+        guard.clone()
+    }
+
+    pub fn snapshot(&self) -> crate::audio_path_service::EngineSnapshot {
+        match self.ensure() {
+            Some(svc) => svc.snapshot(),
+            None => crate::audio_path_service::EngineSnapshot::default(),
+        }
+    }
+
+    pub fn send_intent(&self, intent: crate::audio_path_service::Intent) -> bool {
+        match self.ensure() {
+            Some(svc) => svc.send(intent),
+            None => false,
+        }
+    }
+}
+
+fn frames_ms(frames: u32, rate: u32) -> f32 {
+    frames as f32 * 1000.0 / rate.max(1) as f32
+}
+
+fn engine_latency(
+    snap: &crate::audio_path_service::EngineSnapshot,
+    audio_snapshot: &serde_json::Value,
+) -> (Option<(String, String)>, Option<(String, String)>) {
+    use totalcontrol_core::latency::{self, Personality};
+    let model = audio_snapshot.get("model").and_then(|v| v.as_str()).unwrap_or("");
+    let label = audio_snapshot.get("personality").and_then(|v| v.as_str());
+    let iso = audio_snapshot.get("iso").and_then(|v| v.as_bool()).unwrap_or(false);
+    let personality = Personality::from_model(model, label, iso);
+    let clock_rate = snap.clock.map(|c| c.effective_rate()).unwrap_or(0);
+    let rate = snap.stream.map(|s| s.rate).filter(|r| *r > 0).unwrap_or(clock_rate);
+    let host_label = match totalcontrol_core::audio_path::classify(snap.owner, None) {
+        totalcontrol_core::audio_path::AudioPath::External(
+            totalcontrol_core::audio_path::ExternalOwner::Alsa,
+        ) => "ring",
+        _ => "graph",
+    };
+    let device_a = personality
+        .and_then(|p| latency::device_out(p, rate))
+        .unwrap_or_else(|| latency::horizon_out(rate));
+    let converter = match personality {
+        Some(Personality::UcxIf0 | Personality::UcxIf5) => 7,
+        Some(Personality::UcPc | Personality::UcAp) => 28,
+        _ => {
+            if rate > 128_000 {
+                12
+            } else {
+                13
+            }
+        }
+    };
+    let bus = device_a.saturating_sub(converter);
+    let out = match snap.stream {
+        Some(card) => match snap.delay {
+            Some(delay) => {
+                let fill = snap.fill.unwrap_or(delay).min(delay);
+                let usb = delay.saturating_sub(fill);
+                let total = usb + bus + converter + fill;
+                Some((
+                    format!("{:.1} ms", frames_ms(total, card.rate)),
+                    format!(
+                        "{:.1} ms USB + {:.1} ms bus + {:.1} ms converter + {:.1} ms {host_label}",
+                        frames_ms(usb, card.rate),
+                        frames_ms(bus, card.rate),
+                        frames_ms(converter, card.rate),
+                        frames_ms(fill, card.rate)
+                    ),
+                ))
+            }
+            None => {
+                let periods = if card.period > 0 { card.buffer / card.period } else { 0 };
+                let summary = if periods >= 2 && periods * card.period == card.buffer {
+                    format!(
+                        "{:.1} ms ring ({} frames = {} × {})",
+                        frames_ms(card.buffer, card.rate),
+                        card.buffer,
+                        periods,
+                        card.period
+                    )
+                } else {
+                    format!("{:.1} ms ring ({} frames)", frames_ms(card.buffer, card.rate), card.buffer)
+                };
+                Some((summary, " ".into()))
+            }
+        },
+        None => {
+            let quantum = snap.clock.map(|c| c.effective_quantum()).unwrap_or(0).max(1);
+            let total = bus + converter + quantum;
+            Some((
+                format!("{:.1} ms", frames_ms(total, rate)),
+                format!(
+                    "{:.1} ms USB + {:.1} ms bus + {:.1} ms converter + {:.1} ms {host_label}",
+                    frames_ms(0, rate),
+                    frames_ms(bus, rate),
+                    frames_ms(converter, rate),
+                    frames_ms(quantum, rate)
+                ),
+            ))
+        }
+    };
+    // PwClock::effective_quantum is inherent; the call above needs the type in scope via snap.clock.
+    let input = match (personality.and_then(|p| latency::device_in(p, rate)), snap.capture_delay) {
+        (Some(device_in), Some(capture)) => {
+            let total = capture + device_in;
+            Some((
+                format!("{:.1} ms", frames_ms(total, rate)),
+                format!(
+                    "{:.1} ms capture (live) + {:.1} ms device in",
+                    frames_ms(capture, rate),
+                    frames_ms(device_in, rate)
+                ),
+            ))
+        }
+        _ => None,
+    };
+    (out, input)
+}
+
+fn engine_status_json(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    engine: &EngineShared,
+    settings: &Arc<Mutex<TcsSettings>>,
+) -> serde_json::Value {
+    let snap = engine.snapshot();
+    let audio_snapshot = backend
+        .lock()
+        .unwrap()
+        .audio_snapshot()
+        .unwrap_or(serde_json::json!({}));
+    let (latency_out, latency_in) = engine_latency(&snap, &audio_snapshot);
+    let path = totalcontrol_core::audio_path::classify(snap.owner, None);
+    let path_name = match path {
+        totalcontrol_core::audio_path::AudioPath::PipeWire => "pipewire",
+        totalcontrol_core::audio_path::AudioPath::External(
+            totalcontrol_core::audio_path::ExternalOwner::Jack,
+        ) => "jack",
+        totalcontrol_core::audio_path::AudioPath::External(
+            totalcontrol_core::audio_path::ExternalOwner::Alsa,
+        ) => "alsa",
+        totalcontrol_core::audio_path::AudioPath::External(_) => "external",
+        totalcontrol_core::audio_path::AudioPath::Idle => "idle",
+    };
+    let conductor = pw_clock_conductor(&snap);
+    let s = settings.lock().unwrap();
+    serde_json::json!({
+        "path": path_name,
+        "owner": format!("{:?}", snap.owner).to_lowercase(),
+        "owner_comm": snap.owner_comm,
+        "conductor": conductor,
+        "stream": snap.stream.map(|st| serde_json::json!({
+            "rate": st.rate, "period": st.period, "buffer": st.buffer, "channels": st.channels,
+        })),
+        "pcm_delay": snap.delay,
+        "pcm_fill": snap.fill,
+        "pcm_capture_delay": snap.capture_delay,
+        "pcm_capture_fill": snap.capture_fill,
+        "pcm_state": snap.pcm_state,
+        "clock": snap.clock.map(|c| serde_json::json!({
+            "rate": c.rate, "quantum": c.quantum,
+            "force_rate": c.force_rate, "force_quantum": c.force_quantum,
+            "min_quantum": c.min_quantum, "max_quantum": c.max_quantum,
+        })),
+        "graph_quantum": snap.graph_quantum,
+        "sink_running": snap.sink_running,
+        "host_volume": snap.host_volume.map(|(pct, db)| serde_json::json!([pct, db])),
+        "reprepare_gen": snap.reprepare_gen,
+        "reprepare_ok": snap.reprepare_ok,
+        "desired_rate": s.desired_rate(),
+        "desired_quantum": s.desired_quantum(),
+        "diagnostics": audio_snapshot.get("diagnostics").cloned().unwrap_or(serde_json::Value::Null),
+        "latency_out": latency_out.map(|(summary, breakdown)| serde_json::json!({ "summary": summary, "breakdown": breakdown })),
+        "latency_in": latency_in.map(|(summary, breakdown)| serde_json::json!({ "summary": summary, "breakdown": breakdown })),
+    })
+}
+
+fn pw_clock_conductor(
+    snap: &crate::audio_path_service::EngineSnapshot,
+) -> Option<serde_json::Value> {
+    let clock = snap.clock?;
+    let list = totalcontrol_core::pw_clock::conductors()?;
+    let chosen = totalcontrol_core::pw_clock::select_conductor(
+        &list,
+        clock.effective_rate(),
+        clock.effective_quantum(),
+    )?;
+    Some(serde_json::json!({
+        "name": chosen.name,
+        "node_id": chosen.node_id,
+        "force_rate": chosen.force_rate,
+        "force_quantum": chosen.force_quantum,
+        "lock_rate": chosen.lock_rate,
+        "lock_quantum": chosen.lock_quantum,
+    }))
 }

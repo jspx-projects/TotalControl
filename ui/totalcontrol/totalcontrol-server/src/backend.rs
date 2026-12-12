@@ -207,6 +207,13 @@ pub trait Backend: Send {
         Err("trim is not supported by this backend".into())
     }
 
+    /// Virtual surround sink requests (51, 71).
+    fn surround_flags(&self) -> (bool, bool) {
+        (false, false)
+    }
+
+    fn set_surround(&mut self, _which: u8, _on: bool) {}
+
     /// Apply records and return the ones that actually changed.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 

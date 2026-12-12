@@ -31,6 +31,7 @@ struct Shared {
     notice: Option<String>,
     pending_export: Option<String>,
     settings: std::collections::HashMap<String, (u64, serde_json::Value)>,
+    engine: Option<serde_json::Value>,
     dialog: Option<(u64, String, serde_json::Value)>,
     snapshot_names: [String; 8],
 }
@@ -49,6 +50,7 @@ pub struct LinkUpdate {
     pub connected: bool,
     pub notice: Option<String>,
     pub settings: std::collections::HashMap<String, (u64, serde_json::Value)>,
+    pub engine: Option<serde_json::Value>,
     pub dialog: Option<(u64, String, serde_json::Value)>,
     pub snapshot_names: [String; 8],
 }
@@ -111,6 +113,7 @@ impl LinkHandle {
             connected: shared.connected,
             notice: shared.notice.take(),
             settings: shared.settings.clone(),
+            engine: shared.engine.clone(),
             dialog: shared.dialog.clone(),
             snapshot_names: shared.snapshot_names.clone(),
         })
@@ -197,6 +200,7 @@ pub fn connect(path: &Path) -> Result<LinkInit, String> {
         notice: None,
         pending_export: None,
         settings: std::collections::HashMap::new(),
+        engine: None,
         dialog: None,
         snapshot_names: Default::default(),
     }));
@@ -393,6 +397,20 @@ fn session_loop(
                 if shared.dialog.as_ref().is_some_and(|(id, _, _)| *id == closed.id) {
                     shared.dialog = None;
                 }
+                shared.generation += 1;
+            }
+            Ok(ClientEvent::EngineStatus(status)) => {
+                if let Some(diag) = status.get("diagnostics") {
+                    if let Ok(counters) =
+                        serde_json::from_value::<totalcontrol_core::fireface::abi::HwdepDiagnostics>(
+                            diag.clone(),
+                        )
+                    {
+                        meters.lock().unwrap().counters = Some(counters);
+                    }
+                }
+                let mut shared = shared.lock().unwrap();
+                shared.engine = Some(status);
                 shared.generation += 1;
             }
             Ok(ClientEvent::ActionResult(result)) => {
