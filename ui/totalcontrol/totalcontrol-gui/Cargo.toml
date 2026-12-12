@@ -13,6 +13,7 @@ alsa = ["totalcontrol-core/alsa", "dep:alsa"]
 
 [dependencies]
 totalcontrol-core = { path = "../totalcontrol-core", default-features = false }
+totalcontrol-link = { path = "../totalcontrol-link" }
 totalcontrol-layout = { path = "../totalcontrol-layout" }
 alsa = { version = "0.9", optional = true }
 iced = { version = "0.14", features = ["canvas", "tokio", "advanced", "image-without-codecs"] }

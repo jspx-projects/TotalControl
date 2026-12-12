@@ -229,15 +229,27 @@ An entry with rights level 1 is limited to one submix. The host passes
 the entry submix and submix device name to the command dispatcher for
 such a session. The exact command filter and the refusal reply for a
 target outside the allowed submix are open items (§6.8).
+The vendor manual names three rights classes: viewing only, changing a
+specific sub-mix, and full access. The numeric rights-level values for
+viewing only and full access are not decoded.
+TCS defines its own filter for all three classes in
+[`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10.
 
 | Question | Answer |
 |---|---|
 | Polynomial generation | The host generates the polynomial when the Remote service starts and clears bit 31. The draw limits are an open item (§6.8). |
 | Token scope | The token is a stable credential hash. It binds to no connection, address or nonce; a captured request replays. |
 
-The TotalControl server does not implement the user check. It serves
+The TotalControl server does not implement the user check today. It serves
 `?t=all` without a token and does not validate the suffix. This is a
 TotalControl divergence from the host contract in this section.
+
+The defined TCS behavior is in
+[`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10:
+TCS validates the token against its user list when users are configured.
+A session carries its user's rights.
+A set outside the user's rights is acked and not applied.
+The TMFX refusal form for such a set is an open item (§6.8).
 
 ## 4. State blob
 
@@ -2158,7 +2170,7 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 | The state-session 750-tick countdown and the live UDP delta path share the ten-session table. A live session held with periodic deltas keeps working past 360 s on the UC. Each HTTP state fetch allocates a new session with the next session id; returned sessions re-enter the pool after the countdown. The tick source and rate of the countdown are not decoded. | A capture that timestamps pool return against a known tick source. |
 | The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | Connected capture verified: the record is 1.0 in the served state with a unit held. The disconnected value cannot be captured from a serving state. |
 | Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TCS's own. |
-| Authentication: per-submix command filter | A rights-level-1 entry is limited to one submix (§3.2). The exact command set a restricted user may change, and the refusal reply for a target outside the allowed submix, are not decoded. The rights-level values other than 1 are not enumerated. | A capture with a restricted user issuing sets inside and outside its submix. |
+| Authentication: per-submix command filter | A rights-level-1 entry is limited to one submix (§3.2). The exact command set a restricted user may change, and the refusal reply for a target outside the allowed submix, are not decoded. The rights-level values other than 1 are not enumerated. TCS behavior is defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10 (ack, not applied, no delta) pending the capture. | A capture with a restricted user issuing sets inside and outside its submix. |
 | Authentication: polynomial generation | The draw limits and retry rule of the host polynomial generation have no dump in either decompiled set (§3.2). | A dump of host network_init `0x140116f90` and CRC table init `0x140117cb0`. |
 | Device change and shutdown closing | Whether TotalMix FX sends `11` to every session on a device change or on shutdown is not decoded. §6.1.4 and §6.1.5 state TotalControl requirements, not host behaviour. | A host capture across a unit switch and across a host exit. |
 | Model concurrency | The host set apply runs on the window thread and the tick on a timer thread behind a try-lock. The exact model lock rule between them is a hypothesis (§5.5.1). | A second body showing lock acquisition on the apply path, or a stress capture. |

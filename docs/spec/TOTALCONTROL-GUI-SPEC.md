@@ -25,6 +25,7 @@ end-user manual is [`../TOTALCONTROL-Manual.md`](../TOTALCONTROL-Manual.md).
 15. [Control invariants](#15-control-invariants)
 16. [TCS tray surface](#16-tcs-tray-surface)
 17. [GUI design rules](#17-gui-design-rules)
+18. [Restricted client](#18-restricted-client)
 
 ## 1. Mixer layout
 
@@ -2793,3 +2794,38 @@ windows and the mixer GUI.
 - A menu has no disabled filler. A heading that is not an action is a label,
   not a menu row.
 - A checkable menu row shows a check mark for its current state.
+
+## 18. Restricted client
+
+A restricted client is a TotalControl GUI connected to TCS with
+view-only rights or a submix scope
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10).
+The typical case is one musician at one headphone output.
+A scope may name several submixes.
+
+The mixer renders the full state.
+Controls outside the scope are reports, not controls:
+
+- a strip outside the scope draws its values in the secondary text colour;
+- its fader, knob, buttons and panels accept no gesture;
+- a Matrix cell outside the scope column accepts no gesture;
+- the meter continues to move on every strip.
+
+A scoped pair's strip is a normal strip:
+its fader and balance are controls.
+Cell writes into a scope submix are normal writes.
+With view-only rights every strip is a report.
+
+Headers and menus carry only what the rights allow:
+
+- The device card names the user and the scope submixes, or `View only`.
+- The `SCENE` menu is absent.
+- The `OPTIONS` menu carries no settings entries.
+- The unit picker is absent.
+- Audio Config is absent.
+
+A refused write shows the notice toast with the TCS refusal reason.
+A restricted client presents no dialog.
+The startup mismatch is never presented to a restricted client.
+The selected submix is this client's own view.
+Another client may show another submix at the same time.

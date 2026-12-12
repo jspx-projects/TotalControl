@@ -1,0 +1,557 @@
+//! Served records → typed core model (`Scene`) for client rendering.
+//!
+//! The base scene is the mock device's captured scene for the served
+//! model: channel counts, types and defaults come from there.
+//! Served records then overwrite field by field.
+//! Property numbers and value scales are TOTALMIX-REMOTE-PROTOCOL-SPEC
+//! §4.5, §4.6, §4.7 and §4.13.
+//!
+//! Slice 1 limits, to revisit with the write path:
+//! - The Main destination row (dest 0) is not projected.
+//! - A split source pair's per-block pans ride in `balance` only;
+//!   mono routing rides in `matrix_overrides` without its pan.
+//! - Channel solo derives from any cell solo flag of the source.
+
+use std::collections::BTreeMap;
+
+use totalcontrol_core::channel::{EqBandType, InputEq};
+use totalcontrol_core::{Dynamics, Echo, MockDevice, Reverb, RmeDevice, Scene};
+
+use crate::record::{value_f32, Key, Record};
+
+fn amp(db: f32) -> f32 {
+    if db <= -65.0 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
+}
+
+fn on(value: f32) -> bool {
+    value != 0.0
+}
+
+fn base_scene(model: &str) -> Scene {
+    let upper = model.to_ascii_uppercase();
+    let mock = if upper.contains("UCX") {
+        MockDevice::open_ucx()
+    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
+        MockDevice::open_babyface_classic()
+    } else {
+        MockDevice::open_uc()
+    };
+    match mock {
+        Ok(device) => device.capture_scene(),
+        Err(_) => MockDevice::open_ucx()
+            .map(|d| d.capture_scene())
+            .unwrap_or_else(|_| Scene::new(model)),
+    }
+}
+
+struct Cells {
+    /// (source mono 0..36, destination block 0..18) -> (level dB, pan, flags)
+    level: BTreeMap<(usize, usize), f32>,
+    pan: BTreeMap<(usize, usize), f32>,
+    flags: BTreeMap<(usize, usize), f32>,
+}
+
+fn decode_key(key: &Key) -> (u16, u16) {
+    (
+        u16::from_le_bytes([key[0], key[1]]),
+        u16::from_le_bytes([key[2], key[3]]),
+    )
+}
+
+fn channel_of(element: u16) -> usize {
+    ((element >> 4) & 0xff) as usize
+}
+
+fn block_of(element: u16) -> u16 {
+    (element >> 12) & 0x7
+}
+
+/// Project a complete record set onto the typed model for `model`.
+pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
+    let mut scene = base_scene(model);
+    scene.model = model.to_string();
+
+    let mut names: BTreeMap<(u16, usize), [u8; 16]> = BTreeMap::new();
+    let mut cells = Cells {
+        level: BTreeMap::new(),
+        pan: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    };
+
+    for (key, value) in records {
+        let v = value_f32(value);
+        // Mixer cells: 00 <dest> <src> <kind>, bit 6 of kind always set.
+        if key[0] <= 2 && key[3] & 0x40 != 0 && key[1] >= 2 {
+            let dest_block = (key[1] - 2) as usize;
+            let src = key[2] as usize + if key[3] & 1 == 1 { 18 } else { 0 };
+            match key[0] {
+                0 => {
+                    cells.level.insert((src, dest_block), v);
+                }
+                1 => {
+                    cells.pan.insert((src, dest_block), v);
+                }
+                _ => {
+                    cells.flags.insert((src, dest_block), v);
+                }
+            }
+            continue;
+        }
+        let (property, element) = decode_key(key);
+        let block = block_of(element);
+        let channel = channel_of(element);
+        match block {
+            0 | 1 | 2 => {
+                if matches!(property, 0x0001 | 0x0101 | 0x0201 | 0x0301) {
+                    let chunk = ((property >> 8) & 0x3) as usize;
+                    let entry = names.entry((block, channel)).or_insert([0u8; 16]);
+                    entry[chunk * 4..chunk * 4 + 4].copy_from_slice(value);
+                    continue;
+                }
+                apply_channel_property(&mut scene, block, channel, property, v);
+            }
+            3 => apply_block3(&mut scene, property, v),
+            4 => {
+                // Output fader: block 4, bit 9 set, channel in the low byte.
+                if element & 0x0200 != 0 {
+                    let ch = (element & 0xff) as usize;
+                    if let Some(out) = scene.outputs.get_mut(ch) {
+                        match property {
+                            0 => out.volume = amp(v),
+                            1 => out.balance = (v * 100.0).round() as i8,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for ((block, channel), bytes) in &names {
+        let text = bytes
+            .iter()
+            .take_while(|b| **b != 0)
+            .map(|b| *b as char)
+            .collect::<String>();
+        if text.is_empty() {
+            continue;
+        }
+        match block {
+            0 => {
+                if let Some(c) = scene.inputs.get_mut(*channel) {
+                    c.name = text;
+                }
+            }
+            1 => {
+                if let Some(c) = scene.playbacks.get_mut(*channel) {
+                    c.name = text;
+                }
+            }
+            _ => {
+                if let Some(c) = scene.outputs.get_mut(*channel) {
+                    c.name = text;
+                }
+            }
+        }
+    }
+
+    apply_cells(&mut scene, &cells);
+    scene
+}
+
+fn ensure_link_vec(v: &mut Vec<bool>, pair: usize) {
+    if v.len() <= pair {
+        v.resize(pair + 1, false);
+    }
+}
+
+fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u16, v: f32) {
+    let pair = ch / 2;
+    match block {
+        0 => {
+            let Some(c) = scene.inputs.get_mut(ch) else { return };
+            match property {
+                0x0000 => ensure_link_vec(&mut scene.settings.input_pair_link, pair),
+                0x0002 => c.mute = on(v),
+                0x0003 => c.rev_return_db = v,
+                0x0004 => c.ref_level = v.round().max(0.0) as u16,
+                0x0005 => c.gain = Some(v.round().max(0.0) as u32),
+                0x0007 => c.phase = on(v),
+                0x0008 => c.ms_proc = on(v),
+                0x0009 => c.width = v,
+                0x000a => c.pfl = on(v),
+                0x000b => c.fx_send_db = v.max(-65.0),
+                0x000d => c.phantom = on(v),
+                0x000e => c.instrument = on(v),
+                0x000f => c.record = on(v),
+                0x0010 => c.autoset = on(v),
+                0x0011 => c.talkback_select = v,
+                0x0014 => c.pad = on(v),
+                0x0024 | 0x0025 | 0x0026 | 0x0027 | 0x0028 | 0x0029 | 0x002a | 0x002b
+                | 0x002c | 0x002d | 0x002e | 0x002f => {
+                    apply_dynamics(&mut c.dynamics, property, v);
+                }
+                _ => {
+                    if is_eq_property(property) {
+                        apply_eq(&mut c.eq, property, v);
+                    }
+                }
+            }
+        }
+        1 => {
+            let Some(c) = scene.playbacks.get_mut(ch) else { return };
+            match property {
+                0x0000 => c.split = !on(v),
+                0x0002 => c.mute = on(v),
+                0x0003 => c.rev_return_db = v,
+                0x0005 => c.gain_value = v,
+                0x0007 => c.phase = on(v),
+                0x0008 => c.ms_proc = on(v),
+                0x0009 => c.width = v,
+                0x000a => c.pfl = on(v),
+                0x000b => c.fx_send_db = v.max(-65.0),
+                0x000f => c.record = on(v),
+                0x0011 => c.talkback_select = v.round() as i8,
+                _ => {}
+            }
+        }
+        _ => {
+            let Some(c) = scene.outputs.get_mut(ch) else { return };
+            match property {
+                0x0000 => ensure_link_vec(&mut scene.settings.output_link, pair),
+                0x0002 => c.mute = on(v),
+                0x0003 => c.fx_return_db = v,
+                0x0004 => c.ref_level = v.round().max(0.0) as u8,
+                0x0005 => c.gain_value = v,
+                0x0007 => c.phase_l = on(v),
+                0x0008 => c.ms_proc = on(v),
+                0x0009 => c.width = v,
+                0x000a => {
+                    c.pfl = on(v);
+                }
+                0x000c => c.loopback = on(v),
+                0x000f => c.record = on(v),
+                0x0011 => c.talkback_select = v.round() as i8,
+                0x0012 => c.no_trim = on(v),
+                0x0024 | 0x0025 | 0x0026 | 0x0027 | 0x0028 | 0x0029 | 0x002a | 0x002b
+                | 0x002c | 0x002d | 0x002e | 0x002f => {
+                    apply_dynamics(&mut c.dynamics, property, v);
+                }
+                _ => {
+                    if is_eq_property(property) {
+                        apply_eq(&mut c.eq, property, v);
+                    }
+                }
+            }
+        }
+    }
+    // Link leaves: the pair vec entries record the written value.
+    if property == 0x0000 {
+        let linked = on(v);
+        match block {
+            0 => {
+                ensure_link_vec(&mut scene.settings.input_pair_link, pair);
+                scene.settings.input_pair_link[pair] = linked;
+            }
+            2 => {
+                ensure_link_vec(&mut scene.settings.output_link, pair);
+                scene.settings.output_link[pair] = linked;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_eq_property(property: u16) -> bool {
+    matches!(
+        property,
+        0x0015 | 0x0016 | 0x0017 | 0x0018 | 0x0019 | 0x001a | 0x001b | 0x001c | 0x001d
+            | 0x001e | 0x001f | 0x0022 | 0x0023
+    )
+}
+
+fn apply_eq(eq: &mut Option<InputEq>, property: u16, v: f32) {
+    let Some(eq) = eq.as_mut() else { return };
+    match property {
+        0x0015 => eq.low_cut_enabled = on(v),
+        0x0016 => eq.enabled = on(v),
+        0x0017 => eq.low_cut_slope_db_oct = (v.round().max(0.0) as u8 + 1) * 6,
+        0x0018 => eq.low_cut_freq_hz = v.round().max(0.0) as u16,
+        0x0019 => eq.bands[0].freq_hz = v.round().max(0.0) as u16,
+        0x001a => eq.bands[0].q = v,
+        0x001b => eq.bands[0].gain_db = v,
+        0x001c => eq.bands[1].freq_hz = v.round().max(0.0) as u16,
+        0x001d => eq.bands[1].q = v,
+        0x001e => eq.bands[1].gain_db = v,
+        0x001f => eq.bands[2].freq_hz = v.round().max(0.0) as u16,
+        0x0020 => eq.bands[2].q = v,
+        0x0021 => eq.bands[2].gain_db = v,
+        0x0022 => {
+            eq.bands[0].band_type = if v >= 0.5 { EqBandType::LowShelf } else { EqBandType::Bell }
+        }
+        0x0023 => {
+            eq.bands[2].band_type = match v.round() as i32 {
+                1 => EqBandType::HighShelf,
+                2 => EqBandType::LowPass,
+                _ => EqBandType::Bell,
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_dynamics(dyn_: &mut Option<Dynamics>, property: u16, v: f32) {
+    let Some(d) = dyn_.as_mut() else { return };
+    match property {
+        0x0024 => d.auto_level = on(v),
+        0x0025 => d.on = on(v),
+        0x0026 => d.auto_max_gain_db = v,
+        0x0027 => d.auto_headroom_db = v,
+        0x0028 => d.auto_rise_s = v,
+        0x0029 => d.gain_db = v,
+        0x002a => d.attack_ms = (v.round() as i32 - 1).max(0) as u16,
+        0x002b => d.release_ms = (v.round() as i32 - 1).max(0) as u16,
+        0x002c => d.comp_threshold_db = v,
+        0x002d => d.comp_ratio = v,
+        0x002e => d.exp_threshold_db = v,
+        0x002f => d.exp_ratio = v,
+        _ => {}
+    }
+}
+
+fn apply_cells(scene: &mut Scene, cells: &Cells) {
+    scene.matrix_overrides.clear();
+    let dest_pairs = scene.outputs.len().div_ceil(2).max(1);
+    let level = |src: usize, block: usize| cells.level.get(&(src, block)).copied();
+    let pan = |src: usize, block: usize| cells.pan.get(&(src, block)).copied().unwrap_or(0.0);
+
+    // (source base mono index, playback?) per source pair.
+    let mut sources: Vec<(usize, bool)> = Vec::new();
+    for pair in 0..scene.inputs.len() / 2 {
+        sources.push((pair * 2, false));
+    }
+    for pair in 0..scene.playbacks.len() / 2 {
+        sources.push((pair * 2 + 18, true));
+    }
+
+    for dest_pair in 0..dest_pairs {
+        let (b0, b1) = (dest_pair * 2, dest_pair * 2 + 1);
+        for &(base, is_playback) in &sources {
+            let src_pair = if is_playback { (base - 18) / 2 } else { base / 2 };
+            let linked = if is_playback {
+                scene.playbacks.get(base - 18).is_some_and(|c| !c.split)
+            } else {
+                scene.settings.input_pair_link.get(src_pair).copied().unwrap_or(false)
+            };
+            let mono_sources: &[usize] = if linked { &[base] } else { &[base, base + 1] };
+            let mut pair_volume: Option<f32> = None;
+            let mut pair_pan: Option<f32> = None;
+            for &src in mono_sources {
+                for block in [b0, b1] {
+                    let Some(db) = level(src, block) else { continue };
+                    if db <= -65.0 {
+                        continue;
+                    }
+                    let gain = amp(db);
+                    let p = pan(src, block);
+                    if linked {
+                        match pair_volume {
+                            None => {
+                                pair_volume = Some(gain);
+                                pair_pan = Some(p);
+                            }
+                            Some(prev) if (prev - gain).abs() < 1e-4 => {}
+                            Some(_) => {
+                                scene.matrix_overrides.push(
+                                    totalcontrol_core::scene::MatrixOverride { source: src, block, gain },
+                                );
+                            }
+                        }
+                    } else {
+                        scene.matrix_overrides.push(
+                            totalcontrol_core::scene::MatrixOverride { source: src, block, gain },
+                        );
+                    }
+                }
+            }
+            let volume = pair_volume.unwrap_or(0.0);
+            let pan100 = (pair_pan.unwrap_or(0.0) * 100.0).round() as i8;
+            let chan_index = if is_playback { base - 18 } else { base };
+            if is_playback {
+                if let Some(c) = scene.playbacks.get_mut(chan_index) {
+                    if c.volumes.len() > dest_pair {
+                        c.volumes[dest_pair] = volume;
+                    }
+                    if c.pans.len() > dest_pair {
+                        c.pans[dest_pair] = pan100;
+                    }
+                }
+            } else if let Some(c) = scene.inputs.get_mut(chan_index) {
+                if c.volumes.len() > dest_pair {
+                    c.volumes[dest_pair] = volume;
+                }
+                if c.pans.len() > dest_pair {
+                    c.pans[dest_pair] = pan100;
+                }
+            }
+            // Channel solo from any cell solo flag of the source pair.
+            let solo = [base, base + 1].iter().any(|&src| {
+                [b0, b1].iter().any(|&block| {
+                    cells.flags.get(&(src, block)).is_some_and(|f| *f as i32 & 64 != 0)
+                })
+            });
+            if solo {
+                if is_playback {
+                    if let Some(c) = scene.playbacks.get_mut(chan_index) {
+                        c.solo = true;
+                    }
+                } else if let Some(c) = scene.inputs.get_mut(chan_index) {
+                    c.solo = true;
+                }
+            }
+        }
+    }
+}
+
+fn apply_block3(scene: &mut Scene, property: u16, v: f32) {
+    let s = &mut scene.settings;
+    let chan = |v: f32| -> Option<usize> {
+        if v < 0.0 {
+            None
+        } else {
+            Some(v.round() as usize)
+        }
+    };
+    match property {
+        0x0010 => s.speaker_b_linked = on(v),
+        0x0011 => s.main_out = chan(v),
+        0x0012 => s.main_b_out = chan(v),
+        0x0013 => s.phones_out = chan(v),
+        0x0014 => s.phones_2_out = chan(v),
+        0x0015 => s.phones_3_out = chan(v),
+        0x0016 => s.phones_4_out = chan(v),
+        0x0017 => s.speaker_b = on(v),
+        0x0018 => {
+            let cued = chan(v);
+            for out in scene.outputs.iter_mut() {
+                out.cue = cued == Some(out.id);
+            }
+        }
+        0x0019 => {
+            let t = v.round() as i32;
+            s.cue_target_pair = if (1..=4).contains(&t) { Some((t - 1) as usize) } else { None };
+        }
+        0x001a => s.dim = on(v),
+        0x001b => s.dim_amount_db = v,
+        0x001f => s.recall_db = v,
+        0x0020 => s.mute_fx = on(v),
+        0x0022 => s.mono = on(v),
+        0x0024 => s.external_input = on(v),
+        0x0025 => s.external_input_channel = chan(v),
+        0x0026 => s.external_input_gain_db = v,
+        0x0028 => s.talk_channel = chan(v),
+        0x0029 => s.listen_channel = chan(v),
+        0x002a => s.talkback_dim_db = v,
+        0x002b => s.listenback_dim_db = v,
+        0x0023 => {}
+        0x0041 => {}
+        0x002c..=0x0039 => {
+            let rev = s.reverb.get_or_insert_with(Reverb::default);
+            match property {
+                0x002c => rev.on = on(v),
+                0x002d => rev.kind = v.round().max(0.0) as u8,
+                0x002e => rev.pre_delay_ms = v.round().max(0.0) as u16,
+                0x002f => rev.low_cut_hz = v.round().max(0.0) as u16,
+                0x0030 => rev.high_cut_hz = v.round().max(0.0) as u16,
+                0x0031 => rev.attack_ms = v.round().max(0.0) as u16,
+                0x0032 => rev.hold_ms = v.round().max(0.0) as u16,
+                0x0033 => rev.release_ms = v.round().max(0.0) as u16,
+                0x0034 => rev.room_scale = v,
+                0x0035 => rev.reverb_time_ds = (v * 10.0).round().max(0.0) as u16,
+                0x0036 => rev.high_damp_hz = v.round().max(0.0) as u16,
+                0x0037 => rev.smoothness = v.round().clamp(0.0, 100.0) as u8,
+                0x0038 => rev.volume_db = v,
+                0x0039 => rev.width = v,
+                _ => {}
+            }
+        }
+        0x003a..=0x0040 => {
+            let echo = s.echo.get_or_insert_with(Echo::default);
+            match property {
+                0x003a => echo.on = on(v),
+                0x003b => echo.kind = v.round().max(0.0) as u8,
+                0x003c => echo.delay_ms = v.round().max(0.0) as u16,
+                0x003d => echo.feedback = v.round().clamp(0.0, 100.0) as u8,
+                0x003e => echo.high_cut = match v.round() as i32 {
+                    16000 => 1,
+                    12000 => 2,
+                    8000 => 3,
+                    4000 => 4,
+                    2000 => 5,
+                    _ => 0,
+                },
+                0x003f => echo.volume_db = v,
+                0x0040 => echo.width = v,
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::{f32_value, Key};
+
+    fn key(property: u16, block: u16, channel: usize) -> Key {
+        let element = (block << 12) | ((channel as u16) << 4);
+        let mut k = [0u8; 4];
+        k[0..2].copy_from_slice(&property.to_le_bytes());
+        k[2..4].copy_from_slice(&element.to_le_bytes());
+        k
+    }
+
+    fn cell_key(dest: u8, src: u8, field: u8, playback: bool) -> Key {
+        [field, dest, src, 0x40 | if playback { 1 } else { 0 } | 0x80]
+    }
+
+    #[test]
+    fn straight_playback_projects_to_pair_volumes() {
+        let mut records = vec![
+            // Playback pair 0 linked, at 0 dB pan 0 into pair 0 blocks (dest 2, 3).
+            (key(0x0000, 1, 0), f32_value(1.0)),
+            (cell_key(2, 0, 0, true), f32_value(0.0)),
+            (cell_key(3, 0, 0, true), f32_value(0.0)),
+            (cell_key(2, 0, 1, true), f32_value(0.0)),
+            (cell_key(3, 0, 1, true), f32_value(0.0)),
+            // Input 0 mute, name "VOX".
+            (key(0x0002, 0, 0), f32_value(1.0)),
+            (key(0x0001, 0, 0), *b"VOX\0"),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        let pb = &scene.playbacks[0];
+        assert!((pb.volumes[0] - 1.0).abs() < 1e-6, "pair volume {:?}", pb.volumes);
+        assert!(scene.inputs[0].mute);
+        assert_eq!(scene.inputs[0].name, "VOX");
+        records.clear();
+    }
+
+    #[test]
+    fn block3_monitor_fields_project() {
+        let records = vec![
+            (key(0x0011, 3, 0), f32_value(4.0)),
+            (key(0x001a, 3, 0), f32_value(1.0)),
+            (key(0x001b, 3, 0), f32_value(-12.0)),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        assert_eq!(scene.settings.main_out, Some(4));
+        assert!(scene.settings.dim);
+        assert_eq!(scene.settings.dim_amount_db, -12.0);
+    }
+}

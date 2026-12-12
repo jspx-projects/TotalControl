@@ -23,6 +23,7 @@ mod device_service;
 mod host_settings;
 mod icon;
 mod layouts;
+mod link_client;
 mod mackie;
 mod matrix;
 mod midi;
@@ -142,6 +143,21 @@ fn main() -> iced::Result {
     });
 
     let start_view = parse_view(&args);
+    // `--connect [path]`: run as a TCS link client (read-only in slice 1).
+    // No path means the standard runtime socket (mock socket under --mock).
+    let link_path: Option<std::path::PathBuf> = if args.iter().any(|a| a == "--connect") {
+        let given = arg_value(&args, "--connect").filter(|v| !v.starts_with("--"));
+        match given {
+            Some(v) => Some(std::path::PathBuf::from(v)),
+            None => std::env::var_os("XDG_RUNTIME_DIR").map(|base| {
+                std::path::PathBuf::from(base)
+                    .join("totalcontrol")
+                    .join(if mock { "link-mock.sock" } else { "link.sock" })
+            }),
+        }
+    } else {
+        None
+    };
     // Screenshot/automation overrides.  These are applied after the saved
     // layout, so one launch can open exactly the panels a check needs.
     let start_scale = arg_value(&args, "--scale")
@@ -191,6 +207,7 @@ fn main() -> iced::Result {
     // beside the real one). `--minimized` starts hidden in it, and only when
     // there is one: a hidden window with no icon has no way back.
     let tray_active = !mock
+        && link_path.is_none()
         && tray::start(tray::Status {
             window_visible: true,
             dim: false,
@@ -203,15 +220,21 @@ fn main() -> iced::Result {
     // exits with its last window).
     iced::daemon(
         move || {
-            let mut state = app::new_with_device(
-                mock,
-                osc_config.clone(),
-                preferred_device,
-                preferred_serial.clone(),
-            );
+            let mut state = match link_path.clone() {
+                Some(path) => app::new_with_link(path),
+                None => app::new_with_device(
+                    mock,
+                    osc_config.clone(),
+                    preferred_device,
+                    preferred_serial.clone(),
+                ),
+            };
             // Restore the operational settings and the active unit's current
             // workspace (view, sidebar, rows, zoom, channel names, scene)
             // before the command line overrides any of it.
+            // Link mode skips this whole block in slice 1: every step
+            // writes the device or the host settings file.
+            if state.link.is_none() {
             let settings = saved_host.clone().unwrap_or_else(|| {
                 legacy_prefs
                     .as_ref()
@@ -235,6 +258,7 @@ fn main() -> iced::Result {
                 // state stream and reads the unit before the mirror exists.
                 // Move the handle to the service only once that is done.
                 app::maybe_attach_device_service(&mut state);
+            }
             }
             if let Some(view) = start_view {
                 state.view = view;

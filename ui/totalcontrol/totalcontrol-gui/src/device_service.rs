@@ -193,6 +193,12 @@ impl CommandInbox {
 pub struct CommandSender(Arc<CommandInbox>);
 
 impl CommandSender {
+    /// A sender with no consumer: every send queues and is dropped.
+    /// The link client uses it in read-only mode (slice 1).
+    pub fn detached() -> Self {
+        Self(Arc::new(CommandInbox::new()))
+    }
+
     pub fn send(&self, command: Command) -> Result<(), ()> {
         if self.0.send(command) {
             Ok(())
@@ -1557,7 +1563,7 @@ fn mirror_matrix_blocks(
         .unwrap_or([pair * 2, pair * 2 + 1])
 }
 
-fn capture_info(device: &DeviceHandle) -> DeviceInfo {
+pub(crate) fn capture_info(device: &DeviceHandle) -> DeviceInfo {
     DeviceInfo {
         model_name: device.model_name().to_string(),
         canonical_model: device.canonical_model().to_string(),

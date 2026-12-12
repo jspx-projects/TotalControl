@@ -3254,6 +3254,9 @@ pub struct TotalControl {
     /// The device service, when the split is enabled.
     pub device_service: Option<crate::device_service::DeviceService>,
     pub device_updates: Option<std::sync::mpsc::Receiver<crate::device_service::Snapshot>>,
+    /// The TCS link session in `--connect` mode.  Its thread publishes
+    /// scene generations the Tick handler pulls into the Mirror.
+    pub link: Option<crate::link_client::LinkHandle>,
     /// Shared meter values for the canvases (stage 3).
     pub meter_bus: Option<std::sync::Arc<std::sync::Mutex<crate::device_service::MeterSnapshot>>>,
     /// The kernel driver's period floor (`urb_frames` for the UC), read at
@@ -3566,7 +3569,33 @@ pub fn new_with_device(
     preferred: Option<DeviceKind>,
     preferred_serial: Option<String>,
 ) -> TotalControl {
-    let device = if mock {
+    let device = open_startup_device(mock, preferred, preferred_serial);
+    new_with_device_handle(device, mock, osc_config, None)
+}
+
+/// Build the application state against a TCS link session (`--connect`).
+/// The GUI opens no device.  On connection failure it falls back to the
+/// simulation with the failure as its first notice.
+pub fn new_with_link(path: std::path::PathBuf) -> TotalControl {
+    match crate::link_client::connect(&path) {
+        Ok(init) => new_with_device_handle(init.device, false, None, Some(init.handle)),
+        Err(error) => {
+            eprintln!("{error}; falling back to the simulation");
+            let mut state = new_with_device_handle(DeviceHandle::open_mock(), true, None, None);
+            state.notice = Some((error, Instant::now()));
+            state
+        }
+    }
+}
+
+/// Open the startup device: the requested mock, the preferred real unit,
+/// or the only visible Fireface.
+fn open_startup_device(
+    mock: bool,
+    preferred: Option<DeviceKind>,
+    preferred_serial: Option<String>,
+) -> DeviceHandle {
+    if mock {
         DeviceHandle::open_mock()
     } else {
         let available = DeviceHandle::available_targets();
@@ -3588,7 +3617,17 @@ pub fn new_with_device(
                 DeviceHandle::open_mock()
             }
         }
-    };
+    }
+}
+
+/// Build the application state around an already-open device handle.
+/// `link` is the TCS link session in `--connect` mode.
+fn new_with_device_handle(
+    device: DeviceHandle,
+    mock: bool,
+    osc_config: Option<OscConfig>,
+    link: Option<crate::link_client::LinkHandle>,
+) -> TotalControl {
     // The saved scene is loaded in `apply_startup_sync`, after the
     // preferences are known, so the UC mismatch prompt and the
     // "Always init DSP devices" preference can run first.
@@ -3620,7 +3659,7 @@ pub fn new_with_device(
     // Mock generates its own playback levels; the UCX has the driver's
     // IF5 OUT peaks.  The other real backends still need the PipeWire
     // sink monitor (see `pw_meter`).
-    let playback_tap = if device.is_mock() || device.has_device_playback_meters() {
+    let playback_tap = if link.is_some() || device.is_mock() || device.has_device_playback_meters() {
         pw_meter::PlaybackTap::disabled()
     } else {
         pw_meter::PlaybackTap::start()
@@ -3859,6 +3898,7 @@ pub fn new_with_device(
         host_volume: None,
         device_service: None,
         device_updates: None,
+        link,
         meter_bus: None,
         // The mock stands for the stock driver.
         driver_floor: simulated.then_some(32),
@@ -10404,6 +10444,23 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         // the canvases read the now-active snapshot and schedule a frame.
         Message::MeterWake => {}
         Message::Tick => {
+            // Link mode: pull the session thread's newest scene into the
+            // Mirror.  The update stream carries nothing in this mode.
+            if let Some(link) = &state.link {
+                if let Some((scene, connected)) = link.take_update() {
+                    if let DeviceHandle::Mirror(m) = &mut state.device {
+                        m.update(crate::device_service::Snapshot {
+                            scene,
+                            info: m.info().clone(),
+                            connected,
+                            hardware_volume: m.hardware_volume(),
+                            panel_selection: m.panel_selection(),
+                            at: Instant::now(),
+                            errors: Vec::new(),
+                        });
+                    }
+                }
+            }
             // Controller housekeeping: the loopback-detection note at its
             // period while online, and meter feedback at ~25 Hz.
             for inst in 0..state.controller_instances.len() {

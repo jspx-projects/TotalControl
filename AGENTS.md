@@ -177,6 +177,8 @@ Authoritative files:
   visible state.
 - `docs/spec/TOTALCONTROL-SERVER-SPEC.md` — TCS lifecycle, unit ownership,
   serving states, startup mismatch, candidate selection, advertising and release.
+- `docs/spec/TOTALCONTROL-CLIENT-SPEC.md` — native TCS↔GUI link protocol,
+  undo journal, settings and dialog planes, client rights and submix scope.
 - `docs/spec/TOTALCONTROL-STATE-SPEC.md` — TCS-state, TCS settings and GUI
   config ownership, autosave, restore and layout files.
 - `docs/spec/TOTALCONTROL-MIXER-STATE-SPEC.md` — the device-independent mixer

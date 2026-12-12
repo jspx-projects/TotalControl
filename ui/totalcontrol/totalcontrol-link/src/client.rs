@@ -1,0 +1,195 @@
+//! Link client session: handshake, then one reader thread forwards
+//! snapshots, deltas, meter frames, Acks and events to the application.
+//!
+//! The session tracks the revision cursor.  An Ack advances it (§4).
+//! A delta whose base revision is not the cursor is a gap:
+//! the session emits `Gap` and requests a fresh snapshot.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+
+use crate::frame::*;
+use crate::payload::*;
+use crate::record::Record;
+
+#[derive(Debug)]
+pub enum ClientEvent {
+    Snapshot { epoch: u64, revision: u64, records: Vec<Record> },
+    Delta { epoch: u64, base: u64, revision: u64, origin: u32, records: Vec<Record> },
+    Meters(MeterFrame),
+    Ack(Ack),
+    Event(Event),
+    /// A delta arrived whose base revision is not the held cursor.
+    /// A resync request was sent; a fresh snapshot follows.
+    Gap { expected: u64, got_base: u64 },
+    Closed(String),
+}
+
+pub struct Session {
+    writer: Arc<Mutex<UnixStream>>,
+    seq: Arc<AtomicU64>,
+    pub events: mpsc::Receiver<ClientEvent>,
+    /// The revision cursor: advanced by Acks and applied deltas.
+    pub cursor: Arc<AtomicU64>,
+    pub hello_ack: HelloAck,
+}
+
+impl Session {
+    pub fn connect_unix(path: &Path, hello: Hello) -> Result<Session, String> {
+        let stream = UnixStream::connect(path)
+            .map_err(|e| format!("link connect {}: {e}", path.display()))?;
+        Session::handshake(stream, hello)
+    }
+
+    fn handshake(mut stream: UnixStream, hello: Hello) -> Result<Session, String> {
+        let payload =
+            serde_json::to_vec(&hello).map_err(|e| format!("link hello: {e}"))?;
+        write_frame(&mut stream, &Frame { kind: KIND_HELLO, flags: 0, seq: 0, payload })
+            .map_err(|e| e.to_string())?;
+        let frame = read_frame(&mut stream).map_err(|e| e.to_string())?;
+        if frame.kind != KIND_HELLO_ACK {
+            return Err(format!("link handshake: unexpected frame kind {}", frame.kind));
+        }
+        let ack: HelloAck = serde_json::from_slice(&frame.payload)
+            .map_err(|e| format!("link handshake: bad HelloAck: {e}"))?;
+        let resume_revision = ack.revision;
+        let writer = Arc::new(Mutex::new(
+            stream.try_clone().map_err(|e| e.to_string())?,
+        ));
+        let cursor = Arc::new(AtomicU64::new(resume_revision));
+        let seq = Arc::new(AtomicU64::new(1));
+        let (tx, rx) = mpsc::channel();
+        let reader_writer = Arc::clone(&writer);
+        let reader_seq = Arc::clone(&seq);
+        let reader_cursor = Arc::clone(&cursor);
+        std::thread::spawn(move || {
+            reader_loop(stream, tx, reader_writer, reader_seq, reader_cursor);
+        });
+        Ok(Session { writer, seq, events: rx, cursor, hello_ack: ack })
+    }
+
+    fn send(&self, kind: u16, payload: Vec<u8>) -> Result<(), String> {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) as u32;
+        let mut stream = self.writer.lock().unwrap();
+        write_frame(&mut *stream, &Frame { kind, flags: 0, seq, payload })
+            .map_err(|e| e.to_string())
+    }
+
+    /// Request a fresh snapshot (gap recovery, explicit resync).
+    pub fn request_resync(&self) -> Result<(), String> {
+        self.send(KIND_RESYNC, Vec::new())
+    }
+
+    /// Send raw records as one Set (slice 2 writes; the server refuses
+    /// them until the write path lands).
+    pub fn send_set(&self, records: &[Record], request_id: u64) -> Result<(), String> {
+        let mut payload = Vec::with_capacity(8 + records.len() * 8);
+        payload.extend_from_slice(&request_id.to_le_bytes());
+        payload.extend_from_slice(&crate::record::encode_records(records));
+        self.send(KIND_SET, payload)
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.writer.lock().unwrap().shutdown(std::net::Shutdown::Both);
+    }
+}
+
+fn reader_loop<R: Read>(
+    mut stream: R,
+    tx: mpsc::Sender<ClientEvent>,
+    writer: Arc<Mutex<UnixStream>>,
+    seq: Arc<AtomicU64>,
+    cursor: Arc<AtomicU64>,
+) {
+    let mut snapshot_records: Vec<Record> = Vec::new();
+    loop {
+        let frame = match read_frame(&mut stream) {
+            Ok(f) => f,
+            Err(FrameError::Closed) => {
+                let _ = tx.send(ClientEvent::Closed("link closed".into()));
+                return;
+            }
+            Err(e) => {
+                let _ = tx.send(ClientEvent::Closed(e.to_string()));
+                return;
+            }
+        };
+        match frame.kind {
+            KIND_SNAPSHOT => {
+                let Some((epoch, revision, records)) = decode_snapshot_chunk(&frame.payload)
+                else {
+                    continue;
+                };
+                snapshot_records.extend(records);
+                if frame.flags & FLAG_MORE == 0 {
+                    let all = std::mem::take(&mut snapshot_records);
+                    cursor.store(revision, Ordering::Release);
+                    if tx.send(ClientEvent::Snapshot { epoch, revision, records: all }).is_err() {
+                        return;
+                    }
+                }
+            }
+            KIND_DELTA => {
+                let Some((epoch, base, revision, origin, records)) =
+                    decode_delta(&frame.payload)
+                else {
+                    continue;
+                };
+                let held = cursor.load(Ordering::Acquire);
+                if base != held {
+                    let _ = tx.send(ClientEvent::Gap { expected: held, got_base: base });
+                    let s = seq.fetch_add(1, Ordering::Relaxed) as u32;
+                    if let Ok(mut w) = writer.lock() {
+                        let _ = write_frame(
+                            &mut *w,
+                            &Frame { kind: KIND_RESYNC, flags: 0, seq: s, payload: Vec::new() },
+                        );
+                    }
+                    continue;
+                }
+                cursor.store(revision, Ordering::Release);
+                if tx
+                    .send(ClientEvent::Delta { epoch, base, revision, origin, records })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            KIND_METERS => {
+                if let Some(meters) = MeterFrame::decode(&frame.payload) {
+                    if tx.send(ClientEvent::Meters(meters)).is_err() {
+                        return;
+                    }
+                }
+            }
+            KIND_ACK => {
+                if let Ok(ack) = serde_json::from_slice::<Ack>(&frame.payload) {
+                    cursor.store(ack.revision, Ordering::Release);
+                    if tx.send(ClientEvent::Ack(ack)).is_err() {
+                        return;
+                    }
+                }
+            }
+            KIND_EVENT => {
+                if let Ok(event) = serde_json::from_slice::<Event>(&frame.payload) {
+                    if tx.send(ClientEvent::Event(event)).is_err() {
+                        return;
+                    }
+                }
+            }
+            KIND_PING => {
+                let s = seq.fetch_add(1, Ordering::Relaxed) as u32;
+                if let Ok(mut w) = writer.lock() {
+                    let _ = write_frame(
+                        &mut *w,
+                        &Frame { kind: KIND_PONG, flags: 0, seq: s, payload: frame.payload },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}

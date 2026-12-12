@@ -2223,6 +2223,14 @@ fn main() {
         Arc::clone(&sync_error),
         config.core.as_deref() == Some("mock"),
     );
+    {
+        let link_backend = Arc::clone(&backend);
+        let link_epoch = Arc::clone(&session_epoch);
+        let simulated = config.core.as_deref() == Some("mock");
+        std::thread::spawn(move || {
+            totalcontrol_server::link::serve(link_backend, link_epoch, simulated);
+        });
+    }
     if is_fireface {
         spawn_supervisor(
             Arc::clone(&backend),
