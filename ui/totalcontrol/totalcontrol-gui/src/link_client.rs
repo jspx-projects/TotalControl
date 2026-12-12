@@ -21,13 +21,14 @@ use crate::app::DeviceHandle;
 use crate::device_service::{Mirror, Snapshot};
 
 pub const READ_ONLY_NOTICE: &str =
-    "Connected to TCS — read-only preview. Writes arrive with the link write path.";
+    "Connected to TCS — faders and mutes are live. Other controls arrive in slice 3.";
 
 struct Shared {
     scene: Scene,
     generation: u64,
     seen: u64,
     connected: bool,
+    notice: Option<String>,
 }
 
 pub struct LinkHandle {
@@ -41,14 +42,14 @@ pub struct LinkInit {
 
 impl LinkHandle {
     /// The next published scene, if the session thread moved since the
-    /// last pull: (scene, connected).
-    pub fn take_update(&self) -> Option<(Scene, bool)> {
+    /// last pull: (scene, connected, one-shot notice).
+    pub fn take_update(&self) -> Option<(Scene, bool, Option<String>)> {
         let mut shared = self.shared.lock().unwrap();
-        if shared.generation == shared.seen {
+        if shared.generation == shared.seen && shared.notice.is_none() {
             return None;
         }
         shared.seen = shared.generation;
-        Some((shared.scene.clone(), shared.connected))
+        Some((shared.scene.clone(), shared.connected, shared.notice.take()))
     }
 }
 
@@ -129,7 +130,9 @@ pub fn connect(path: &Path) -> Result<LinkInit, String> {
         generation: 0,
         seen: 0,
         connected: true,
+        notice: None,
     }));
+    let (commands, inbox) = crate::device_service::CommandSender::pair();
     let info = {
         let mock = mock_handle(&model);
         crate::device_service::capture_info(&mock)
@@ -144,13 +147,13 @@ pub fn connect(path: &Path) -> Result<LinkInit, String> {
             at: Instant::now(),
             errors: vec![READ_ONLY_NOTICE.to_string()],
         },
-        crate::device_service::CommandSender::detached(),
+        commands,
         Arc::clone(&meters),
     ));
     let handle = LinkHandle { shared: Arc::clone(&shared) };
     let owned_path = path.to_path_buf();
     std::thread::spawn(move || {
-        session_loop(owned_path, session, records, model, shared, meters);
+        session_loop(owned_path, session, records, model, shared, meters, inbox);
     });
     Ok(LinkInit { device, handle })
 }
@@ -198,9 +201,12 @@ fn session_loop(
     model: String,
     shared: Arc<Mutex<Shared>>,
     meters: Arc<Mutex<crate::device_service::MeterSnapshot>>,
+    inbox: Arc<crate::device_service::CommandInbox>,
 ) {
+    let mut writes = WriteState::default();
     loop {
-        match session.events.recv() {
+        drain_writes(&inbox, &session, &shared, &mut writes);
+        match session.events.recv_timeout(Duration::from_millis(5)) {
             Ok(ClientEvent::Snapshot { records: snap, .. }) => {
                 records = snap.into_iter().collect();
                 publish(&shared, &model, &records);
@@ -236,7 +242,8 @@ fn session_loop(
                 }
             }
             Ok(_) => {}
-            Err(_) => {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 mark_disconnected(&shared);
                 return;
             }
@@ -261,5 +268,116 @@ fn reconnect(path: &Path) -> Option<Session> {
             return None;
         }
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Fader/mute write translation and gesture bookkeeping (slice 2).
+/// Other Mirror commands (Run closures, scene apply) have no typed
+/// link form yet; they are dropped here and arrive in slice 3.
+#[derive(Default)]
+struct WriteState {
+    next_request: u64,
+    gesture_id: u64,
+    last_write: Option<Instant>,
+    last_key: Option<(u8, usize, usize)>,
+    noticed_drop: bool,
+}
+
+fn volume_record(
+    channel: totalcontrol_core::ChannelId,
+    output: usize,
+    value: f32,
+) -> totalcontrol_link::record::Record {
+    use totalcontrol_core::ChannelId;
+    let db = if value <= 0.0 {
+        -300.0
+    } else {
+        (20.0 * value.log10()).clamp(-65.0, 6.0)
+    };
+    match channel {
+        ChannelId::Input(i) => {
+            totalcontrol_link::payload::cell_level_record((output * 2) as u8, i as u8, false, db)
+        }
+        ChannelId::Playback(i) => {
+            totalcontrol_link::payload::cell_level_record((output * 2) as u8, i as u8, true, db)
+        }
+        ChannelId::Output(i) => totalcontrol_link::payload::fader_record(i as u8, 0, db),
+    }
+}
+
+fn mute_record(
+    channel: totalcontrol_core::ChannelId,
+    mute: bool,
+) -> totalcontrol_link::record::Record {
+    use totalcontrol_core::ChannelId;
+    let (block, index) = match channel {
+        ChannelId::Input(i) => (0u8, i),
+        ChannelId::Playback(i) => (1u8, i),
+        ChannelId::Output(i) => (2u8, i),
+    };
+    totalcontrol_link::payload::channel_record(block, index as u8, 0x0002, if mute { 1.0 } else { 0.0 })
+}
+
+fn drain_writes(
+    inbox: &Arc<crate::device_service::CommandInbox>,
+    session: &Session,
+    shared: &Arc<Mutex<Shared>>,
+    state: &mut WriteState,
+) {
+    use crate::device_service::Command;
+    let commands = inbox.drain();
+    if commands.is_empty() {
+        return;
+    }
+    let mut records: Vec<totalcontrol_link::record::Record> = Vec::new();
+    let mut gesture_key: Option<(u8, usize, usize)> = None;
+    for command in commands {
+        match command {
+            Command::SetVolume(channel, output, value) => {
+                use totalcontrol_core::ChannelId;
+                gesture_key = Some(match channel {
+                    ChannelId::Input(i) => (0, i, output),
+                    ChannelId::Playback(i) => (1, i, output),
+                    ChannelId::Output(i) => (2, i, output),
+                });
+                records.push(volume_record(channel, output, value));
+            }
+            Command::SetMute(channel, mute) => {
+                records.push(mute_record(channel, mute));
+            }
+            Command::ApplyScene(_) => {
+                note_once(shared, state, "Scene apply arrives in slice 3.");
+            }
+            Command::Run(_) => {
+                note_once(shared, state, "Other controls arrive in slice 3.");
+            }
+            Command::Stop => {}
+        }
+    }
+    if records.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let new_gesture = match (state.last_write, gesture_key, state.last_key) {
+        (Some(last), Some(key), Some(prev)) => {
+            now.duration_since(last) > Duration::from_millis(700) || key != prev
+        }
+        _ => true,
+    };
+    if new_gesture {
+        state.gesture_id += 1;
+    }
+    if gesture_key.is_some() {
+        state.last_key = gesture_key;
+    }
+    state.last_write = Some(now);
+    state.next_request += 1;
+    let _ = session.send_set_batch(&records, state.next_request, state.gesture_id, false);
+}
+
+fn note_once(shared: &Arc<Mutex<Shared>>, state: &mut WriteState, message: &str) {
+    if !state.noticed_drop {
+        state.noticed_drop = true;
+        shared.lock().unwrap().notice = Some(message.to_string());
     }
 }

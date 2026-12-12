@@ -156,6 +156,60 @@ pub fn decode_delta(payload: &[u8]) -> Option<(u64, u64, u64, u32, Vec<Record>)>
     Some((epoch, base, revision, origin, decode_records(&payload[28..])))
 }
 
+/// Odd parity of a 16-bit value (REMOTE-PROTOCOL-SPEC §4.11).
+fn parity(value: u16) -> u16 {
+    (value.count_ones() & 1) as u16
+}
+
+/// The record group of a channel record (block constants as in the
+/// Remote key formulas).
+fn group(block: u8, channel: u8, property: u16) -> u16 {
+    let constant = if block == 0 || block == 4 { 1 } else { 0 };
+    constant ^ parity(channel as u16) ^ parity(property)
+}
+
+/// Encode one channel-block field write as a record.
+/// Blocks: 0 input, 1 playback, 2 output.
+pub fn channel_record(block: u8, channel: u8, property: u16, value: f32) -> Record {
+    let element = (group(block, channel, property) << 15)
+        | ((block as u16) << 12)
+        | ((channel as u16) << 4);
+    let mut key = [0u8; 4];
+    key[0..2].copy_from_slice(&property.to_le_bytes());
+    key[2..4].copy_from_slice(&element.to_le_bytes());
+    (key, crate::record::f32_value(value))
+}
+
+/// Encode one output-fader field write as a record (block 4, bit 9).
+/// The served state form carries destination byte 0.
+pub fn fader_record(channel: u8, property: u8, value: f32) -> Record {
+    let element = (group(4, channel, property as u16) << 15)
+        | (4 << 12)
+        | 0x0200
+        | channel as u16;
+    let mut key = [0u8; 4];
+    key[0] = property;
+    key[2..4].copy_from_slice(&element.to_le_bytes());
+    (key, crate::record::f32_value(value))
+}
+
+/// Encode one mixer-cell level write as a record.
+/// `dest_block` is the physical output block (0..18);
+/// `src` is the mono source index within its block.
+pub fn cell_level_record(dest_block: u8, src: u8, playback: bool, level_db: f32) -> Record {
+    let dest = 2 + dest_block;
+    let source_block: u8 = if playback { 1 } else { 0 };
+    // The record group of a mixer cell (REMOTE-PROTOCOL-SPEC §4.11).
+    let group_bit = (parity(src as u16) ^ parity(dest as u16) ^ source_block as u16) as u8;
+    let kind = 0x40 | (group_bit << 7) | source_block;
+    ([0, dest, src, kind], crate::record::f32_value(level_db))
+}
+
+/// Odd parity over a whole record key (REMOTE-PROTOCOL-SPEC §4.11).
+pub fn key_parity_ok(key: &crate::record::Key) -> bool {
+    key.iter().map(|b| b.count_ones()).sum::<u32>() % 2 == 1
+}
+
 /// One channel's meter values.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MeterChannel {

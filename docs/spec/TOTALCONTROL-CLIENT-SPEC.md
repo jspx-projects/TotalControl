@@ -140,7 +140,10 @@ TCS mints the scope from the credential. The client cannot widen it.
 ## 4. State synchronisation
 
 TCS sends each accepted transition as one `Delta`.
-Each transition increments the revision by one.
+The revision is the change-log index of the TCS change journal:
+it advances by the number of records the transition changed.
+A delta's base revision is the index before its records
+and its revision is the index after them.
 A `Delta` carries its base revision, its revision, the epoch,
 the origin, and the changed records.
 A client whose held revision is not the base revision
@@ -266,6 +269,7 @@ A drag sends several batches under one gesture identifier.
 The first accepted batch of a gesture opens the journal entry.
 Later batches of the same gesture add no entry.
 A batch flagged as the gesture end closes the gesture.
+A gesture also closes after 700 ms without a batch.
 A session close closes an open gesture.
 Undo restores the newest entry and pushes the current state to the redo stack.
 Redo restores the newest redo entry.
@@ -507,7 +511,7 @@ Rules:
 | Remote listener (RME wire format) | implemented |
 | Settings socket (`get`, `set`, `switch`, `engine`, `mismatch`) | implemented |
 | Link transport (Unix), handshake, snapshot and delta | implemented read-only: server listener over the backend blob, GUI `--connect` client. Writes, journal deltas and TCP follow in later slices. |
-| Link sets, actions and Acks | specified, not implemented. The server refuses writes with a Refused Ack in slice 1. |
+| Link sets and Acks | implemented: atomic batches, journal deltas with origin withholding, superseded and deduplicated requests. Actions and the undo journal follow in slice 3. |
 | Undo journal | specified, not implemented. The server consumes the Remote undo record as a no-op today; §6 requires it to run the journal. |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | specified, not implemented |

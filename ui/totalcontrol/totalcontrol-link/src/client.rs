@@ -86,10 +86,25 @@ impl Session {
     /// Send raw records as one Set (slice 2 writes; the server refuses
     /// them until the write path lands).
     pub fn send_set(&self, records: &[Record], request_id: u64) -> Result<(), String> {
-        let mut payload = Vec::with_capacity(8 + records.len() * 8);
+        self.send_set_batch(records, request_id, 0, false)
+    }
+
+    /// Send one atomic batch: request id (the command id for
+    /// deduplication), gesture id (0 = no gesture), the gesture-end
+    /// flag, then the records.
+    pub fn send_set_batch(
+        &self,
+        records: &[Record],
+        request_id: u64,
+        gesture_id: u64,
+        gesture_end: bool,
+    ) -> Result<(), String> {
+        let mut payload = Vec::with_capacity(17 + records.len() * 8);
         payload.extend_from_slice(&request_id.to_le_bytes());
+        payload.extend_from_slice(&gesture_id.to_le_bytes());
+        payload.push(gesture_end as u8);
         payload.extend_from_slice(&crate::record::encode_records(records));
-        self.send(KIND_SET, payload)
+        self.send(KIND_SET_BATCH, payload)
     }
 
     pub fn shutdown(&self) {

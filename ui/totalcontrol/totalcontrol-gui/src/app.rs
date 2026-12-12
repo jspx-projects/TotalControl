@@ -10447,7 +10447,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // Link mode: pull the session thread's newest scene into the
             // Mirror.  The update stream carries nothing in this mode.
             if let Some(link) = &state.link {
-                if let Some((scene, connected)) = link.take_update() {
+                if let Some((scene, connected, notice)) = link.take_update() {
                     if let DeviceHandle::Mirror(m) = &mut state.device {
                         m.update(crate::device_service::Snapshot {
                             scene,
@@ -10456,7 +10456,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             hardware_volume: m.hardware_volume(),
                             panel_selection: m.panel_selection(),
                             at: Instant::now(),
-                            errors: Vec::new(),
+                            errors: notice.into_iter().collect(),
                         });
                     }
                 }

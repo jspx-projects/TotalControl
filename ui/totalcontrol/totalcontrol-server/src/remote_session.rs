@@ -152,13 +152,22 @@ struct UdpSlot {
     cursor: u64,
 }
 
+/// Which session wrote one change-log record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OriginTag {
+    /// An RME Remote UDP session, by nonce.
+    Remote(u16),
+    /// A native link session, by link session id.
+    Link(u64),
+}
+
 #[derive(Clone, Debug)]
 struct Change {
     index: u64,
     key: [u8; 4],
     value: Value,
     /// The session that wrote the record; `None` for a device change.
-    origin: Option<u16>,
+    origin: Option<OriginTag>,
 }
 
 /// Why a delta could not be built.
@@ -177,6 +186,9 @@ pub struct RemoteSessions {
     next_id: u16,
     changes: VecDeque<Change>,
     write_index: u64,
+    /// Native link sessions: id -> next change-log index to deliver.
+    links: std::collections::HashMap<u64, u64>,
+    next_link: u64,
     ticks: u32,
     /// The served-device generation this table belongs to.
     epoch: u64,
@@ -196,6 +208,8 @@ impl RemoteSessions {
             next_id: 0,
             changes: VecDeque::new(),
             write_index: 0,
+            links: std::collections::HashMap::new(),
+            next_link: 1,
             ticks: 0,
             epoch: 0,
         }
@@ -309,7 +323,7 @@ impl RemoteSessions {
     ///
     /// `origin` is the nonce of the session that wrote them; `None` marks a
     /// device-originated change.  The log keeps the host's apply order.
-    pub fn record(&mut self, records: &[Record], origin: Option<u16>) {
+    pub fn record(&mut self, records: &[Record], origin: Option<OriginTag>) {
         for (key, value) in records {
             let index = self.write_index;
             // The origin never reads its own parameter records.  When it is
@@ -317,17 +331,27 @@ impl RemoteSessions {
             // cannot push itself out of the change-log ring.  A session with
             // an unread earlier change keeps its cursor and sees the record
             // only if another session wrote it.
-            if let Some(origin) = origin {
-                if let Some(slot) = self
-                    .udp
-                    .iter_mut()
-                    .flatten()
-                    .find(|slot| slot.key.nonce == origin)
-                {
-                    if slot.cursor == index {
-                        slot.cursor = index + 1;
+            match origin {
+                Some(OriginTag::Remote(nonce)) => {
+                    if let Some(slot) = self
+                        .udp
+                        .iter_mut()
+                        .flatten()
+                        .find(|slot| slot.key.nonce == nonce)
+                    {
+                        if slot.cursor == index {
+                            slot.cursor = index + 1;
+                        }
                     }
                 }
+                Some(OriginTag::Link(id)) => {
+                    if let Some(cursor) = self.links.get_mut(&id) {
+                        if *cursor == index {
+                            *cursor = index + 1;
+                        }
+                    }
+                }
+                None => {}
             }
             self.changes.push_back(Change {
                 index,
@@ -350,13 +374,76 @@ impl RemoteSessions {
     /// (a relink, a cue target, a Main row) and reaches every session,
     /// including the origin: the writer never saw it and cannot invent it.
     pub fn record_apply(&mut self, records: &[Record], origin: u16, direct: &[Key]) {
+        self.record_apply_tagged(records, OriginTag::Remote(origin), direct);
+    }
+
+    /// Append the records one link-session set produced.
+    pub fn record_apply_link(&mut self, records: &[Record], link_id: u64, direct: &[Key]) {
+        self.record_apply_tagged(records, OriginTag::Link(link_id), direct);
+    }
+
+    fn record_apply_tagged(&mut self, records: &[Record], origin: OriginTag, direct: &[Key]) {
         for record in records {
-            let origin = direct
-                .iter()
-                .any(|key| *key == record.0)
-                .then_some(origin);
+            let origin = direct.iter().any(|key| *key == record.0).then_some(origin);
             self.record(std::slice::from_ref(record), origin);
         }
+    }
+
+    /// The current change-log index (the link revision).
+    pub fn current_index(&self) -> u64 {
+        self.write_index
+    }
+
+    /// Open one native link session cursor at the current log end.
+    /// Returns (session id, cursor = revision).
+    pub fn link_open(&mut self) -> (u64, u64) {
+        let id = self.next_link;
+        self.next_link += 1;
+        let cursor = self.write_index;
+        self.links.insert(id, cursor);
+        (id, cursor)
+    }
+
+    /// The records this link session has not received, in apply order,
+    /// with its own direct records omitted.  Returns (base, revision, records).
+    pub fn link_take(&mut self, id: u64) -> Result<(u64, u64, Vec<Record>), ChangesError> {
+        let Some(cursor) = self.links.get_mut(&id).copied() else {
+            return Err(ChangesError::Gone);
+        };
+        if let Some(oldest) = self.changes.front() {
+            if cursor < oldest.index {
+                return Err(ChangesError::Lost);
+            }
+        }
+        let base = cursor;
+        let revision = self.write_index;
+        if let Some(slot) = self.links.get_mut(&id) {
+            *slot = revision;
+        }
+        let origin = OriginTag::Link(id);
+        Ok((
+            base,
+            revision,
+            self.changes
+                .iter()
+                .filter(|c| c.index >= base && c.origin != Some(origin))
+                .map(|c| (c.key, c.value))
+                .collect(),
+        ))
+    }
+
+    /// Move one link session's cursor to the log end (after a resync
+    /// snapshot).  Returns the new revision.
+    pub fn link_resync(&mut self, id: u64) -> Option<u64> {
+        let end = self.write_index;
+        self.links.get_mut(&id).map(|slot| {
+            *slot = end;
+            end
+        })
+    }
+
+    pub fn link_close(&mut self, id: u64) {
+        self.links.remove(&id);
     }
 
     /// The records this session has not received, in apply order, with its
@@ -378,7 +465,7 @@ impl RemoteSessions {
         Ok(self
             .changes
             .iter()
-            .filter(|change| change.index >= cursor && change.origin != Some(key.nonce))
+            .filter(|change| change.index >= cursor && change.origin != Some(OriginTag::Remote(key.nonce)))
             .map(|change| (change.key, change.value))
             .collect())
     }
@@ -416,7 +503,7 @@ impl RemoteSessions {
             return;
         }
         self.epoch = epoch;
-        self.clear();
+        self.clear();        self.links.clear();
     }
 
     /// Clear the table for a test or a direct caller.
@@ -648,7 +735,7 @@ mod tests {
         let first = key("127.0.0.2", first.id);
         let second = key("127.0.0.3", second.id);
         let record = ([0x11, 0, 0, 0xc0], 1.0f32.to_le_bytes());
-        sessions.record(&[record], Some(first.nonce));
+        sessions.record(&[record], Some(OriginTag::Remote(first.nonce)));
         assert!(sessions.take_changes(first).unwrap().is_empty());
         assert_eq!(sessions.take_changes(second).unwrap(), vec![record]);
         assert!(sessions.take_changes(second).unwrap().is_empty());
@@ -725,7 +812,7 @@ mod tests {
         let key = key("127.0.0.2", allocation.id);
         let record = ([0x11, 0, 0, 0xc0], 1.0f32.to_le_bytes());
         for _ in 0..(CHANGE_LOG_MAX * 2) {
-            sessions.record(&[record], Some(key.nonce));
+            sessions.record(&[record], Some(OriginTag::Remote(key.nonce)));
         }
         assert_eq!(sessions.take_changes(key).unwrap(), Vec::new());
     }

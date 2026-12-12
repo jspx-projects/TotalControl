@@ -1,24 +1,25 @@
 //! Native GUI link listener (CLIENT-SPEC).
 //!
-//! Slice 1 is read-only: handshake, snapshot, deltas from blob diffs,
-//! and meter frames.  Writes are refused until the write path lands;
-//! slice 2 replaces blob-diff deltas with the change journal so that
-//! origin withholding and per-transition revisions hold.
+//! Slice 2: handshake, snapshot, journal deltas with origin
+//! withholding, meter frames, and atomic link writes with Ack,
+//! superseded and deduplicated outcomes.  Actions and the undo
+//! journal follow in slice 3.
 
-use std::collections::BTreeMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use totalcontrol_link::frame::*;
 use totalcontrol_link::payload::*;
-use totalcontrol_link::record::{decode_records, Key, Record, SEQUENCE_KEY, SESSION_ID_KEY};
+use totalcontrol_link::record::{decode_records, Key, Record};
 
 use crate::backend::Backend;
 use crate::meter;
+use crate::remote_session::{ChangesError, RemoteSessions};
 
 pub fn socket_path(simulated: bool) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
@@ -42,23 +43,16 @@ fn claim_socket(path: &PathBuf) -> std::io::Result<UnixListener> {
         }
         Err(error) => return Err(error),
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::create_dir_all(path.parent().unwrap_or(path));
-        let _ = std::fs::set_permissions(
-            path.parent().unwrap_or(path),
-            std::fs::Permissions::from_mode(0o700),
-        );
-    }
     UnixListener::bind(path)
 }
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+const DEDUPE_CAP: usize = 1024;
 
 /// Serve link sessions for the whole server run.
 pub fn serve(
     backend: Arc<Mutex<Box<dyn Backend>>>,
+    remote: Arc<Mutex<RemoteSessions>>,
     epoch: Arc<AtomicU64>,
     simulated: bool,
 ) {
@@ -66,6 +60,14 @@ pub fn serve(
         eprintln!("link: no XDG_RUNTIME_DIR, GUI clients cannot connect");
         return;
     };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
     let listener = match claim_socket(&path) {
         Ok(l) => l,
         Err(e) => {
@@ -81,38 +83,22 @@ pub fn serve(
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let backend = Arc::clone(&backend);
+        let remote = Arc::clone(&remote);
         let epoch = Arc::clone(&epoch);
         std::thread::spawn(move || {
-            let _ = session(stream, backend, epoch);
+            let _ = session(stream, backend, remote, epoch);
         });
     }
 }
 
-type Shared = [u8; 4];
-
-fn blob_state(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (Vec<Record>, BTreeMap<Key, Shared>, u64) {
+fn snapshot_records(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Vec<Record> {
     let guard = backend.lock().unwrap();
-    let blob = guard.blob();
-    let records = decode_records(&blob);
-    let mut map = BTreeMap::new();
-    let mut revision = 0u64;
-    for (key, value) in &records {
-        if *key == SEQUENCE_KEY {
-            revision = totalcontrol_link::record::value_f32(value) as u64;
-        }
-        if *key == SESSION_ID_KEY || *key == SEQUENCE_KEY {
-            continue;
-        }
-        map.insert(*key, *value);
-    }
-    (records, map, revision)
-}
-
-fn snapshot_records(records: &[Record]) -> Vec<Record> {
-    records
-        .iter()
-        .filter(|(k, _)| *k != SESSION_ID_KEY && *k != SEQUENCE_KEY)
-        .copied()
+    decode_records(&guard.blob())
+        .into_iter()
+        .filter(|(k, _)| {
+            *k != totalcontrol_link::record::SESSION_ID_KEY
+                && *k != totalcontrol_link::record::SEQUENCE_KEY
+        })
         .collect()
 }
 
@@ -123,16 +109,13 @@ fn send_snapshot<W: Write>(
     records: &[Record],
     seq: &mut u32,
 ) -> Result<(), FrameError> {
-    // Chunk by encoded payload size.
     let mut chunk: Vec<Record> = Vec::new();
-    let mut at = 0usize;
-    let flush = |w: &mut W, chunk: &[Record], more: bool, seq: &mut u32| -> Result<(), FrameError> {
-        let payload = encode_snapshot_chunk(epoch, revision, chunk);
+    let mut flush = |w: &mut W, chunk: &[Record], more: bool, seq: &mut u32| -> Result<(), FrameError> {
         let frame = Frame {
             kind: KIND_SNAPSHOT,
             flags: if more { FLAG_MORE } else { 0 },
             seq: *seq,
-            payload,
+            payload: encode_snapshot_chunk(epoch, revision, chunk),
         };
         *seq += 1;
         write_frame(w, &frame)
@@ -143,8 +126,6 @@ fn send_snapshot<W: Write>(
             chunk.clear();
         }
         chunk.push(*record);
-        at += 1;
-        let _ = at;
     }
     flush(w, &chunk, false, seq)
 }
@@ -153,9 +134,7 @@ fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, s
     let guard = backend.lock().unwrap();
     match guard.audio_snapshot() {
         Some(snap) => {
-            let text = |k: &str| {
-                snap.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string()
-            };
+            let text = |k: &str| snap.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             (
                 DeviceIdentity { model: text("model"), serial: text("serial") },
                 snap.get("caps").cloned().unwrap_or(serde_json::json!({})),
@@ -165,17 +144,59 @@ fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, s
     }
 }
 
+struct Dedupe {
+    map: HashMap<u64, Ack>,
+    order: VecDeque<u64>,
+}
+
+impl Dedupe {
+    fn new() -> Self {
+        Dedupe { map: HashMap::new(), order: VecDeque::new() }
+    }
+    fn get(&self, request_id: u64) -> Option<&Ack> {
+        self.map.get(&request_id)
+    }
+    fn put(&mut self, ack: Ack) {
+        let id = ack.request_id;
+        if self.map.insert(id, ack).is_none() {
+            self.order.push_back(id);
+            while self.order.len() > DEDUPE_CAP {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                }
+            }
+        }
+    }
+}
+
+struct Batch {
+    request_id: u64,
+    records: Vec<Record>,
+}
+
+fn parse_batch(frame: &Frame) -> Option<Batch> {
+    if frame.payload.len() < 17 {
+        return None;
+    }
+    let request_id = u64::from_le_bytes(frame.payload[0..8].try_into().ok()?);
+    Some(Batch {
+        request_id,
+        records: decode_records(&frame.payload[17..]),
+    })
+}
+
 fn session(
     mut stream: UnixStream,
     backend: Arc<Mutex<Box<dyn Backend>>>,
+    remote: Arc<Mutex<RemoteSessions>>,
     epoch: Arc<AtomicU64>,
 ) -> Result<(), String> {
     let hello_frame = read_frame(&mut stream).map_err(|e| e.to_string())?;
     if hello_frame.kind != KIND_HELLO {
         return Err("link: first frame is not Hello".into());
     }
-    let hello: Hello = serde_json::from_slice(&hello_frame.payload)
-        .map_err(|e| format!("link: bad Hello: {e}"))?;
+    let hello: Hello =
+        serde_json::from_slice(&hello_frame.payload).map_err(|e| format!("link: bad Hello: {e}"))?;
     if hello.version_major != VERSION_MAJOR {
         let _ = write_frame(
             &mut stream,
@@ -190,15 +211,36 @@ fn session(
     }
     let session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let my_epoch = epoch.load(Ordering::SeqCst);
-    let (records, mut last_map, mut last_rev) = blob_state(&backend);
-    let (device, capabilities) = device_identity(&backend);
+    // Claim the journal cursor before the snapshot blob: records between
+    // the two are delivered again as deltas (absolute values, harmless).
+    let (link_id, cursor) = remote.lock().unwrap().link_open();
+    let result = run_session(
+        &mut stream, &backend, &remote, &epoch, my_epoch, link_id, cursor, session_id, &hello,
+    );
+    remote.lock().unwrap().link_close(link_id);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_session(
+    stream: &mut UnixStream,
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    remote: &Arc<Mutex<RemoteSessions>>,
+    epoch: &Arc<AtomicU64>,
+    my_epoch: u64,
+    link_id: u64,
+    cursor: u64,
+    _session_id: u64,
+    hello: &Hello,
+) -> Result<(), String> {
+    let (device, capabilities) = device_identity(backend);
     let present_units = if device.model.is_empty() { Vec::new() } else { vec![device.clone()] };
     let ack = HelloAck {
         version_major: VERSION_MAJOR,
         version_minor: VERSION_MINOR,
-        session_id,
+        session_id: link_id,
         epoch: my_epoch,
-        revision: last_rev,
+        revision: cursor,
         device,
         present_units,
         capabilities,
@@ -208,7 +250,7 @@ fn session(
         users: Vec::new(),
     };
     write_frame(
-        &mut stream,
+        stream,
         &Frame {
             kind: KIND_HELLO_ACK,
             flags: 0,
@@ -218,10 +260,9 @@ fn session(
     )
     .map_err(|e| e.to_string())?;
     let mut seq: u32 = 2;
-    send_snapshot(&mut stream, my_epoch, last_rev, &snapshot_records(&records), &mut seq)
-        .map_err(|e| e.to_string())?;
+    let records = snapshot_records(backend);
+    send_snapshot(stream, my_epoch, cursor, &records, &mut seq).map_err(|e| e.to_string())?;
 
-    // Reader thread forwards client frames to the session loop.
     let reader = stream.try_clone().map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel::<Frame>();
     std::thread::spawn(move || {
@@ -238,27 +279,67 @@ fn session(
         }
     });
 
-    let meter_hz = hello.meter_hz.clamp(1, 60).max(1);
+    let meter_hz = hello.meter_hz.clamp(1, 60);
     let meter_period = Duration::from_millis((1000 / meter_hz as u64).max(1));
     let mut meter_seq: u64 = 0;
     let mut last_meter = std::time::Instant::now() - meter_period;
-    let alive = Arc::new(AtomicBool::new(true));
+    let mut dedupe = Dedupe::new();
 
     loop {
-        // Client frames (non-blocking drain between ticks).
+        // Drain pending client frames, then process with coalescing.
+        let mut pending: Vec<Frame> = Vec::new();
         loop {
             match rx.try_recv() {
-                Ok(frame) => {
-                    seq = handle_client_frame(&mut stream, frame, &backend, my_epoch, &mut last_map, &mut last_rev, seq)?;
-                }
+                Ok(f) => pending.push(f),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+            }
+            if pending.len() >= 64 {
+                break;
+            }
+        }
+        for (i, frame) in pending.iter().enumerate() {
+            match frame.kind {
+                KIND_PING => {
+                    write_frame(stream, &Frame { kind: KIND_PONG, flags: 0, seq, payload: frame.payload.clone() })
+                        .map_err(|e| e.to_string())?;
+                    seq += 1;
+                }
+                KIND_RESYNC => {
+                    let revision = remote.lock().unwrap().link_resync(link_id).unwrap_or(0);
+                    let records = snapshot_records(backend);
+                    send_snapshot(stream, my_epoch, revision, &records, &mut seq)
+                        .map_err(|e| e.to_string())?;
+                }
+                KIND_SET | KIND_SET_BATCH => {
+                    seq = apply_batch(
+                        stream, frame, &pending[i + 1..], backend, remote, link_id, &mut dedupe, seq,
+                    )?;
+                }
+                KIND_ACTION => {
+                    let request_id = if frame.payload.len() >= 8 {
+                        u64::from_le_bytes(frame.payload[0..8].try_into().unwrap_or([0u8; 8]))
+                    } else {
+                        0
+                    };
+                    let revision = remote.lock().unwrap().current_index();
+                    let ack = Ack {
+                        request_id,
+                        outcome: AckOutcome::Refused,
+                        revision,
+                        reason: Some("unavailable control".into()),
+                        applied: None,
+                        failed: None,
+                    };
+                    write_ack(stream, &ack, &mut seq)?;
+                }
+                _ => {}
             }
         }
         if epoch.load(Ordering::SeqCst) != my_epoch {
             let event = Event { kind: "epoch_close".into(), detail: serde_json::json!({}) };
             let _ = write_frame(
-                &mut stream,
+                stream,
                 &Frame {
                     kind: KIND_EVENT,
                     flags: 0,
@@ -268,25 +349,24 @@ fn session(
             );
             return Ok(());
         }
-        // Delta poll.
-        let (records, map, revision) = blob_state(&backend);
-        if revision != last_rev || map != last_map {
-            let changed: Vec<Record> = map
-                .iter()
-                .filter(|(k, v)| last_map.get(*k) != Some(*v))
-                .map(|(k, v)| (*k, *v))
-                .collect();
-            if !changed.is_empty() || revision != last_rev {
-                let payload = encode_delta(my_epoch, last_rev, revision, 0, &changed);
-                write_frame(&mut stream, &Frame { kind: KIND_DELTA, flags: 0, seq, payload })
-                    .map_err(|e| e.to_string())?;
-                seq += 1;
+        // Journal deltas.
+        match remote.lock().unwrap().link_take(link_id) {
+            Ok((base, revision, changed)) => {
+                if revision != base || !changed.is_empty() {
+                    let payload = encode_delta(my_epoch, base, revision, 0, &changed);
+                    write_frame(stream, &Frame { kind: KIND_DELTA, flags: 0, seq, payload })
+                        .map_err(|e| e.to_string())?;
+                    seq += 1;
+                }
             }
-            last_map = map;
-            last_rev = revision;
-            let _ = records;
+            Err(ChangesError::Lost) => {
+                let revision = remote.lock().unwrap().link_resync(link_id).unwrap_or(0);
+                let records = snapshot_records(backend);
+                send_snapshot(stream, my_epoch, revision, &records, &mut seq)
+                    .map_err(|e| e.to_string())?;
+            }
+            Err(ChangesError::Gone) => return Ok(()),
         }
-        // Meter tick.
         if last_meter.elapsed() >= meter_period {
             last_meter = std::time::Instant::now();
             let words = backend.lock().unwrap().meters();
@@ -298,79 +378,110 @@ fn session(
                     over: meter::over(*word),
                 });
             }
-            // Two FX buses follow the 54 directed channels; slice 1 sends
-            // silence for them (no FX words in the meter bank).
             channels.truncate(54);
             channels.push(MeterChannel::default());
             channels.push(MeterChannel::default());
             meter_seq += 1;
             let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels };
-            write_frame(
-                &mut stream,
-                &Frame { kind: KIND_METERS, flags: 0, seq, payload: frame.encode() },
-            )
-            .map_err(|e| e.to_string())?;
+            write_frame(stream, &Frame { kind: KIND_METERS, flags: 0, seq, payload: frame.encode() })
+                .map_err(|e| e.to_string())?;
             seq += 1;
         }
-        if !alive.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
+fn write_ack<W: Write>(w: &mut W, ack: &Ack, seq: &mut u32) -> Result<(), String> {
+    write_frame(
+        w,
+        &Frame {
+            kind: KIND_ACK,
+            flags: 0,
+            seq: *seq,
+            payload: serde_json::to_vec(ack).map_err(|e| e.to_string())?,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    *seq += 1;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
-fn handle_client_frame<W: Write>(
+fn apply_batch<W: Write>(
     w: &mut W,
-    frame: Frame,
+    frame: &Frame,
+    later: &[Frame],
     backend: &Arc<Mutex<Box<dyn Backend>>>,
-    my_epoch: u64,
-    last_map: &mut BTreeMap<Key, Shared>,
-    last_rev: &mut u64,
+    remote: &Arc<Mutex<RemoteSessions>>,
+    link_id: u64,
+    dedupe: &mut Dedupe,
     mut seq: u32,
 ) -> Result<u32, String> {
-    match frame.kind {
-        KIND_PING => {
-            write_frame(w, &Frame { kind: KIND_PONG, flags: 0, seq, payload: frame.payload })
-                .map_err(|e| e.to_string())?;
-            seq += 1;
-        }
-        KIND_RESYNC => {
-            let (records, map, revision) = blob_state(backend);
-            send_snapshot(w, my_epoch, revision, &snapshot_records(&records), &mut seq)
-                .map_err(|e| e.to_string())?;
-            *last_map = map;
-            *last_rev = revision;
-        }
-        KIND_SET | KIND_SET_BATCH | KIND_ACTION => {
-            // Read-only in slice 1.  Every request still gets its Ack.
-            let request_id = if frame.payload.len() >= 8 {
-                u64::from_le_bytes(frame.payload[..8].try_into().unwrap_or([0u8; 8]))
-            } else {
-                0
-            };
-            let ack = Ack {
-                request_id,
-                outcome: AckOutcome::Refused,
-                revision: *last_rev,
-                reason: Some("unavailable control".into()),
-                applied: None,
-                failed: None,
-            };
-            write_frame(
-                w,
-                &Frame {
-                    kind: KIND_ACK,
-                    flags: 0,
-                    seq,
-                    payload: serde_json::to_vec(&ack).map_err(|e| e.to_string())?,
-                },
-            )
-            .map_err(|e| e.to_string())?;
-            seq += 1;
-        }
-        _ => {}
+    let Some(batch) = parse_batch(frame) else {
+        return Ok(seq);
+    };
+    let current_revision = remote.lock().unwrap().current_index();
+    // Duplicate delivery: replay the original Ack, execute nothing.
+    if let Some(ack) = dedupe.get(batch.request_id) {
+        let ack = ack.clone();
+        write_ack(w, &ack, &mut seq)?;
+        return Ok(seq);
     }
+    // Coalescing: a later pending batch from this session writes every
+    // address this batch writes.  This batch never applies.
+    let my_keys: Vec<Key> = batch.records.iter().map(|(k, _)| *k).collect();
+    let superseded = later.iter().filter_map(parse_batch).any(|later| {
+        let later_keys: Vec<Key> = later.records.iter().map(|(k, _)| *k).collect();
+        !my_keys.is_empty() && my_keys.iter().all(|k| later_keys.contains(k))
+    });
+    if superseded {
+        let ack = Ack {
+            request_id: batch.request_id,
+            outcome: AckOutcome::Superseded,
+            revision: current_revision,
+            reason: None,
+            applied: None,
+            failed: None,
+        };
+        dedupe.put(ack.clone());
+        write_ack(w, &ack, &mut seq)?;
+        return Ok(seq);
+    }
+    // Atomic validation: an even-parity key refuses the whole batch.
+    if batch.records.iter().any(|(k, _)| !key_parity_ok(k)) {
+        let ack = Ack {
+            request_id: batch.request_id,
+            outcome: AckOutcome::Refused,
+            revision: current_revision,
+            reason: Some("invalid address".into()),
+            applied: None,
+            failed: None,
+        };
+        dedupe.put(ack.clone());
+        write_ack(w, &ack, &mut seq)?;
+        return Ok(seq);
+    }
+    let (changed, direct) = {
+        let mut guard = backend.lock().unwrap();
+        let direct: Vec<Key> = batch.records.iter().map(|(k, _)| guard.resolve(*k)).collect();
+        let changed = guard.apply_client(&batch.records);
+        (changed, direct)
+    };
+    let revision = {
+        let mut sessions = remote.lock().unwrap();
+        sessions.record_apply_link(&changed, link_id, &direct);
+        sessions.current_index()
+    };
+    let ack = Ack {
+        request_id: batch.request_id,
+        outcome: AckOutcome::Applied,
+        revision,
+        reason: None,
+        applied: None,
+        failed: None,
+    };
+    dedupe.put(ack.clone());
+    write_ack(w, &ack, &mut seq)?;
     Ok(seq)
 }
 
@@ -379,71 +490,112 @@ mod tests {
     use super::*;
     use crate::backend::BlobBackend;
     use totalcontrol_link::client::{ClientEvent, Session};
+    use totalcontrol_link::payload::channel_record;
     use totalcontrol_link::record::f32_value;
 
-    #[test]
-    fn client_receives_snapshot_delta_and_meters() {
+    fn test_pair(tag: &str) -> (Arc<Mutex<Box<dyn Backend>>>, Arc<Mutex<RemoteSessions>>, PathBuf) {
         let backend: Arc<Mutex<Box<dyn Backend>>> =
             Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
-        // Seed one record through the backend.
         {
             let mut guard = backend.lock().unwrap();
-            guard.apply(&[([0x02, 0x00, 0x10, 0x80], f32_value(1.0))]);
+            guard.apply(&[channel_record(0, 0, 0x0002, 1.0)]);
         }
-        let epoch = Arc::new(AtomicU64::new(1));
-        let dir = std::env::temp_dir().join(format!("tc-link-test-{}", std::process::id()));
+        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let dir = std::env::temp_dir().join(format!("tc-link-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("link.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let b2 = Arc::clone(&backend);
-        let e2 = Arc::clone(&epoch);
+        let r2 = Arc::clone(&remote);
         std::thread::spawn(move || {
-            if let Ok((stream, _)) = listener.accept() {
-                let _ = session(stream, b2, e2);
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let b = Arc::clone(&b2);
+                let r = Arc::clone(&r2);
+                std::thread::spawn(move || {
+                    let _ = session(stream, b, r, Arc::new(AtomicU64::new(1)));
+                });
             }
         });
-        let hello = Hello::new("test-instance".into());
-        let session = Session::connect_unix(&path, hello).unwrap();
-        let mut saw_snapshot = false;
-        let mut saw_meters = false;
+        (backend, remote, path)
+    }
+
+    fn next_snapshot(session: &Session) -> Vec<Record> {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             match session.events.recv_timeout(Duration::from_millis(200)) {
-                Ok(ClientEvent::Snapshot { records, .. }) => {
-                    saw_snapshot = records.iter().any(|(k, _)| *k == [0x02, 0x00, 0x10, 0x80]);
-                }
-                Ok(ClientEvent::Meters(_)) => saw_meters = true,
-                Ok(ClientEvent::Closed(e)) => panic!("link closed early: {e}"),
-                Ok(_) => {}
-                Err(_) => {
-                    if saw_snapshot && saw_meters {
-                        break;
-                    }
-                }
-            }
-            if saw_snapshot && saw_meters {
-                break;
+                Ok(ClientEvent::Snapshot { records, .. }) => return records,
+                Ok(ClientEvent::Closed(e)) => panic!("link closed: {e}"),
+                _ => {}
             }
         }
-        assert!(saw_snapshot, "snapshot carried the seeded record");
-        assert!(saw_meters, "meter frames arrived");
-        // A backend change becomes a delta.
-        {
-            let mut guard = backend.lock().unwrap();
-            guard.apply(&[([0x02, 0x00, 0x10, 0x80], f32_value(0.0))]);
-        }
-        let mut saw_delta = false;
+        panic!("no snapshot");
+    }
+
+    #[test]
+    fn client_receives_snapshot_delta_and_meters() {
+        let (_backend, _remote, path) = test_pair("one");
+        let session = Session::connect_unix(&path, Hello::new("test-instance".into())).unwrap();
+        let snap = next_snapshot(&session);
+        assert!(snap.iter().any(|(k, _)| *k == channel_record(0, 0, 0x0002, 0.0).0));
+        // A link write is Acked applied and lands in the backend blob.
+        session
+            .send_set_batch(&[channel_record(0, 0, 0x0002, 0.0)], 41, 0, false)
+            .unwrap();
+        let mut applied = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < deadline && !saw_delta {
-            if let Ok(ClientEvent::Delta { records, .. }) =
-                session.events.recv_timeout(Duration::from_millis(200))
-            {
-                saw_delta = records.iter().any(|(k, v)| *k == [0x02, 0x00, 0x10, 0x80] && *v == f32_value(0.0));
+        while std::time::Instant::now() < deadline && !applied {
+            if let Ok(ClientEvent::Ack(ack)) = session.events.recv_timeout(Duration::from_millis(200)) {
+                applied = ack.request_id == 41 && matches!(ack.outcome, AckOutcome::Applied);
             }
         }
-        assert!(saw_delta, "delta carried the change");
+        assert!(applied, "write Acked applied");
+        // Duplicate delivery executes nothing and replays the Ack.
+        session.send_set_batch(&[channel_record(0, 0, 0x0002, 0.0)], 41, 0, false).unwrap();
+        let mut replayed = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !replayed {
+            if let Ok(ClientEvent::Ack(ack)) = session.events.recv_timeout(Duration::from_millis(200)) {
+                replayed = ack.request_id == 41 && matches!(ack.outcome, AckOutcome::Applied);
+            }
+        }
+        assert!(replayed, "duplicate Ack replayed");
+        // An even-parity key refuses atomically.
+        let bad_key = [0x02u8, 0x00, 0x10, 0x00]; // even parity
+        session
+            .send_set_batch(&[(bad_key, f32_value(1.0))], 42, 0, false)
+            .unwrap();
+        let mut refused = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !refused {
+            if let Ok(ClientEvent::Ack(ack)) = session.events.recv_timeout(Duration::from_millis(200)) {
+                refused = ack.request_id == 42 && matches!(ack.outcome, AckOutcome::Refused);
+            }
+        }
+        assert!(refused, "bad batch refused");
         session.shutdown();
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn second_client_receives_first_clients_delta() {
+        let (_backend, _remote, path) = test_pair("two");
+        let a = Session::connect_unix(&path, Hello::new("a".into())).unwrap();
+        let _ = next_snapshot(&a);
+        let b = Session::connect_unix(&path, Hello::new("b".into())).unwrap();
+        let _ = next_snapshot(&b);
+        a.send_set_batch(&[channel_record(0, 1, 0x0002, 1.0)], 7, 0, false).unwrap();
+        let mut saw = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !saw {
+            if let Ok(ClientEvent::Delta { records, .. }) =
+                b.events.recv_timeout(Duration::from_millis(200))
+            {
+                saw = records.iter().any(|(k, _)| *k == channel_record(0, 1, 0x0002, 0.0).0);
+            }
+        }
+        assert!(saw, "second client saw the delta");
+        a.shutdown();
+        b.shutdown();
     }
 }

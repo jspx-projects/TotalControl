@@ -2225,10 +2225,11 @@ fn main() {
     );
     {
         let link_backend = Arc::clone(&backend);
+        let link_remote = Arc::clone(&remote);
         let link_epoch = Arc::clone(&session_epoch);
         let simulated = config.core.as_deref() == Some("mock");
         std::thread::spawn(move || {
-            totalcontrol_server::link::serve(link_backend, link_epoch, simulated);
+            totalcontrol_server::link::serve(link_backend, link_remote, link_epoch, simulated);
         });
     }
     if is_fireface {

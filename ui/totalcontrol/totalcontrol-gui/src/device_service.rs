@@ -151,7 +151,7 @@ impl CommandInbox {
         cmd
     }
 
-    fn drain(&self) -> Vec<Command> {
+    pub fn drain(&self) -> Vec<Command> {
         let cmds: Vec<Command> = self.queue.lock().unwrap().drain(..).collect();
         if !cmds.is_empty() {
             self.cv.notify_all();
@@ -197,6 +197,13 @@ impl CommandSender {
     /// The link client uses it in read-only mode (slice 1).
     pub fn detached() -> Self {
         Self(Arc::new(CommandInbox::new()))
+    }
+
+    /// A sender plus its inbox, for a consumer outside the device
+    /// service (the link client thread).
+    pub fn pair() -> (Self, Arc<CommandInbox>) {
+        let inbox = Arc::new(CommandInbox::new());
+        (Self(Arc::clone(&inbox)), inbox)
     }
 
     pub fn send(&self, command: Command) -> Result<(), ()> {
