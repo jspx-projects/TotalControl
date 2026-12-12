@@ -76,9 +76,17 @@ pub struct Settings {
     /// Host engine preferences shared by every unit.
     #[serde(default)]
     pub engine: EngineSettings,
+    /// OVR full-scale sample count (1–15, default 3).  Every client
+    /// observes the same OVR rule, so TCS owns it.
+    #[serde(default = "default_ovr_samples")]
+    pub ovr_samples: u32,
     /// Keys this module does not model, carried through unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+fn default_ovr_samples() -> u32 {
+    3
 }
 
 fn schema() -> u32 {
@@ -91,6 +99,7 @@ impl Default for Settings {
             schema: SCHEMA,
             units: BTreeMap::new(),
             engine: EngineSettings::default(),
+            ovr_samples: default_ovr_samples(),
             extra: Map::new(),
         }
     }
@@ -161,6 +170,14 @@ impl Settings {
     }
 
     /// Write the document atomically.  A missing parent is created.
+    pub fn ovr_samples(&self) -> u32 {
+        self.ovr_samples.clamp(1, 15)
+    }
+
+    pub fn set_ovr_samples(&mut self, samples: u32) {
+        self.ovr_samples = samples.clamp(1, 15);
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         self.save_to(&path())
     }

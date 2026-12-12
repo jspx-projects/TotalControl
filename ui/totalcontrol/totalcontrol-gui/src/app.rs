@@ -3268,6 +3268,10 @@ pub struct TotalControl {
     /// The device service, when the split is enabled.
     pub device_service: Option<crate::device_service::DeviceService>,
     pub device_updates: Option<std::sync::mpsc::Receiver<crate::device_service::Snapshot>>,
+    /// Dialog instance this GUI presents in link mode, if any.
+    pub link_dialog: Option<u64>,
+    /// Settings-page revisions already applied from the link cache.
+    pub link_applied_revs: std::collections::HashMap<String, u64>,
     /// The TCS link session in `--connect` mode.  Its thread publishes
     /// scene generations the Tick handler pulls into the Mirror.
     pub link: Option<crate::link_client::LinkHandle>,
@@ -3913,6 +3917,8 @@ fn new_with_device_handle(
         device_service: None,
         device_updates: None,
         link,
+        link_dialog: None,
+        link_applied_revs: std::collections::HashMap::new(),
         meter_bus: None,
         // The mock stands for the stock driver.
         driver_floor: simulated.then_some(32),
@@ -7043,12 +7049,25 @@ fn propagation_set(
     cid: ChannelId,
     link: sidebar::GroupLink,
 ) -> HashSet<ChannelId> {
+    // Link mode: TCS gangs stored fader and solo groups itself (the
+    // membership and flags are synced state).  The GUI sends only the
+    // origin write.  Mute groups keep the fan-out: TCS applies them as
+    // a device override while served mutes stay individual, and this
+    // GUI renders members from the individual records.  The temporary
+    // fader group's membership is GUI-local until its sync lands, so
+    // its fan-out stays as well.
+    if state.link.is_some() && link == sidebar::GroupLink::Solo {
+        return HashSet::new();
+    }
     let mut set = HashSet::new();
     // The global fader group gangs level only, and only within one row —
     // inputs with inputs, software playbacks with playbacks, outputs with
     // outputs. Its stored membership is ignored while `F` is off.
     if link == sidebar::GroupLink::Fader {
         set.extend(temporary_group_peers(state, cid));
+    }
+    if state.link.is_some() && link == sidebar::GroupLink::Fader {
+        return set;
     }
     for g in &state.groups {
         let linked = match link {
@@ -10106,6 +10125,127 @@ fn apply_matrix_cell(state: &mut TotalControl, cid: ChannelId, block: usize, v: 
     }
 }
 
+/// Pull one link session publication into the application state:
+/// mirror scene, snapshot names, TCS settings cache, dialog offer.
+fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkUpdate) {
+    if let DeviceHandle::Mirror(m) = &mut state.device {
+        m.update(crate::device_service::Snapshot {
+            scene: update.scene,
+            info: m.info().clone(),
+            connected: update.connected,
+            hardware_volume: m.hardware_volume(),
+            panel_selection: m.panel_selection(),
+            at: Instant::now(),
+            errors: update.notice.clone().into_iter().collect(),
+        });
+    }
+    state.snapshot_names = update.snapshot_names;
+    for (page, (revision, data)) in &update.settings {
+        if state.link_applied_revs.get(page).copied().unwrap_or(0) >= *revision {
+            continue;
+        }
+        state.link_applied_revs.insert(page.clone(), *revision);
+        match page.as_str() {
+            "startup" => {
+                match data.get("policy").and_then(|v| v.as_str()) {
+                    Some("device") => state.sync_direction = SyncDirection::DeviceToGui,
+                    Some("totalcontrol") => state.sync_direction = SyncDirection::GuiToDevice,
+                    _ => {}
+                }
+                if let Some(ovr) = data.get("ovr_samples").and_then(|v| v.as_u64()) {
+                    state.host_settings.ovr_full_scale_samples =
+                        (ovr.min(15) as u8).clamp(
+                            crate::host_settings::OVR_SAMPLES_MIN,
+                            crate::host_settings::OVR_SAMPLES_MAX,
+                        );
+                }
+            }
+            "audio_engine" => {
+                state.engine_force_rate = data
+                    .get("desired_rate")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+                state.engine_force_quantum = data
+                    .get("desired_quantum")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u32;
+            }
+            "osc" => {
+                if let Some(v) = data.get("enabled").and_then(|v| v.as_bool()) {
+                    state.osc_enabled = v;
+                }
+                if let Some(v) = data.get("mode").and_then(|v| v.as_str()) {
+                    state.osc_dialect = if v == "global" {
+                        crate::osc::OscDialect::Global
+                    } else {
+                        crate::osc::OscDialect::Classic
+                    };
+                }
+                if let Some(v) = data.get("recv_port").and_then(|v| v.as_u64()) {
+                    state.osc_recv_port = v as u16;
+                    state.osc_recv_text = v.to_string();
+                }
+                if let Some(v) = data.get("send_port").and_then(|v| v.as_u64()) {
+                    state.osc_send_port = v as u16;
+                    state.osc_send_text = v.to_string();
+                }
+                if let Some(v) = data.get("send_host").and_then(|v| v.as_str()) {
+                    if let Ok(ip) = v.parse() {
+                        state.osc_send_host = ip;
+                        state.osc_send_host_text = v.to_string();
+                    }
+                }
+            }
+            "midi" => {
+                if let Ok(settings) =
+                    serde_json::from_value::<crate::host_settings::ControllerSettings>(data.clone())
+                {
+                    state.controller_settings = settings;
+                }
+            }
+            _ => {}
+        }
+    }
+    match &update.dialog {
+        Some((id, page, payload)) if page == "mismatch" => {
+            if state.startup_mismatch.is_none() && state.link_dialog.is_none() {
+                let mut items = Vec::new();
+                if let Some(groups) = payload.get("groups").and_then(|v| v.as_array()) {
+                    for group in groups {
+                        if let Some(group_items) =
+                            group.get("items").and_then(|v| v.as_array())
+                        {
+                            for item in group_items {
+                                if let Some(text) = item.as_str() {
+                                    items.push(text.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                state.startup_mismatch = Some(StartupMismatch {
+                    items,
+                    device_state: totalcontrol_core::fireface::device::ReadableState::default(),
+                    totalcontrol_scene: Scene::new(""),
+                    totalcontrol_gain: Vec::new(),
+                    ucx_dump: None,
+                    device_scene: None,
+                });
+                state.link_dialog = Some(*id);
+                if let Some(link) = &state.link {
+                    link.dialog_accept(*id);
+                }
+            }
+        }
+        _ => {
+            if state.link_dialog.is_some() {
+                state.link_dialog = None;
+                state.startup_mismatch = None;
+            }
+        }
+    }
+}
+
 pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     // The TotalControl settings dialog is modal over the mixer.  Ignore the
     // keyboard shortcuts that would otherwise edit or navigate the mixer
@@ -10137,9 +10277,63 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 link_reset_mix(state, kind);
                 return Task::none();
             }
+            Message::MismatchUseTotalcontrol
+            | Message::MismatchUseDevice
+            | Message::MismatchAlwaysTotalcontrol => {
+                if let Some(id) = state.link_dialog.take() {
+                    let choice = match &message {
+                        Message::MismatchUseDevice => "device",
+                        Message::MismatchAlwaysTotalcontrol => "always",
+                        _ => "totalcontrol",
+                    };
+                    if let Some(link) = &state.link {
+                        link.dialog_answer(id, choice);
+                    }
+                }
+                state.startup_mismatch = None;
+                return Task::none();
+            }
             _ => {}
         }
     }
+    // Link settings sync classification, taken before the match below
+    // moves fields out of the message.
+    #[derive(PartialEq)]
+    enum LinkSync {
+        None,
+        GetStartup,
+        GetOscMidi,
+        Startup,
+        Osc,
+        Midi,
+    }
+    let link_sync = if state.link.is_some() {
+        match &message {
+            Message::OptionsSettings | Message::ToggleSettings => LinkSync::GetStartup,
+            Message::OptionsMidiOsc | Message::ToggleMidiOsc => LinkSync::GetOscMidi,
+            Message::SetSyncDirection(_)
+            | Message::SetAlwaysInitDevice(_)
+            | Message::SetOvrSamples(_)
+            | Message::SetAudioPerformance(_)
+            | Message::SetAudioPerfMaxSleep(_) => LinkSync::Startup,
+            Message::SetOscEnabled(_)
+            | Message::SetOscMode(_)
+            | Message::OscRecvPortChanged(_)
+            | Message::OscSendPortChanged(_)
+            | Message::OscSendHostChanged(_) => LinkSync::Osc,
+            Message::SetControllersEnabled(_)
+            | Message::ToggleControllerLog
+            | Message::SetControllerIn(_, _)
+            | Message::SetControllerOut(_, _)
+            | Message::SetControllerProtocol(_, _)
+            | Message::SetControllerOption { .. }
+            | Message::SetControllerAssignment { .. }
+            | Message::ResetControllerKeys(_) => LinkSync::Midi,
+            _ => LinkSync::None,
+        }
+    } else {
+        LinkSync::None
+    };
     // A host change whose confirming snapshot never arrived (a rejected
     // command, or a stopped service) must not capture a later snapshot.
     if state
@@ -10531,26 +10725,18 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::Tick => {
             // Link mode: pull the session thread's newest scene into the
             // Mirror.  The update stream carries nothing in this mode.
-            if let Some(link) = &state.link {
-                if let Some(document) = link.take_export() {
+            if state.link.is_some() {
+                let export = state.link.as_ref().and_then(|l| l.take_export());
+                if let Some(document) = export {
                     if let Some(path) = workspace_save_dialog(state) {
                         if let Err(e) = std::fs::write(&path, document) {
                             state.notice = Some((format!("Could not save scene file: {e}"), Instant::now()));
                         }
                     }
                 }
-                if let Some((scene, connected, notice)) = link.take_update() {
-                    if let DeviceHandle::Mirror(m) = &mut state.device {
-                        m.update(crate::device_service::Snapshot {
-                            scene,
-                            info: m.info().clone(),
-                            connected,
-                            hardware_volume: m.hardware_volume(),
-                            panel_selection: m.panel_selection(),
-                            at: Instant::now(),
-                            errors: notice.into_iter().collect(),
-                        });
-                    }
+                let update = state.link.as_ref().and_then(|l| l.take_update());
+                if let Some(update) = update {
+                    apply_link_update(state, update);
                 }
             }
             // Controller housekeeping: the loopback-detection note at its
@@ -13756,8 +13942,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SnapshotNameChanged(name) => {
             if let Some(n) = state.active_snapshot {
                 if let Some(slot) = state.snapshot_names.get_mut(n - 1) {
-                    *slot = name;
+                    *slot = name.clone();
                     state.workspace_dirty = true;
+                }
+                if let Some(link) = &state.link {
+                    link.rename_snapshot(n - 1, &name);
                 }
             }
         }
@@ -13877,6 +14066,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             "group_set_members",
                             serde_json::json!({ "kind": kind, "slot": slot, "members": [] }),
                         );
+                        link_action(
+                            state,
+                            "group_link",
+                            serde_json::json!({ "kind": kind, "slot": slot, "on": false }),
+                        );
                     }
                 }
             }
@@ -13924,6 +14118,69 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     // Controller feedback: refresh the surface window after any change.
     // The encoder only emits deltas, so an unchanged window is free.
     notify_controllers(state);
+    // Link mode: settings rows write the TCS settings plane.  The local
+    // handlers above already updated the display state.
+    if state.link.is_some() {
+        match &link_sync {
+            LinkSync::GetStartup => {
+                if let Some(link) = &state.link {
+                    link.settings_get("startup");
+                    link.settings_get("audio_engine");
+                }
+            }
+            LinkSync::GetOscMidi => {
+                if let Some(link) = &state.link {
+                    link.settings_get("osc");
+                    link.settings_get("midi");
+                }
+            }
+            LinkSync::Startup => {
+                let policy = if state.always_init_device {
+                    "totalcontrol"
+                } else {
+                    match state.sync_direction {
+                        SyncDirection::GuiToDevice => "totalcontrol",
+                        SyncDirection::DeviceToGui => "device",
+                    }
+                };
+                if let Some(link) = &state.link {
+                    link.settings_set(
+                        "startup",
+                        serde_json::json!({
+                            "policy": policy,
+                            "ovr_samples": state.host_settings.ovr_sample_count(),
+                            "audio_performance": state.audio_performance,
+                            "audio_perf_max_sleep_us": state.audio_perf_us,
+                        }),
+                    );
+                }
+            }
+            LinkSync::Osc => {
+                if let Some(link) = &state.link {
+                    link.settings_set(
+                        "osc",
+                        serde_json::json!({
+                            "enabled": state.osc_enabled,
+                            "mode": if state.osc_dialect == crate::osc::OscDialect::Global { "global" } else { "classic" },
+                            "recv_port": state.osc_recv_port,
+                            "send_port": state.osc_send_port,
+                            "send_host": state.osc_send_host.to_string(),
+                        }),
+                    );
+                }
+            }
+            LinkSync::Midi => {
+                if let Ok(change) =
+                    serde_json::to_value(&state.controller_settings)
+                {
+                    if let Some(link) = &state.link {
+                        link.settings_set("midi", change);
+                    }
+                }
+            }
+            LinkSync::None => {}
+        }
+    }
     Task::none()
 }
 

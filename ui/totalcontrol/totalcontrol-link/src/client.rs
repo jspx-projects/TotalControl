@@ -22,6 +22,9 @@ pub enum ClientEvent {
     Meters(MeterFrame),
     Ack(Ack),
     ActionResult(crate::payload::ActionResult),
+    SettingsResult(crate::payload::SettingsResult),
+    DialogShow(crate::payload::DialogShow),
+    DialogClosed(crate::payload::DialogClosedMsg),
     Event(Event),
     /// A delta arrived whose base revision is not the held cursor.
     /// A resync request was sent; a fresh snapshot follows.
@@ -125,6 +128,51 @@ impl Session {
         self.send(KIND_ACTION, payload)
     }
 
+    pub fn send_settings_get(&self, page: &str, request_id: u64) -> Result<(), String> {
+        let req = crate::payload::SettingsRequest {
+            request_id,
+            op: "get".into(),
+            page: page.to_string(),
+            change: None,
+        };
+        self.send_json(KIND_SETTINGS, &req)
+    }
+
+    pub fn send_settings_set(
+        &self,
+        page: &str,
+        change: serde_json::Value,
+        request_id: u64,
+    ) -> Result<(), String> {
+        let req = crate::payload::SettingsRequest {
+            request_id,
+            op: "set".into(),
+            page: page.to_string(),
+            change: Some(change),
+        };
+        self.send_json(KIND_SETTINGS, &req)
+    }
+
+    pub fn send_dialog_accept(&self, id: u64) -> Result<(), String> {
+        self.send_json(KIND_DIALOG_ACCEPT, &serde_json::json!({ "id": id }))
+    }
+
+    pub fn send_dialog_decline(&self, id: u64) -> Result<(), String> {
+        self.send_json(KIND_DIALOG_DECLINE, &serde_json::json!({ "id": id }))
+    }
+
+    pub fn send_dialog_answer(&self, id: u64, choice: &str) -> Result<(), String> {
+        self.send_json(
+            KIND_DIALOG_ANSWER,
+            &crate::payload::DialogAnswerMsg { id, choice: choice.to_string() },
+        )
+    }
+
+    fn send_json<T: serde::Serialize>(&self, kind: u16, value: &T) -> Result<(), String> {
+        let payload = serde_json::to_vec(value).map_err(|e| format!("link json: {e}"))?;
+        self.send(kind, payload)
+    }
+
     pub fn shutdown(&self) {
         let _ = self.writer.lock().unwrap().shutdown(std::net::Shutdown::Both);
     }
@@ -211,6 +259,21 @@ fn reader_loop<R: Read>(
                     if tx.send(ClientEvent::ActionResult(result)).is_err() {
                         return;
                     }
+                }
+            }
+            KIND_SETTINGS_RESULT => {
+                if let Ok(result) = serde_json::from_slice::<crate::payload::SettingsResult>(&frame.payload) {
+                    if tx.send(ClientEvent::SettingsResult(result)).is_err() { return; }
+                }
+            }
+            KIND_DIALOG_SHOW => {
+                if let Ok(show) = serde_json::from_slice::<crate::payload::DialogShow>(&frame.payload) {
+                    if tx.send(ClientEvent::DialogShow(show)).is_err() { return; }
+                }
+            }
+            KIND_DIALOG_CLOSED => {
+                if let Ok(closed) = serde_json::from_slice::<crate::payload::DialogClosedMsg>(&frame.payload) {
+                    if tx.send(ClientEvent::DialogClosed(closed)).is_err() { return; }
                 }
             }
             KIND_EVENT => {

@@ -505,3 +505,19 @@ It supersedes §7 (undo), §11.3 (labels), §13 items 1, 2, 3 and 5.
 | 6 | Submix scope for network clients. | User rights in three classes, as in the RME manual: full, view-only, scoped to a set of one or more output pairs. One TCS user list binds link clients and RME Remote sessions. Enforcement at the TCS apply point. Reads unfiltered in v1. GUI presentation in GUI-SPEC §18. Amended 2026-12-12 (manual evidence, UCX-II Remote chapter): RME defines "viewing only, changing a specific sub-mix, or full access" expressly for band members' monitor mixes. |
 | 7 | TCP port 7011, token per credential. | Unix and loopback TCP need no token. Non-loopback TCP needs the credential token. The token and the scope are one entry, managed on the Remote and clients settings page. |
 | 8 | Full rights are binding-relative. | Rights authorize; the binding bounds what a session can express. RME "full access" is smaller than link full access: the Remote binding cannot edit group membership (membership is host state the protocol never serves; the Groups card writes only block-3 enable flags — REMOTE-PROTOCOL-SPEC §4.7.1, §6.8 trace) and its submix selection is client-local view state that sends no record (§4.7.1). TCS keeps both RME behaviors. The link carries group-membership actions, so a full GUI client is a true full remote operation. Selection stays per-client view context on every binding (MIXER-STATE-SPEC §6.9); TCS has no privileged host view to diverge from. |
+
+## 17. Slice 6 MIDI split sketch (deferred design)
+
+User direction, 2026-12-12. The split is designed in slice 6, not now.
+
+- OSC and MIDI engines live in TCS (H19 stands).
+- The MIDI surface splits into two settings pages:
+  - ARC-specific page: the ARC USB device surface.
+  - Generic MIDI page: enable/disable device MIDI functionality;
+    Mackie configuration over the device MIDI ports; other
+    controllers over the device MIDI ports.
+- USB MIDI controllers (separate USB devices, not the unit's ports)
+  must also be configurable. How the generic page presents device
+  ports versus USB controllers is the slice-6 design question.
+- The current single MIDI & OSC dialog (one controller listbox
+  mixing unit ports and USB devices) is the legacy shape to replace.

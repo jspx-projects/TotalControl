@@ -30,6 +30,13 @@ pub const KIND_PING: u16 = 12;
 pub const KIND_PONG: u16 = 13;
 pub const KIND_ERROR: u16 = 16;
 pub const KIND_ACTION_RESULT: u16 = 17;
+pub const KIND_SETTINGS: u16 = 18;
+pub const KIND_SETTINGS_RESULT: u16 = 19;
+pub const KIND_DIALOG_SHOW: u16 = 20;
+pub const KIND_DIALOG_ACCEPT: u16 = 21;
+pub const KIND_DIALOG_DECLINE: u16 = 22;
+pub const KIND_DIALOG_ANSWER: u16 = 23;
+pub const KIND_DIALOG_CLOSED: u16 = 24;
 
 /// Flag: more snapshot chunks follow.
 pub const FLAG_MORE: u16 = 0x0001;
