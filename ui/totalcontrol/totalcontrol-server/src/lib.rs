@@ -6,6 +6,8 @@
 //! trait, so the same server runs against a captured blob today and a real
 //! unit later.
 
+pub mod audio_path_service;
+pub mod audio_perf;
 pub mod backend;
 pub mod core_backend;
 pub mod device_gate;

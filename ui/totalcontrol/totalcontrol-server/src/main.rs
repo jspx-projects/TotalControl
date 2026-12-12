@@ -1201,6 +1201,132 @@ static SOURCE_LOCK_APPLIED: AtomicU32 = AtomicU32::new(0);
 /// applies the fallback rate force, and keeps the desired quantum at or above
 /// the pitch-safe minimum when the graph rate changes. It never fights a node
 /// conductor and never clears a global force another client wrote.
+/// Card-id resolution, the virtual-surround bridge, and the audio
+/// performance holder for the TCS-owned engine plane.  All three run
+/// in TCS so a headless server holds them without any GUI attached.
+fn spawn_engine_housekeeping(
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    settings: Arc<Mutex<TcsSettings>>,
+    engine: Arc<totalcontrol_server::link::EngineShared>,
+) {
+    // Card id cell for the audio-path service.
+    {
+        let backend = Arc::clone(&backend);
+        let card = Arc::clone(&engine.card);
+        thread::spawn(move || {
+            loop {
+                if SHUTDOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(id) = totalcontrol_server::settings::served_card_id(&backend) {
+                    let mut cell = card.lock().unwrap();
+                    if *cell != id {
+                        *cell = id;
+                    }
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+    // Virtual surround bridge: spawn/stop on flag edges.
+    {
+        let backend = Arc::clone(&backend);
+        thread::spawn(move || {
+            let (mut run51, mut run71) = (false, false);
+            loop {
+                if SHUTDOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                let (want51, want71) = backend.lock().unwrap().surround_flags();
+                for (want, running, kind) in [(want51, &mut run51, "51"), (want71, &mut run71, "71")] {
+                    if want == *running {
+                        continue;
+                    }
+                    let command = if want { format!("start{kind}") } else { format!("stop{kind}") };
+                    let target = if want {
+                        totalcontrol_core::pw_clock::fireface_sink_name()
+                    } else {
+                        None
+                    };
+                    match surround_run(&command, target.as_deref()) {
+                        Ok(()) => *running = want,
+                        Err(e) => {
+                            log::warn!("surround {command}: {e}");
+                            thread::sleep(Duration::from_secs(5));
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+        });
+    }
+    // Audio performance holder: held only while the card streams.
+    {
+        thread::spawn(move || {
+            let mut holder = totalcontrol_server::audio_perf::Holder::default();
+            loop {
+                if SHUTDOWN.load(Ordering::SeqCst) {
+                    return;
+                }
+                let (enabled, us) = {
+                    let state = settings.lock().unwrap();
+                    (
+                        state.extra.get("audio_performance").and_then(|v| v.as_bool()).unwrap_or(false),
+                        state.extra.get("audio_perf_max_sleep_us").and_then(|v| v.as_i64()).unwrap_or(10) as i32,
+                    )
+                };
+                let snap = engine.snapshot();
+                let streaming = snap.stream.is_some() || snap.sink_running;
+                let _ = holder.apply(enabled && streaming, us);
+                thread::sleep(Duration::from_millis(500));
+            }
+        });
+    }
+}
+
+fn surround_script_path() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("TOTALCONTROL_SURROUND_SCRIPT") {
+        let path = std::path::PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for dir in exe.ancestors().skip(1) {
+            let candidate = dir.join("scripts/totalcontrol-surround.sh");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            for name in ["totalcontrol-surround", "totalcontrol-surround.sh"] {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn surround_run(command: &str, target: Option<&str>) -> Result<(), String> {
+    let script = surround_script_path().ok_or_else(|| "surround helper not found".to_string())?;
+    let mut process = std::process::Command::new("bash");
+    process.arg(script).arg(command);
+    if let Some(target) = target {
+        process.arg(target);
+    }
+    let status = process.status().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("helper exited with {status}"))
+    }
+}
+
 fn spawn_engine_service(
     settings: Arc<Mutex<TcsSettings>>,
     backend: Arc<Mutex<Box<dyn Backend>>>,
@@ -2230,6 +2356,12 @@ fn main() {
         let link_settings = Arc::clone(&tcs_settings);
         let link_mismatch = Arc::clone(&mismatch);
         let link_endpoint = config.http.clone();
+        let engine_shared = Arc::new(totalcontrol_server::link::EngineShared::new());
+        spawn_engine_housekeeping(
+            Arc::clone(&backend),
+            Arc::clone(&tcs_settings),
+            Arc::clone(&engine_shared),
+        );
         let simulated = config.core.as_deref() == Some("mock");
         std::thread::spawn(move || {
             totalcontrol_server::link::serve(
@@ -2239,6 +2371,7 @@ fn main() {
                 link_settings,
                 link_mismatch,
                 link_endpoint,
+                engine_shared,
                 simulated,
             );
         });

@@ -3270,6 +3270,9 @@ pub struct TotalControl {
     pub device_updates: Option<std::sync::mpsc::Receiver<crate::device_service::Snapshot>>,
     /// Dialog instance this GUI presents in link mode, if any.
     pub link_dialog: Option<u64>,
+    /// Server-computed latency readouts in link mode: (summary, breakdown).
+    pub link_latency_out: Option<(String, String)>,
+    pub link_latency_in: Option<(String, String)>,
     /// Settings-page revisions already applied from the link cache.
     pub link_applied_revs: std::collections::HashMap<String, u64>,
     /// The TCS link session in `--connect` mode.  Its thread publishes
@@ -3918,6 +3921,8 @@ fn new_with_device_handle(
         device_updates: None,
         link,
         link_dialog: None,
+        link_latency_out: None,
+        link_latency_in: None,
         link_applied_revs: std::collections::HashMap::new(),
         meter_bus: None,
         // The mock stands for the stock driver.
@@ -3961,6 +3966,46 @@ pub(crate) fn maybe_attach_audio_path_service(state: &mut TotalControl) {
 /// false only when there is no service (the mock, or before attach), so the
 /// caller can fall back. With a service present the UI never waits.
 fn engine_intent(state: &TotalControl, intent: crate::audio_path_service::Intent) -> bool {
+    if let Some(link) = &state.link {
+        use crate::audio_path_service::Intent;
+        match intent {
+            Intent::DefaultRate(rate) => {
+                let v = if rate == 0 { serde_json::Value::Null } else { serde_json::json!(rate) };
+                link.settings_set("audio_engine", serde_json::json!({ "desired_rate": v }));
+            }
+            Intent::DefaultQuantum(q) => {
+                let v = if q == 0 { serde_json::Value::Null } else { serde_json::json!(q) };
+                link.settings_set("audio_engine", serde_json::json!({ "desired_quantum": v }));
+            }
+            Intent::ForceRate(rate) => {
+                link.action("engine_force_rate", serde_json::json!({ "rate": rate }));
+            }
+            Intent::ForceQuantum(q) => {
+                link.action("engine_force_quantum", serde_json::json!({ "quantum": q }));
+            }
+            Intent::SetSchedPolicy(p) => {
+                link.action(
+                    "engine_sched_policy",
+                    serde_json::json!({
+                        "disable_tsched": p.disable_tsched,
+                        "headroom": p.headroom,
+                        "start_delay": p.start_delay,
+                        "period_num": p.period_num,
+                        "period_size": p.period_size,
+                    }),
+                );
+            }
+            Intent::Reprepare => link.action("engine_reprepare", serde_json::json!({})),
+            Intent::SetSinkUnity => link.action("engine_sink_unity", serde_json::json!({})),
+            Intent::Release => link.action("engine_release", serde_json::json!({})),
+            // Allowed-rates ownership lives in the TCS engine service.
+            Intent::ApplyAllowedRates(_) | Intent::RestoreAllowedRates => {}
+            Intent::Poll { .. } => {
+                link.settings_get("audio_engine");
+            }
+        }
+        return true;
+    }
     if let Some(service) = state.audio_path_service.as_ref() {
         let _ = service.send(intent);
         true
@@ -10125,6 +10170,64 @@ fn apply_matrix_cell(state: &mut TotalControl, cid: ChannelId, block: usize, v: 
     }
 }
 
+/// Apply one TCS engine status (CLIENT-SPEC §8) to the display state
+/// the audio configuration panel reads.
+fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
+    let text = |k: &str| status.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    state.pcm_owner = match text("owner").as_str() {
+        "pipewire" => audio_path::PcmOwner::PipeWire,
+        "jack" => audio_path::PcmOwner::Jack,
+        "directalsa" => audio_path::PcmOwner::DirectAlsa,
+        "unknown" => audio_path::PcmOwner::Unknown,
+        _ => audio_path::PcmOwner::Idle,
+    };
+    state.pcm_owner_comm = status.get("owner_comm").and_then(|v| v.as_str()).map(str::to_string);
+    state.conductor = status.get("conductor").and_then(|c| {
+        Some(totalcontrol_core::pw_clock::Conductor {
+            name: c.get("name")?.as_str()?.to_string(),
+            node_id: c.get("node_id").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            force_rate: c.get("force_rate").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            force_quantum: c.get("force_quantum").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            lock_rate: c.get("lock_rate").and_then(|v| v.as_bool()).unwrap_or(false),
+            lock_quantum: c.get("lock_quantum").and_then(|v| v.as_bool()).unwrap_or(false),
+        })
+    });
+    state.card_stream = status.get("stream").and_then(|st| {
+        Some(totalcontrol_core::pw_clock::CardStream {
+            rate: st.get("rate")?.as_u64()? as u32,
+            period: st.get("period")?.as_u64()? as u32,
+            buffer: st.get("buffer")?.as_u64()? as u32,
+            channels: st.get("channels").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            format: totalcontrol_core::pw_clock::PcmFormat::S32Le,
+        })
+    });
+    let num = |k: &str| status.get(k).and_then(|v| v.as_u64()).map(|v| v as u32);
+    state.pcm_delay = num("pcm_delay");
+    state.pcm_fill = num("pcm_fill");
+    state.pcm_capture_delay = num("pcm_capture_delay");
+    state.engine = status.get("clock").and_then(|c| {
+        Some(totalcontrol_core::pw_clock::PwClock {
+            rate: c.get("rate")?.as_u64()? as u32,
+            quantum: c.get("quantum")?.as_u64()? as u32,
+            force_rate: c.get("force_rate").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            force_quantum: c.get("force_quantum").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            min_quantum: c.get("min_quantum").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            max_quantum: c.get("max_quantum").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        })
+    });
+    state.graph_quantum = num("graph_quantum");
+    let lat = |k: &str| {
+        status.get(k).and_then(|v| {
+            Some((
+                v.get("summary")?.as_str()?.to_string(),
+                v.get("breakdown")?.as_str()?.to_string(),
+            ))
+        })
+    };
+    state.link_latency_out = lat("latency_out");
+    state.link_latency_in = lat("latency_in");
+}
+
 /// Pull one link session publication into the application state:
 /// mirror scene, snapshot names, TCS settings cache, dialog offer.
 fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkUpdate) {
@@ -10138,6 +10241,9 @@ fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkU
             at: Instant::now(),
             errors: update.notice.clone().into_iter().collect(),
         });
+    }
+    if let Some(status) = &update.engine {
+        apply_engine_status(state, status);
     }
     state.snapshot_names = update.snapshot_names;
     for (page, (revision, data)) in &update.settings {
@@ -13154,12 +13260,20 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SetSurround51(on) => {
             state.surround_51 = on;
             state.host_dirty = true;
-            sync_surround_bridge(state);
+            if state.link.is_some() {
+                link_action(state, "set_surround", serde_json::json!({ "which": 51, "on": on }));
+            } else {
+                sync_surround_bridge(state);
+            }
         }
         Message::SetSurround71(on) => {
             state.surround_71 = on;
             state.host_dirty = true;
-            sync_surround_bridge(state);
+            if state.link.is_some() {
+                link_action(state, "set_surround", serde_json::json!({ "which": 71, "on": on }));
+            } else {
+                sync_surround_bridge(state);
+            }
         }
         Message::SetVuRelease(rate) => {
             let device_rate = state.device.meter_ballistics().bar_release_db_s.round() as u32;
@@ -13493,6 +13607,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::EnginePoll => {
+            if state.link.is_some() {
+                return Task::none();
+            }
             // Off the UI thread: the graph read and the `pactl` probes
             // spawn processes (~10 ms).  Capture what the task needs before
             // it; the device handle itself cannot cross the task boundary.
@@ -17816,6 +17933,11 @@ fn rtl_block_lines(
 /// and UC, the symmetric unit half on UCX IF5. Every buffer is counted once.
 fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Message> {
     let scale = state.ui_scale;
+    if state.link.is_some() {
+        if let Some((summary, breakdown)) = &state.link_latency_out {
+            return rtl_block(summary.clone(), breakdown.clone(), theme::text_sec(), scale);
+        }
+    }
     let path = detected_path(state);
     let host_label = match path {
         audio_path::AudioPath::External(audio_path::ExternalOwner::Alsa) => "ring",
@@ -17887,6 +18009,14 @@ fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Mess
 /// `snd_pcm_delay` is added on top. Unmeasured rates show no value.
 fn latency_in_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Message> {
     let scale = state.ui_scale;
+    if state.link.is_some() {
+        return match &state.link_latency_in {
+            Some((summary, breakdown)) => {
+                rtl_block_lines(summary.clone(), breakdown.clone(), 2.0, theme::text_sec(), scale)
+            }
+            None => rtl_block_lines("\u{2014}".into(), " ".into(), 2.0, theme::text_sec(), scale),
+        };
+    }
     let rate = state
         .card_stream
         .map(|stream| stream.rate)
