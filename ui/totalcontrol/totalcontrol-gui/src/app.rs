@@ -7049,12 +7049,25 @@ fn propagation_set(
     cid: ChannelId,
     link: sidebar::GroupLink,
 ) -> HashSet<ChannelId> {
+    // Link mode: TCS gangs stored fader and solo groups itself (the
+    // membership and flags are synced state).  The GUI sends only the
+    // origin write.  Mute groups keep the fan-out: TCS applies them as
+    // a device override while served mutes stay individual, and this
+    // GUI renders members from the individual records.  The temporary
+    // fader group's membership is GUI-local until its sync lands, so
+    // its fan-out stays as well.
+    if state.link.is_some() && link == sidebar::GroupLink::Solo {
+        return HashSet::new();
+    }
     let mut set = HashSet::new();
     // The global fader group gangs level only, and only within one row —
     // inputs with inputs, software playbacks with playbacks, outputs with
     // outputs. Its stored membership is ignored while `F` is off.
     if link == sidebar::GroupLink::Fader {
         set.extend(temporary_group_peers(state, cid));
+    }
+    if state.link.is_some() && link == sidebar::GroupLink::Fader {
+        return set;
     }
     for g in &state.groups {
         let linked = match link {
