@@ -970,7 +970,7 @@ impl DeviceHandle {
                 }
             }
             DeviceHandle::Mirror(d) => d.info().kind,
-            DeviceHandle::LinkRecorder(d) => d.kind(),
+            DeviceHandle::LinkRecorder(_) => DeviceKind::MockUcx,
             DeviceHandle::ControlOnly(d) => d.kind,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => match d.model() {
@@ -1107,7 +1107,7 @@ impl DeviceHandle {
                 DeviceKind::MockUcx
             }),
             DeviceHandle::Mirror(d) => d.info().target.clone(),
-            DeviceHandle::LinkRecorder(d) => DeviceTarget::kind_only(d.kind()),
+            DeviceHandle::LinkRecorder(_) => DeviceTarget::kind_only(DeviceKind::MockUcx),
             DeviceHandle::ControlOnly(d) => d.target(),
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => DeviceTarget::from_identity(d.identity()),
@@ -10242,6 +10242,16 @@ fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkU
             errors: update.notice.clone().into_iter().collect(),
         });
     }
+    for (source, line) in &update.logs {
+        match source.as_str() {
+            "osc" => {
+                state.osc_log.push_front(line.clone());
+                state.osc_log.truncate(500);
+            }
+            "midi" => controller_log_line(state, line.clone()),
+            _ => {}
+        }
+    }
     if let Some(status) = &update.engine {
         apply_engine_status(state, status);
     }
@@ -13183,7 +13193,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                                 link_action(
                                     state,
                                     "apply_scene_records",
-                                    serde_json::json!({ "blob_hex": crate::link_client::scene_blob_hex(&scene) }),
+                                    serde_json::json!({ "blob_hex": totalcontrol_link::recorder::scene_blob_hex(&scene) }),
                                 );
                             } else {
                                 state.notice = Some(("Scene file is not a TotalControl scene.".into(), Instant::now()));

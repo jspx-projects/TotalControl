@@ -1,0 +1,1758 @@
+//! OSC and MIDI surface hosting in TCS (slice 6, H19).
+//!
+//! One manager thread owns the OSC worker lifecycle and the MIDI
+//! controller instances.  Workers translate their input to records
+//! and actions through the same apply path as every other client
+//! (origin-tagged in the change journal), and feedback is built
+//! from the projected scene plus the backend meter words.
+//! Configuration comes from the TCS settings `osc`, `midi`, and
+//! `arc` pages; the manager polls the shared settings document and
+//! respawns workers when it changes.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+
+use totalcontrol_core::channel::{EqBandType, InputEq};
+use totalcontrol_core::{ChannelId, Dynamics, Echo, Reverb, Scene};
+use totalcontrol_link::payload::{block3_record, cell_record, channel_record, fader_record};
+use totalcontrol_link::Recorder;
+
+use crate::backend::Backend;
+use crate::controllers::engine::{DispatchCtx, FeedbackCtx, InstanceState};
+use crate::host_settings::{ControllerSettings, ControllerValue};
+use crate::link::{broadcast, EngineShared, Writers};
+use crate::meter;
+use crate::osc::{OscConfig, OscDialect, OscHandle};
+use crate::osc_global::{Bus as GBus, ChannelControl, ControlRoomControl, EqControl, FxControl, GlobalCommand, LowCutControl, MixControl, SendControl};
+use crate::osc_rme::{Bus as RBus, RmeState};
+use crate::remote_session::{OriginTag, RemoteSessions};
+use crate::surface_msg::{self, SurfaceState};
+use crate::tcs_settings::Settings as TcsSettings;
+
+type SharedBackend = Arc<Mutex<Box<dyn Backend>>>;
+type SharedRemote = Arc<Mutex<RemoteSessions>>;
+
+#[derive(Clone, PartialEq)]
+struct OscCfg {
+    enabled: bool,
+    dialect: OscDialect,
+    recv_port: u16,
+    send_port: u16,
+    send_host: IpAddr,
+    show_log: bool,
+}
+
+#[derive(Clone, PartialEq)]
+struct ArcCfg {
+    enabled: bool,
+    device_key: String,
+    options: BTreeMap<String, ControllerValue>,
+}
+
+fn extra<'a>(settings: &'a TcsSettings, key: &str) -> serde_json::Value {
+    settings.extra.get(key).cloned().unwrap_or(serde_json::Value::Null)
+}
+
+fn read_osc_cfg(settings: &TcsSettings) -> OscCfg {
+    OscCfg {
+        enabled: extra(settings, "osc_enabled").as_bool().unwrap_or(false),
+        dialect: if extra(settings, "osc_mode").as_str() == Some("global") {
+            OscDialect::Global
+        } else {
+            OscDialect::Classic
+        },
+        recv_port: extra(settings, "osc_recv_port").as_u64().unwrap_or(7001) as u16,
+        send_port: extra(settings, "osc_send_port").as_u64().unwrap_or(9001) as u16,
+        send_host: extra(settings, "osc_send_host")
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+        show_log: extra(settings, "osc_show_log").as_bool().unwrap_or(false),
+    }
+}
+
+fn read_midi_cfg(settings: &TcsSettings) -> ControllerSettings {
+    extra(settings, "midi")
+        .as_object()
+        .map(|_| {
+            serde_json::from_value::<ControllerSettings>(extra(settings, "midi"))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+}
+
+fn read_arc_cfg(settings: &TcsSettings) -> ArcCfg {
+    let arc = extra(settings, "arc");
+    let options = arc
+        .get("options")
+        .and_then(|v| serde_json::from_value::<BTreeMap<String, ControllerValue>>(v.clone()).ok())
+        .unwrap_or_default();
+    ArcCfg {
+        enabled: arc.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+        device_key: arc.get("device_key").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        options,
+    }
+}
+
+/// Project the served state to the typed model plus meter words and
+/// the state sequence, under one backend lock.
+fn project_scene(backend: &SharedBackend) -> (Scene, [u32; meter::SLOTS], u64, String) {
+    let guard = backend.lock().unwrap();
+    let blob = guard.blob();
+    let records = totalcontrol_link::record::decode_records(&blob);
+    let mut seq = 0u64;
+    for (k, v) in &records {
+        if *k == totalcontrol_link::record::SEQUENCE_KEY {
+            seq = totalcontrol_link::record::value_f32(v) as u64;
+        }
+    }
+    let model = guard
+        .audio_snapshot()
+        .and_then(|s| s.get("model").and_then(|v| v.as_str()).map(str::to_string))
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "Fireface UCX".into());
+    let scene = totalcontrol_link::project::records_to_scene(&model, &records);
+    let mut guard = guard;
+    let words = guard.meters();
+    drop(guard);
+    (scene, words, seq, model)
+}
+
+fn meter_levels(scene: &Scene, words: &[u32; meter::SLOTS]) -> ([f32; 18], [f32; 18], [f32; 18]) {
+    let lin = |w: u32| -> f32 {
+        let db = meter::rms_db(w);
+        if db <= -200.0 {
+            0.0
+        } else {
+            10f32.powf(db / 20.0)
+        }
+    };
+    let trimf = |db: f32| 10f32.powf(db.clamp(-65.0, 0.0) / 20.0);
+    let mut inp = [0.0f32; 18];
+    let mut pb = [0.0f32; 18];
+    let mut out = [0.0f32; 18];
+    for i in 0..18 {
+        inp[i] = lin(words[i]) * trimf(scene.inputs.get(i).map(|c| c.trim).unwrap_or(0.0));
+        pb[i] = lin(words[20 + i])
+            * trimf(scene.playbacks.get(i).map(|c| c.trim).unwrap_or(0.0));
+        out[i] = lin(words[40 + i]);
+    }
+    (inp, pb, out)
+}
+
+fn apply_records(
+    backend: &SharedBackend,
+    remote: &SharedRemote,
+    tag: OriginTag,
+    records: Vec<totalcontrol_link::record::Record>,
+) {
+    if records.is_empty() {
+        return;
+    }
+    let (changed, direct) = {
+        let mut guard = backend.lock().unwrap();
+        let direct: Vec<_> = records.iter().map(|(k, _)| guard.resolve(*k)).collect();
+        (guard.apply_client(&records), direct)
+    };
+    remote.lock().unwrap().record_apply_tagged(&changed, tag, &direct);
+}
+
+fn apply_recorder_actions(
+    backend: &SharedBackend,
+    remote: &SharedRemote,
+    tag: OriginTag,
+    engine: &EngineShared,
+    actions: Vec<totalcontrol_link::RecorderAction>,
+) {
+    for action in actions {
+        match action {
+            totalcontrol_link::RecorderAction::AudioSetting(change) => {
+                let _ = backend.lock().unwrap().apply_audio(&change);
+            }
+            totalcontrol_link::RecorderAction::Trim { block, index, db } => {
+                if let Ok(changed) = backend.lock().unwrap().set_trim_value(block, index, db) {
+                    remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
+                }
+            }
+            totalcontrol_link::RecorderAction::Scene(scene) => {
+                let records = totalcontrol_link::unproject::scene_to_records(&scene);
+                let blob = totalcontrol_link::record::encode_records(&records);
+                if let Ok(changed) = backend.lock().unwrap().load_live_state(&blob) {
+                    remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
+                }
+            }
+            totalcontrol_link::RecorderAction::ResetCode(code) => {
+                let request = totalcontrol_link::ActionRequest {
+                    request_id: 0,
+                    name: "reset_mix".into(),
+                    params: serde_json::json!({ "code": code }),
+                };
+                let _ = crate::link::dispatch_action(&request, backend, remote, tag, engine);
+            }
+        }
+    }
+}
+
+fn apply_translated(
+    backend: &SharedBackend,
+    remote: &SharedRemote,
+    tag: OriginTag,
+    engine: &EngineShared,
+    scene: &Scene,
+    model: &str,
+    messages: Vec<crate::surface_msg::Message>,
+    surf: &mut SurfaceState,
+    submix: usize,
+) {
+    if messages.is_empty() {
+        return;
+    }
+    let mut rec = Recorder::new(model);
+    let mut actions: Vec<(String, serde_json::Value)> = Vec::new();
+    for msg in &messages {
+        actions.extend(crate::surface_msg::translate(msg, scene, &mut rec, surf, submix));
+    }
+    let records = std::mem::take(&mut rec.records);
+    apply_records(backend, remote, tag, records);
+    let rec_actions = std::mem::take(&mut rec.actions);
+    apply_recorder_actions(backend, remote, tag, engine, rec_actions);
+    for (name, params) in actions {
+        let request = totalcontrol_link::ActionRequest { request_id: 0, name, params };
+        let _ = crate::link::dispatch_action(&request, backend, remote, tag, engine);
+    }
+}
+
+// ---------------------------------------------------------------------
+// Global OSC inbound translation (direct to records).
+
+fn gbus_block(bus: GBus) -> u8 {
+    match bus {
+        GBus::Input => 0,
+        GBus::Playback => 1,
+        GBus::Output => 2,
+    }
+}
+
+fn global_channel_records(
+    bus: GBus,
+    channel: usize,
+    control: &ChannelControl,
+    scene: &Scene,
+    submix: usize,
+    rec: &mut Recorder,
+) {
+    let block = gbus_block(bus);
+    let ch = channel as u8;
+    let rec1 = |rec: &mut Recorder, prop: u16, v: f32| {
+        rec.records.push(channel_record(block, ch, prop, v));
+    };
+    match control {
+        ChannelControl::Mute(on) => rec1(rec, 0x0002, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Stereo(on) => rec1(rec, 0x0000, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Record(on) => rec1(rec, 0x000f, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Name(name) => {
+            let mut buf = [0u8; 16];
+            for (i, b) in name.bytes().take(16).enumerate() {
+                buf[i] = b;
+            }
+            for chunk in 0..4 {
+                let mut v = [0u8; 4];
+                v.copy_from_slice(&buf[chunk * 4..chunk * 4 + 4]);
+                rec.records.push(channel_record(
+                    block,
+                    ch,
+                    0x0001 + ((chunk as u16) << 8),
+                    f32::from_le_bytes(v),
+                ));
+            }
+        }
+        ChannelControl::PlayChannel(_) | ChannelControl::Color(_) => {}
+        ChannelControl::MsProc(on) => rec1(rec, 0x0008, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Phase(on) => rec1(rec, 0x0007, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Width(w) => rec1(rec, 0x0009, *w),
+        ChannelControl::Pfl(on) => rec1(rec, 0x000a, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Gain(db) => {
+            let step = if channel < 2 { db.round() } else { (db * 2.0).round() };
+            rec1(rec, 0x0005, step);
+        }
+        ChannelControl::RefLevel(code) => rec1(rec, 0x0004, *code as f32),
+        ChannelControl::Phantom(on) => rec1(rec, 0x000d, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Instrument(on) => rec1(rec, 0x000e, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Pad(on) => rec1(rec, 0x0014, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Autoset(on) => rec1(rec, 0x0010, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::Volume(db) => match bus {
+            GBus::Output => rec.records.push(fader_record(ch, 0, *db)),
+            _ => rec
+                .records
+                .push(cell_record((submix * 2) as u8, ch, bus == GBus::Playback, 0, *db)),
+        },
+        ChannelControl::VolumeLin(lin) => {
+            let db = if *lin <= 0.0 { -300.0 } else { 20.0 * lin.log10() };
+            match bus {
+                GBus::Output => rec.records.push(fader_record(ch, 0, db)),
+                _ => rec
+                    .records
+                    .push(cell_record((submix * 2) as u8, ch, bus == GBus::Playback, 0, db)),
+            }
+        }
+        ChannelControl::Balance(v) => match bus {
+            GBus::Output => rec.records.push(fader_record(ch, 1, v / 100.0)),
+            _ => rec.records.push(cell_record(
+                (submix * 2) as u8,
+                ch,
+                bus == GBus::Playback,
+                1,
+                v / 100.0,
+            )),
+        },
+        ChannelControl::FxSend(db) => {
+            rec1(rec, 0x000b, if *db <= -65.0 { -300.0 } else { *db })
+        }
+        ChannelControl::FxReturn(db) => rec1(rec, 0x0003, *db),
+        ChannelControl::Crossfeed(_) | ChannelControl::Delay(_) => {}
+        ChannelControl::Loopback(on) => rec1(rec, 0x000c, if *on { 1.0 } else { 0.0 }),
+        ChannelControl::TalkbackSel(on) => {
+            let v = if *on {
+                scene.settings.talk_channel.map(|c| c as f32).unwrap_or(0.0)
+            } else {
+                -1.0
+            };
+            rec1(rec, 0x0011, v);
+        }
+        ChannelControl::LowCut(lc) => match lc {
+            LowCutControl::Enable(on) => rec1(rec, 0x0015, if *on { 1.0 } else { 0.0 }),
+            LowCutControl::Freq(hz) => rec1(rec, 0x0018, *hz),
+            LowCutControl::Slope(v) => {
+                let idx = if *v >= 6.0 { (*v / 6.0 - 1.0).round() } else { *v };
+                rec1(rec, 0x0017, idx);
+            }
+            LowCutControl::LoadPreset => {}
+        },
+        ChannelControl::Eq(eq) => eq_records(rec, block, ch, eq),
+        ChannelControl::Dynamics(d) => dyn_records(rec, block, ch, d),
+        ChannelControl::AutoLevel(a) => match a {
+            crate::osc_global::AutoLevelControl::Enable(on) => {
+                rec1(rec, 0x0024, if *on { 1.0 } else { 0.0 })
+            }
+            crate::osc_global::AutoLevelControl::MaxGain(v) => rec1(rec, 0x0026, *v),
+            crate::osc_global::AutoLevelControl::Headroom(v) => rec1(rec, 0x0027, *v),
+            crate::osc_global::AutoLevelControl::RiseTime(v) => rec1(rec, 0x0028, *v),
+            crate::osc_global::AutoLevelControl::LoadPreset => {}
+        },
+        ChannelControl::RoomEq(_) => {}
+    }
+}
+
+fn eq_records(rec: &mut Recorder, block: u8, ch: u8, eq: &EqControl) {
+    match eq {
+        EqControl::Enable(on) => {
+            rec.records.push(channel_record(block, ch, 0x0016, if *on { 1.0 } else { 0.0 }))
+        }
+        EqControl::BandGain { band, db } => {
+            let p = [0x001bu16, 0x001e, 0x0021][(*band).min(2)];
+            rec.records.push(channel_record(block, ch, p, *db));
+        }
+        EqControl::BandFreq { band, hz } => {
+            let p = [0x0019u16, 0x001c, 0x001f][(*band).min(2)];
+            rec.records.push(channel_record(block, ch, p, *hz));
+        }
+        EqControl::BandQ { band, q } => {
+            let p = [0x001au16, 0x001d, 0x0020][(*band).min(2)];
+            rec.records.push(channel_record(block, ch, p, *q));
+        }
+        EqControl::BandType { band, kind } => {
+            let p = if *band == 0 { 0x0022 } else { 0x0023 };
+            rec.records.push(channel_record(block, ch, p, *kind as f32));
+        }
+        EqControl::LoadPreset => {}
+    }
+}
+
+fn dyn_records(rec: &mut Recorder, block: u8, ch: u8, d: &crate::osc_global::DynamicsControl) {
+    use crate::osc_global::DynamicsControl as D;
+    let push = |rec: &mut Recorder, p: u16, v: f32| {
+        rec.records.push(channel_record(block, ch, p, v));
+    };
+    match d {
+        D::Enable(on) => push(rec, 0x0025, if *on { 1.0 } else { 0.0 }),
+        D::Gain(v) => push(rec, 0x0029, *v),
+        D::Attack(v) => push(rec, 0x002a, v + 1.0),
+        D::Release(v) => push(rec, 0x002b, v + 1.0),
+        D::CompThreshold(v) => push(rec, 0x002c, *v),
+        D::CompRatio(v) => push(rec, 0x002d, *v),
+        D::ExpThreshold(v) => push(rec, 0x002e, *v),
+        D::ExpRatio(v) => push(rec, 0x002f, *v),
+        D::LoadPreset => {}
+    }
+}
+
+fn translate_global(
+    cmd: &GlobalCommand,
+    scene: &Scene,
+    rec: &mut Recorder,
+    actions: &mut Vec<(String, serde_json::Value)>,
+    submix: &mut usize,
+    last_snapshot_slot: &mut usize,
+) {
+    match cmd {
+        GlobalCommand::Channel { bus, channel, control } => {
+            global_channel_records(*bus, *channel, control, scene, *submix, rec)
+        }
+        GlobalCommand::Mix { source, channel, submix: dest, control } => {
+            *submix = *dest;
+            let block = (*dest * 2) as u8;
+            let pb = *source == GBus::Playback;
+            match control {
+                MixControl::Fader(db) => {
+                    rec.records.push(cell_record(block, *channel as u8, pb, 0, *db))
+                }
+                MixControl::FaderLin(lin) => {
+                    let db = if *lin <= 0.0 { -300.0 } else { 20.0 * lin.log10() };
+                    rec.records.push(cell_record(block, *channel as u8, pb, 0, db));
+                }
+                MixControl::Balance(v) => {
+                    rec.records.push(cell_record(block, *channel as u8, pb, 1, v / 100.0))
+                }
+                MixControl::Solo(on) => {
+                    rec.records.push(cell_record(
+                        block,
+                        *channel as u8,
+                        pb,
+                        2,
+                        if *on { 64.0 } else { 0.0 },
+                    ));
+                    rec.records.push(cell_record(
+                        block + 1,
+                        *channel as u8,
+                        pb,
+                        2,
+                        if *on { 64.0 } else { 0.0 },
+                    ));
+                }
+                MixControl::GroupFlags(_) => {}
+            }
+        }
+        GlobalCommand::ControlRoom(cr) => match cr {
+            ControlRoomControl::MainOut(pair) => {
+                rec.records.push(block3_record(0x0011, (*pair * 2) as f32))
+            }
+            ControlRoomControl::MainOutB(pair) => {
+                rec.records.push(block3_record(0x0012, (*pair * 2) as f32))
+            }
+            ControlRoomControl::Phones { slot, channel } => {
+                rec.records.push(block3_record(0x0013 + *slot as u16, *channel as f32))
+            }
+            ControlRoomControl::MainMono(on) => {
+                rec.records.push(block3_record(0x0022, if *on { 1.0 } else { 0.0 }))
+            }
+            ControlRoomControl::DimReduction(db) => rec.records.push(block3_record(0x001b, *db)),
+            ControlRoomControl::Dim(on) => {
+                rec.records.push(block3_record(0x001a, if *on { 1.0 } else { 0.0 }))
+            }
+            ControlRoomControl::RecallVolume(db) => rec.records.push(block3_record(0x001f, *db)),
+            ControlRoomControl::Recall => rec.records.push(block3_record(0x001a, 0.0)),
+            ControlRoomControl::TalkChannel(ch) => {
+                rec.records.push(block3_record(0x0028, *ch as f32))
+            }
+            ControlRoomControl::Talkback(on) => {
+                rec.records.push(block3_record(0x0027, if *on { 1.0 } else { 0.0 }))
+            }
+            ControlRoomControl::CueChannel(target) => {
+                for (i, out) in scene.outputs.iter().enumerate() {
+                    let want = *target == Some(i);
+                    if out.cue != want {
+                        rec.records.push(channel_record(2, i as u8, 0x000a, if want { 1.0 } else { 0.0 }));
+                    }
+                }
+            }
+            ControlRoomControl::ExternalIn(on) => {
+                rec.records.push(block3_record(0x0024, if *on { 1.0 } else { 0.0 }))
+            }
+            ControlRoomControl::ExtInChannel(ch) => {
+                rec.records.push(block3_record(0x0025, *ch as f32))
+            }
+            ControlRoomControl::ExtInGain(db) => rec.records.push(block3_record(0x0026, *db)),
+            ControlRoomControl::LinkAB(on) => {
+                rec.records.push(block3_record(0x0010, if *on { 1.0 } else { 0.0 }))
+            }
+            ControlRoomControl::SpeakerB(on) => {
+                rec.records.push(block3_record(0x0017, if *on { 1.0 } else { 0.0 }))
+            }
+            ControlRoomControl::MuteFx(on) => {
+                rec.records.push(block3_record(0x0020, if *on { 1.0 } else { 0.0 }))
+            }
+        },
+        GlobalCommand::Reverb(fx) => fx_records(rec, false, fx),
+        GlobalCommand::Echo(fx) => fx_records(rec, true, fx),
+        GlobalCommand::MuteGroup { group, on } => actions.push((
+            "group_link".into(),
+            serde_json::json!({ "kind": "mute", "slot": group - 1, "on": on }),
+        )),
+        GlobalCommand::SoloGroup { group, on } => actions.push((
+            "group_link".into(),
+            serde_json::json!({ "kind": "solo", "slot": group - 1, "on": on }),
+        )),
+        GlobalCommand::FaderGroup { group, on } => actions.push((
+            "group_link".into(),
+            serde_json::json!({ "kind": "fader", "slot": group - 1, "on": on }),
+        )),
+        GlobalCommand::GlobalMute(on) => {
+            let v = if *on { 1.0 } else { 0.0 };
+            for c in &scene.inputs {
+                rec.records.push(channel_record(0, c.id as u8, 0x0002, v));
+            }
+            for c in &scene.playbacks {
+                rec.records.push(channel_record(1, c.id as u8, 0x0002, v));
+            }
+            for c in &scene.outputs {
+                rec.records.push(channel_record(2, c.id as u8, 0x0002, v));
+            }
+        }
+        GlobalCommand::GlobalSolo(on) => {
+            rec.records.push(block3_record(0x0002, if *on { 1.0 } else { 0.0 }))
+        }
+        GlobalCommand::Undo => actions.push(("undo".into(), serde_json::json!({}))),
+        GlobalCommand::Redo => actions.push(("redo".into(), serde_json::json!({}))),
+        GlobalCommand::SnapshotLoad { number, .. } => {
+            *last_snapshot_slot = number.saturating_sub(1);
+            actions.push((
+                "snapshot_recall".into(),
+                serde_json::json!({ "slot": number.saturating_sub(1) }),
+            ));
+        }
+        GlobalCommand::SnapshotSave => actions.push((
+            "snapshot_store".into(),
+            serde_json::json!({ "slot": *last_snapshot_slot }),
+        )),
+        GlobalCommand::LayoutLoad(n) => actions.push((
+            "layout_recall".into(),
+            serde_json::json!({ "slot": n.saturating_sub(1) }),
+        )),
+        GlobalCommand::Durec(_)
+        | GlobalCommand::ShowWindow(_)
+        | GlobalCommand::Send(_)
+        | GlobalCommand::Level { .. }
+        | GlobalCommand::Status(_) => {}
+    }
+}
+
+fn fx_records(rec: &mut Recorder, echo: bool, fx: &FxControl) {
+    let base: u16 = if echo { 0x003a } else { 0x002c };
+    let p = |rec: &mut Recorder, off: u16, v: f32| rec.records.push(block3_record(base + off, v));
+    match fx {
+        FxControl::Enable(on) => p(rec, 0, if *on { 1.0 } else { 0.0 }),
+        FxControl::Type(v) => p(rec, 1, *v as f32),
+        FxControl::Predelay(v) => p(rec, 2, *v),
+        FxControl::LowCut(v) => p(rec, 3, *v),
+        FxControl::HighCut(v) => p(rec, 4, *v),
+        FxControl::RoomScale(v) => p(rec, 8, *v),
+        FxControl::Attack(v) => p(rec, 5, *v),
+        FxControl::Hold(v) => p(rec, 6, *v),
+        FxControl::Release(v) => p(rec, 7, *v),
+        FxControl::Time(v) => p(rec, 9, *v),
+        FxControl::HighDamp(v) => p(rec, 10, *v),
+        FxControl::Smooth(v) => p(rec, 11, *v),
+        FxControl::Volume(v) => p(rec, 12, *v),
+        FxControl::Width(v) => p(rec, 13, *v),
+        FxControl::Delay(v) => p(rec, 2, *v),
+        FxControl::Feedback(v) => p(rec, 3, *v),
+        FxControl::LoadPreset => {}
+    }
+}
+
+// ---------------------------------------------------------------------
+// Global OSC feedback builders.
+
+fn db_of_lin(lin: f32) -> f32 {
+    if lin <= 0.0 {
+        -300.0
+    } else {
+        20.0 * lin.log10()
+    }
+}
+
+fn global_state_commands(
+    scene: &Scene,
+    model: &str,
+    group_flags: &[(bool, bool, bool); 4],
+) -> Vec<GlobalCommand> {
+    let mut cmds = Vec::new();
+    let linked_in = |pair: usize| scene.settings.input_pair_link.get(pair).copied().unwrap_or(true);
+    let linked_out = |pair: usize| scene.settings.output_link.get(pair).copied().unwrap_or(true);
+    for (i, c) in scene.inputs.iter().enumerate() {
+        let bus = GBus::Input;
+        let mut push = |control: ChannelControl| cmds.push(GlobalCommand::Channel { bus, channel: i, control });
+        push(ChannelControl::Mute(c.mute));
+        push(ChannelControl::Stereo(linked_in(i / 2)));
+        push(ChannelControl::Name(c.name.clone()));
+        push(ChannelControl::Record(c.record));
+        if let Some(gain) = c.gain {
+            let db = if i < 2 { gain as f32 } else { gain as f32 * 0.5 };
+            push(ChannelControl::Gain(db));
+        }
+        push(ChannelControl::Phantom(c.phantom));
+        push(ChannelControl::Instrument(c.instrument));
+        push(ChannelControl::Pad(c.pad));
+        push(ChannelControl::Autoset(c.autoset));
+        if let Some(level) = c.level {
+            push(ChannelControl::RefLevel(level.code() as usize));
+        }
+        push(ChannelControl::Phase(c.phase));
+        push(ChannelControl::Width(c.width));
+        push(ChannelControl::MsProc(c.ms_proc));
+        push(ChannelControl::Pfl(c.pfl));
+        push(ChannelControl::FxSend(c.fx_send_db));
+        if let Some(eq) = &c.eq {
+            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Enable(eq.low_cut_enabled)) });
+            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Freq(eq.low_cut_freq_hz as f32)) });
+            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Slope((eq.low_cut_slope_db_oct / 6).saturating_sub(1) as f32)) });
+            eq_commands(&mut cmds, bus, i, eq);
+        }
+        if let Some(d) = &c.dynamics {
+            dyn_commands(&mut cmds, bus, i, d);
+        }
+    }
+    for (i, c) in scene.playbacks.iter().enumerate() {
+        let bus = GBus::Playback;
+        let mut push = |control: ChannelControl| cmds.push(GlobalCommand::Channel { bus, channel: i, control });
+        push(ChannelControl::Mute(c.mute));
+        push(ChannelControl::Stereo(!c.split));
+        push(ChannelControl::Name(c.name.clone()));
+        push(ChannelControl::Record(c.record));
+        push(ChannelControl::Phase(c.phase));
+        push(ChannelControl::Width(c.width));
+        push(ChannelControl::MsProc(c.ms_proc));
+        push(ChannelControl::Pfl(c.pfl));
+        push(ChannelControl::FxSend(c.fx_send_db));
+    }
+    for (i, c) in scene.outputs.iter().enumerate() {
+        let bus = GBus::Output;
+        let mut push = |control: ChannelControl| cmds.push(GlobalCommand::Channel { bus, channel: i, control });
+        push(ChannelControl::Mute(c.mute));
+        push(ChannelControl::Stereo(linked_out(i / 2)));
+        push(ChannelControl::Name(c.name.clone()));
+        push(ChannelControl::Record(c.record));
+        push(ChannelControl::Volume(db_of_lin(c.volume)));
+        push(ChannelControl::VolumeLin(c.volume));
+        push(ChannelControl::Balance(c.balance as f32));
+        push(ChannelControl::RefLevel(c.ref_level as usize));
+        push(ChannelControl::Phase(c.phase_l));
+        push(ChannelControl::Width(c.width));
+        push(ChannelControl::FxReturn(c.fx_return_db));
+        push(ChannelControl::Loopback(c.loopback));
+        push(ChannelControl::TalkbackSel(c.talkback));
+        if let Some(eq) = &c.eq {
+            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Enable(eq.low_cut_enabled)) });
+            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Freq(eq.low_cut_freq_hz as f32)) });
+            cmds.push(GlobalCommand::Channel { bus, channel: i, control: ChannelControl::LowCut(LowCutControl::Slope((eq.low_cut_slope_db_oct / 6).saturating_sub(1) as f32)) });
+            eq_commands(&mut cmds, bus, i, eq);
+        }
+        if let Some(d) = &c.dynamics {
+            dyn_commands(&mut cmds, bus, i, d);
+        }
+    }
+    // Mix sends per pair.
+    let dest_pairs = scene.outputs.len().div_ceil(2).max(1);
+    for (src_i, _) in scene.inputs.iter().enumerate().filter(|(i, _)| i % 2 == 0) {
+        for dest in 0..dest_pairs {
+            let vol = scene.inputs[src_i].volumes.get(dest).copied().unwrap_or(0.0);
+            let pan = scene.inputs[src_i].pans.get(dest).copied().unwrap_or(0);
+            cmds.push(GlobalCommand::Mix {
+                source: GBus::Input,
+                channel: src_i,
+                submix: dest,
+                control: MixControl::Fader(db_of_lin(vol)),
+            });
+            cmds.push(GlobalCommand::Mix {
+                source: GBus::Input,
+                channel: src_i,
+                submix: dest,
+                control: MixControl::Balance(pan as f32),
+            });
+        }
+    }
+    for (src_i, _) in scene.playbacks.iter().enumerate().filter(|(i, _)| i % 2 == 0) {
+        for dest in 0..dest_pairs {
+            let vol = scene.playbacks[src_i].volumes.get(dest).copied().unwrap_or(0.0);
+            let pan = scene.playbacks[src_i].pans.get(dest).copied().unwrap_or(0);
+            cmds.push(GlobalCommand::Mix {
+                source: GBus::Playback,
+                channel: src_i,
+                submix: dest,
+                control: MixControl::Fader(db_of_lin(vol)),
+            });
+            cmds.push(GlobalCommand::Mix {
+                source: GBus::Playback,
+                channel: src_i,
+                submix: dest,
+                control: MixControl::Balance(pan as f32),
+            });
+        }
+    }
+    let s = &scene.settings;
+    let mut cr = |control: ControlRoomControl| cmds.push(GlobalCommand::ControlRoom(control));
+    if let Some(p) = s.main_out {
+        cr(ControlRoomControl::MainOut(p));
+    }
+    if let Some(p) = s.main_b_out {
+        cr(ControlRoomControl::MainOutB(p));
+    }
+    for (slot, pair) in [s.phones_out, s.phones_2_out, s.phones_3_out, s.phones_4_out]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(p) = pair {
+            cr(ControlRoomControl::Phones { slot, channel: p });
+        }
+    }
+    cr(ControlRoomControl::MainMono(s.mono));
+    cr(ControlRoomControl::DimReduction(s.dim_amount_db));
+    cr(ControlRoomControl::Dim(s.dim));
+    cr(ControlRoomControl::RecallVolume(s.recall_db));
+    cr(ControlRoomControl::TalkChannel(s.talk_channel.unwrap_or(0)));
+    cr(ControlRoomControl::ExternalIn(s.external_input));
+    if let Some(ch) = s.external_input_channel {
+        cr(ControlRoomControl::ExtInChannel(ch));
+    }
+    cr(ControlRoomControl::ExtInGain(s.external_input_gain_db));
+    cr(ControlRoomControl::LinkAB(s.speaker_b_linked));
+    cr(ControlRoomControl::SpeakerB(s.speaker_b));
+    cr(ControlRoomControl::MuteFx(s.mute_fx));
+    let cued = scene.outputs.iter().find(|o| o.cue).map(|o| o.id);
+    cr(ControlRoomControl::CueChannel(cued));
+    if let Some(r) = &s.reverb {
+        fx_commands(&mut cmds, true, Some(r), None);
+    }
+    if let Some(e) = &s.echo {
+        fx_commands(&mut cmds, false, None, Some(e));
+    }
+    for n in 1..=4usize {
+        let (m, so, f) = group_flags[n - 1];
+        cmds.push(GlobalCommand::MuteGroup { group: n, on: m });
+        cmds.push(GlobalCommand::SoloGroup { group: n, on: so });
+        cmds.push(GlobalCommand::FaderGroup { group: n, on: f });
+    }
+    cmds.push(GlobalCommand::Status(crate::osc_global::StatusControl::Device(model.to_string())));
+    cmds.push(GlobalCommand::Status(crate::osc_global::StatusControl::Connection(true)));
+    cmds.push(GlobalCommand::Status(crate::osc_global::StatusControl::Dsp(0.0)));
+    cmds
+}
+
+fn eq_commands(cmds: &mut Vec<GlobalCommand>, bus: GBus, channel: usize, eq: &InputEq) {
+    let mut push = |control: EqControl| {
+        cmds.push(GlobalCommand::Channel { bus, channel, control: ChannelControl::Eq(control) })
+    };
+    push(EqControl::Enable(eq.enabled));
+    for (i, band) in eq.bands.iter().enumerate() {
+        push(EqControl::BandGain { band: i, db: band.gain_db });
+        push(EqControl::BandFreq { band: i, hz: band.freq_hz as f32 });
+        push(EqControl::BandQ { band: i, q: band.q });
+        let kind = match (i, band.band_type) {
+            (0, EqBandType::LowShelf) => 1,
+            (2, EqBandType::HighShelf) => 1,
+            (2, EqBandType::LowPass) => 2,
+            _ => 0,
+        };
+        push(EqControl::BandType { band: i, kind });
+    }
+}
+
+fn dyn_commands(cmds: &mut Vec<GlobalCommand>, bus: GBus, channel: usize, d: &Dynamics) {
+    let mut push = |control: crate::osc_global::DynamicsControl| {
+        cmds.push(GlobalCommand::Channel { bus, channel, control: ChannelControl::Dynamics(control) })
+    };
+    use crate::osc_global::DynamicsControl as D;
+    push(D::Enable(d.on));
+    push(D::Gain(d.gain_db));
+    push(D::Attack(d.attack_ms as f32));
+    push(D::Release(d.release_ms as f32));
+    push(D::CompThreshold(d.comp_threshold_db));
+    push(D::CompRatio(d.comp_ratio));
+    push(D::ExpThreshold(d.exp_threshold_db));
+    push(D::ExpRatio(d.exp_ratio));
+    let mut push_a = |control: crate::osc_global::AutoLevelControl| {
+        cmds.push(GlobalCommand::Channel { bus, channel, control: ChannelControl::AutoLevel(control) })
+    };
+    use crate::osc_global::AutoLevelControl as A;
+    push_a(A::Enable(d.auto_level));
+    push_a(A::MaxGain(d.auto_max_gain_db));
+    push_a(A::Headroom(d.auto_headroom_db));
+    push_a(A::RiseTime(d.auto_rise_s));
+}
+
+fn fx_commands(
+    cmds: &mut Vec<GlobalCommand>,
+    reverb: bool,
+    r: Option<&Reverb>,
+    e: Option<&Echo>,
+) {
+    if let Some(r) = r {
+        let mut push = |control: FxControl| cmds.push(GlobalCommand::Reverb(control));
+        push(FxControl::Enable(r.on));
+        push(FxControl::Type(r.kind as usize));
+        push(FxControl::Predelay(r.pre_delay_ms as f32));
+        push(FxControl::LowCut(r.low_cut_hz as f32));
+        push(FxControl::HighCut(r.high_cut_hz as f32));
+        push(FxControl::RoomScale(r.room_scale));
+        push(FxControl::Attack(r.attack_ms as f32));
+        push(FxControl::Hold(r.hold_ms as f32));
+        push(FxControl::Release(r.release_ms as f32));
+        push(FxControl::Time(r.reverb_time_ds as f32 / 10.0));
+        push(FxControl::HighDamp(r.high_damp_hz as f32));
+        push(FxControl::Smooth(r.smoothness as f32));
+        push(FxControl::Volume(r.volume_db));
+        push(FxControl::Width(r.width));
+    }
+    if let Some(e) = e {
+        let mut push = |control: FxControl| cmds.push(GlobalCommand::Echo(control));
+        push(FxControl::Enable(e.on));
+        push(FxControl::Type(e.kind as usize));
+        push(FxControl::Delay(e.delay_ms as f32));
+        push(FxControl::Feedback(e.feedback as f32));
+        push(FxControl::Volume(e.volume_db));
+        push(FxControl::Width(e.width));
+    }
+    let _ = reverb;
+}
+
+// ---------------------------------------------------------------------
+// MIDI controller instances.
+
+struct MidiInst {
+    stop: Arc<AtomicBool>,
+    log: Arc<crate::osc::LogRing>,
+    hash: String,
+}
+
+fn scene_counts(scene: &Scene) -> [usize; 3] {
+    [
+        scene.inputs.len().min(crate::osc_rme::CHANNELS),
+        scene.playbacks.len().min(crate::osc_rme::CHANNELS),
+        scene.outputs.len().min(crate::osc_rme::CHANNELS),
+    ]
+}
+
+fn pair_linked_scene(scene: &Scene, cid: ChannelId) -> bool {
+    match cid {
+        ChannelId::Input(i) => scene.settings.input_pair_link.get(i / 2).copied().unwrap_or(true),
+        ChannelId::Playback(i) => scene.playbacks.get(i).is_some_and(|c| !c.split),
+        ChannelId::Output(i) => scene.settings.output_link.get(i / 2).copied().unwrap_or(true),
+    }
+}
+
+fn row_strips(scene: &Scene, bus: RBus, stereo_to_mono: bool) -> Vec<ChannelId> {
+    let count = match bus {
+        RBus::Input => scene.inputs.len(),
+        RBus::Playback => scene.playbacks.len(),
+        RBus::Output => scene.outputs.len(),
+    }
+    .min(crate::osc_rme::CHANNELS);
+    let mut strips = Vec::new();
+    let mut idx = 0;
+    while idx < count {
+        let cid = match bus {
+            RBus::Input => ChannelId::Input(idx),
+            RBus::Playback => ChannelId::Playback(idx),
+            RBus::Output => ChannelId::Output(idx),
+        };
+        strips.push(cid);
+        if !stereo_to_mono && pair_linked_scene(scene, cid) && idx + 1 < count {
+            idx += 2;
+        } else {
+            idx += 1;
+        }
+    }
+    strips
+}
+
+fn window_for(
+    scene: &Scene,
+    nav: &crate::mackie::MackieNav,
+    stereo_to_mono: bool,
+) -> crate::mackie::Window {
+    let strips = row_strips(scene, nav.bus, stereo_to_mono);
+    std::array::from_fn(|i| strips.get(nav.bank + i).copied())
+}
+
+fn channel_level_scene(scene: &Scene, cid: ChannelId, out: usize) -> f32 {
+    match cid {
+        ChannelId::Input(i) => scene
+            .inputs
+            .get(i)
+            .and_then(|c| c.volumes.get(out))
+            .copied()
+            .unwrap_or(0.0),
+        ChannelId::Playback(i) => scene
+            .playbacks
+            .get(i)
+            .and_then(|c| c.volumes.get(out))
+            .copied()
+            .unwrap_or(0.0),
+        ChannelId::Output(i) => scene.outputs.get(i).map(|c| c.volume).unwrap_or(0.0),
+    }
+}
+
+fn channel_trim_scene(scene: &Scene, cid: ChannelId) -> f32 {
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).map(|c| c.trim).unwrap_or(0.0),
+        ChannelId::Playback(i) => scene.playbacks.get(i).map(|c| c.trim).unwrap_or(0.0),
+        ChannelId::Output(_) => 0.0,
+    }
+}
+
+fn build_feedback_ctx<'a>(
+    scene: &'a Scene,
+    nav: &crate::mackie::MackieNav,
+    values: &'a BTreeMap<String, ControllerValue>,
+    stereo_to_mono: bool,
+    meters: &[f32],
+    talkback_on: bool,
+) -> FeedbackCtx<'a> {
+    use crate::mackie::StripFeedback;
+    let window = window_for(scene, nav, stereo_to_mono);
+    let mut strips: [StripFeedback; crate::mackie::STRIPS] =
+        std::array::from_fn(|_| StripFeedback::default());
+    for (i, cid) in window.iter().enumerate() {
+        let Some(cid) = *cid else { continue };
+        let out = match cid {
+            ChannelId::Output(idx) => idx,
+            _ => nav.submix,
+        };
+        let gain = channel_level_scene(scene, cid, out);
+        let trim_mode = nav.trim && !matches!(cid, ChannelId::Output(_));
+        let fader = if trim_mode {
+            crate::osc_rme::fader_norm(channel_trim_scene(scene, cid))
+        } else {
+            crate::osc_rme::gain_to_fader(gain)
+        };
+        let value = if trim_mode {
+            format!("{:.1} dB", channel_trim_scene(scene, cid))
+        } else if gain <= 0.0 {
+            "-oo".into()
+        } else {
+            format!("{:.1} dB", 20.0 * gain.log10())
+        };
+        let (mute, solo, name) = match cid {
+            ChannelId::Input(idx) => scene
+                .inputs
+                .get(idx)
+                .map(|c| (c.mute, c.solo, c.name.clone()))
+                .unwrap_or_default(),
+            ChannelId::Playback(idx) => scene
+                .playbacks
+                .get(idx)
+                .map(|c| (c.mute, c.solo, c.name.clone()))
+                .unwrap_or_default(),
+            ChannelId::Output(idx) => scene
+                .outputs
+                .get(idx)
+                .map(|c| (c.mute, c.solo, c.name.clone()))
+                .unwrap_or_default(),
+        };
+        let pan = match cid {
+            ChannelId::Input(idx) => scene
+                .inputs
+                .get(idx)
+                .and_then(|c| c.pans.get(out))
+                .copied()
+                .unwrap_or(0),
+            ChannelId::Playback(idx) => scene
+                .playbacks
+                .get(idx)
+                .and_then(|c| c.pans.get(out))
+                .copied()
+                .unwrap_or(0),
+            ChannelId::Output(idx) => scene.outputs.get(idx).map(|c| c.balance).unwrap_or(0),
+        };
+        strips[i] = StripFeedback {
+            fader,
+            mute,
+            solo,
+            select: false,
+            rec: matches!(cid, ChannelId::Output(idx) if idx / 2 == nav.submix),
+            pan,
+            name,
+            value,
+        };
+    }
+    let main_pair = scene.settings.main_out;
+    let master_fader = main_pair
+        .map(|pair| {
+            crate::osc_rme::gain_to_fader(channel_level_scene(
+                scene,
+                ChannelId::Output(pair * 2),
+                pair * 2,
+            ))
+        })
+        .unwrap_or(0.0);
+    let master_mute = main_pair
+        .map(|pair| scene.outputs.get(pair * 2).is_some_and(|c| c.mute))
+        .unwrap_or(false);
+    let master_solo = main_pair
+        .map(|pair| scene.outputs.get(pair * 2).is_some_and(|c| c.solo))
+        .unwrap_or(false);
+    let rude_solo = scene.inputs.iter().any(|c| c.solo)
+        || scene.playbacks.iter().any(|c| c.solo)
+        || scene.outputs.iter().any(|c| c.solo);
+    let first_channel = window
+        .iter()
+        .flatten()
+        .next()
+        .map(|cid| match cid {
+            ChannelId::Input(i) | ChannelId::Playback(i) | ChannelId::Output(i) => i + 1,
+        })
+        .unwrap_or(1);
+    let mut levels = [-100.0f32; crate::mackie::STRIPS];
+    let mut over = [false; crate::mackie::STRIPS];
+    for (i, cid) in window.iter().enumerate() {
+        if let Some(cid) = cid {
+            let idx = match cid {
+                ChannelId::Input(x) | ChannelId::Playback(x) | ChannelId::Output(x) => *x,
+            };
+            let bank = match cid {
+                ChannelId::Input(_) => 0,
+                ChannelId::Playback(_) => 20,
+                ChannelId::Output(_) => 40,
+            };
+            let _ = (idx, bank, meters);
+            levels[i] = -100.0;
+            over[i] = false;
+        }
+    }
+    FeedbackCtx {
+        strips,
+        master_fader,
+        main: crate::controllers::engine::MainFlags {
+            dim: scene.settings.dim,
+            talkback: talkback_on,
+            mono: scene.settings.mono,
+            speaker_b: scene.settings.speaker_b,
+            mute: master_mute,
+            solo: master_solo,
+            rude_solo,
+        },
+        trim: nav.trim,
+        external_input: scene.settings.external_input,
+        levels,
+        over,
+        row_name: match nav.bus {
+            RBus::Input => "In",
+            RBus::Playback => "Play",
+            RBus::Output => "Out",
+        },
+        first_channel,
+        snapshot_current: None,
+        values,
+    }
+}
+
+#[cfg(feature = "alsa")]
+fn midi_instance_loop(
+    key: String,
+    protocol: String,
+    port_in: Option<crate::mackie::MidiPort>,
+    port_out: Option<crate::mackie::MidiPort>,
+    values: BTreeMap<String, ControllerValue>,
+    assignments: BTreeMap<String, String>,
+    backend: SharedBackend,
+    remote: SharedRemote,
+    engine: Arc<EngineShared>,
+    stop: Arc<AtomicBool>,
+    log: Arc<crate::osc::LogRing>,
+) {
+    use std::io::{Read, Write};
+    use alsa::rawmidi::Rawmidi;
+    use alsa::Direction;
+
+    let definitions = crate::controllers::load::load_all();
+    let Some(loaded) = definitions.iter().find(|d| d.id() == protocol) else {
+        log::warn!("MIDI instance {key}: protocol {protocol} not found");
+        return;
+    };
+    let Some(map) = loaded.map.clone() else {
+        log::warn!("MIDI instance {key}: protocol {protocol} unavailable: {:?}", loaded.error);
+        return;
+    };
+    let open = |port: Option<crate::mackie::MidiPort>, dir: Direction| {
+        port.and_then(|p| match Rawmidi::new(&p.hw_name(), dir, true) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                log::warn!("MIDI {key}: cannot open {} ({e})", p.hw_name());
+                None
+            }
+        })
+    };
+    let input = open(port_in, Direction::Capture);
+    let mut output = open(port_out, Direction::Playback);
+    if input.is_none() && output.is_none() {
+        log::warn!("MIDI instance {key}: no port could be opened");
+        return;
+    }
+    let (byte_tx, byte_rx) = mpsc::channel::<Vec<u8>>();
+    if let Some(mut input) = input {
+        let bt = byte_tx.clone();
+        let stop_r = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut io = input.io();
+            let mut buf = [0u8; 256];
+            while !stop_r.load(Ordering::Relaxed) {
+                match io.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if bt.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let stereo_to_mono = map.behaviour_on(&values, "stereo_to_mono");
+    let mut state = InstanceState::default();
+    let mut surf = SurfaceState::default();
+    let mut last_meter = std::time::Instant::now();
+    let send_bytes = |output: &mut Option<Rawmidi>, bytes: &[u8], log: &crate::osc::LogRing| {
+        if bytes.is_empty() {
+            return;
+        }
+        let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        log.push(format!("OUT {hex}", hex = hex.join(" ")));
+        if let Some(out) = output.as_mut() {
+            let _ = out.io().write_all(bytes);
+        }
+    };
+    while !stop.load(Ordering::Relaxed) {
+        let chunk = match byte_rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(c) => c,
+            Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        let mut messages: Vec<crate::surface_msg::Message> = Vec::new();
+        let mut nav_changed = false;
+        if !chunk.is_empty() {
+            let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+            log.push(format!("IN {hex}", hex = hex.join(" ")));
+            let (scene, _words, _seq, _model) = project_scene(&backend);
+            let before = state.nav.nav();
+            let mut loopback = false;
+            for &b in &chunk {
+                let Some(ev) = state.nav.parser.feed(b) else { continue };
+                if crate::controllers::engine::is_loopback(&map, &ev) {
+                    loopback = true;
+                    continue;
+                }
+                if !state.nav.online
+                    && !matches!(ev, crate::mackie::MidiEvent::SysEx(_) | crate::mackie::MidiEvent::Realtime(_))
+                {
+                    state.nav.online = true;
+                    state.feedback = Default::default();
+                }
+                if let crate::mackie::MidiEvent::SysEx(data) = &ev {
+                    match crate::controllers::engine::sysex(&map, &mut state, data) {
+                        crate::controllers::engine::SysexOutcome::Reply(bytes) => {
+                            send_bytes(&mut output, &bytes, &log);
+                        }
+                        crate::controllers::engine::SysexOutcome::Online => {
+                            state.feedback = Default::default();
+                        }
+                        crate::controllers::engine::SysexOutcome::Ignored => {}
+                    }
+                    continue;
+                }
+                let window = window_for(&scene, &state.nav, stereo_to_mono);
+                let out_strips = row_strips(&scene, RBus::Output, stereo_to_mono);
+                let bank = state.nav.bank;
+                let out_window = std::array::from_fn(|i| out_strips.get(bank + i).copied());
+                let counts = scene_counts(&scene);
+                let strip_counts = [
+                    row_strips(&scene, RBus::Input, stereo_to_mono).len(),
+                    row_strips(&scene, RBus::Playback, stereo_to_mono).len(),
+                    row_strips(&scene, RBus::Output, stereo_to_mono).len(),
+                ];
+                let ctx = DispatchCtx {
+                    window,
+                    out_window,
+                    counts,
+                    strip_counts,
+                    submix_count: (scene.outputs.len() / 2).max(1),
+                    values: &values,
+                    assignments: &assignments,
+                    external_input: scene.settings.external_input,
+                    selected_pair: Some(state.nav.submix),
+                };
+                let events = crate::controllers::engine::decode(&map, &mut state, &ev);
+                for cev in &events {
+                    messages.extend(crate::controllers::engine::dispatch(
+                        &map, &mut state, &ctx, cev,
+                    ));
+                }
+            }
+            if loopback {
+                log::warn!("MIDI instance {key}: loopback detected, stopping");
+                log.push("Loopback detected — instance stopped".into());
+                return;
+            }
+            nav_changed = state.nav.nav() != before;
+            if !messages.is_empty() {
+                let (scene2, _w, _s, model) = project_scene(&backend);
+                apply_translated(
+                    &backend, &remote, OriginTag::Midi, &engine, &scene2, &model,
+                    messages, &mut surf, state.nav.submix,
+                );
+            }
+        }
+        // Feedback refresh on navigation change or new messages.
+        if nav_changed || !chunk.is_empty() {
+            let (scene, words, _seq, _model) = project_scene(&backend);
+            let (mi, mp, mo) = meter_levels(&scene, &words);
+            let _ = (mi, mp, mo);
+            let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on);
+            let mut out = Vec::new();
+            if state.nav.online {
+                crate::controllers::engine::refresh(&map, &mut state, &ctx, &mut out);
+            }
+            send_bytes(&mut output, &out, &log);
+        }
+        // Meter feedback at ~25 Hz.
+        if last_meter.elapsed() >= Duration::from_millis(40) {
+            last_meter = std::time::Instant::now();
+            if state.nav.online && map.behaviour_on(&values, "send_level_messages") {
+                let (scene, words, _seq, _model) = project_scene(&backend);
+                let (mi, mp, mo) = meter_levels(&scene, &words);
+                let mut ctx = build_feedback_ctx(
+                    &scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on,
+                );
+                let window = window_for(&scene, &state.nav, stereo_to_mono);
+                let peak_hold = map.behaviour_on(&values, "peak_hold");
+                for (i, cid) in window.iter().enumerate() {
+                    let Some(cid) = *cid else { continue };
+                    let (level, peak, ovr) = match cid {
+                        ChannelId::Input(idx) => (
+                            mi.get(idx).copied().unwrap_or(0.0),
+                            mi.get(idx).copied().unwrap_or(0.0),
+                            mi.get(idx).copied().unwrap_or(0.0) >= 1.0,
+                        ),
+                        ChannelId::Playback(idx) => (
+                            mp.get(idx).copied().unwrap_or(0.0),
+                            mp.get(idx).copied().unwrap_or(0.0),
+                            mp.get(idx).copied().unwrap_or(0.0) >= 1.0,
+                        ),
+                        ChannelId::Output(idx) => (
+                            mo.get(idx).copied().unwrap_or(0.0),
+                            mo.get(idx).copied().unwrap_or(0.0),
+                            mo.get(idx).copied().unwrap_or(0.0) >= 1.0,
+                        ),
+                    };
+                    let db = if level <= 0.0 { -100.0 } else { 20.0 * level.log10() };
+                    let peak_db = if peak <= 0.0 { -100.0 } else { 20.0 * peak.log10() };
+                    ctx.levels[i] = if peak_hold { peak_db } else { db };
+                    ctx.over[i] = ovr;
+                }
+                let mut out = Vec::new();
+                crate::controllers::engine::refresh_meters(&map, &mut state, &ctx, &mut out);
+                send_bytes(&mut output, &out, &log);
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "alsa"))]
+fn midi_instance_loop(
+    _key: String,
+    _protocol: String,
+    _port_in: Option<crate::mackie::MidiPort>,
+    _port_out: Option<crate::mackie::MidiPort>,
+    _values: BTreeMap<String, ControllerValue>,
+    _assignments: BTreeMap<String, String>,
+    _backend: SharedBackend,
+    _remote: SharedRemote,
+    _engine: Arc<EngineShared>,
+    _stop: Arc<AtomicBool>,
+    _log: Arc<crate::osc::LogRing>,
+) {
+}
+
+// ---------------------------------------------------------------------
+// Manager.
+
+struct OscWorker {
+    cfg: OscCfg,
+    handle: OscHandle,
+    rx: mpsc::Receiver<rosc::OscMessage>,
+    rme: RmeState,
+    surf: SurfaceState,
+    last_nav: (RBus, usize, usize, usize, u8),
+    last_seq: u64,
+    force_feedback: bool,
+    global_submix: usize,
+    last_snapshot_slot: usize,
+    force_global: bool,
+}
+
+fn resolve_port(key: &str, unit_card: &str) -> Option<crate::mackie::MidiPort> {
+    if let Some(idx) = key.strip_prefix("device:") {
+        let idx: usize = idx.parse().ok()?;
+        let devices = crate::controllers::discover::controller_devices(unit_card);
+        let d = devices.get(idx)?;
+        return Some(crate::mackie::MidiPort { card: d.card, device: d.midi });
+    }
+    let (card_id, idx) = key.rsplit_once(':')?;
+    let idx: usize = idx.parse().ok()?;
+    let mut mine = crate::controllers::discover::all_devices()
+        .into_iter()
+        .filter(|d| d.card_id == card_id);
+    let d = mine.nth(idx)?;
+    Some(crate::mackie::MidiPort { card: d.card, device: d.midi })
+}
+
+/// Spawn the surface manager thread (OSC + MIDI hosting in TCS).
+pub fn spawn(
+    backend: SharedBackend,
+    remote: SharedRemote,
+    settings: Arc<Mutex<TcsSettings>>,
+    writers: Writers,
+    engine: Arc<EngineShared>,
+) {
+    std::thread::spawn(move || {
+        let mut osc_worker: Option<OscWorker> = None;
+        let mut midi_insts: HashMap<String, MidiInst> = HashMap::new();
+        loop {
+            let (osc_cfg, midi_cfg, arc_cfg) = {
+                let s = settings.lock().unwrap();
+                (read_osc_cfg(&s), read_midi_cfg(&s), read_arc_cfg(&s))
+            };
+            // --- OSC reconcile ---
+            let want_osc = osc_worker.as_ref().map(|w| &w.cfg);
+            if want_osc != Some(&osc_cfg) {
+                if let Some(w) = osc_worker.take() {
+                    w.handle.stop();
+                }
+                if osc_cfg.enabled {
+                    let (tx, rx) = mpsc::channel();
+                    if let Some(handle) = crate::osc::spawn(
+                        OscConfig {
+                            recv_port: osc_cfg.recv_port,
+                            send_port: osc_cfg.send_port,
+                            send_host: osc_cfg.send_host,
+                            dialect: osc_cfg.dialect,
+                        },
+                        tx,
+                    ) {
+                        let mut rme = RmeState::default();
+                        let (scene, _w, _s, model) = project_scene(&backend);
+                        rme.counts = [
+                            scene.inputs.len().min(crate::osc_rme::CHANNELS),
+                            scene.playbacks.len().min(crate::osc_rme::CHANNELS),
+                            scene.outputs.len().min(crate::osc_rme::CHANNELS),
+                        ];
+                        rme.submix_count = (scene.outputs.len() / 2).max(1);
+                        rme.gain_max_34 = if model.contains("UCX") { 24 } else { 36 };
+                        osc_worker = Some(OscWorker {
+                            cfg: osc_cfg.clone(),
+                            handle,
+                            rx,
+                            rme,
+                            surf: SurfaceState::default(),
+                            last_nav: rme.nav(),
+                            last_seq: 0,
+                            force_feedback: true,
+                            global_submix: 0,
+                            last_snapshot_slot: 0,
+                            force_global: true,
+                        });
+                    }
+                }
+            }
+            // --- OSC inbound + feedback ---
+            if let Some(w) = osc_worker.as_mut() {
+                let mut batch: Vec<rosc::OscMessage> = Vec::new();
+                while let Ok(msg) = w.rx.try_recv() {
+                    batch.push(msg);
+                }
+                if !batch.is_empty() {
+                    w.force_feedback = true;
+                    let (scene, _words, _seq, model) = project_scene(&backend);
+                    let mut rec = Recorder::new(&model);
+                    let mut actions: Vec<(String, serde_json::Value)> = Vec::new();
+                    match w.cfg.dialect {
+                        OscDialect::Classic => {
+                            let mut messages = Vec::new();
+                            for msg in &batch {
+                                if let Some(msgs) =
+                                    crate::osc_rme::parse(&msg.addr, &msg.args, &mut w.rme)
+                                {
+                                    messages.extend(msgs);
+                                }
+                            }
+                            for m in &messages {
+                                actions.extend(crate::surface_msg::translate(
+                                    m, &scene, &mut rec, &mut w.surf, w.rme.submix,
+                                ));
+                            }
+                        }
+                        OscDialect::Global => {
+                            for msg in &batch {
+                                match crate::osc_global::parse(&msg.addr, &msg.args) {
+                                    Ok(cmd) => {
+                                        if matches!(cmd, GlobalCommand::Send(_)) {
+                                            w.force_global = true;
+                                        }
+                                        translate_global(
+                                            &cmd,
+                                            &scene,
+                                            &mut rec,
+                                            &mut actions,
+                                            &mut w.global_submix,
+                                            &mut w.last_snapshot_slot,
+                                        );
+                                    }
+                                    Err(crate::osc_global::DecodeError::Ignored) => {}
+                                    Err(e) => log::debug!("OSC global: {} ({e:?})", msg.addr),
+                                }
+                            }
+                        }
+                    }
+                    let records = std::mem::take(&mut rec.records);
+                    apply_records(&backend, &remote, OriginTag::Osc, records);
+                    let rec_actions = std::mem::take(&mut rec.actions);
+                    apply_recorder_actions(&backend, &remote, OriginTag::Osc, &engine, rec_actions);
+                    for (name, params) in actions {
+                        let request = totalcontrol_link::ActionRequest {
+                            request_id: 0,
+                            name,
+                            params,
+                        };
+                        let _ = crate::link::dispatch_action(
+                            &request, &backend, &remote, OriginTag::Osc, &engine,
+                        );
+                    }
+                }
+                // Feedback.
+                let (scene, words, seq, model) = project_scene(&backend);
+                let group_flags = backend.lock().unwrap().group_flags();
+                let active_snapshot = backend.lock().unwrap().active_snapshot();
+                match w.cfg.dialect {
+                    OscDialect::Classic => {
+                        let nav = w.rme.nav();
+                        let nav_changed = nav != w.last_nav;
+                        let seq_changed = seq != w.last_seq;
+                        if nav_changed || seq_changed || w.force_feedback {
+                            w.force_feedback = false;
+                            w.last_nav = nav;
+                            w.last_seq = seq;
+                            let (mi, mp, mo) = meter_levels(&scene, &words);
+                            let mut ctx = crate::osc_feedback::FbCtx {
+                                scene: &scene,
+                                rme: &w.rme,
+                                talkback_on: w.surf.talkback_on,
+                                meters_in: &mi,
+                                meters_pb: &mp,
+                                meters_out: &mo,
+                                out: Vec::new(),
+                            };
+                            crate::osc_feedback::page(&mut ctx, w.rme.page, &group_flags, active_snapshot);
+                            for pkt in ctx.out {
+                                w.handle.send(pkt);
+                            }
+                        }
+                        // Meters while anything moves.
+                        let (mi, mp, mo) = meter_levels(&scene, &words);
+                        if mi.iter().chain(&mp).chain(&mo).any(|v| *v > 0.001) {
+                            let mut ctx = crate::osc_feedback::FbCtx {
+                                scene: &scene,
+                                rme: &w.rme,
+                                talkback_on: w.surf.talkback_on,
+                                meters_in: &mi,
+                                meters_pb: &mp,
+                                meters_out: &mo,
+                                out: Vec::new(),
+                            };
+                            crate::osc_feedback::meters(&mut ctx);
+                            for pkt in ctx.out {
+                                w.handle.send(pkt);
+                            }
+                        }
+                    }
+                    OscDialect::Global => {
+                        if w.force_global || seq != w.last_seq {
+                            w.force_global = false;
+                            w.last_seq = seq;
+                            for cmd in global_state_commands(&scene, &model, &group_flags) {
+                                w.handle.send(crate::osc_global::encode(&cmd));
+                            }
+                        }
+                        // Levels each tick.
+                        let (mi, mp, mo) = meter_levels(&scene, &words);
+                        let send_level = |w: &OscWorker, bus: GBus, ch: usize, lin: f32| {
+                            let db = if lin <= 0.0 { -100.0 } else { 20.0 * lin.log10() };
+                            w.handle.send(crate::osc_global::encode(&GlobalCommand::Level {
+                                bus,
+                                channel: ch,
+                                level_db: db,
+                            }));
+                        };
+                        for (i, v) in mi.iter().enumerate() {
+                            send_level(w, GBus::Input, i, *v);
+                        }
+                        for (i, v) in mp.iter().enumerate() {
+                            send_level(w, GBus::Playback, i, *v);
+                        }
+                        for (i, v) in mo.iter().enumerate() {
+                            send_level(w, GBus::Output, i, *v);
+                        }
+                    }
+                }
+                // Debug log forwarding.
+                if w.cfg.show_log {
+                    for line in w.handle.log.drain() {
+                        broadcast(
+                            &writers,
+                            totalcontrol_link::frame::Frame {
+                                kind: totalcontrol_link::frame::KIND_LOG,
+                                flags: 0,
+                                seq: 0,
+                                payload: serde_json::to_vec(&serde_json::json!({
+                                    "source": "osc", "line": line
+                                }))
+                                .unwrap_or_default(),
+                            },
+                            None,
+                        );
+                    }
+                }
+            }
+            // --- MIDI reconcile ---
+            let unit_card = crate::settings::served_card_id(&backend).unwrap_or_default();
+            let mut desired: HashMap<String, (String, String, BTreeMap<String, ControllerValue>, BTreeMap<String, String>, Option<crate::mackie::MidiPort>, Option<crate::mackie::MidiPort>)> =
+                HashMap::new();
+            if midi_cfg.enabled {
+                for (key, choice) in &midi_cfg.devices {
+                    if !choice.input && !choice.output {
+                        continue;
+                    }
+                    if choice.protocol.is_empty() {
+                        continue;
+                    }
+                    let pin = if choice.input { resolve_port(key, &unit_card) } else { None };
+                    let pout = if choice.output { resolve_port(key, &unit_card) } else { None };
+                    let hash = format!("{key}|{}|{:?}|{:?}|{:?}", choice.protocol, choice.input, choice.output, midi_cfg.values.get(&choice.protocol).cloned().unwrap_or_default());
+                    desired.insert(
+                        key.clone(),
+                        (
+                            choice.protocol.clone(),
+                            hash,
+                            midi_cfg.values_for(&choice.protocol),
+                            midi_cfg.assignments_for(&choice.protocol),
+                            pin,
+                            pout,
+                        ),
+                    );
+                }
+            }
+            if arc_cfg.enabled && !arc_cfg.device_key.is_empty() {
+                let key = format!("{}#arc", arc_cfg.device_key);
+                let pin = resolve_port(&arc_cfg.device_key, &unit_card);
+                let hash = format!("arc|{}|{:?}", arc_cfg.device_key, arc_cfg.options);
+                desired.insert(
+                    key,
+                    (
+                        "RME_ARC_USB_MIDI".to_string(),
+                        hash,
+                        arc_cfg.options.clone(),
+                        BTreeMap::new(),
+                        pin.clone(),
+                        pin,
+                    ),
+                );
+            }
+            // Stop removed/changed instances.
+            midi_insts.retain(|key, inst| {
+                match desired.get(key) {
+                    Some((_, hash, _, _, _, _)) if *hash == inst.hash => true,
+                    _ => {
+                        inst.stop.store(true, Ordering::Relaxed);
+                        false
+                    }
+                }
+            });
+            // Spawn new instances.
+            for (key, (protocol, hash, values, assignments, pin, pout)) in &desired {
+                if midi_insts.contains_key(key) {
+                    continue;
+                }
+                let stop = Arc::new(AtomicBool::new(false));
+                let log = Arc::new(crate::osc::LogRing::new());
+                let inst = MidiInst {
+                    stop: Arc::clone(&stop),
+                    log: Arc::clone(&log),
+                    hash: hash.clone(),
+                };
+                midi_insts.insert(key.clone(), inst);
+                let backend2 = Arc::clone(&backend);
+                let remote2 = Arc::clone(&remote);
+                let engine2 = Arc::clone(&engine);
+                let key2 = key.clone();
+                let protocol2 = protocol.clone();
+                let values2 = values.clone();
+                let assignments2 = assignments.clone();
+                let pin2 = *pin;
+                let pout2 = *pout;
+                std::thread::spawn(move || {
+                    midi_instance_loop(
+                        key2, protocol2, pin2, pout2, values2, assignments2,
+                        backend2, remote2, engine2, stop, log,
+                    );
+                });
+            }
+            // MIDI log forwarding.
+            if midi_cfg.show_log || arc_cfg.enabled {
+                for inst in midi_insts.values() {
+                    for line in inst.log.drain() {
+                        broadcast(
+                            &writers,
+                            totalcontrol_link::frame::Frame {
+                                kind: totalcontrol_link::frame::KIND_LOG,
+                                flags: 0,
+                                seq: 0,
+                                payload: serde_json::to_vec(&serde_json::json!({
+                                    "source": "midi", "line": line
+                                }))
+                                .unwrap_or_default(),
+                            },
+                            None,
+                        );
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::BlobBackend;
+    use rosc::{OscMessage, OscType};
+    use std::net::UdpSocket;
+
+    #[test]
+    fn osc_classic_mute_applies_and_feedback_returns() {
+        let backend: SharedBackend = Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
+        let remote: SharedRemote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let settings = Arc::new(Mutex::new(TcsSettings::default()));
+        {
+            let mut s = settings.lock().unwrap();
+            s.extra.insert("osc_enabled".into(), serde_json::json!(true));
+            s.extra.insert("osc_mode".into(), serde_json::json!("classic"));
+            s.extra.insert("osc_recv_port".into(), serde_json::json!(17101));
+            s.extra.insert("osc_send_port".into(), serde_json::json!(19101));
+            s.extra.insert("osc_send_host".into(), serde_json::json!("127.0.0.1"));
+        }
+        let writers: Writers = Arc::new(Mutex::new(Vec::new()));
+        let engine = Arc::new(EngineShared::new());
+        spawn(
+            Arc::clone(&backend),
+            Arc::clone(&remote),
+            settings,
+            writers,
+            engine,
+        );
+        // Feedback listener.
+        let ear = UdpSocket::bind("127.0.0.1:19101").unwrap();
+        let _ = ear.set_read_timeout(Some(Duration::from_secs(3)));
+        std::thread::sleep(Duration::from_millis(400));
+        // Send a page-1 mute toggle for bank channel 1.
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let packet = rosc::OscPacket::Message(OscMessage {
+            addr: "/1/mute/1/1".into(),
+            args: vec![OscType::Float(1.0)],
+        });
+        let bytes = rosc::encoder::encode(&packet).unwrap();
+        let sent = sender.send_to(&bytes, "127.0.0.1:17101").unwrap();
+        eprintln!("DBG test sent {sent} bytes enc={}", bytes.len());
+        // Backend state changed (mute record present in blob).
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let mut applied = false;
+        let mut last_send = std::time::Instant::now();
+        while std::time::Instant::now() < deadline && !applied {
+            if last_send.elapsed() > Duration::from_millis(300) {
+                let _ = sender.send_to(&bytes, "127.0.0.1:17101");
+                last_send = std::time::Instant::now();
+            }
+            let blob = backend.lock().unwrap().blob();
+            let records = totalcontrol_link::record::decode_records(&blob);
+            applied = records.iter().any(|(k, v)| {
+                *k == totalcontrol_link::payload::channel_record(0, 0, 0x0002, 0.0).0
+                    && totalcontrol_link::record::value_f32(v) == 1.0
+            });
+            if !applied {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        assert!(applied, "classic OSC mute applied to backend");
+        // Feedback packet arrives at the listening socket.
+        let mut buf = [0u8; 4096];
+        let (n, _from) = ear.recv_from(&mut buf).expect("feedback packet");
+        assert!(n > 8);
+    }
+
+    #[test]
+    fn mackie_fader_dispatch_translates_to_records() {
+        let definitions = crate::controllers::load::load_all();
+        let loaded = definitions
+            .iter()
+            .find(|d| d.id().to_lowercase().contains("mackie"))
+            .expect("mackie definition");
+        let map = loaded.map.clone().expect("mackie map");
+        let (scene, _words, _seq, model) = {
+            let backend: SharedBackend =
+                Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
+            let (s, w, q, m) = project_scene(&backend);
+            (s, w, q, m)
+        };
+        let _ = &scene;
+        let mut state = InstanceState::default();
+        let values: BTreeMap<String, ControllerValue> = BTreeMap::new();
+        let assignments: BTreeMap<String, String> = BTreeMap::new();
+        let mut window = crate::mackie::Window::default();
+        window[0] = Some(ChannelId::Input(0));
+        state.nav.online = true;
+        let mut messages = Vec::new();
+        // Pitch-bend strip 0 (Mackie fader report).
+        for b in [0xE0u8, 0x00, 0x40] {
+            let Some(ev) = state.nav.parser.feed(b) else { continue };
+            let counts = scene_counts(&scene);
+            let ctx = DispatchCtx {
+                window,
+                out_window: window,
+                counts,
+                strip_counts: counts,
+                submix_count: 9,
+                values: &values,
+                assignments: &assignments,
+                external_input: false,
+                selected_pair: Some(0),
+            };
+            for cev in crate::controllers::engine::decode(&map, &mut state, &ev) {
+                messages.extend(crate::controllers::engine::dispatch(
+                    &map, &mut state, &ctx, &cev,
+                ));
+            }
+        }
+        assert!(!messages.is_empty(), "mackie fader produced messages");
+        let mut rec = Recorder::new(&model);
+        let mut surf = SurfaceState::default();
+        for m in &messages {
+            crate::surface_msg::translate(m, &scene, &mut rec, &mut surf, 0);
+        }
+        assert!(!rec.records.is_empty(), "messages translated to records");
+    }
+}

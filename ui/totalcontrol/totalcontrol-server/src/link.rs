@@ -52,7 +52,7 @@ fn claim_socket(path: &PathBuf) -> std::io::Result<UnixListener> {
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 const DEDUPE_CAP: usize = 1024;
 
-type Writers = Arc<Mutex<Vec<(u64, mpsc::Sender<Frame>)>>>;
+pub type Writers = Arc<Mutex<Vec<(u64, mpsc::Sender<Frame>)>>>;
 
 #[derive(Default)]
 struct DialogState {
@@ -70,7 +70,7 @@ struct Shared {
     engine: Arc<EngineShared>,
 }
 
-fn broadcast(writers: &Writers, frame: Frame, exclude: Option<u64>) {
+pub fn broadcast(writers: &Writers, frame: Frame, exclude: Option<u64>) {
     let guard = writers.lock().unwrap();
     for (id, tx) in guard.iter() {
         if exclude != Some(*id) {
@@ -88,6 +88,7 @@ pub fn serve(
     mismatch: Arc<MismatchSlot>,
     endpoint: String,
     engine: Arc<EngineShared>,
+    writers: Writers,
     simulated: bool,
 ) {
     let Some(path) = socket_path(simulated) else {
@@ -115,7 +116,7 @@ pub fn serve(
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     let shared = Arc::new(Shared {
-        writers: Arc::new(Mutex::new(Vec::new())),
+        writers,
         dialog: Arc::new(Mutex::new(DialogState::default())),
         page_revisions: Arc::new(Mutex::new(HashMap::new())),
         engine,
@@ -791,7 +792,7 @@ fn handle_action(
         return Ok(());
     }
     let (outcome, reason, applied, failed, result) =
-        dispatch_action(&request, backend, remote, link_id, engine);
+        dispatch_action(&request, backend, remote, crate::remote_session::OriginTag::Link(link_id), engine);
     let ack = Ack {
         request_id: request.request_id,
         outcome,
@@ -826,15 +827,15 @@ fn block5_key(property: u8, third: u8) -> Key {
 
 #[allow(clippy::too_many_arguments)]
 
-fn dispatch_action(
+pub(crate) fn dispatch_action(
     request: &ActionRequest,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
-    link_id: u64,
+    origin: crate::remote_session::OriginTag,
     engine: &EngineShared,
 ) -> (AckOutcome, Option<String>, Option<u64>, Option<u64>, Option<ActionResult>) {
     let applied_records = |changed: Vec<Record>, direct: Vec<Key>| {
-        remote.lock().unwrap().record_apply_link(&changed, link_id, &direct);
+        remote.lock().unwrap().record_apply_tagged(&changed, origin, &direct);
     };
     let apply_set = |records: Vec<Record>| -> (AckOutcome, Option<String>, Option<u64>, Option<u64>, Option<ActionResult>) {
         let (changed, direct) = {
@@ -1218,6 +1219,12 @@ fn settings_page_data(
                 })
             })
         }
+        "arc" => {
+            let s = settings.lock().unwrap();
+            s.extra.get("arc").cloned().unwrap_or_else(|| {
+                serde_json::json!({ "enabled": false, "device_key": "", "options": {} })
+            })
+        }
         "remote_clients" => {
             let (host, port) = match endpoint.rsplit_once(':') {
                 Some((h, p)) => (h.to_string(), p.parse::<u32>().unwrap_or(7009)),
@@ -1329,6 +1336,26 @@ fn apply_settings_page(
                 merged.insert(k.clone(), v.clone());
             }
             state.extra.insert("midi".into(), serde_json::Value::Object(merged));
+            state.save().map_err(|e| e.to_string())
+        }
+        "arc" => {
+            let mut state = settings.lock().unwrap();
+            let existing = state
+                .extra
+                .get("arc")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let mut merged = existing;
+            for (k, v) in obj {
+                match k.as_str() {
+                    "enabled" | "device_key" | "options" => {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                    other => return Err(format!("unknown arc setting {other}")),
+                }
+            }
+            state.extra.insert("arc".into(), serde_json::Value::Object(merged));
             state.save().map_err(|e| e.to_string())
         }
         "remote_clients" => {

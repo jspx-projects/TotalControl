@@ -8,6 +8,15 @@
 
 pub mod audio_path_service;
 pub mod audio_perf;
+pub mod controllers;
+pub mod host_settings;
+pub mod mackie;
+pub mod osc;
+pub mod osc_feedback;
+pub mod surfaces;
+pub mod osc_global;
+pub mod osc_rme;
+pub mod surface_msg;
 pub mod backend;
 pub mod core_backend;
 pub mod device_gate;

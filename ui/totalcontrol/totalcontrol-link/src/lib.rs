@@ -10,9 +10,12 @@ pub mod frame;
 pub mod payload;
 pub mod project;
 pub mod record;
+pub mod recorder;
 pub mod unproject;
 
 pub use client::{ClientEvent, Session};
 pub use frame::{Frame, FrameError};
 pub use payload::{Ack, AckOutcome, ActionRequest, ActionResult, DeviceIdentity, Event, Hello, HelloAck, MeterChannel, MeterFrame, UserInfo};
 pub use record::{decode_records, encode_records, f32_value, value_f32, value_text, Key, Record, Value};
+
+pub use recorder::{Recorder, RecorderAction};

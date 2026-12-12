@@ -2362,6 +2362,15 @@ fn main() {
             Arc::clone(&tcs_settings),
             Arc::clone(&engine_shared),
         );
+        let link_writers: totalcontrol_server::link::Writers =
+            Arc::new(Mutex::new(Vec::new()));
+        totalcontrol_server::surfaces::spawn(
+            Arc::clone(&backend),
+            Arc::clone(&remote),
+            Arc::clone(&tcs_settings),
+            Arc::clone(&link_writers),
+            Arc::clone(&engine_shared),
+        );
         let simulated = config.core.as_deref() == Some("mock");
         std::thread::spawn(move || {
             totalcontrol_server::link::serve(
@@ -2372,6 +2381,7 @@ fn main() {
                 link_mismatch,
                 link_endpoint,
                 engine_shared,
+                link_writers,
                 simulated,
             );
         });

@@ -3882,9 +3882,11 @@ version = "0.1.0"
 name = "totalcontrol-server"
 version = "0.1.0"
 dependencies = [
+ "alsa",
  "env_logger",
  "libc",
  "log",
+ "rosc",
  "serde",
  "serde_json",
  "socket2",

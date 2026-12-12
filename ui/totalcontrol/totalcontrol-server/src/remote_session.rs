@@ -159,6 +159,10 @@ pub enum OriginTag {
     Remote(u16),
     /// A native link session, by link session id.
     Link(u64),
+    /// The OSC surfaces in TCS.
+    Osc,
+    /// The MIDI controller surfaces in TCS.
+    Midi,
 }
 
 #[derive(Clone, Debug)]
@@ -351,7 +355,7 @@ impl RemoteSessions {
                         }
                     }
                 }
-                None => {}
+                Some(OriginTag::Osc) | Some(OriginTag::Midi) | None => {}
             }
             self.changes.push_back(Change {
                 index,
@@ -382,7 +386,7 @@ impl RemoteSessions {
         self.record_apply_tagged(records, OriginTag::Link(link_id), direct);
     }
 
-    fn record_apply_tagged(&mut self, records: &[Record], origin: OriginTag, direct: &[Key]) {
+    pub fn record_apply_tagged(&mut self, records: &[Record], origin: OriginTag, direct: &[Key]) {
         for record in records {
             let origin = direct.iter().any(|key| *key == record.0).then_some(origin);
             self.record(std::slice::from_ref(record), origin);
