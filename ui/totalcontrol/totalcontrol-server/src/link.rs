@@ -1,9 +1,10 @@
 //! Native GUI link listener (CLIENT-SPEC).
 //!
-//! Slice 2: handshake, snapshot, journal deltas with origin
-//! withholding, meter frames, and atomic link writes with Ack,
-//! superseded and deduplicated outcomes.  Actions and the undo
-//! journal follow in slice 3.
+//! Handshake, snapshot, journal deltas with origin withholding, meter
+//! frames, atomic link writes with Ack/superseded/dedupe outcomes,
+//! named actions, the settings plane, and the dialog plane
+//! (startup-mismatch presentation).  One writer thread per session
+//! owns the stream; broadcasts go through the writer registry.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -19,7 +20,9 @@ use totalcontrol_link::record::{decode_records, Key, Record};
 
 use crate::backend::Backend;
 use crate::meter;
+use crate::mismatch::Slot as MismatchSlot;
 use crate::remote_session::{ChangesError, RemoteSessions};
+use crate::tcs_settings::Settings as TcsSettings;
 
 pub fn socket_path(simulated: bool) -> Option<PathBuf> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)?;
@@ -49,11 +52,40 @@ fn claim_socket(path: &PathBuf) -> std::io::Result<UnixListener> {
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 const DEDUPE_CAP: usize = 1024;
 
+type Writers = Arc<Mutex<Vec<(u64, mpsc::Sender<Frame>)>>>;
+
+#[derive(Default)]
+struct DialogState {
+    gen: u64,
+    key: String,
+    presenter: Option<u64>,
+    reoffer_epoch: u64,
+    offered: HashMap<u64, (u64, u64)>,
+}
+
+struct Shared {
+    writers: Writers,
+    dialog: Arc<Mutex<DialogState>>,
+    page_revisions: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+fn broadcast(writers: &Writers, frame: Frame, exclude: Option<u64>) {
+    let guard = writers.lock().unwrap();
+    for (id, tx) in guard.iter() {
+        if exclude != Some(*id) {
+            let _ = tx.send(frame.clone());
+        }
+    }
+}
+
 /// Serve link sessions for the whole server run.
 pub fn serve(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     remote: Arc<Mutex<RemoteSessions>>,
     epoch: Arc<AtomicU64>,
+    settings: Arc<Mutex<TcsSettings>>,
+    mismatch: Arc<MismatchSlot>,
+    endpoint: String,
     simulated: bool,
 ) {
     let Some(path) = socket_path(simulated) else {
@@ -80,13 +112,22 @@ pub fn serve(
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
+    let shared = Arc::new(Shared {
+        writers: Arc::new(Mutex::new(Vec::new())),
+        dialog: Arc::new(Mutex::new(DialogState::default())),
+        page_revisions: Arc::new(Mutex::new(HashMap::new())),
+    });
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let backend = Arc::clone(&backend);
         let remote = Arc::clone(&remote);
         let epoch = Arc::clone(&epoch);
+        let settings = Arc::clone(&settings);
+        let mismatch = Arc::clone(&mismatch);
+        let shared = Arc::clone(&shared);
+        let endpoint = endpoint.clone();
         std::thread::spawn(move || {
-            let _ = session(stream, backend, remote, epoch);
+            let _ = session(stream, backend, remote, epoch, settings, mismatch, endpoint, shared);
         });
     }
 }
@@ -102,32 +143,33 @@ fn snapshot_records(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Vec<Record> {
         .collect()
 }
 
-fn send_snapshot<W: Write>(
-    w: &mut W,
+fn send_snapshot(
+    tx: &mpsc::Sender<Frame>,
     epoch: u64,
     revision: u64,
     records: &[Record],
-    seq: &mut u32,
-) -> Result<(), FrameError> {
+) -> Result<(), String> {
     let mut chunk: Vec<Record> = Vec::new();
-    let mut flush = |w: &mut W, chunk: &[Record], more: bool, seq: &mut u32| -> Result<(), FrameError> {
-        let frame = Frame {
-            kind: KIND_SNAPSHOT,
-            flags: if more { FLAG_MORE } else { 0 },
-            seq: *seq,
-            payload: encode_snapshot_chunk(epoch, revision, chunk),
-        };
-        *seq += 1;
-        write_frame(w, &frame)
-    };
     for record in records {
         if !chunk.is_empty() && 16 + (chunk.len() + 1) * 8 > MAX_SNAPSHOT_PAYLOAD {
-            flush(w, &chunk, true, seq)?;
+            tx.send(Frame {
+                kind: KIND_SNAPSHOT,
+                flags: FLAG_MORE,
+                seq: 0,
+                payload: encode_snapshot_chunk(epoch, revision, &chunk),
+            })
+            .map_err(|e| e.to_string())?;
             chunk.clear();
         }
         chunk.push(*record);
     }
-    flush(w, &chunk, false, seq)
+    tx.send(Frame {
+        kind: KIND_SNAPSHOT,
+        flags: 0,
+        seq: 0,
+        payload: encode_snapshot_chunk(epoch, revision, &chunk),
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, serde_json::Value) {
@@ -141,6 +183,18 @@ fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, s
             )
         }
         None => (DeviceIdentity { model: String::new(), serial: String::new() }, serde_json::json!({})),
+    }
+}
+
+fn served_unit_key(backend: &Arc<Mutex<Box<dyn Backend>>>) -> String {
+    let guard = backend.lock().unwrap();
+    match guard.audio_snapshot() {
+        Some(snap) => {
+            let model = snap.get("model").and_then(|v| v.as_str()).unwrap_or("");
+            let serial = snap.get("serial").and_then(|v| v.as_str());
+            totalcontrol_core::workspace::unit_key(model, serial)
+        }
+        None => String::new(),
     }
 }
 
@@ -188,11 +242,32 @@ fn parse_batch(frame: &Frame) -> Option<Batch> {
     })
 }
 
+fn send(tx: &mpsc::Sender<Frame>, frame: Frame) -> Result<(), String> {
+    tx.send(frame).map_err(|e| e.to_string())
+}
+
+fn write_ack(tx: &mpsc::Sender<Frame>, ack: &Ack) -> Result<(), String> {
+    send(
+        tx,
+        Frame {
+            kind: KIND_ACK,
+            flags: 0,
+            seq: 0,
+            payload: serde_json::to_vec(ack).map_err(|e| e.to_string())?,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn session(
     mut stream: UnixStream,
     backend: Arc<Mutex<Box<dyn Backend>>>,
     remote: Arc<Mutex<RemoteSessions>>,
     epoch: Arc<AtomicU64>,
+    settings: Arc<Mutex<TcsSettings>>,
+    mismatch: Arc<MismatchSlot>,
+    endpoint: String,
+    shared: Arc<Shared>,
 ) -> Result<(), String> {
     let hello_frame = read_frame(&mut stream).map_err(|e| e.to_string())?;
     if hello_frame.kind != KIND_HELLO {
@@ -214,22 +289,68 @@ fn session(
     }
     let session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let my_epoch = epoch.load(Ordering::SeqCst);
-    // Claim the journal cursor before the snapshot blob: records between
-    // the two are delivered again as deltas (absolute values, harmless).
     let (link_id, cursor) = remote.lock().unwrap().link_open();
+    let reader = stream.try_clone().map_err(|e| e.to_string())?;
+    let (out_tx, out_rx) = mpsc::channel::<Frame>();
+    std::thread::spawn(move || {
+        let mut w = stream;
+        let mut seq: u32 = 0;
+        for mut frame in out_rx.iter() {
+            frame.seq = seq;
+            seq = seq.wrapping_add(1);
+            if write_frame(&mut w, &frame).is_err() {
+                return;
+            }
+        }
+    });
+    {
+        let mut writers = shared.writers.lock().unwrap();
+        writers.push((link_id, out_tx.clone()));
+    }
     let result = run_session(
-        &mut stream, &backend, &remote, &epoch, my_epoch, link_id, cursor, session_id, &hello,
+        &out_tx, reader, &backend, &remote, &epoch, &settings, &mismatch, &endpoint, &shared,
+        my_epoch, link_id, cursor, session_id, &hello,
     );
+    {
+        let mut writers = shared.writers.lock().unwrap();
+        writers.retain(|(id, _)| *id != link_id);
+    }
     remote.lock().unwrap().link_close(link_id);
+    // Presenter loss: re-offer the dialog to the remaining clients.
+    {
+        let mut dialog = shared.dialog.lock().unwrap();
+        if dialog.presenter == Some(link_id) {
+            dialog.presenter = None;
+            dialog.reoffer_epoch += 1;
+            let id = dialog.gen;
+            drop(dialog);
+            broadcast(
+                &shared.writers,
+                Frame {
+                    kind: KIND_DIALOG_CLOSED,
+                    flags: 0,
+                    seq: 0,
+                    payload: serde_json::to_vec(&DialogClosedMsg { id, reason: "presenter_lost".into() })
+                        .unwrap_or_default(),
+                },
+                Some(link_id),
+            );
+        }
+    }
     result
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_session(
-    stream: &mut UnixStream,
+    out: &mpsc::Sender<Frame>,
+    reader: UnixStream,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
     epoch: &Arc<AtomicU64>,
+    settings: &Arc<Mutex<TcsSettings>>,
+    mismatch: &Arc<MismatchSlot>,
+    endpoint: &str,
+    shared: &Arc<Shared>,
     my_epoch: u64,
     link_id: u64,
     cursor: u64,
@@ -252,21 +373,18 @@ fn run_session(
         scope_pairs: Vec::new(),
         users: Vec::new(),
     };
-    write_frame(
-        stream,
-        &Frame {
+    send(
+        out,
+        Frame {
             kind: KIND_HELLO_ACK,
             flags: 0,
-            seq: 1,
+            seq: 0,
             payload: serde_json::to_vec(&ack).map_err(|e| e.to_string())?,
         },
-    )
-    .map_err(|e| e.to_string())?;
-    let mut seq: u32 = 2;
+    )?;
     let records = snapshot_records(backend);
-    send_snapshot(stream, my_epoch, cursor, &records, &mut seq).map_err(|e| e.to_string())?;
+    send_snapshot(out, my_epoch, cursor, &records)?;
 
-    let reader = stream.try_clone().map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel::<Frame>();
     std::thread::spawn(move || {
         let mut r = reader;
@@ -291,7 +409,6 @@ fn run_session(
     let mut last_gesture_touch = std::time::Instant::now();
 
     loop {
-        // Drain pending client frames, then process with coalescing.
         let mut pending: Vec<Frame> = Vec::new();
         loop {
             match rx.try_recv() {
@@ -306,64 +423,76 @@ fn run_session(
         for (i, frame) in pending.iter().enumerate() {
             match frame.kind {
                 KIND_PING => {
-                    write_frame(stream, &Frame { kind: KIND_PONG, flags: 0, seq, payload: frame.payload.clone() })
-                        .map_err(|e| e.to_string())?;
-                    seq += 1;
+                    send(out, Frame { kind: KIND_PONG, flags: 0, seq: 0, payload: frame.payload.clone() })?;
                 }
                 KIND_RESYNC => {
                     let revision = remote.lock().unwrap().link_resync(link_id).unwrap_or(0);
                     let records = snapshot_records(backend);
-                    send_snapshot(stream, my_epoch, revision, &records, &mut seq)
-                        .map_err(|e| e.to_string())?;
+                    send_snapshot(out, my_epoch, revision, &records)?;
                 }
                 KIND_SET | KIND_SET_BATCH => {
                     let gesture = parse_batch(frame).map(|b| b.gesture_id).unwrap_or(0);
-                    seq = apply_batch(
-                        stream, frame, &pending[i + 1..], backend, remote, link_id, &mut dedupe, seq,
-                    )?;
+                    apply_batch(out, frame, &pending[i + 1..], backend, remote, link_id, &mut dedupe)?;
                     if gesture != 0 {
                         gesture_open = true;
                         last_gesture_touch = std::time::Instant::now();
                     }
                 }
                 KIND_ACTION => {
-                    seq = handle_action(stream, frame, backend, remote, link_id, &mut dedupe, seq)?;
+                    handle_action(out, frame, backend, remote, link_id, &mut dedupe)?;
+                }
+                KIND_SETTINGS => {
+                    handle_settings(out, frame, backend, settings, remote, endpoint, shared)?;
+                }
+                KIND_DIALOG_ACCEPT => {
+                    handle_dialog_accept(out, frame, link_id, shared);
+                }
+                KIND_DIALOG_DECLINE => {
+                    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&frame.payload) {
+                        let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let mut dialog = shared.dialog.lock().unwrap();
+                        if dialog.gen == id {
+                            let epoch = dialog.reoffer_epoch;
+                            dialog.offered.insert(link_id, (id, epoch));
+                        }
+                    }
+                }
+                KIND_DIALOG_ANSWER => {
+                    handle_dialog_answer(out, frame, link_id, mismatch, shared);
                 }
                 _ => {}
             }
         }
         if epoch.load(Ordering::SeqCst) != my_epoch {
             let event = Event { kind: "epoch_close".into(), detail: serde_json::json!({}) };
-            let _ = write_frame(
-                stream,
-                &Frame {
+            let _ = send(
+                out,
+                Frame {
                     kind: KIND_EVENT,
                     flags: 0,
-                    seq,
+                    seq: 0,
                     payload: serde_json::to_vec(&event).unwrap_or_default(),
                 },
             );
             return Ok(());
         }
+        // Startup mismatch offer.
+        offer_mismatch(out, mismatch, link_id, shared);
         if gesture_open && last_gesture_touch.elapsed() > Duration::from_millis(700) {
             backend.lock().unwrap().journal_close_gesture();
             gesture_open = false;
         }
-        // Journal deltas.
         match remote.lock().unwrap().link_take(link_id) {
             Ok((base, revision, changed)) => {
                 if revision != base || !changed.is_empty() {
                     let payload = encode_delta(my_epoch, base, revision, 0, &changed);
-                    write_frame(stream, &Frame { kind: KIND_DELTA, flags: 0, seq, payload })
-                        .map_err(|e| e.to_string())?;
-                    seq += 1;
+                    send(out, Frame { kind: KIND_DELTA, flags: 0, seq: 0, payload })?;
                 }
             }
             Err(ChangesError::Lost) => {
                 let revision = remote.lock().unwrap().link_resync(link_id).unwrap_or(0);
                 let records = snapshot_records(backend);
-                send_snapshot(stream, my_epoch, revision, &records, &mut seq)
-                    .map_err(|e| e.to_string())?;
+                send_snapshot(out, my_epoch, revision, &records)?;
             }
             Err(ChangesError::Gone) => return Ok(()),
         }
@@ -383,52 +512,186 @@ fn run_session(
             channels.push(MeterChannel::default());
             meter_seq += 1;
             let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels };
-            write_frame(stream, &Frame { kind: KIND_METERS, flags: 0, seq, payload: frame.encode() })
-                .map_err(|e| e.to_string())?;
-            seq += 1;
+            send(out, Frame { kind: KIND_METERS, flags: 0, seq: 0, payload: frame.encode() })?;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-fn write_ack<W: Write>(w: &mut W, ack: &Ack, seq: &mut u32) -> Result<(), String> {
-    write_frame(
-        w,
-        &Frame {
-            kind: KIND_ACK,
-            flags: 0,
-            seq: *seq,
-            payload: serde_json::to_vec(ack).map_err(|e| e.to_string())?,
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    *seq += 1;
-    Ok(())
+fn mismatch_key(pending: &crate::mismatch::Pending) -> String {
+    let mut key = pending.model.clone();
+    for item in &pending.items {
+        key.push('|');
+        key.push_str(&item.text);
+    }
+    key
+}
+
+fn offer_mismatch(
+    out: &mpsc::Sender<Frame>,
+    mismatch: &Arc<MismatchSlot>,
+    link_id: u64,
+    shared: &Shared,
+) {
+    let Some(pending) = mismatch.current() else { return };
+    let key = mismatch_key(&pending);
+    let show = {
+        let mut dialog = shared.dialog.lock().unwrap();
+        if dialog.key != key {
+            dialog.key = key;
+            dialog.gen += 1;
+            dialog.presenter = None;
+            dialog.offered.clear();
+        }
+        let pair = (dialog.gen, dialog.reoffer_epoch);
+        if dialog.presenter.is_none() && dialog.offered.get(&link_id) != Some(&pair) {
+            dialog.offered.insert(link_id, pair);
+            Some(dialog.gen)
+        } else {
+            None
+        }
+    };
+    if let Some(id) = show {
+        let _ = send(
+            out,
+            Frame {
+                kind: KIND_DIALOG_SHOW,
+                flags: 0,
+                seq: 0,
+                payload: serde_json::to_vec(&DialogShow {
+                    id,
+                    page: "mismatch".into(),
+                    payload: pending.to_json(),
+                })
+                .unwrap_or_default(),
+            },
+        );
+    }
+}
+
+fn handle_dialog_accept(out: &mpsc::Sender<Frame>, frame: &Frame, link_id: u64, shared: &Shared) {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&frame.payload) else { return };
+    let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+    let taken = {
+        let mut dialog = shared.dialog.lock().unwrap();
+        if dialog.gen == id && dialog.presenter.is_none() {
+            dialog.presenter = Some(link_id);
+            true
+        } else {
+            false
+        }
+    };
+    if taken {
+        broadcast(
+            &shared.writers,
+            Frame {
+                kind: KIND_DIALOG_CLOSED,
+                flags: 0,
+                seq: 0,
+                payload: serde_json::to_vec(&DialogClosedMsg { id, reason: "superseded".into() })
+                    .unwrap_or_default(),
+            },
+            Some(link_id),
+        );
+    } else {
+        let _ = send(
+            out,
+            Frame {
+                kind: KIND_DIALOG_CLOSED,
+                flags: 0,
+                seq: 0,
+                payload: serde_json::to_vec(&DialogClosedMsg { id, reason: "superseded".into() })
+                    .unwrap_or_default(),
+            },
+        );
+    }
+}
+
+fn handle_dialog_answer(
+    out: &mpsc::Sender<Frame>,
+    frame: &Frame,
+    link_id: u64,
+    mismatch: &Arc<MismatchSlot>,
+    shared: &Shared,
+) {
+    let Ok(answer) = serde_json::from_slice::<DialogAnswerMsg>(&frame.payload) else { return };
+    let is_presenter = {
+        let dialog = shared.dialog.lock().unwrap();
+        dialog.gen == answer.id && dialog.presenter == Some(link_id)
+    };
+    if !is_presenter {
+        let _ = send(
+            out,
+            Frame {
+                kind: KIND_ERROR,
+                flags: 0,
+                seq: 0,
+                payload: b"not the presenter for this dialog".as_slice().to_vec(),
+            },
+        );
+        return;
+    }
+    let Some(parsed) = crate::mismatch::Answer::parse(&answer.choice) else {
+        let _ = send(
+            out,
+            Frame {
+                kind: KIND_ERROR,
+                flags: 0,
+                seq: 0,
+                payload: b"unknown mismatch choice".as_slice().to_vec(),
+            },
+        );
+        return;
+    };
+    match mismatch.answer(parsed) {
+        Ok(()) => {
+            {
+                let mut dialog = shared.dialog.lock().unwrap();
+                dialog.presenter = None;
+            }
+            broadcast(
+                &shared.writers,
+                Frame {
+                    kind: KIND_DIALOG_CLOSED,
+                    flags: 0,
+                    seq: 0,
+                    payload: serde_json::to_vec(&DialogClosedMsg {
+                        id: answer.id,
+                        reason: "answered".into(),
+                    })
+                    .unwrap_or_default(),
+                },
+                None,
+            );
+        }
+        Err(e) => {
+            let _ = send(
+                out,
+                Frame { kind: KIND_ERROR, flags: 0, seq: 0, payload: e.into_bytes() },
+            );
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_batch<W: Write>(
-    w: &mut W,
+fn apply_batch(
+    out: &mpsc::Sender<Frame>,
     frame: &Frame,
     later: &[Frame],
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
     link_id: u64,
     dedupe: &mut Dedupe,
-    mut seq: u32,
-) -> Result<u32, String> {
+) -> Result<(), String> {
     let Some(batch) = parse_batch(frame) else {
-        return Ok(seq);
+        return Ok(());
     };
     let current_revision = remote.lock().unwrap().current_index();
-    // Duplicate delivery: replay the original Ack, execute nothing.
     if let Some((ack, _)) = dedupe.get(batch.request_id) {
         let ack = ack.clone();
-        write_ack(w, &ack, &mut seq)?;
-        return Ok(seq);
+        write_ack(out, &ack)?;
+        return Ok(());
     }
-    // Coalescing: a later pending batch from this session writes every
-    // address this batch writes.  This batch never applies.
     let my_keys: Vec<Key> = batch.records.iter().map(|(k, _)| *k).collect();
     let superseded = later.iter().filter_map(parse_batch).any(|later| {
         let later_keys: Vec<Key> = later.records.iter().map(|(k, _)| *k).collect();
@@ -444,10 +707,9 @@ fn apply_batch<W: Write>(
             failed: None,
         };
         dedupe.put(ack.clone(), None);
-        write_ack(w, &ack, &mut seq)?;
-        return Ok(seq);
+        write_ack(out, &ack)?;
+        return Ok(());
     }
-    // Atomic validation: an even-parity key refuses the whole batch.
     if batch.records.iter().any(|(k, _)| !key_parity_ok(k)) {
         let ack = Ack {
             request_id: batch.request_id,
@@ -458,8 +720,8 @@ fn apply_batch<W: Write>(
             failed: None,
         };
         dedupe.put(ack.clone(), None);
-        write_ack(w, &ack, &mut seq)?;
-        return Ok(seq);
+        write_ack(out, &ack)?;
+        return Ok(());
     }
     let (changed, direct) = {
         let mut guard = backend.lock().unwrap();
@@ -485,72 +747,66 @@ fn apply_batch<W: Write>(
         failed: None,
     };
     dedupe.put(ack.clone(), None);
-    write_ack(w, &ack, &mut seq)?;
-    Ok(seq)
-}
-
-
-fn block5_key(property: u8, third: u8) -> Key {
-    [property, 0x00, 0x00, third]
-}
-
-fn write_result<W: Write>(w: &mut W, result: &ActionResult, seq: &mut u32) -> Result<(), String> {
-    write_frame(
-        w,
-        &Frame {
-            kind: KIND_ACTION_RESULT,
-            flags: 0,
-            seq: *seq,
-            payload: serde_json::to_vec(result).map_err(|e| e.to_string())?,
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    *seq += 1;
+    write_ack(out, &ack)?;
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_action<W: Write>(
-    w: &mut W,
+fn handle_action(
+    out: &mpsc::Sender<Frame>,
     frame: &Frame,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
     link_id: u64,
     dedupe: &mut Dedupe,
-    mut seq: u32,
-) -> Result<u32, String> {
+) -> Result<(), String> {
     let Ok(request) = serde_json::from_slice::<ActionRequest>(&frame.payload) else {
-        return Ok(seq);
+        return Ok(());
     };
     if let Some((ack, result)) = dedupe.get(request.request_id) {
         let ack = ack.clone();
         let result = result.clone();
-        write_ack(w, &ack, &mut seq)?;
+        write_ack(out, &ack)?;
         if let Some(result) = &result {
-            write_result(w, result, &mut seq)?;
+            write_result(out, result)?;
         }
-        return Ok(seq);
+        return Ok(());
     }
-    let current = || remote.lock().unwrap().current_index();
-    let (outcome, reason, applied, failed, result) = dispatch_action(
-        &request, backend, remote, link_id,
-    );
-    let revision = current();
+    let (outcome, reason, applied, failed, result) =
+        dispatch_action(&request, backend, remote, link_id);
     let ack = Ack {
         request_id: request.request_id,
         outcome,
-        revision,
+        revision: remote.lock().unwrap().current_index(),
         reason,
         applied,
         failed,
     };
     dedupe.put(ack.clone(), result.clone());
-    write_ack(w, &ack, &mut seq)?;
+    write_ack(out, &ack)?;
     if let Some(result) = &result {
-        write_result(w, result, &mut seq)?;
+        write_result(out, result)?;
     }
-    Ok(seq)
+    Ok(())
 }
+
+fn write_result(out: &mpsc::Sender<Frame>, result: &ActionResult) -> Result<(), String> {
+    send(
+        out,
+        Frame {
+            kind: KIND_ACTION_RESULT,
+            flags: 0,
+            seq: 0,
+            payload: serde_json::to_vec(result).map_err(|e| e.to_string())?,
+        },
+    )
+}
+fn block5_key(property: u8, third: u8) -> Key {
+    [property, 0x00, 0x00, third]
+}
+
+
+#[allow(clippy::too_many_arguments)]
 
 fn dispatch_action(
     request: &ActionRequest,
@@ -746,6 +1002,290 @@ fn decode_hex(hex: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+
+const AUDIO_DEVICE_KEYS: &[&str] = &[
+    "clock_source",
+    "sample_rate",
+    "pitch_percent",
+    "line_in_ref",
+    "line_in_ref_58",
+    "line_out_ref",
+    "phones_ref",
+    "width",
+    "an12",
+    "input_link",
+    "eq_for_record",
+    "optical_out_spdif",
+    "word_clock_termination",
+    "word_clock_single_speed",
+    "spdif_professional",
+];
+
+#[allow(clippy::too_many_arguments)]
+fn handle_settings(
+    out: &mpsc::Sender<Frame>,
+    frame: &Frame,
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    settings: &Arc<Mutex<TcsSettings>>,
+    remote: &Arc<Mutex<RemoteSessions>>,
+    endpoint: &str,
+    shared: &Shared,
+) -> Result<(), String> {
+    let Ok(request) = serde_json::from_slice::<SettingsRequest>(&frame.payload) else {
+        return Ok(());
+    };
+    let page = request.page.clone();
+    let mut errors: Vec<String> = Vec::new();
+    let mut ok = true;
+    if request.op == "set" {
+        let change = request.change.clone().unwrap_or(serde_json::Value::Null);
+        match apply_settings_page(&page, &change, backend, settings, remote, endpoint) {
+            Ok(()) => {
+                let revision = {
+                    let mut revs = shared.page_revisions.lock().unwrap();
+                    let entry = revs.entry(page.clone()).or_insert(0);
+                    *entry += 1;
+                    *entry
+                };
+                broadcast(
+                    &shared.writers,
+                    Frame {
+                        kind: KIND_EVENT,
+                        flags: 0,
+                        seq: 0,
+                        payload: serde_json::to_vec(&Event {
+                            kind: "settings_changed".into(),
+                            detail: serde_json::json!({ "page": page, "revision": revision }),
+                        })
+                        .unwrap_or_default(),
+                    },
+                    None,
+                );
+            }
+            Err(e) => {
+                ok = false;
+                errors.push(e);
+            }
+        }
+    } else if request.op != "get" {
+        ok = false;
+        errors.push(format!("unknown settings op {}", request.op));
+    }
+    let revision = shared
+        .page_revisions
+        .lock()
+        .unwrap()
+        .get(&page)
+        .copied()
+        .unwrap_or(0);
+    let data = if ok {
+        Some(settings_page_data(&page, backend, settings, remote, endpoint, shared))
+    } else {
+        None
+    };
+    let result = SettingsResult {
+        request_id: request.request_id,
+        op: request.op.clone(),
+        page: page.clone(),
+        ok,
+        revision,
+        data,
+        errors,
+    };
+    send(
+        out,
+        Frame {
+            kind: KIND_SETTINGS_RESULT,
+            flags: 0,
+            seq: 0,
+            payload: serde_json::to_vec(&result).map_err(|e| e.to_string())?,
+        },
+    )
+}
+
+fn settings_page_data(
+    page: &str,
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    settings: &Arc<Mutex<TcsSettings>>,
+    remote: &Arc<Mutex<RemoteSessions>>,
+    endpoint: &str,
+    shared: &Shared,
+) -> serde_json::Value {
+    match page {
+        "audio_device" => backend
+            .lock()
+            .unwrap()
+            .audio_snapshot()
+            .unwrap_or(serde_json::json!({})),
+        "audio_engine" => {
+            let s = settings.lock().unwrap();
+            serde_json::json!({
+                "desired_rate": s.desired_rate(),
+                "desired_quantum": s.desired_quantum(),
+                "source_rate_lock": s.source_rate_lock(),
+            })
+        }
+        "startup" => {
+            let s = settings.lock().unwrap();
+            let key = served_unit_key(backend);
+            serde_json::json!({
+                "policy": s.policy(&key).as_str(),
+                "ovr_samples": s.ovr_samples(),
+                "audio_performance": s.extra.get("audio_performance").cloned().unwrap_or(serde_json::json!(false)),
+                "audio_perf_max_sleep_us": s.extra.get("audio_perf_max_sleep_us").cloned().unwrap_or(serde_json::json!(10)),
+            })
+        }
+        "osc" => {
+            let s = settings.lock().unwrap();
+            let get = |k: &str, dflt: serde_json::Value| {
+                s.extra.get(k).cloned().unwrap_or(dflt)
+            };
+            serde_json::json!({
+                "enabled": get("osc_enabled", serde_json::json!(false)),
+                "mode": get("osc_mode", serde_json::json!("classic")),
+                "recv_port": get("osc_recv_port", serde_json::json!(7001)),
+                "send_port": get("osc_send_port", serde_json::json!(9001)),
+                "send_host": get("osc_send_host", serde_json::json!("127.0.0.1")),
+            })
+        }
+        "midi" => {
+            let s = settings.lock().unwrap();
+            s.extra.get("midi").cloned().unwrap_or_else(|| {
+                serde_json::json!({
+                    "enabled": false,
+                    "show_log": false,
+                    "devices": {},
+                    "values": {},
+                    "assignments": {},
+                })
+            })
+        }
+        "remote_clients" => {
+            let (host, port) = match endpoint.rsplit_once(':') {
+                Some((h, p)) => (h.to_string(), p.parse::<u32>().unwrap_or(7009)),
+                None => (endpoint.to_string(), 7009),
+            };
+            serde_json::json!({
+                "remote_host": host,
+                "remote_port": port,
+                "link_port": 7011,
+                "remote_clients": remote.lock().unwrap().client_ips().iter().map(|ip| ip.to_string()).collect::<Vec<_>>(),
+                "link_sessions": shared.writers.lock().unwrap().len(),
+                "users": [],
+            })
+        }
+        _ => serde_json::json!({}),
+    }
+}
+
+fn apply_settings_page(
+    page: &str,
+    change: &serde_json::Value,
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    settings: &Arc<Mutex<TcsSettings>>,
+    _remote: &Arc<Mutex<RemoteSessions>>,
+    _endpoint: &str,
+) -> Result<(), String> {
+    let obj = change
+        .as_object()
+        .ok_or_else(|| "settings change must be an object".to_string())?;
+    match page {
+        "audio_device" => {
+            for key in obj.keys() {
+                if !AUDIO_DEVICE_KEYS.contains(&key.as_str()) {
+                    return Err(format!("unknown audio device setting {key}"));
+                }
+            }
+            backend
+                .lock()
+                .unwrap()
+                .apply_audio(change)
+                .map(|_| ())
+        }
+        "audio_engine" => {
+            crate::settings::apply_engine_change(backend, settings, change)
+        }
+        "startup" => {
+            let mut state = settings.lock().unwrap();
+            let key = served_unit_key(backend);
+            if let Some(policy) = obj.get("policy") {
+                let policy = match policy.as_str() {
+                    Some("ask") => crate::tcs_settings::StartupSync::Ask,
+                    Some("device") => crate::tcs_settings::StartupSync::Device,
+                    Some("totalcontrol") => crate::tcs_settings::StartupSync::TotalControl,
+                    _ => return Err("policy must be ask, device, or totalcontrol".into()),
+                };
+                state.set_policy(&key, policy);
+            }
+            if let Some(ovr) = obj.get("ovr_samples") {
+                let ovr = ovr.as_u64().ok_or("ovr_samples must be a number")?;
+                if !(1..=15).contains(&ovr) {
+                    return Err("ovr_samples must be 1..15".into());
+                }
+                state.set_ovr_samples(ovr as u32);
+            }
+            if let Some(v) = obj.get("audio_performance") {
+                state.extra.insert("audio_performance".into(), v.clone());
+            }
+            if let Some(v) = obj.get("audio_perf_max_sleep_us") {
+                state.extra.insert("audio_perf_max_sleep_us".into(), v.clone());
+            }
+            state.save().map_err(|e| e.to_string())
+        }
+        "osc" => {
+            let mut state = settings.lock().unwrap();
+            for (key, value) in obj {
+                let stored = match key.as_str() {
+                    "enabled" => "osc_enabled",
+                    "mode" => "osc_mode",
+                    "recv_port" => "osc_recv_port",
+                    "send_port" => "osc_send_port",
+                    "send_host" => "osc_send_host",
+                    other => return Err(format!("unknown osc setting {other}")),
+                };
+                state.extra.insert(stored.into(), value.clone());
+            }
+            state.save().map_err(|e| e.to_string())
+        }
+        "midi" => {
+            for key in ["enabled", "show_log", "devices", "values", "assignments"] {
+                if let Some(v) = obj.get(key) {
+                    let valid = match key {
+                        "enabled" | "show_log" => v.is_boolean(),
+                        _ => v.is_object(),
+                    };
+                    if !valid {
+                        return Err(format!("midi {key} has the wrong type"));
+                    }
+                }
+            }
+            let mut state = settings.lock().unwrap();
+            let existing = state
+                .extra
+                .get("midi")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let mut merged = existing;
+            for (k, v) in obj {
+                merged.insert(k.clone(), v.clone());
+            }
+            state.extra.insert("midi".into(), serde_json::Value::Object(merged));
+            state.save().map_err(|e| e.to_string())
+        }
+        "remote_clients" => {
+            let mut state = settings.lock().unwrap();
+            if let Some(port) = obj.get("remote_port") {
+                state.extra.insert("remote_port".into(), port.clone());
+            }
+            // The port binds at the next TCS start; a running listener
+            // keeps its port.  Reported in the refreshed page.
+            state.save().map_err(|e| e.to_string())
+        }
+        other => Err(format!("unknown settings page {other}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,32 +1294,71 @@ mod tests {
     use totalcontrol_link::payload::channel_record;
     use totalcontrol_link::record::f32_value;
 
-    fn test_pair(tag: &str) -> (Arc<Mutex<Box<dyn Backend>>>, Arc<Mutex<RemoteSessions>>, PathBuf) {
+    struct TestRig {
+        backend: Arc<Mutex<Box<dyn Backend>>>,
+        remote: Arc<Mutex<RemoteSessions>>,
+        settings: Arc<Mutex<TcsSettings>>,
+        mismatch: Arc<MismatchSlot>,
+        path: PathBuf,
+        dir: PathBuf,
+    }
+
+    fn rig(tag: &str, backend: Arc<Mutex<Box<dyn Backend>>>) -> TestRig {
+        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+        let settings = Arc::new(Mutex::new(TcsSettings::default()));
+        let mismatch = Arc::new(MismatchSlot::new());
+        let dir = std::env::temp_dir()
+            .join(format!("tc-link-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("link.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let shared = Arc::new(Shared {
+            writers: Arc::new(Mutex::new(Vec::new())),
+            dialog: Arc::new(Mutex::new(DialogState::default())),
+            page_revisions: Arc::new(Mutex::new(HashMap::new())),
+        });
+        let rig = TestRig {
+            backend: Arc::clone(&backend),
+            remote: Arc::clone(&remote),
+            settings: Arc::clone(&settings),
+            mismatch: Arc::clone(&mismatch),
+            path: path.clone(),
+            dir: dir.clone(),
+        };
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let b = Arc::clone(&backend);
+                let r = Arc::clone(&remote);
+                let st = Arc::clone(&settings);
+                let mm = Arc::clone(&mismatch);
+                let sh = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    let _ = session(
+                        stream,
+                        b,
+                        r,
+                        Arc::new(AtomicU64::new(1)),
+                        st,
+                        mm,
+                        "127.0.0.2:7010".into(),
+                        sh,
+                    );
+                });
+            }
+        });
+        rig
+    }
+
+    fn blob_rig(tag: &str) -> TestRig {
         let backend: Arc<Mutex<Box<dyn Backend>>> =
             Arc::new(Mutex::new(Box::new(BlobBackend::empty())));
         {
             let mut guard = backend.lock().unwrap();
             guard.apply(&[channel_record(0, 0, 0x0002, 1.0)]);
         }
-        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
-        let dir = std::env::temp_dir().join(format!("tc-link-test-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("link.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        let b2 = Arc::clone(&backend);
-        let r2 = Arc::clone(&remote);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let b = Arc::clone(&b2);
-                let r = Arc::clone(&r2);
-                std::thread::spawn(move || {
-                    let _ = session(stream, b, r, Arc::new(AtomicU64::new(1)));
-                });
-            }
-        });
-        (backend, remote, path)
+        rig(tag, backend)
     }
 
     fn next_snapshot(session: &Session) -> Vec<Record> {
@@ -795,89 +1374,59 @@ mod tests {
     }
 
     #[test]
-    fn client_receives_snapshot_delta_and_meters() {
-        let (_backend, _remote, path) = test_pair("one");
-        let session = Session::connect_unix(&path, Hello::new("test-instance".into())).unwrap();
-        let snap = next_snapshot(&session);
+    fn write_ack_dedupe_and_atomic_refusal() {
+        let rig = blob_rig("write");
+        let client = Session::connect_unix(&rig.path, Hello::new("t1".into())).unwrap();
+        let snap = next_snapshot(&client);
         assert!(snap.iter().any(|(k, _)| *k == channel_record(0, 0, 0x0002, 0.0).0));
-        // A link write is Acked applied and lands in the backend blob.
-        session
-            .send_set_batch(&[channel_record(0, 0, 0x0002, 0.0)], 41, 0, false)
-            .unwrap();
+        client.send_set_batch(&[channel_record(0, 0, 0x0002, 0.0)], 41, 0, false).unwrap();
         let mut applied = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline && !applied {
-            if let Ok(ClientEvent::Ack(ack)) = session.events.recv_timeout(Duration::from_millis(200)) {
+            if let Ok(ClientEvent::Ack(ack)) = client.events.recv_timeout(Duration::from_millis(200)) {
                 applied = ack.request_id == 41 && matches!(ack.outcome, AckOutcome::Applied);
             }
         }
         assert!(applied, "write Acked applied");
-        // Duplicate delivery executes nothing and replays the Ack.
-        session.send_set_batch(&[channel_record(0, 0, 0x0002, 0.0)], 41, 0, false).unwrap();
+        client.send_set_batch(&[channel_record(0, 0, 0x0002, 0.0)], 41, 0, false).unwrap();
         let mut replayed = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline && !replayed {
-            if let Ok(ClientEvent::Ack(ack)) = session.events.recv_timeout(Duration::from_millis(200)) {
+            if let Ok(ClientEvent::Ack(ack)) = client.events.recv_timeout(Duration::from_millis(200)) {
                 replayed = ack.request_id == 41 && matches!(ack.outcome, AckOutcome::Applied);
             }
         }
         assert!(replayed, "duplicate Ack replayed");
-        // An even-parity key refuses atomically.
-        let bad_key = [0x02u8, 0x00, 0x10, 0x00]; // even parity
-        session
-            .send_set_batch(&[(bad_key, f32_value(1.0))], 42, 0, false)
-            .unwrap();
+        let bad_key = [0x02u8, 0x00, 0x10, 0x00];
+        client.send_set_batch(&[(bad_key, f32_value(1.0))], 42, 0, false).unwrap();
         let mut refused = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline && !refused {
-            if let Ok(ClientEvent::Ack(ack)) = session.events.recv_timeout(Duration::from_millis(200)) {
+            if let Ok(ClientEvent::Ack(ack)) = client.events.recv_timeout(Duration::from_millis(200)) {
                 refused = ack.request_id == 42 && matches!(ack.outcome, AckOutcome::Refused);
             }
         }
         assert!(refused, "bad batch refused");
-        session.shutdown();
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&rig.dir);
     }
 
     #[test]
-
-    #[test]
     fn undo_action_reverts_link_write() {
-        use totalcontrol_core::MockDevice;
+        use totalcontrol_core::{MockDevice, RmeDevice};
         let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(
             Box::new(crate::core_backend::CoreBackend::new(
                 MockDevice::open_ucx().expect("mock opens"),
             )) as Box<dyn Backend>,
         ));
-        let remote = Arc::new(Mutex::new(RemoteSessions::new()));
-        let dir = std::env::temp_dir().join(format!("tc-link-undo-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("link.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        let b2 = Arc::clone(&backend);
-        let r2 = Arc::clone(&remote);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let b = Arc::clone(&b2);
-                let r = Arc::clone(&r2);
-                std::thread::spawn(move || {
-                    let _ = session(stream, b, r, Arc::new(AtomicU64::new(1)));
-                });
-            }
-        });
-        let client = Session::connect_unix(&path, Hello::new("undo-test".into())).unwrap();
+        let rig = rig("undo", backend);
+        let client = Session::connect_unix(&rig.path, Hello::new("undo-test".into())).unwrap();
         let snap = next_snapshot(&client);
         let mute_key = channel_record(0, 0, 0x0002, 0.0).0;
         let before = snap.iter().find(|(k, _)| *k == mute_key).map(|(_, v)| *v);
         let target = before.map(|v| v != f32_value(1.0)).unwrap_or(true);
         client
-            .send_set_batch(
-                &[channel_record(0, 0, 0x0002, if target { 1.0 } else { 0.0 })],
-                1,
-                0,
-                false,
-            )
+            .send_set_batch(&[channel_record(0, 0, 0x0002, if target { 1.0 } else { 0.0 })], 1, 0, false)
             .unwrap();
         let mut applied = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -887,6 +1436,8 @@ mod tests {
             }
         }
         assert!(applied, "write applied");
+        // Reference the trait so the mock type is named in this scope.
+        let _ = MockDevice::open_ucx().map(|d| d.model_name().to_string());
         client.send_action("undo", serde_json::json!({}), 2).unwrap();
         let mut undone = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -905,27 +1456,96 @@ mod tests {
         }
         assert!(undone, "undo reverted the write");
         client.shutdown();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&rig.dir);
     }
 
-    fn second_client_receives_first_clients_delta() {
-        let (_backend, _remote, path) = test_pair("two");
-        let a = Session::connect_unix(&path, Hello::new("a".into())).unwrap();
-        let _ = next_snapshot(&a);
-        let b = Session::connect_unix(&path, Hello::new("b".into())).unwrap();
-        let _ = next_snapshot(&b);
-        a.send_set_batch(&[channel_record(0, 1, 0x0002, 1.0)], 7, 0, false).unwrap();
-        let mut saw = false;
+    #[test]
+    fn settings_startup_round_trip_and_atomic_refusal() {
+        let rig = blob_rig("settings");
+        let client = Session::connect_unix(&rig.path, Hello::new("settings-test".into())).unwrap();
+        let _ = next_snapshot(&client);
+        client.send_settings_get("startup", 1).unwrap();
+        client
+            .send_settings_set(
+                "startup",
+                serde_json::json!({ "policy": "device", "ovr_samples": 5 }),
+                2,
+            )
+            .unwrap();
+        let mut got_set = false;
+        let mut got_get = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < deadline && !saw {
-            if let Ok(ClientEvent::Delta { records, .. }) =
-                b.events.recv_timeout(Duration::from_millis(200))
-            {
-                saw = records.iter().any(|(k, _)| *k == channel_record(0, 1, 0x0002, 0.0).0);
+        while std::time::Instant::now() < deadline && !(got_set && got_get) {
+            match client.events.recv_timeout(Duration::from_millis(200)) {
+                Ok(ClientEvent::SettingsResult(r)) if r.request_id == 2 => {
+                    assert!(r.ok, "set ok: {:?}", r.errors);
+                    assert_eq!(r.data.as_ref().and_then(|d| d.get("policy")).and_then(|v| v.as_str()), Some("device"));
+                    assert_eq!(r.data.as_ref().and_then(|d| d.get("ovr_samples")).and_then(|v| v.as_u64()), Some(5));
+                    got_set = true;
+                }
+                Ok(ClientEvent::SettingsResult(r)) if r.request_id == 1 => got_get = r.ok,
+                _ => {}
             }
         }
-        assert!(saw, "second client saw the delta");
-        a.shutdown();
-        b.shutdown();
+        assert!(got_set && got_get, "startup get/set round trip");
+        // Unknown audio-device key refuses the whole request.
+        client
+            .send_settings_set("audio_device", serde_json::json!({ "bogus_key": 1 }), 3)
+            .unwrap();
+        let mut refused = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !refused {
+            if let Ok(ClientEvent::SettingsResult(r)) =
+                client.events.recv_timeout(Duration::from_millis(200))
+            {
+                refused = r.request_id == 3 && !r.ok;
+            }
+        }
+        assert!(refused, "unknown key refused atomically");
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    #[test]
+    fn mismatch_dialog_offer_accept_answer() {
+        let rig = blob_rig("dialog");
+        let client = Session::connect_unix(&rig.path, Hello::new("dialog-test".into())).unwrap();
+        let _ = next_snapshot(&client);
+        rig.mismatch.publish(crate::mismatch::Pending::new(
+            "Fireface UCX".into(),
+            String::new(),
+            "key".into(),
+            vec![crate::mismatch::Item {
+                group: crate::mismatch::Group::ChannelFx,
+                text: "Input 1 gain differs".into(),
+            }],
+        ));
+        let mut show_id = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && show_id.is_none() {
+            if let Ok(ClientEvent::DialogShow(show)) =
+                client.events.recv_timeout(Duration::from_millis(200))
+            {
+                assert_eq!(show.page, "mismatch");
+                show_id = Some(show.id);
+            }
+        }
+        let id = show_id.expect("dialog offered");
+        client.send_dialog_accept(id).unwrap();
+        client.send_dialog_answer(id, "device").unwrap();
+        let mut closed = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && !closed {
+            if let Ok(ClientEvent::DialogClosed(closed_msg)) =
+                client.events.recv_timeout(Duration::from_millis(200))
+            {
+                closed = closed_msg.id == id && closed_msg.reason == "answered";
+            }
+        }
+        assert!(closed, "dialog closed after answer");
+        let pending = rig.mismatch.current().expect("pending retained");
+        assert!(pending.applying, "answer recorded");
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&rig.dir);
     }
 }

@@ -30,11 +30,32 @@ struct Shared {
     connected: bool,
     notice: Option<String>,
     pending_export: Option<String>,
+    settings: std::collections::HashMap<String, (u64, serde_json::Value)>,
+    dialog: Option<(u64, String, serde_json::Value)>,
+    snapshot_names: [String; 8],
+}
+
+pub enum Outbound {
+    Action { name: String, params: serde_json::Value },
+    SettingsGet { page: String },
+    SettingsSet { page: String, change: serde_json::Value },
+    DialogAccept(u64),
+    DialogAnswer { id: u64, choice: String },
+    RenameSnapshot { slot: usize, name: String },
+}
+
+pub struct LinkUpdate {
+    pub scene: Scene,
+    pub connected: bool,
+    pub notice: Option<String>,
+    pub settings: std::collections::HashMap<String, (u64, serde_json::Value)>,
+    pub dialog: Option<(u64, String, serde_json::Value)>,
+    pub snapshot_names: [String; 8],
 }
 
 pub struct LinkHandle {
     shared: Arc<Mutex<Shared>>,
-    action_tx: std::sync::mpsc::Sender<(String, serde_json::Value)>,
+    action_tx: std::sync::mpsc::Sender<Outbound>,
 }
 
 pub struct LinkInit {
@@ -45,7 +66,31 @@ pub struct LinkInit {
 impl LinkHandle {
     /// Queue one named action for the session thread.
     pub fn action(&self, name: &str, params: serde_json::Value) {
-        let _ = self.action_tx.send((name.to_string(), params));
+        let _ = self.action_tx.send(Outbound::Action { name: name.to_string(), params });
+    }
+
+    pub fn settings_get(&self, page: &str) {
+        let _ = self.action_tx.send(Outbound::SettingsGet { page: page.to_string() });
+    }
+
+    pub fn settings_set(&self, page: &str, change: serde_json::Value) {
+        let _ = self.action_tx.send(Outbound::SettingsSet { page: page.to_string(), change });
+    }
+
+    pub fn dialog_accept(&self, id: u64) {
+        let _ = self.action_tx.send(Outbound::DialogAccept(id));
+    }
+
+    pub fn dialog_answer(&self, id: u64, choice: &str) {
+        let _ = self
+            .action_tx
+            .send(Outbound::DialogAnswer { id, choice: choice.to_string() });
+    }
+
+    pub fn rename_snapshot(&self, slot: usize, name: &str) {
+        let _ = self
+            .action_tx
+            .send(Outbound::RenameSnapshot { slot, name: name.to_string() });
     }
 
     /// Take a completed scene export document, if one arrived.
@@ -53,15 +98,22 @@ impl LinkHandle {
         self.shared.lock().unwrap().pending_export.take()
     }
 
-    /// The next published scene, if the session thread moved since the
-    /// last pull: (scene, connected, one-shot notice).
-    pub fn take_update(&self) -> Option<(Scene, bool, Option<String>)> {
+    /// The next published state, if the session thread moved since the
+    /// last pull.
+    pub fn take_update(&self) -> Option<LinkUpdate> {
         let mut shared = self.shared.lock().unwrap();
         if shared.generation == shared.seen && shared.notice.is_none() {
             return None;
         }
         shared.seen = shared.generation;
-        Some((shared.scene.clone(), shared.connected, shared.notice.take()))
+        Some(LinkUpdate {
+            scene: shared.scene.clone(),
+            connected: shared.connected,
+            notice: shared.notice.take(),
+            settings: shared.settings.clone(),
+            dialog: shared.dialog.clone(),
+            snapshot_names: shared.snapshot_names.clone(),
+        })
     }
 }
 
@@ -144,6 +196,9 @@ pub fn connect(path: &Path) -> Result<LinkInit, String> {
         connected: true,
         notice: None,
         pending_export: None,
+        settings: std::collections::HashMap::new(),
+        dialog: None,
+        snapshot_names: Default::default(),
     }));
     let (commands, inbox) = crate::device_service::CommandSender::pair();
     let info = {
@@ -163,7 +218,7 @@ pub fn connect(path: &Path) -> Result<LinkInit, String> {
         commands,
         Arc::clone(&meters),
     ));
-    let (action_tx, action_rx) = std::sync::mpsc::channel();
+    let (action_tx, action_rx) = std::sync::mpsc::channel::<Outbound>();
     let handle = LinkHandle { shared: Arc::clone(&shared), action_tx };
     let owned_path = path.to_path_buf();
     std::thread::spawn(move || {
@@ -175,10 +230,64 @@ pub fn connect(path: &Path) -> Result<LinkInit, String> {
 fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>) {
     let list: Vec<Record> = records.iter().map(|(k, v)| (*k, *v)).collect();
     let scene = totalcontrol_link::project::records_to_scene(model, &list);
+    let names = snapshot_names(records);
     let mut shared = shared.lock().unwrap();
     shared.scene = scene;
+    shared.snapshot_names = names;
     shared.generation += 1;
     shared.connected = true;
+}
+
+/// The eight snapshot slot names from the served block-5 name buffers.
+fn snapshot_names(
+    records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+) -> [String; 8] {
+    std::array::from_fn(|slot| {
+        let mut buf = [0u8; 32];
+        for chunk in 0..8 {
+            let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
+            if let Some(value) = records.get(&totalcontrol_link::payload::block5_record(property, [0u8; 4]).0) {
+                buf[chunk * 4..chunk * 4 + 4].copy_from_slice(value);
+            }
+        }
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(32);
+        String::from_utf8_lossy(&buf[..end]).trim_end().to_string()
+    })
+}
+
+fn rename_snapshot_records(
+    session: &Session,
+    records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    slot: usize,
+    name: &str,
+    writes: &mut WriteState,
+) {
+    if slot >= 8 {
+        return;
+    }
+    // Current 32-byte buffer from served records; replace prefix+terminator.
+    let mut buf = [0u8; 32];
+    for chunk in 0..8 {
+        let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
+        if let Some(value) = records.get(&totalcontrol_link::payload::block5_record(property, [0u8; 4]).0) {
+            buf[chunk * 4..chunk * 4 + 4].copy_from_slice(value);
+        }
+    }
+    for (i, b) in name.bytes().take(31).enumerate() {
+        buf[i] = b;
+    }
+    if name.len() < 32 {
+        buf[name.len()] = 0;
+    }
+    let mut chunk_records = Vec::with_capacity(8);
+    for chunk in 0..8 {
+        let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
+        let mut value = [0u8; 4];
+        value.copy_from_slice(&buf[chunk * 4..chunk * 4 + 4]);
+        chunk_records.push(totalcontrol_link::payload::block5_record(property, value));
+    }
+    writes.next_request += 1;
+    let _ = session.send_set_batch(&chunk_records, writes.next_request, 0, false);
 }
 
 fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &totalcontrol_link::payload::MeterFrame) {
@@ -216,13 +325,33 @@ fn session_loop(
     shared: Arc<Mutex<Shared>>,
     meters: Arc<Mutex<crate::device_service::MeterSnapshot>>,
     inbox: Arc<crate::device_service::CommandInbox>,
-    action_rx: std::sync::mpsc::Receiver<(String, serde_json::Value)>,
+    action_rx: std::sync::mpsc::Receiver<Outbound>,
 ) {
     let mut writes = WriteState::default();
     loop {
-        while let Ok((name, params)) = action_rx.try_recv() {
+        while let Ok(outbound) = action_rx.try_recv() {
             writes.next_request += 1;
-            let _ = session.send_action(&name, params, writes.next_request);
+            let request_id = writes.next_request;
+            match outbound {
+                Outbound::Action { name, params } => {
+                    let _ = session.send_action(&name, params, request_id);
+                }
+                Outbound::SettingsGet { page } => {
+                    let _ = session.send_settings_get(&page, request_id);
+                }
+                Outbound::SettingsSet { page, change } => {
+                    let _ = session.send_settings_set(&page, change, request_id);
+                }
+                Outbound::DialogAccept(id) => {
+                    let _ = session.send_dialog_accept(id);
+                }
+                Outbound::DialogAnswer { id, choice } => {
+                    let _ = session.send_dialog_answer(id, &choice);
+                }
+                Outbound::RenameSnapshot { slot, name } => {
+                    rename_snapshot_records(&session, &records, slot, &name, &mut writes);
+                }
+            }
         }
         drain_writes(&inbox, &session, &shared, &mut writes, &model);
         match session.events.recv_timeout(Duration::from_millis(5)) {
@@ -237,6 +366,35 @@ fn session_loop(
                 publish(&shared, &model, &records);
             }
             Ok(ClientEvent::Meters(frame)) => write_meters(&meters, &frame),
+            Ok(ClientEvent::SettingsResult(result)) => {
+                if result.ok {
+                    if let Some(data) = result.data {
+                        let mut shared = shared.lock().unwrap();
+                        shared
+                            .settings
+                            .insert(result.page.clone(), (result.revision, data));
+                        shared.generation += 1;
+                    }
+                }
+            }
+            Ok(ClientEvent::Event(event)) if event.kind == "settings_changed" => {
+                if let Some(page) = event.detail.get("page").and_then(|v| v.as_str()) {
+                    writes.next_request += 1;
+                    let _ = session.send_settings_get(page, writes.next_request);
+                }
+            }
+            Ok(ClientEvent::DialogShow(show)) => {
+                let mut shared = shared.lock().unwrap();
+                shared.dialog = Some((show.id, show.page, show.payload));
+                shared.generation += 1;
+            }
+            Ok(ClientEvent::DialogClosed(closed)) => {
+                let mut shared = shared.lock().unwrap();
+                if shared.dialog.as_ref().is_some_and(|(id, _, _)| *id == closed.id) {
+                    shared.dialog = None;
+                }
+                shared.generation += 1;
+            }
             Ok(ClientEvent::ActionResult(result)) => {
                 if let Some(data) = result.data {
                     shared.lock().unwrap().pending_export = Some(data);

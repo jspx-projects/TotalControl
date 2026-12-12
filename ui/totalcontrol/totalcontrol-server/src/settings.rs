@@ -592,6 +592,70 @@ fn device_answer(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Apply one audio-engine preference change (settings socket `engine`
+/// op and the link settings plane share this path).
+pub fn apply_engine_change(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    settings: &Arc<Mutex<TcsSettings>>,
+    change: &Value,
+) -> Result<(), String> {
+    let mut state = match settings.lock() {
+        Ok(state) => state,
+        Err(_) => return Err("the settings lock is poisoned".into()),
+    };
+    if let Some(rate) = change.get("desired_rate") {
+        let rate = rate.as_u64().map(|value| value as u32).filter(|value| *value > 0);
+        state.set_desired_rate(rate);
+        if let Some(rate) = rate {
+            if let Err(error) = apply_desired_rate(backend, rate) {
+                log::warn!("desired rate not confirmed: {error}");
+            }
+        }
+    }
+    // Quantum changes land only while idle. While a stream runs the
+    // value is stored and applies at the next start; writing the graph
+    // default or forcing a re-prepare mid-playback would renegotiate the
+    // running graph.
+    let stream_running = served_card_id(backend)
+        .and_then(|card_id| pw_clock::card_stream(&card_id))
+        .is_some();
+    let mut quantum_to_apply = None;
+    if let Some(quantum) = change.get("desired_quantum") {
+        let quantum = quantum
+            .as_u64()
+            .map(|value| value as u32)
+            .filter(|value| *value > 0);
+        state.set_desired_quantum(quantum);
+        if let Some(quantum) = quantum {
+            if !stream_running {
+                if let Err(error) = pw_clock::set_default_quantum(quantum) {
+                    log::warn!("setting the graph default quantum failed: {error}");
+                }
+                quantum_to_apply = Some(quantum);
+            }
+        }
+    }
+    if let Some(enabled) = change.get("source_rate_lock").and_then(Value::as_bool) {
+        state.set_source_rate_lock(enabled);
+        if enabled && !stream_running {
+            if let Some(safe) =
+                ensure_safe_quantum(backend, &mut state, source_or_graph_rate(), false)
+            {
+                quantum_to_apply = Some(safe);
+            }
+        }
+    }
+    if let Err(error) = state.save() {
+        log::warn!("tcs settings write failed: {error}");
+    }
+    drop(state);
+    if let Some(quantum) = quantum_to_apply {
+        let _ = apply_quantum_transfer(backend, quantum);
+    }
+    Ok(())
+}
+
+
 fn respond(
     line: &str,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
@@ -670,60 +734,10 @@ fn respond(
         }
     } else if op == Some("engine") {
         let change = request.get("change").cloned().unwrap_or(Value::Null);
-        let mut state = match settings.lock() {
-            Ok(state) => state,
-            Err(_) => return json!({"ok": false, "error": "the settings lock is poisoned"}),
-        };
-        if let Some(rate) = change.get("desired_rate") {
-            let rate = rate.as_u64().map(|value| value as u32).filter(|value| *value > 0);
-            state.set_desired_rate(rate);
-            if let Some(rate) = rate {
-                if let Err(error) = apply_desired_rate(backend, rate) {
-                    log::warn!("desired rate not confirmed: {error}");
-                }
-            }
+        match apply_engine_change(backend, settings, &change) {
+            Ok(()) => device_answer(backend, present, last_error),
+            Err(error) => json!({"ok": false, "error": error}),
         }
-        // Quantum changes land only while idle. While a stream runs the
-        // value is stored and applies at the next start; writing the graph
-        // default or forcing a re-prepare mid-playback would renegotiate the
-        // running graph.
-        let stream_running = served_card_id(backend)
-            .and_then(|card_id| pw_clock::card_stream(&card_id))
-            .is_some();
-        let mut quantum_to_apply = None;
-        if let Some(quantum) = change.get("desired_quantum") {
-            let quantum = quantum
-                .as_u64()
-                .map(|value| value as u32)
-                .filter(|value| *value > 0);
-            state.set_desired_quantum(quantum);
-            if let Some(quantum) = quantum {
-                if !stream_running {
-                    if let Err(error) = pw_clock::set_default_quantum(quantum) {
-                        log::warn!("setting the graph default quantum failed: {error}");
-                    }
-                    quantum_to_apply = Some(quantum);
-                }
-            }
-        }
-        if let Some(enabled) = change.get("source_rate_lock").and_then(Value::as_bool) {
-            state.set_source_rate_lock(enabled);
-            if enabled && !stream_running {
-                if let Some(safe) =
-                    ensure_safe_quantum(backend, &mut state, source_or_graph_rate(), false)
-                {
-                    quantum_to_apply = Some(safe);
-                }
-            }
-        }
-        if let Err(error) = state.save() {
-            log::warn!("tcs settings write failed: {error}");
-        }
-        drop(state);
-        if let Some(quantum) = quantum_to_apply {
-            let _ = apply_quantum_transfer(backend, quantum);
-        }
-        device_answer(backend, present, last_error)
     } else if op == Some("switch") {
         let model = request.get("model").and_then(Value::as_str).unwrap_or("");
         let serial = request.get("serial").and_then(Value::as_str);

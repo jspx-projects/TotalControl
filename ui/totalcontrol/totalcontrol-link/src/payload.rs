@@ -102,6 +102,55 @@ pub struct ActionResult {
     pub data: Option<String>,
 }
 
+/// One settings-plane request (CLIENT-SPEC §9).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsRequest {
+    pub request_id: u64,
+    /// `get` or `set`.
+    pub op: String,
+    pub page: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<serde_json::Value>,
+}
+
+/// The result of one settings-plane request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsResult {
+    pub request_id: u64,
+    pub op: String,
+    pub page: String,
+    pub ok: bool,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// One dialog offer (CLIENT-SPEC §11).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DialogShow {
+    pub id: u64,
+    pub page: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+/// The user's answer to one dialog instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DialogAnswerMsg {
+    pub id: u64,
+    pub choice: String,
+}
+
+/// One dialog instance ended.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DialogClosedMsg {
+    pub id: u64,
+    /// `answered`, `superseded`, or `presenter_lost`.
+    pub reason: String,
+}
+
 /// One `Ack` outcome (CLIENT-SPEC §5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -230,6 +279,17 @@ pub fn block3_record(property: u16, value: f32) -> Record {
     key[0..2].copy_from_slice(&property.to_le_bytes());
     key[2..4].copy_from_slice(&element.to_le_bytes());
     (key, crate::record::f32_value(value))
+}
+
+/// Encode one block-5 table record.  The record group follows the
+/// table index: group = 1 ^ parity(property).
+pub fn block5_record(property: u16, value: crate::record::Value) -> Record {
+    let group = 1 ^ parity(property);
+    let element = 0x5000u16 | (group << 15);
+    let mut key = [0u8; 4];
+    key[0..2].copy_from_slice(&property.to_le_bytes());
+    key[2..4].copy_from_slice(&element.to_le_bytes());
+    (key, value)
 }
 
 /// Encode one mixer-cell field write as a record.

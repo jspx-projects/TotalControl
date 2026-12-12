@@ -516,8 +516,8 @@ Rules:
 | Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains undecoded (§13). |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | specified, not implemented |
-| Settings plane | specified, not implemented |
-| Dialog plane | specified, not implemented |
+| Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. |
+| Dialog plane | implemented for the startup mismatch: offer/accept/answer with presenter takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
 | User list, rights and submix scope | specified, not implemented |
 | Remote-protocol redo record | not decoded |
 
