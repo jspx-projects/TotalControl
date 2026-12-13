@@ -540,3 +540,6 @@ Rules:
 | Journal bound and persistence | Entry count bound, and whether the journal survives a TCS restart. |
 | Credential storage form | Token at rest in TCS settings: plain, or hashed. The challenge-response proof (§2) works over a hash of the token. |
 | Transport encryption for non-loopback TCP | TLS for the link listener, or a deployment rule that requires a secure tunnel. §2 defines the trusted-network assumption until then. |
+| Originator echo and Ack cursor rule | Decided 2026-12-13 (`GUI-TCS-LINK-DESIGN.md` §18, decisions 1–2). Implementation slice H32 amends §4/§5: every session receives every changed record, Ack is correlation only, gap means base ahead of cursor. |
+| Link keepalive and outbound queue bounds | Decided 2026-12-13 (§18 decisions 4–6). Implementation slice H32: 1 Hz client Ping, any-frame liveness, bounded per-session queues with latest-meter coalescing. |
+| Mismatch reference snapshot | Decided 2026-12-13 (§18 decision 12). Implementation slice H33 sends the snapshot at connect while a question is pending and amends the withholding sentence in §11. |
