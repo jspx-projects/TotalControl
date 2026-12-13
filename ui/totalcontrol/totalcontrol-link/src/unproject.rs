@@ -118,8 +118,9 @@ fn playback_records(out: &mut Vec<Record>, c: &PlaybackChannel) {
     out.push(channel_record(1, i as u8, 0x0011, c.talkback_select as f32));
 }
 
-fn output_records(out: &mut Vec<Record>, c: &OutputChannel) {
-    let i = c.id;
+fn output_records(out: &mut Vec<Record>, order: &[usize], c: &OutputChannel) {
+    // Wire records address outputs by display channel.
+    let i = crate::project::to_display_channel(order, c.id);
     name_records(out, 2, i, &c.name);
     out.push(channel_record(2, i as u8, 0x0002, on(c.mute)));
     out.push(channel_record(2, i as u8, 0x0003, c.fx_return_db));
@@ -219,9 +220,14 @@ fn cell_records(out: &mut Vec<Record>, scene: &Scene) {
     }
 }
 
-fn block3_records(out: &mut Vec<Record>, scene: &Scene) {
+fn block3_records(out: &mut Vec<Record>, order: &[usize], scene: &Scene) {
     let s = &scene.settings;
-    let opt = |v: Option<usize>| v.map(|x| x as f32).unwrap_or(-1.0);
+    // Assignment values are internal pairs in typed settings.
+    // The wire carries display pairs.
+    let opt = |v: Option<usize>| {
+        v.map(|pair| crate::project::to_display_pair(order, pair) as f32)
+            .unwrap_or(-1.0)
+    };
     out.push(block3_record(0x0010, on(s.speaker_b_linked)));
     out.push(block3_record(0x0011, opt(s.main_out)));
     out.push(block3_record(0x0012, opt(s.main_b_out)));
@@ -230,7 +236,12 @@ fn block3_records(out: &mut Vec<Record>, scene: &Scene) {
     out.push(block3_record(0x0015, opt(s.phones_3_out)));
     out.push(block3_record(0x0016, opt(s.phones_4_out)));
     out.push(block3_record(0x0017, on(s.speaker_b)));
-    let cued = scene.outputs.iter().find(|o| o.cue).map(|o| o.id as f32).unwrap_or(-1.0);
+    let cued = scene
+        .outputs
+        .iter()
+        .find(|o| o.cue)
+        .map(|o| crate::project::to_display_channel(order, o.id) as f32)
+        .unwrap_or(-1.0);
     out.push(block3_record(0x0018, cued));
     out.push(block3_record(0x0019, s.cue_target_pair.map(|p| (p + 1) as f32).unwrap_or(0.0)));
     out.push(block3_record(0x001a, on(s.dim)));
@@ -283,6 +294,7 @@ fn echo_records(out: &mut Vec<Record>, echo: &Echo) {
 
 /// Emit the complete record set for one typed scene.
 pub fn scene_to_records(scene: &Scene) -> Vec<Record> {
+    let order = crate::project::display_order(&scene.model);
     let mut out = Vec::new();
     for (pair, c) in scene.inputs.iter().enumerate() {
         if pair % 2 == 0 {
@@ -297,12 +309,17 @@ pub fn scene_to_records(scene: &Scene) -> Vec<Record> {
     for (pair, c) in scene.outputs.iter().enumerate() {
         if pair % 2 == 0 {
             let linked = scene.settings.output_link.get(pair / 2).copied().unwrap_or(false);
-            out.push(channel_record(2, c.id as u8, 0x0000, on(linked)));
+            out.push(channel_record(
+                2,
+                crate::project::to_display_channel(&order, c.id) as u8,
+                0x0000,
+                on(linked),
+            ));
         }
-        output_records(&mut out, c);
+        output_records(&mut out, &order, c);
     }
     cell_records(&mut out, scene);
-    block3_records(&mut out, scene);
+    block3_records(&mut out, &order, scene);
     out
 }
 

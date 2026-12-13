@@ -126,10 +126,17 @@ impl LinkHandle {
 }
 
 fn instance_id() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("gui-{}-{}", std::process::id(), now.as_micros())
+    // One id per process, stable across reconnects.
+    // The server dedupes retries by (instance id, request id).
+    static INSTANCE_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    INSTANCE_ID
+        .get_or_init(|| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            format!("gui-{}-{}", std::process::id(), now.as_micros())
+        })
+        .clone()
 }
 
 fn mock_handle(model: &str) -> DeviceHandle {
@@ -360,7 +367,29 @@ fn session_loop(
     action_rx: std::sync::mpsc::Receiver<Outbound>,
 ) {
     let mut writes = WriteState::default();
+    let mut last_ping = Instant::now();
+    let mut last_rx = Instant::now();
     loop {
+        if last_ping.elapsed() >= Duration::from_secs(1) {
+            let _ = session.ping();
+            last_ping = Instant::now();
+        }
+        if last_rx.elapsed() > Duration::from_secs(3) {
+            // No server frame of any kind for 3 s: the connection is
+            // dead or half-open. Reconnect; the snapshot re-syncs.
+            session.shutdown();
+            match reconnect(&path) {
+                Some(s) => {
+                    session = s;
+                    last_rx = Instant::now();
+                    last_ping = Instant::now();
+                }
+                None => {
+                    mark_disconnected(&shared);
+                    return;
+                }
+            }
+        }
         while let Ok(outbound) = action_rx.try_recv() {
             writes.next_request += 1;
             let request_id = writes.next_request;
@@ -385,17 +414,31 @@ fn session_loop(
                 }
             }
         }
-        drain_writes(&inbox, &session, &shared, &mut writes, &model);
-        match session.events.recv_timeout(Duration::from_millis(5)) {
+        drain_writes(&inbox, &session, &shared, &mut writes, &model, &mut records);
+        let ev = session.events.recv_timeout(Duration::from_millis(5));
+        if ev.is_ok() {
+            last_rx = Instant::now();
+        }
+        match ev {
             Ok(ClientEvent::Snapshot { records: snap, .. }) => {
                 records = snap.into_iter().collect();
+                writes.pending.clear();
                 publish(&shared, &model, &records);
             }
             Ok(ClientEvent::Delta { records: delta, .. }) => {
+                let confirmed: Vec<_> = delta.iter().map(|(k, _)| *k).collect();
                 for (k, v) in delta {
                     records.insert(k, v);
                 }
+                // Echoed keys are confirmed. Drop them from pending.
+                for (_, entries) in writes.pending.iter_mut() {
+                    entries.retain(|(k, _, _)| !confirmed.contains(k));
+                }
+                writes.pending.retain(|(_, entries)| !entries.is_empty());
                 publish(&shared, &model, &records);
+            }
+            Ok(ClientEvent::Ack(ack)) => {
+                handle_ack(&mut records, &shared, &model, &mut writes, &ack);
             }
             Ok(ClientEvent::Meters(frame)) => write_meters(&meters, &frame),
             Ok(ClientEvent::SettingsResult(result)) => {
@@ -517,12 +560,16 @@ struct WriteState {
     last_write: Option<Instant>,
     last_key: Option<(u8, usize, usize)>,
     noticed_drop: bool,
+    /// Provisional writes awaiting their Ack:
+    /// request id -> (key, provisional value, confirmed value before it).
+    pending: Vec<(u64, Vec<(totalcontrol_link::record::Key, totalcontrol_link::record::Value, Option<totalcontrol_link::record::Value>)>)>,
 }
 
 fn volume_record(
     channel: totalcontrol_core::ChannelId,
     output: usize,
     value: f32,
+    order: &[usize],
 ) -> totalcontrol_link::record::Record {
     use totalcontrol_core::ChannelId;
     let db = if value <= 0.0 {
@@ -537,21 +584,66 @@ fn volume_record(
         ChannelId::Playback(i) => {
             totalcontrol_link::payload::cell_level_record((output * 2) as u8, i as u8, true, db)
         }
-        ChannelId::Output(i) => totalcontrol_link::payload::fader_record(i as u8, 0, db),
+        ChannelId::Output(i) => totalcontrol_link::payload::fader_record(
+            totalcontrol_link::project::to_display_channel(order, i) as u8,
+            0,
+            db,
+        ),
     }
 }
 
 fn mute_record(
     channel: totalcontrol_core::ChannelId,
     mute: bool,
+    order: &[usize],
 ) -> totalcontrol_link::record::Record {
     use totalcontrol_core::ChannelId;
     let (block, index) = match channel {
         ChannelId::Input(i) => (0u8, i),
         ChannelId::Playback(i) => (1u8, i),
-        ChannelId::Output(i) => (2u8, i),
+        ChannelId::Output(i) => (2u8, totalcontrol_link::project::to_display_channel(order, i)),
     };
     totalcontrol_link::payload::channel_record(block, index as u8, 0x0002, if mute { 1.0 } else { 0.0 })
+}
+
+fn records_map_insert(
+    records: &mut BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    key: totalcontrol_link::record::Key,
+    value: totalcontrol_link::record::Value,
+) -> Option<totalcontrol_link::record::Value> {
+    records.insert(key, value)
+}
+
+/// Settle provisional writes against one Ack.
+/// Applied keeps the provisional values. Refused rolls back
+/// only keys still holding the provisional value.
+fn handle_ack(
+    records: &mut BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    shared: &Arc<Mutex<Shared>>,
+    model: &str,
+    writes: &mut WriteState,
+    ack: &totalcontrol_link::Ack,
+) {
+    use totalcontrol_link::AckOutcome;
+    let Some(pos) = writes.pending.iter().position(|(id, _)| *id == ack.request_id) else {
+        return;
+    };
+    let (_, entries) = writes.pending.remove(pos);
+    if matches!(ack.outcome, AckOutcome::Refused) {
+        for (key, provisional, previous) in entries {
+            if records.get(&key) == Some(&provisional) {
+                match previous {
+                    Some(value) => {
+                        records.insert(key, value);
+                    }
+                    None => {
+                        records.remove(&key);
+                    }
+                }
+            }
+        }
+        publish(shared, model, records);
+    }
 }
 
 fn drain_writes(
@@ -560,12 +652,16 @@ fn drain_writes(
     shared: &Arc<Mutex<Shared>>,
     state: &mut WriteState,
     model: &str,
+    confirmed: &mut BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
 ) {
     use crate::device_service::Command;
     let commands = inbox.drain();
     if commands.is_empty() {
         return;
     }
+    // Output wire channels are display-addressed.
+    // GUI channel ids are internal.
+    let order = totalcontrol_link::project::display_order(model);
     let mut records: Vec<totalcontrol_link::record::Record> = Vec::new();
     let mut pending_actions: Vec<RecorderAction> = Vec::new();
     let mut gesture_key: Option<(u8, usize, usize)> = None;
@@ -578,10 +674,10 @@ fn drain_writes(
                     ChannelId::Playback(i) => (1, i, output),
                     ChannelId::Output(i) => (2, i, output),
                 });
-                records.push(volume_record(channel, output, value));
+                records.push(volume_record(channel, output, value, &order));
             }
             Command::SetMute(channel, mute) => {
-                records.push(mute_record(channel, mute));
+                records.push(mute_record(channel, mute, &order));
             }
             Command::ApplyScene(_) => {
                 note_once(shared, state, "Scene apply arrives in slice 3.");
@@ -619,7 +715,17 @@ fn drain_writes(
     state.next_request += 1;
     if !records.is_empty() {
         state.next_request += 1;
-        let _ = session.send_set_batch(&records, state.next_request, state.gesture_id, false);
+        let request_id = state.next_request;
+        // Provisional apply: show our own write at once.
+        // The echo delta confirms it. A refusal rolls back.
+        let mut pending_entries = Vec::with_capacity(records.len());
+        for (k, v) in &records {
+            let previous = records_map_insert(confirmed, *k, *v);
+            pending_entries.push((*k, *v, previous));
+        }
+        state.pending.push((request_id, pending_entries));
+        publish(shared, model, confirmed);
+        let _ = session.send_set_batch(&records, request_id, state.gesture_id, false);
     }
     for action in pending_actions {
         state.next_request += 1;

@@ -102,6 +102,7 @@ pub fn serve(
     mismatch: Arc<MismatchSlot>,
     settings: Arc<Mutex<TcsSettings>>,
     sync_error: Arc<Mutex<Option<String>>>,
+    writers: crate::link::Writers,
     simulated: bool,
 ) {
     SIMULATED.store(simulated, Ordering::SeqCst);
@@ -142,6 +143,7 @@ pub fn serve(
                 let mismatch = Arc::clone(&mismatch);
                 let settings = Arc::clone(&settings);
                 let sync_error = Arc::clone(&sync_error);
+                let writers = Arc::clone(&writers);
                 std::thread::Builder::new()
                     .name("totalcontrol-settings-request".into())
                     .spawn(move || {
@@ -156,6 +158,7 @@ pub fn serve(
                             &mismatch,
                             &settings,
                             &sync_error,
+                            &writers,
                         );
                     })
                     .ok();
@@ -177,6 +180,7 @@ fn answer(
     mismatch: &Arc<MismatchSlot>,
     settings: &Arc<Mutex<TcsSettings>>,
     sync_error: &Arc<Mutex<Option<String>>>,
+    writers: &crate::link::Writers,
 ) {
     let mut reader = BufReader::new(&stream);
     let mut line = String::new();
@@ -194,6 +198,7 @@ fn answer(
         mismatch,
         settings,
         sync_error,
+        writers,
     );
     let mut stream = stream;
     let _ = stream.write_all(response.to_string().as_bytes());
@@ -667,6 +672,7 @@ fn respond(
     mismatch: &Arc<MismatchSlot>,
     settings: &Arc<Mutex<TcsSettings>>,
     sync_error: &Arc<Mutex<Option<String>>>,
+    writers: &crate::link::Writers,
 ) -> Value {
     let request: Value = match serde_json::from_str(line) {
         Ok(request) => request,
@@ -748,7 +754,10 @@ fn respond(
             match state.replace_users(arr) {
                 Ok(()) => {
                     let _ = state.save();
-                    json!({ "ok": true, "users": state.public_users() })
+                    let users = state.public_users();
+                    drop(state);
+                    crate::link::close_authenticated_sessions(writers);
+                    json!({ "ok": true, "users": users })
                 }
                 Err(error) => json!({ "ok": false, "error": error }),
             }
@@ -945,6 +954,7 @@ mod tests {
             &mismatch(),
             &tcs_settings(),
             &sync_error(),
+            &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(*calls.lock().unwrap(), vec!["uc".to_string()]);
         assert_eq!(answer["pid"], serde_json::json!(std::process::id()));
@@ -969,6 +979,7 @@ mod tests {
             &mismatch(),
             &tcs_settings(),
             &sync_error(),
+            &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
         assert_eq!(
@@ -992,6 +1003,7 @@ mod tests {
             &mismatch(),
             &tcs_settings(),
             &sync_error(),
+            &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
         assert_eq!(
@@ -1020,6 +1032,7 @@ mod tests {
             &mismatch(),
             &tcs_settings(),
             &sync_error(),
+            &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["remote"]["endpoint"], serde_json::json!(ENDPOINT));
         assert_eq!(
@@ -1053,6 +1066,7 @@ mod tests {
             &slot,
             &tcs_settings(),
             &sync_error(),
+            &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
         assert_eq!(answer["mismatch"]["model"], "Fireface UCX");
@@ -1072,6 +1086,7 @@ mod tests {
             &slot,
             &tcs_settings(),
             &sync_error(),
+            &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(true));
         assert_eq!(
@@ -1142,6 +1157,7 @@ mod tests {
             &slot,
             &settings,
             &sync_error(),
+            &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(true));
         assert_eq!(
@@ -1164,6 +1180,7 @@ mod tests {
             &mismatch(),
             &tcs_settings(),
             &sync_error(),
+            &std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         assert_eq!(answer["ok"], serde_json::json!(false));
     }

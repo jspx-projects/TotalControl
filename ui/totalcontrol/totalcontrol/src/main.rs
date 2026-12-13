@@ -2152,6 +2152,17 @@ fn spawn_supervisor(
     });
 }
 
+/// Random per-process epoch base. A restart never reuses an
+/// epoch value, so stale client cursors and queued writes
+/// cannot match by coincidence.
+fn boot_epoch_base() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    ((std::process::id() as u64) << 32) ^ nanos | 1
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
@@ -2262,7 +2273,7 @@ fn main() {
     let save_now = Arc::new(AtomicBool::new(false));
     let udp_stop = Arc::new(AtomicBool::new(false));
     let udp_done = Arc::new(AtomicBool::new(false));
-    let session_epoch = Arc::new(AtomicU64::new(0));
+    let session_epoch = Arc::new(AtomicU64::new(boot_epoch_base()));
     let state_fetch_waiting = Arc::new(AtomicUsize::new(0));
     let apply_barrier = Arc::new(remote_session::ApplyBarrier::new());
     let control = Arc::new(Mutex::new(http::ControlRegistry::new()));
@@ -2337,6 +2348,7 @@ fn main() {
         Arc::clone(&sync_error),
         Arc::clone(&last_error),
     );
+    let link_writers: totalcontrol::link::Writers = Arc::new(Mutex::new(Vec::new()));
     totalcontrol::settings::serve(
         Arc::clone(&backend),
         config.http.clone(),
@@ -2347,6 +2359,7 @@ fn main() {
         Arc::clone(&mismatch),
         Arc::clone(&tcs_settings),
         Arc::clone(&sync_error),
+        Arc::clone(&link_writers),
         config.core.as_deref() == Some("mock"),
     );
     {
@@ -2362,8 +2375,6 @@ fn main() {
             Arc::clone(&tcs_settings),
             Arc::clone(&engine_shared),
         );
-        let link_writers: totalcontrol::link::Writers =
-            Arc::new(Mutex::new(Vec::new()));
         totalcontrol::surfaces::spawn(
             Arc::clone(&backend),
             Arc::clone(&remote),

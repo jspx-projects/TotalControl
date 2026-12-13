@@ -376,14 +376,11 @@ impl RemoteSessions {
                         }
                     }
                 }
-                Some(OriginTag::Link(id)) => {
-                    if let Some(cursor) = self.links.get_mut(&id) {
-                        if *cursor == index {
-                            *cursor = index + 1;
-                        }
-                    }
-                }
-                Some(OriginTag::Osc) | Some(OriginTag::Midi) | None => {}
+                // Link origins carry no delivery state.
+                Some(OriginTag::Osc)
+                | Some(OriginTag::Midi)
+                | Some(OriginTag::Link(_))
+                | None => {}
             }
             self.changes.push_back(Change {
                 index,
@@ -400,11 +397,12 @@ impl RemoteSessions {
 
     /// Append the records one set produced.
     ///
-    /// `direct` is the set's own parameter keys.  A direct record is withheld
-    /// from the session that wrote it, exactly like [`Self::record`] with an
-    /// origin.  Every other record in the delta is derived by the transition
-    /// (a relink, a cue target, a Main row) and reaches every session,
-    /// including the origin: the writer never saw it and cannot invent it.
+    /// For a Remote origin, `direct` is the set's own parameter keys.
+    /// A direct record is withheld from the session that wrote it.
+    /// For a native link origin, every record reaches every session,
+    /// including the origin: the link client confirms its own writes
+    /// by the echo delta, and the server keeps no per-session origin
+    /// state for delivery.
     pub fn record_apply(&mut self, records: &[Record], origin: u16, direct: &[Key]) {
         self.record_apply_tagged(records, OriginTag::Remote(origin), direct);
     }
@@ -416,7 +414,12 @@ impl RemoteSessions {
 
     pub fn record_apply_tagged(&mut self, records: &[Record], origin: OriginTag, direct: &[Key]) {
         for record in records {
-            let origin = direct.iter().any(|key| *key == record.0).then_some(origin);
+            // Direct-record withholding is Remote-wire behaviour only.
+            // Link sessions receive the full echo.
+            let origin = match origin {
+                OriginTag::Remote(_) if direct.iter().any(|key| *key == record.0) => Some(origin),
+                _ => None,
+            };
             self.record(std::slice::from_ref(record), origin);
         }
     }
@@ -436,8 +439,8 @@ impl RemoteSessions {
         (id, cursor)
     }
 
-    /// The records this link session has not received, in apply order,
-    /// with its own direct records omitted.  Returns (base, revision, records).
+    /// The records this link session has not received, in apply order.
+    /// Returns (base, revision, records).
     pub fn link_take(&mut self, id: u64) -> Result<(u64, u64, Vec<Record>), ChangesError> {
         let Some(cursor) = self.links.get_mut(&id).copied() else {
             return Err(ChangesError::Gone);
@@ -452,13 +455,12 @@ impl RemoteSessions {
         if let Some(slot) = self.links.get_mut(&id) {
             *slot = revision;
         }
-        let origin = OriginTag::Link(id);
         Ok((
             base,
             revision,
             self.changes
                 .iter()
-                .filter(|c| c.index >= base && c.origin != Some(origin))
+                .filter(|c| c.index >= base)
                 .map(|c| (c.key, c.value))
                 .collect(),
         ))
@@ -861,6 +863,20 @@ mod tests {
             sessions.take_changes(key("127.0.0.2", allocation.id)),
             Err(ChangesError::Lost)
         );
+    }
+
+    #[test]
+    fn a_link_originator_receives_its_direct_and_derived_records() {
+        let mut sessions = RemoteSessions::new();
+        let (writer, _) = sessions.link_open();
+        let (reader, _) = sessions.link_open();
+        let written = ([0x11, 0, 0, 0xb0], 4.0f32.to_le_bytes());
+        let derived = ([0x00, 0, 0x40, 0x20], 1.0f32.to_le_bytes());
+        sessions.record_apply_link(&[written, derived], writer, &[written.0]);
+        let (_, _, mine) = sessions.link_take(writer).unwrap();
+        let (_, _, theirs) = sessions.link_take(reader).unwrap();
+        assert_eq!(mine, vec![written, derived]);
+        assert_eq!(theirs, vec![written, derived]);
     }
 
     #[test]

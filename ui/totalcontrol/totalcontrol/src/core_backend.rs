@@ -8244,6 +8244,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.reconcile_output_bools();
         self.reconcile_output_numbers(false);
         self.reconcile_cells();
+        // A monitor output pair is linked by definition. The device
+        // bit can still be split by the front panel: the unit does
+        // not know the assignment. Re-link it here so served state
+        // and device agree before the diff below.
+        self.normalize_monitor_links();
         self.reconcile_links();
         let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
@@ -15827,6 +15832,21 @@ mod tests {
         assert!((backend.main_cell(0, 0, 0) + 22.6).abs() < 0.01);
         let polled = backend.poll_changes();
         assert!(!polled.iter().any(|(key, _)| *key == main));
+    }
+
+    #[test]
+    fn a_polled_device_split_of_a_monitor_pair_relinks() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = (0..backend.device().output_pair_count())
+            .find(|&pair| backend.is_monitor_output_pair(pair))
+            .expect("a monitor pair exists");
+        backend.device_mut().set_output_linked(pair, false).unwrap();
+        assert!(!backend.device().output_linked(pair));
+        let _ = backend.poll_changes();
+        assert!(
+            backend.device().output_linked(pair),
+            "monitor pair {pair} must be re-linked by the poll"
+        );
     }
 
     #[test]
