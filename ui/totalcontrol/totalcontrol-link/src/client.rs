@@ -246,6 +246,25 @@ impl Session {
     }
 }
 
+fn log_deltas() -> bool {
+    static LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOG.get_or_init(|| std::env::var_os("TOTALCONTROL_LOG_DELTAS").is_some())
+}
+
+fn log_frame(kind: &str, base: u64, revision: u64, records: &[Record]) {
+    if log_deltas() {
+        let keys: Vec<String> = records
+            .iter()
+            .map(|(k, v)| format!("{:02x?}={}", k, crate::record::value_f32(v)))
+            .collect();
+        eprintln!(
+            "link {kind} base={base} rev={revision} n={} [{}]",
+            records.len(),
+            keys.join(" ")
+        );
+    }
+}
+
 fn reader_loop<R: Read>(
     mut stream: R,
     tx: mpsc::SyncSender<ClientEvent>,
@@ -275,6 +294,7 @@ fn reader_loop<R: Read>(
                 snapshot_records.extend(records);
                 if frame.flags & FLAG_MORE == 0 {
                     let all = std::mem::take(&mut snapshot_records);
+                    log_frame("snapshot", 0, revision, &all);
                     cursor.store(revision, Ordering::Release);
                     if tx.send(ClientEvent::Snapshot { epoch, revision, records: all }).is_err() {
                         return;
@@ -305,6 +325,7 @@ fn reader_loop<R: Read>(
                 if revision > held {
                     cursor.store(revision, Ordering::Release);
                 }
+                log_frame("delta", base, revision, &records);
                 if tx
                     .send(ClientEvent::Delta { epoch, base, revision, origin, records })
                     .is_err()
