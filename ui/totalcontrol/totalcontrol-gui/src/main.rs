@@ -215,6 +215,9 @@ fn main() -> iced::Result {
     // The tray icon (not for the simulation, which would put a second icon
     // beside the real one). `--minimized` starts hidden in it, and only when
     // there is one: a hidden window with no icon has no way back.
+    if let Some(target) = &link_path {
+        eprintln!("TotalControl GUI: link mode, connecting to {target}");
+    }
     let tray_active = !mock
         && link_path.is_none()
         && tray::start(tray::Status {
