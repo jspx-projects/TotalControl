@@ -205,7 +205,13 @@ pub fn connect(target: &str) -> Result<LinkInit, String> {
             Ok(_) => {}
             Err(_) => {
                 if Instant::now() >= deadline {
-                    return Err("timed out waiting for the TCS snapshot".into());
+                    // No snapshot yet: TCS is holding the startup
+                    // mismatch question and withholds state until it
+                    // is answered.  Connected with an empty model;
+                    // the session thread delivers the snapshot when
+                    // the question resolves.
+                    log::info!("link: connected, snapshot pending (mismatch?)");
+                    break;
                 }
             }
         }

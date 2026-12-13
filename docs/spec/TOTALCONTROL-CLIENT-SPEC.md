@@ -502,8 +502,13 @@ Rules:
   All three surfaces submit to the same TCS transition.
 - A settings page presented in a client reads and writes through §9.
   Closing the page is client-local.
-- With no presenter, TCS keeps the question pending.
+    - With no presenter, TCS keeps the question pending.
   The unit is not advertised while a mismatch is pending.
+  The link withholds the snapshot and deltas while the question is pending.
+  Writes, actions, and settings sets are refused with the
+  `startup question pending` reason.
+  Meters and engine status continue: they report the device, not
+  the unapplied state.
 
 ## 12. Implementation status
 
