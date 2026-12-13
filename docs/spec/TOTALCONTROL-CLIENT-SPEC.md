@@ -147,6 +147,11 @@ A delta's base revision is the index before its records
 and its revision is the index after them.
 A `Delta` carries its base revision, its revision, the epoch,
 the origin, and the changed records.
+Output channel records address display channels.
+The link library converts them to internal scene indices
+on read, and internal indices to display channels on write.
+Display order is profile data
+([`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §5.8).
 A client applies a delta whose base is at or behind its held revision.
 Records are absolute values.
 Applying them in stream order converges.
