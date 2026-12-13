@@ -61,7 +61,13 @@ struct DialogState {
     presenter: Option<u64>,
     reoffer_epoch: u64,
     offered: HashMap<u64, (u64, u64)>,
+    /// When the current question first appeared.  The tray (on the
+    /// TCS host) presents first; link clients are offered the dialog
+    /// only after this grace period without an answer.
+    first_seen: Option<std::time::Instant>,
 }
+
+const DIALOG_GRACE: Duration = Duration::from_secs(3);
 
 struct Shared {
     writers: Writers,
@@ -626,6 +632,7 @@ fn run_session(
     let mut last_gesture_touch = std::time::Instant::now();
     let mut last_engine_build = std::time::Instant::now() - Duration::from_millis(250);
     let mut last_engine_text: Option<String> = None;
+    let mut offered_dialog: Option<u64> = None;
 
     loop {
         let mut pending: Vec<Frame> = Vec::new();
@@ -697,7 +704,31 @@ fn run_session(
         }
         // Startup mismatch offer.
         if rights.is_full() {
-            offer_mismatch(out, mismatch, link_id, shared);
+            if let Some(id) = offer_mismatch(out, mismatch, link_id, shared) {
+                offered_dialog = Some(id);
+            }
+        }
+        if let Some(id) = offered_dialog {
+            let resolved = match mismatch.current() {
+                None => true,
+                Some(p) => p.applying,
+            };
+            if resolved {
+                offered_dialog = None;
+                let _ = send(
+                    out,
+                    Frame {
+                        kind: KIND_DIALOG_CLOSED,
+                        flags: 0,
+                        seq: 0,
+                        payload: serde_json::to_vec(&DialogClosedMsg {
+                            id,
+                            reason: "answered".into(),
+                        })
+                        .unwrap_or_default(),
+                    },
+                );
+            }
         }
         if gesture_open && last_gesture_touch.elapsed() > Duration::from_millis(700) {
             backend.lock().unwrap().journal_close_gesture();
@@ -773,8 +804,11 @@ fn offer_mismatch(
     mismatch: &Arc<MismatchSlot>,
     link_id: u64,
     shared: &Shared,
-) {
-    let Some(pending) = mismatch.current() else { return };
+) -> Option<u64> {
+    let Some(pending) = mismatch.current() else { return None };
+    if pending.applying {
+        return None;
+    }
     let key = mismatch_key(&pending);
     let show = {
         let mut dialog = shared.dialog.lock().unwrap();
@@ -783,13 +817,22 @@ fn offer_mismatch(
             dialog.gen += 1;
             dialog.presenter = None;
             dialog.offered.clear();
+            dialog.first_seen = Some(std::time::Instant::now());
         }
+        let grace_done = dialog
+            .first_seen
+            .map(|t| t.elapsed() >= DIALOG_GRACE)
+            .unwrap_or(false);
+        if !grace_done {
+            None
+        } else {
         let pair = (dialog.gen, dialog.reoffer_epoch);
         if dialog.presenter.is_none() && dialog.offered.get(&link_id) != Some(&pair) {
             dialog.offered.insert(link_id, pair);
             Some(dialog.gen)
         } else {
             None
+        }
         }
     };
     if let Some(id) = show {
@@ -807,6 +850,9 @@ fn offer_mismatch(
                 .unwrap_or_default(),
             },
         );
+        Some(id)
+    } else {
+        None
     }
 }
 
