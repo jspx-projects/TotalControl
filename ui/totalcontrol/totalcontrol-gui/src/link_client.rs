@@ -797,6 +797,40 @@ mod tests {
     use totalcontrol_core::RmeDevice;
 
     #[test]
+    fn gui_output_writes_use_display_channels() {
+        // Internal pair 0 (Phones) is display pair 3 on the UCX.
+        let order = totalcontrol_link::project::display_order("Fireface UCX");
+        assert_eq!(
+            volume_record(totalcontrol_core::ChannelId::Output(0), 0, 1.0, &order),
+            totalcontrol_link::payload::fader_record(6, 0, 0.0)
+        );
+        assert_eq!(
+            mute_record(totalcontrol_core::ChannelId::Output(0), true, &order),
+            totalcontrol_link::payload::channel_record(2, 6, 0x0002, 1.0)
+        );
+        assert_eq!(
+            mute_record(totalcontrol_core::ChannelId::Output(1), true, &order),
+            totalcontrol_link::payload::channel_record(2, 7, 0x0002, 1.0)
+        );
+    }
+
+    #[test]
+    fn recorder_output_writes_use_display_channels() {
+        let mut rec = Recorder::new("Fireface UCX");
+        rec.set_output_volume(0, 0, 1.0).unwrap();
+        rec.set_output_mute(0, 1, true).unwrap();
+        let DeviceHandle::LinkRecorder(rec) = DeviceHandle::LinkRecorder(rec) else {
+            panic!("recorder");
+        };
+        assert!(rec
+            .records
+            .contains(&totalcontrol_link::payload::fader_record(6, 0, 0.0)));
+        assert!(rec.records.contains(
+            &totalcontrol_link::payload::channel_record(2, 7, 0x0002, 1.0)
+        ));
+    }
+
+    #[test]
     fn recorder_translates_setters_to_records() {
         let mut rec = Recorder::new("Fireface UCX");
         rec.set_phantom(0, true).unwrap();
