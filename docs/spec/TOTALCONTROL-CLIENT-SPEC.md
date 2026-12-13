@@ -538,7 +538,7 @@ Rules:
 | Remote listener (RME wire format) | implemented |
 | Settings socket (`get`, `set`, `switch`, `engine`, `mismatch`) | implemented |
 | Link transport (Unix), handshake, snapshot and delta | implemented: server listener, GUI `--connect` client. TCP follows in slice 7. |
-| Link sets and Acks | target model (slice H32): atomic batches, journal deltas broadcast to every session including the originator, superseded and deduplicated requests. |
+| Link sets and Acks | implemented: atomic batches, journal deltas broadcast to every session including the originator, superseded and deduplicated requests. Cross-reconnect dedupe by (instance id, request id). |
 | Link actions | implemented: reset, snapshots, layouts, presets, group membership/link, trim, audio settings, scene apply/export, undo/redo. |
 | Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains undecoded (§13). |
 | Meter frames on the link | specified, not implemented |

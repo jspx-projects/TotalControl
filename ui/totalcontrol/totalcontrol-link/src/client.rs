@@ -1,8 +1,9 @@
 //! Link client session: handshake, then one reader thread forwards
 //! snapshots, deltas, meter frames, Acks and events to the application.
 //!
-//! The session tracks the revision cursor.  An Ack advances it (§4).
-//! A delta whose base revision is not the cursor is a gap:
+//! The session tracks the revision cursor.
+//! Only Snapshot and Delta frames advance it (§4).
+//! A delta whose base is ahead of the cursor is a gap:
 //! the session emits `Gap` and requests a fresh snapshot.
 
 use std::io::{Read, Write};
@@ -127,7 +128,7 @@ impl Session {
         let writer = Arc::new(Mutex::new(writer));
         let cursor = Arc::new(AtomicU64::new(resume_revision));
         let seq = Arc::new(AtomicU64::new(1));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(1024);
         let reader_writer = Arc::clone(&writer);
         let reader_seq = Arc::clone(&seq);
         let reader_cursor = Arc::clone(&cursor);
@@ -142,6 +143,11 @@ impl Session {
         let mut stream = self.writer.lock().unwrap();
         write_frame(&mut *stream, &Frame { kind, flags: 0, seq, payload })
             .map_err(|e| e.to_string())
+    }
+
+    /// Send one keepalive Ping. The server replies Pong at once.
+    pub fn ping(&self) -> Result<(), String> {
+        self.send(KIND_PING, Vec::new())
     }
 
     /// Request a fresh snapshot (gap recovery, explicit resync).
@@ -242,7 +248,7 @@ impl Session {
 
 fn reader_loop<R: Read>(
     mut stream: R,
-    tx: mpsc::Sender<ClientEvent>,
+    tx: mpsc::SyncSender<ClientEvent>,
     writer: Arc<Mutex<ConnWriter>>,
     seq: Arc<AtomicU64>,
     cursor: Arc<AtomicU64>,
@@ -282,7 +288,10 @@ fn reader_loop<R: Read>(
                     continue;
                 };
                 let held = cursor.load(Ordering::Acquire);
-                if base != held {
+                // Records are absolute values. A base at or behind the
+                // cursor applies in stream order and converges.
+                // Only a base ahead of the cursor is a gap.
+                if base > held {
                     let _ = tx.send(ClientEvent::Gap { expected: held, got_base: base });
                     let s = seq.fetch_add(1, Ordering::Relaxed) as u32;
                     if let Ok(mut w) = writer.lock() {
@@ -293,7 +302,9 @@ fn reader_loop<R: Read>(
                     }
                     continue;
                 }
-                cursor.store(revision, Ordering::Release);
+                if revision > held {
+                    cursor.store(revision, Ordering::Release);
+                }
                 if tx
                     .send(ClientEvent::Delta { epoch, base, revision, origin, records })
                     .is_err()
@@ -303,14 +314,15 @@ fn reader_loop<R: Read>(
             }
             KIND_METERS => {
                 if let Some(meters) = MeterFrame::decode(&frame.payload) {
-                    if tx.send(ClientEvent::Meters(meters)).is_err() {
-                        return;
-                    }
+                    // Meters are latest-only. Drop when the app drains
+                    // slowly instead of growing the queue without bound.
+                    let _ = tx.try_send(ClientEvent::Meters(meters));
                 }
             }
             KIND_ACK => {
+                // An Ack correlates one request with one outcome.
+                // It never advances the cursor.
                 if let Ok(ack) = serde_json::from_slice::<Ack>(&frame.payload) {
-                    cursor.store(ack.revision, Ordering::Release);
                     if tx.send(ClientEvent::Ack(ack)).is_err() {
                         return;
                     }

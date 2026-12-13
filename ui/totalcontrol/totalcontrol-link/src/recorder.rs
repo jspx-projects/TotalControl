@@ -94,7 +94,15 @@ impl Recorder {
     }
 
 
+    /// Internal output channel to its display wire channel.
+    fn out_display(&self, internal: usize) -> usize {
+        crate::project::to_display_channel(&self.inner.output_display_order(), internal)
+    }
+
     fn chan(&mut self, block: u8, idx: usize, prop: u16, v: f32) {
+        // Output records are display-addressed on the wire.
+        // Recorder setters receive internal indices.
+        let idx = if block == 2 { self.out_display(idx) } else { idx };
         self.records.push(crate::payload::channel_record(block, idx as u8, prop, v));
     }
     fn chan_on(&mut self, block: u8, idx: usize, prop: u16, on: bool) {
@@ -235,7 +243,7 @@ impl RmeDevice for Recorder {
                 self.records.push(cell_level_record((output * 2) as u8, i as u8, true, db_of(volume)));
             }
             ChannelId::Output(i) => {
-                self.records.push(fader_record(i as u8, 0, db_of(volume)));
+                self.records.push(fader_record(self.out_display(i) as u8, 0, db_of(volume)));
             }
         }
         self.inner.set_volume(channel, output, volume)
@@ -471,7 +479,7 @@ impl RmeDevice for Recorder {
         self.inner.set_output_linked(pair, linked)
     }
     fn set_output_volume(&mut self, pair: usize, which: usize, volume: f32) -> Result<(), Error> {
-        self.records.push(fader_record((pair * 2 + which) as u8, 0, db_of(volume)));
+        self.records.push(fader_record(self.out_display(pair * 2 + which) as u8, 0, db_of(volume)));
         self.inner.set_output_volume(pair, which, volume)
     }
     fn write_full_mixer(&mut self) -> Result<(), Error> {
