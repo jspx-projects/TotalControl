@@ -1,6 +1,6 @@
 # TotalControl client protocol specification
 
-This document defines the native client protocol of TotalControl Server (TCS):
+This document defines the native client protocol of TotalControl (TCS):
 the link between TCS and a TotalControl GUI client.
 The RME Remote wire format is defined in
 [`TOTALMIX-REMOTE-PROTOCOL-SPEC.md`](TOTALMIX-REMOTE-PROTOCOL-SPEC.md).

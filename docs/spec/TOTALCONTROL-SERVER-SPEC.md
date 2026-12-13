@@ -1,9 +1,9 @@
-# TotalControl Server design
+# TotalControl design
 
-TCS is the `totalcontrol-server` process together with its tray surface. It is
-a service that owns at most one Fireface unit, that unit's TCS-state, the TCS
-settings and the Remote listeners. This document owns the TCS lifecycle, the
-unit ownership transition, the startup mismatch and the identity TCS
+TotalControl is the `totalcontrol` process together with its tray surface. It is
+a service that owns at most one Fireface unit, that unit's TCS-state, the TotalControl
+settings and the Remote listeners. This document owns the TotalControl lifecycle, the
+unit ownership transition, the startup mismatch and the identity TotalControl
 advertises to Remote clients.
 
 The Remote wire format is defined in
@@ -17,25 +17,25 @@ is defined in [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md).
 
 | Term | Meaning |
 |---|---|
-| TCS | TotalControl Server: the `totalcontrol-server` process and its tray surface. |
+| TotalControl | The server product: the `totalcontrol` process and its tray surface. The abbreviation TCS survives only in compatibility identifiers (TCS-state, TCS settings, file names). |
 | Unit | A Fireface present in the operating system, identified by model and serial. |
 | Identity | The model and serial pair of one unit. |
 | Unit key | The file-safe model and serial pair that names one unit's TCS-state. |
-| Served unit | The unit TCS holds and advertises. |
-| Candidate | A unit TCS may open. |
-| Held | TCS has an open device handle and a loaded TCS-state for a unit. |
+| Served unit | The unit TotalControl holds and advertises. |
+| Candidate | A unit TotalControl may open. |
+| Held | TotalControl has an open device handle and a loaded TCS-state for a unit. |
 | Present | The unit's card directory exists, its serial matches the held identity, and the held device handle still names the current device node. |
 | Advertise | Answer `?t=deviceList` and `?t=all` for the served unit. |
 | Session | One Remote client registration on UDP or TCP. |
 | Epoch | The generation number that closes every Remote session after a unit change. |
-| TCS-state | The per-unit mixer state and host stores TCS saves and restores. |
-| TCS settings | The global and per-unit operational settings TCS owns, including the startup policy. |
-| Mismatch | The startup comparison found a difference between the unit's captured state and TCS-state, and TCS is waiting for a choice. |
+| TCS-state | The per-unit mixer state and host stores TotalControl saves and restores. |
+| TCS settings | The global and per-unit operational settings TotalControl owns, including the startup policy. |
+| Mismatch | The startup comparison found a difference between the unit's captured state and TCS-state, and TotalControl is waiting for a choice. |
 | Last error | The reason the most recent open, switch or release did not reach its postcondition. |
 
 ## 2. Ownership
 
-One supervisor owns every TCS state transition. The supervisor is the only
+One supervisor owns every TotalControl state transition. The supervisor is the only
 writer of the held backend, the served name, the served id, the present flag,
 the pending mismatch and the epoch. HTTP, UDP, the tray and the settings
 socket read the published state or submit a command to the supervisor. No
@@ -43,25 +43,25 @@ listener performs a unit transition.
 
 The supervisor establishes these preconditions from ground truth:
 
-1. The candidate is present and its serial matches the identity TCS opens.
+1. The candidate is present and its serial matches the identity TotalControl opens.
 2. TCS-state loads and validates, or the default TCS-state is built, before any device write.
 3. The unit's pre-connect state is captured before any device write.
-4. The full-mixer write, or the chosen device adoption, completes before TCS advertises the unit.
+4. The full-mixer write, or the chosen device adoption, completes before TotalControl advertises the unit.
 
 A held unit is present only while its card identity matches and its open
 handle still names the current device node. A card that was reset or
-re-enumerated at the same index is a new device node, so TCS releases the old
+re-enumerated at the same index is a new device node, so TotalControl releases the old
 handle instead of advertising it.
 
 The supervisor confirms the postcondition after every transition. It never
 assumes that an open, a switch or a release took effect.
 
-TCS works with no GUI process attached. The tray is a TCS surface, not a
+TotalControl works with no GUI process attached. The tray is a TotalControl surface, not a
 separate GUI client.
 
-The tray owns the server lifecycle. Starting the tray starts one TCS process
-with `--model auto`; TCS then selects the unit. Quit sends the stop request,
-waits for TCS to release the unit and close its listeners, then exits. TCS
+The tray owns the server lifecycle. Starting the tray starts one TotalControl process
+with `--model auto`; TotalControl then selects the unit. Quit sends the stop request,
+waits for TotalControl to release the unit and close its listeners, then exits. TotalControl
 always runs while the tray runs, and waits in `Waiting` when no unit is
 present.
 
@@ -76,8 +76,8 @@ present.
 | `Switching` | old held, new being opened | no | `ok:false`, no device | `Starting` |
 | `Stopping` | released or being released | no | closing | — (Quit exits the tray) |
 
-TCS remains alive in `Waiting`, `Opening` and `Mismatch`. A missing unit never
-terminates TCS. TCS exits only on an explicit stop request, an invalid command
+TotalControl remains alive in `Waiting`, `Opening` and `Mismatch`. A missing unit never
+terminates TotalControl. TotalControl exits only on an explicit stop request, an invalid command
 line, or a fatal listener setup failure.
 
 `Last error` is carried by `Waiting`, `Opening`, `Mismatch`, `Serving` and
@@ -110,23 +110,23 @@ new unit reaches its serving postcondition.
 
 ## 5. Candidate selection
 
-In `Waiting`, TCS selects one candidate in this order:
+In `Waiting`, TotalControl selects one candidate in this order:
 
 1. The last served identity, when that unit is present.
 2. The unit named on the command line, when it is present.
 3. The unit selected in the tray config, when that unit is present.
 4. The only compatible unit present.
 
-TCS waits when no candidate matches. A unit with an incompatible driver is
+TotalControl waits when no candidate matches. A unit with an incompatible driver is
 never opened. A unit that fails to open or fails state validation is not
-retried in a tight loop. TCS records `last error` and retries after a presence
+retried in a tight loop. TotalControl records `last error` and retries after a presence
 change, after a user switch, or after a retry interval.
 
 A user switch request is attempted immediately, even while `Waiting`.
 
 ## 6. Advertising and listeners
 
-TCS advertises only in `Serving`.
+TotalControl advertises only in `Serving`.
 
 | Request | `Serving` | `Waiting`, `Opening`, `Mismatch`, `Switching`, `Stopping` |
 |---|---|---|
@@ -136,12 +136,12 @@ TCS advertises only in `Serving`.
 | UDP session | open while present | no session |
 | settings `get` | `ok:true` with the unit | `ok:false`, no device; a pending mismatch is carried in `Mismatch` |
 
-TCS sets a new device-list value and a new epoch whenever the served identity
+TotalControl sets a new device-list value and a new epoch whenever the served identity
 changes. A client that polls `?t=deviceList` sees the new value, fetches the
 state and registers again. A client that receives `0x11` returns to the fetch
 state before it registers on the new identity.
 
-While no unit is served, the Remote client shows `(offline)`. TCS accepts the
+While no unit is served, the Remote client shows `(offline)`. TotalControl accepts the
 next device-list request after it enters `Serving` again.
 
 The settings socket is `$XDG_RUNTIME_DIR/totalcontrol/settings.sock`. A mock
@@ -166,12 +166,12 @@ stale state and is a defect.
 
 ## 8. Persistence
 
-TCS loads the candidate's TCS-state before it writes the unit. It validates
+TotalControl loads the candidate's TCS-state before it writes the unit. It validates
 the state against the candidate's profile and rejects the whole state before
-any write on a mismatch. If no TCS-state exists, or the state is invalid, TCS
+any write on a mismatch. If no TCS-state exists, or the state is invalid, TotalControl
 builds the default TCS-state and continues.
 
-TCS saves a unit's TCS-state on the release transition, at the 60-second
+TotalControl saves a unit's TCS-state on the release transition, at the 60-second
 autosave while dirty, after an accepted mismatch choice, and on clean
 shutdown. It never writes a placeholder document over a unit's file. While
 `Waiting`, no TCS-state file is written.
@@ -184,15 +184,15 @@ unit key.
 
 ## 9. Error reporting
 
-A failed open or switch records `last error` and leaves TCS alive.
+A failed open or switch records `last error` and leaves TotalControl alive.
 
 A failed switch while the old unit is present leaves the old unit served and
-advertised. The tray shows the failure until TCS serves the requested unit.
+advertised. The tray shows the failure until TotalControl serves the requested unit.
 
-A failed open from `Waiting` leaves TCS in `Waiting`. The settings socket
+A failed open from `Waiting` leaves TotalControl in `Waiting`. The settings socket
 returns the failure, and the tray shows `NoDevice` with the failure reason.
 
-TCS never reports `Connected <unit>` for a unit that is not present. The tray
+TotalControl never reports `Connected <unit>` for a unit that is not present. The tray
 reads the served model and serial from the settings socket and matches them
 against the present units before it shows `Connected`.
 
@@ -201,9 +201,9 @@ dirty until a write succeeds.
 
 ## 10. Startup, mismatch and shutdown
 
-At startup TCS prepares the HTTP listener, the UDP socket and the settings
+At startup TotalControl prepares the HTTP listener, the UDP socket and the settings
 socket before it opens the first candidate. It opens a candidate when one is
-selected. A bind failure is fatal. A missing unit is not fatal: TCS enters
+selected. A bind failure is fatal. A missing unit is not fatal: TotalControl enters
 `Waiting` and applies the candidate policy. An invalid command line is fatal.
 
 The settings listener is claimed before the first candidate is opened. Every
@@ -214,19 +214,19 @@ The startup comparison captures the unit's pre-connect state before any
 device write. It compares that state with TCS-state. On a difference it
 publishes the pending mismatch and does not advertise the unit. A first run
 or an invalid TCS-state builds the default TCS-state and runs the same
-comparison; TCS does not write the default before a choice is received.
+comparison; TotalControl does not write the default before a choice is received.
 
 The comparison is decoded from the unit's requested state dump. The channel
 and FX group is offered first. The hardware-input mixer-send group is offered
 second, after the channel choice establishes the link, trim and No-Trim
 predicates. Both groups compare against the typed state and are persisted. The
 mixer group reads the normal and split input-mix record shapes and adopts both
-side levels at a split destination. The choice is stored per unit in TCS
+side levels at a split destination. The choice is stored per unit in TotalControl
 settings.
 
-After the chosen state is applied, TCS requests a fresh dump and compares it
+After the chosen state is applied, TotalControl requests a fresh dump and compares it
 again. A remaining difference is reported as `sync_error` in the settings
-answer and by the tray. TCS serves the unit and keeps the difference visible
+answer and by the tray. TotalControl serves the unit and keeps the difference visible
 rather than claiming a silent sync.
 
 A full-mixer write that is not acknowledged is reported as a write failure,
@@ -262,7 +262,7 @@ unit and lists the decoded differences in groups:
 served; the tray disables the choices while it is set. An answer is refused
 when no question is pending or while `applying` is true.
 
-A stop request enters `Stopping`. TCS stops accepting new requests, runs the
+A stop request enters `Stopping`. TotalControl stops accepting new requests, runs the
 release transition for a held unit, closes the listeners and exits.
 
 ## 11. Concurrency
@@ -285,7 +285,7 @@ belongs to an older epoch.
 
 | Item | Status |
 |---|---|
-| Product vocabulary and visible names use TotalControl Server (TCS); compatibility identifiers keep their historical names | implemented |
+| Product vocabulary and visible names use TotalControl; the TCS abbreviation survives only in compatibility identifiers (TCS-state, TCS settings, file names) | implemented |
 | Settings listener before the first open; one thread per request | implemented |
 | `Mismatch` state and pending-question transport | implemented |
 | Pre-connect capture before any write | implemented |

@@ -18,9 +18,9 @@
 use std::collections::BTreeMap;
 
 use totalcontrol_core::mock::MockDevice;
-use totalcontrol_server::backend::Backend;
-use totalcontrol_server::core_backend::CoreBackend;
-use totalcontrol_server::record::{decode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY};
+use totalcontrol::backend::Backend;
+use totalcontrol::core_backend::CoreBackend;
+use totalcontrol::record::{decode_records, f32_value, value_f32, Key, Record, SEQUENCE_KEY};
 
 const RESET_KEY: Key = [0x05, 0x00, 0x00, 0xd0];
 

@@ -1,4 +1,4 @@
-//! Device discovery and TotalControl Server control for the tray.
+//! Device discovery and TotalControl control for the tray.
 //!
 //! The policy is one Fireface at a time.  The tray owns TCS: it starts one
 //! server for every present unit, and that server waits while no unit is
@@ -234,7 +234,7 @@ impl RunState {
     /// The reason under the state word when nothing is served.
     pub fn detail(&self) -> String {
         match self {
-            Self::Stopped => "Starting TotalControl Server…".into(),
+            Self::Stopped => "Starting TotalControl…".into(),
             Self::Starting(model) => format!("Starting {model}…"),
             Self::Running(_) => String::new(),
             Self::Mismatch { pending, .. } => pending
@@ -472,7 +472,7 @@ fn parse_probe(line: &str) -> Probe {
 pub fn switch(model: &str, serial: Option<&str>) -> Result<Running, String> {
     let path = socket_path().ok_or_else(|| "no runtime directory".to_string())?;
     let mut stream = UnixStream::connect(path)
-        .map_err(|_| "TotalControl Server is not running".to_string())?;
+        .map_err(|_| "TotalControl is not running".to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(60)))
         .map_err(|error| error.to_string())?;
@@ -516,7 +516,7 @@ pub fn switch(model: &str, serial: Option<&str>) -> Result<Running, String> {
 pub fn answer(choice: &str) -> Result<(), String> {
     let path = socket_path().ok_or_else(|| "no runtime directory".to_string())?;
     let mut stream = UnixStream::connect(path)
-        .map_err(|_| "TotalControl Server is not running".to_string())?;
+        .map_err(|_| "TotalControl is not running".to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .map_err(|error| error.to_string())?;
@@ -548,15 +548,20 @@ pub fn binary() -> PathBuf {
     if let Some(path) = std::env::var_os("TOTALCONTROL_SERVER") {
         return PathBuf::from(path);
     }
-    if let Some(sibling) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("totalcontrol-server")))
-    {
-        if sibling.is_file() {
-            return sibling;
+    if let Some(exe) = std::env::current_exe().ok() {
+        if let Some(dir) = exe.parent() {
+            // The server binary is `totalcontrol`; the pre-rename
+            // `totalcontrol-server` sibling still works during the
+            // transition window.
+            for name in ["totalcontrol", "totalcontrol-server"] {
+                let sibling = dir.join(name);
+                if sibling.is_file() {
+                    return sibling;
+                }
+            }
         }
     }
-    PathBuf::from("totalcontrol-server")
+    PathBuf::from("totalcontrol")
 }
 
 /// The server invocation: one TCS for every present unit.  Its supervisor
@@ -625,7 +630,7 @@ fn start_server() -> Result<(), String> {
     let mut spawned_by_systemd = false;
     if let Some(log) = log_path() {
         let _ = Command::new("systemctl")
-            .args(["--user", "reset-failed", "totalcontrol-server.service"])
+            .args(["--user", "reset-failed", "totalcontrol.service"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -634,7 +639,7 @@ fn start_server() -> Result<(), String> {
         let started = Command::new("systemd-run")
             .args([
                 "--user",
-                "--unit=totalcontrol-server",
+                "--unit=totalcontrol",
                 "--collect",
                 "--quiet",
                 "-p",
@@ -679,7 +684,7 @@ fn start_server() -> Result<(), String> {
         Some(
             command
                 .spawn()
-                .map_err(|error| format!("cannot start TotalControl Server: {error}"))?,
+                .map_err(|error| format!("cannot start TotalControl: {error}"))?,
         )
     };
 
@@ -693,15 +698,15 @@ fn start_server() -> Result<(), String> {
             && started.elapsed() > Duration::from_secs(2)
             && systemd_unit_failed()
         {
-            return Err("TotalControl Server failed to start; see the server log".into());
+            return Err("TotalControl failed to start; see the server log".into());
         }
         if let Some(child) = child.as_mut() {
             if let Some(status) = child
                 .try_wait()
-                .map_err(|error| format!("cannot watch TotalControl Server: {error}"))?
+                .map_err(|error| format!("cannot watch TotalControl: {error}"))?
             {
                 return Err(format!(
-                    "TotalControl Server exited ({status}); see the server log"
+                    "TotalControl exited ({status}); see the server log"
                 ));
             }
         }
@@ -710,7 +715,7 @@ fn start_server() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(150));
     }
-    Err("TotalControl Server did not answer in time".into())
+    Err("TotalControl did not answer in time".into())
 }
 
 /// Reach the same verified state from every path.  A running server switches
@@ -740,7 +745,7 @@ pub fn switch_to(model: &str, serial: &str) -> Result<Running, String> {
                 || switched.serial.as_deref() == Some(unit.serial.as_str());
             if switched.model != unit.name() || !same_serial {
                 return Err(format!(
-                    "TotalControl Server switched to {} instead of {}",
+                    "TotalControl switched to {} instead of {}",
                     switched.model,
                     unit.name()
                 ));
@@ -756,7 +761,7 @@ fn systemd_unit_failed() -> bool {
         .args([
             "--user",
             "show",
-            "totalcontrol-server.service",
+            "totalcontrol.service",
             "-p",
             "ActiveState",
             "--value",
@@ -779,7 +784,7 @@ pub fn stop(pid: u32) -> Result<(), String> {
     let status = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
         .status()
-        .map_err(|error| format!("cannot signal TotalControl Server: {error}"))?;
+        .map_err(|error| format!("cannot signal TotalControl: {error}"))?;
     if !status.success() {
         return Err(format!("cannot signal process {pid}: {status}"));
     }
@@ -790,7 +795,7 @@ pub fn stop(pid: u32) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(150));
     }
-    Err("TotalControl Server did not stop in time".into())
+    Err("TotalControl did not stop in time".into())
 }
 
 /// Stop TCS cleanly on Quit.  The quitting flag keeps the watcher from

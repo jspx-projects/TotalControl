@@ -35,12 +35,12 @@ use std::time::Duration;
 
 use serde_json::{json, Value as Json};
 
-use totalcontrol_server::record::{
+use totalcontrol::record::{
     encode_records, f32_value, parse_key, value_f32, Key, Record, Value, SEQUENCE_KEY,
     SESSION_ID_KEY,
 };
-use totalcontrol_server::reset_ops;
-use totalcontrol_server::remote_client::{value_matches, Client};
+use totalcontrol::reset_ops;
+use totalcontrol::remote_client::{value_matches, Client};
 
 const USAGE: &str = "\
 tm-diff — differential between two TotalMix Remote endpoints

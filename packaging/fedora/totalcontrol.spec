@@ -66,7 +66,7 @@ cd ui/totalcontrol
 TOTALCONTROL_DATADIR=%{_datadir} cargo build --release --locked -p totalcontrol-gui -p totalcontrol-tui
 
 %install
-install -Dm755 ui/totalcontrol/target/release/totalcontrol-gui %{buildroot}%{_bindir}/totalcontrol
+install -Dm755 ui/totalcontrol/target/release/totalcontrol-gui %{buildroot}%{_bindir}/totalcontrol-gui
 install -Dm755 ui/totalcontrol/target/release/totalcontrol-tui %{buildroot}%{_bindir}/totalcontrol-tui
 install -Dm644 ui/totalcontrol/totalcontrol-gui/assets/totalcontrol.desktop \
     %{buildroot}%{_datadir}/applications/totalcontrol.desktop
@@ -102,7 +102,7 @@ update-desktop-database &>/dev/null || :
 touch --no-create %{_datadir}/icons/hicolor &>/dev/null || :
 
 %files
-%{_bindir}/totalcontrol
+%{_bindir}/totalcontrol-gui
 %{_bindir}/totalcontrol-tui
 %{_datadir}/applications/totalcontrol.desktop
 %{_datadir}/icons/hicolor/scalable/apps/totalcontrol.svg

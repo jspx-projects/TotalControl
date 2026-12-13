@@ -56,7 +56,7 @@ jobs:
           echo "layout=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-layout/')" >> "$GITHUB_OUTPUT"
           echo "gui=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-gui/')" >> "$GITHUB_OUTPUT"
           echo "tui=$(flag "$rust_all" '^ui/totalcontrol/totalcontrol-tui/')" >> "$GITHUB_OUTPUT"
-          echo "server=$(flag "$rust_all" '^ui/totalcontrol/(totalcontrol-server|totaldaemon|totalcontrol-settings)/')" >> "$GITHUB_OUTPUT"
+          echo "server=$(flag "$rust_all" '^ui/totalcontrol/(totalcontrol|totaldaemon|totalcontrol-settings)/')" >> "$GITHUB_OUTPUT"
 
   docs:
     runs-on: ubuntu-24.04
@@ -189,7 +189,7 @@ jobs:
             pkg-config
       - name: Test server, daemon and settings
         run: |
-          cargo test -p totalcontrol-server
+          cargo test -p totalcontrol
           cargo test -p totaldaemon
           cargo test -p totalcontrol-settings
 

@@ -30,7 +30,7 @@ if [ -z "$CARGO" ]; then
 fi
 
 cd "$WORKSPACE"
-if ! "$CARGO" build -p totalcontrol-server -p totalcontrol-settings -p totaldaemon --profile "$PROFILE" --quiet; then
+if ! "$CARGO" build -p totalcontrol -p totalcontrol-settings -p totaldaemon --profile "$PROFILE" --quiet; then
     "${NOTIFY_SEND:-notify-send}" "TotalControl Server" "Build failed; see the terminal" 2>/dev/null || true
     exit 1
 fi

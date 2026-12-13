@@ -1,6 +1,6 @@
 # Audio path and host engine
 
-This specification defines how TotalControl Server (TCS) observes and requests
+This specification defines how TotalControl (TCS) observes and requests
 the host audio path: the device rate, the graph rate, the quantum, the period
 and the buffer. It owns the authority model, the per-path behaviour and the
 audio-path service.

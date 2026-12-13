@@ -19,7 +19,7 @@ case "$PROFILE" in
     dev) OUT_DIR="debug" ;;
     *) OUT_DIR="$PROFILE" ;;
 esac
-BIN="$WORKSPACE/target/$OUT_DIR/totalcontrol-server"
+BIN="$WORKSPACE/target/$OUT_DIR/totalcontrol"
 
 CARGO="${CARGO:-}"
 if [ -z "$CARGO" ]; then
@@ -34,7 +34,7 @@ if [ -z "$CARGO" ]; then
 fi
 
 cd "$WORKSPACE"
-if ! "$CARGO" build -p totalcontrol-server --profile "$PROFILE" --quiet; then
+if ! "$CARGO" build -p totalcontrol --profile "$PROFILE" --quiet; then
     "${NOTIFY_SEND:-notify-send}" "TotalControl Server" "TotalControl Server build failed; see the terminal" 2>/dev/null || true
     exit 1
 fi

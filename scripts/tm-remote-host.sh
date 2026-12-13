@@ -14,7 +14,7 @@ set -euo pipefail
 # records (labels and layout).
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BIN=${TOTALCONTROL_SERVER:-"$ROOT/ui/totalcontrol/target/debug/totalcontrol-server"}
+BIN=${TOTALCONTROL_SERVER:-"$ROOT/ui/totalcontrol/target/debug/totalcontrol"}
 MODEL=${TOTALMIX_MODEL:-uc}
 PORT=${TOTALMIX_PORT:-7010}
 HOST_IP=${TOTALMIX_HOST_IP:-127.0.0.2}
@@ -33,7 +33,7 @@ esac
 
 if [ ! -x "$BIN" ]; then
     echo "server binary not found: $BIN" >&2
-    echo "build it with: cargo build -p totalcontrol-server (in ui/totalcontrol)" >&2
+    echo "build it with: cargo build -p totalcontrol (in ui/totalcontrol)" >&2
     exit 1
 fi
 

@@ -8,12 +8,12 @@
 //! ```
 
 use totalcontrol_core::mock::MockDevice;
-use totalcontrol_server::backend::Backend;
-use totalcontrol_server::core_backend::{ApplyStatus, CoreBackend};
-use totalcontrol_server::record::{
+use totalcontrol::backend::Backend;
+use totalcontrol::core_backend::{ApplyStatus, CoreBackend};
+use totalcontrol::record::{
     decode_records, f32_value, value_f32, SEQUENCE_KEY, SESSION_ID_KEY,
 };
-use totalcontrol_server::state_map::channel_key;
+use totalcontrol::state_map::channel_key;
 
 fn served(backend: &CoreBackend<MockDevice>) -> std::collections::BTreeMap<[u8; 4], f32> {
     decode_records(&backend.blob())

@@ -2518,7 +2518,7 @@ and is stored per unit.
 ## 16. TCS tray surface
 
 The TCS tray is a StatusNotifierItem with an iced popup. Starting the tray
-starts TotalControl Server (TCS). TCS always runs and waits while no unit is
+starts TotalControl (TCS). TCS always runs and waits while no unit is
 present; the tray has no user-visible stopped state. Quit stops TCS cleanly,
 disconnects the GUI and Remote clients, then exits.
 
@@ -2577,8 +2577,11 @@ The DEVICES section lists every present supported unit.
 ### 16.4 Remote and mixer
 
 Remote shows the listening endpoint and the connected client addresses, with a
-copy action. Mixer GUI is a `Show TotalControl GUI` checkbox; checking it
-opens the GUI. A checkbox draws its box before its label.
+copy action. Mixer GUI is a `Show TotalControl GUI` checkbox, checked by
+default. The preference is remembered in the tray config: at tray startup a
+checked preference opens the GUI, checking it opens the GUI, and unchecking
+it hides the GUI window (the GUI process stays). A checkbox draws its box
+before its label.
 
 ### 16.5 Top-right controls
 
@@ -2607,7 +2610,7 @@ GUI.
 
 About is an active dialog above the popup, not a disabled menu row. It shows:
 
-- the product name `TotalControl Server`;
+- the product name `TotalControl`;
 - the distributed revision, with trailing `.0` removed: `0.1`, not `0.1.0`;
 - the repository URL `https://github.com/jspx-projects/TotalControl` as a
   link that opens the session browser;
@@ -2788,7 +2791,7 @@ windows and the mixer GUI.
 - The first line of a status header is the state word. The second line is the
   identity or the reason. The state and the identity are never fused into one
   phrase.
-- The product name is `TotalControl Server` for the server and tray, and
+- The product name is `TotalControl` for the server and tray, and
   `TotalControl GUI` for the mixer. Together they are `TotalControl`.
 - A distributed revision is `0.1`, `0.2`, and so on, one per RPM or DEB
   release. A display trims a trailing `.0`; the package version may keep the

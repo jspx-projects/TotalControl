@@ -66,6 +66,13 @@ pub fn open_mixer() {
     }
 }
 
+/// Ask a running mixer GUI to hide its window (the process stays).
+pub fn hide_mixer() {
+    if let Err(error) = Command::new(mixer_exe()).arg("--hide").spawn() {
+        eprintln!("cannot hide TotalControl GUI: {error}");
+    }
+}
+
 /// Hand a URL to the session's browser.  The About dialog's repository link
 /// uses this, so the desktop decides which browser opens it.
 pub fn open_url(url: &str) {
@@ -119,8 +126,8 @@ pub fn autostart_enabled() -> bool {
 /// The autostart entry: starts the tray minimised, with no window.
 fn autostart_entry(exe: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=TotalControl Server\n\
-         Comment=TotalControl Server and tray, started minimised\n\
+        "[Desktop Entry]\nType=Application\nName=TotalControl\n\
+         Comment=TotalControl and tray, started minimised\n\
          Exec=\"{exe}\"\nIcon=totalcontrol-server\nTerminal=false\n\
          X-GNOME-Autostart-enabled=true\n"
     )
@@ -162,7 +169,7 @@ mod tests {
     fn the_autostart_entry_starts_the_tray_and_quotes_the_path() {
         let entry = autostart_entry("/opt/my apps/totalcontrol-server");
         assert!(entry.contains("Exec=\"/opt/my apps/totalcontrol-server\""));
-        assert!(entry.contains("Name=TotalControl Server"));
+        assert!(entry.contains("Name=TotalControl"));
         assert!(entry.starts_with("[Desktop Entry]\n"));
     }
 }

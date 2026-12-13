@@ -175,7 +175,7 @@ Authoritative files:
   hwdep ABI, quirks, recovery and driver extension.
 - `docs/spec/TOTALCONTROL-GUI-SPEC.md` — visible UI, panels, gestures and
   visible state.
-- `docs/spec/TOTALCONTROL-SERVER-SPEC.md` — TCS lifecycle, unit ownership,
+- `docs/spec/TOTALCONTROL-SERVER-SPEC.md` — TotalControl lifecycle, unit ownership,
   serving states, startup mismatch, candidate selection, advertising and release.
 - `docs/spec/TOTALCONTROL-CLIENT-SPEC.md` — native TCS↔GUI link protocol,
   undo journal, settings and dialog planes, client rights and submix scope.

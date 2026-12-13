@@ -16,7 +16,8 @@ pub const DEFAULT_HOST: &str = "127.0.0.2";
 pub const DEFAULT_PORT: u16 = 7010;
 
 /// The tray's per-user document.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     #[serde(default)]
     pub model: Option<String>,
@@ -26,6 +27,25 @@ pub struct Config {
     /// applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Whether the tray opens the mixer GUI at startup.  Checked by
+    /// default; the popup checkbox is the preference, remembered here.
+    #[serde(default = "default_show_gui")]
+    pub show_gui: bool,
+}
+
+fn default_show_gui() -> bool {
+    true
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            model: None,
+            serial: None,
+            port: None,
+            show_gui: default_show_gui(),
+        }
+    }
 }
 
 fn directory() -> Option<PathBuf> {
@@ -94,6 +114,13 @@ pub fn save_selection(model: &str, serial: &str) -> Result<(), String> {
     save(&config)
 }
 
+/// Remember the show-GUI preference.
+pub fn save_show_gui(show: bool) -> Result<(), String> {
+    let mut config = load();
+    config.show_gui = show;
+    save(&config)
+}
+
 /// Remember the port for the next daemon start.
 pub fn save_port(port: u16) -> Result<(), String> {
     let mut config = load();
@@ -133,6 +160,18 @@ pub fn parse_port(text: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::{parse_port, Config};
+
+    #[test]
+    fn show_gui_defaults_on_and_round_trips() {
+        let config = Config::default();
+        assert!(config.show_gui);
+        let text = serde_json::to_string(&config).unwrap();
+        let back: Config = serde_json::from_str(&text).unwrap();
+        assert!(back.show_gui);
+        // Documents written before the field existed load checked.
+        let legacy: Config = serde_json::from_str("{}").unwrap();
+        assert!(legacy.show_gui);
+    }
 
     #[test]
     fn a_port_is_one_through_six_five_five_three_five() {

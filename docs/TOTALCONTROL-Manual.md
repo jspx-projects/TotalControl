@@ -4,7 +4,7 @@ TotalControl is the suite for RME Fireface interfaces on Linux. It replaces
 the vendor's mix application on Linux: routing, gains, EQ, dynamics, FX and
 snapshots, driven through the kernel driver.
 
-The suite has two parts. **TCS** (TotalControl Server) owns the device, the
+The suite has two parts. **TCS** (TotalControl) owns the device, the
 current mix, the saved state, the startup policy and the Remote listeners.
 **TotalControl** is the native mixer GUI. TCS works with no GUI attached, and
 TotalMix Remote can use the same state. The full ownership model is in
@@ -257,11 +257,11 @@ or AppIndicator extension.
 
 ### TCS tray and settings
 
-TCS (TotalControl Server) is the user-space server that owns the device, the
+TCS (TotalControl) is the user-space server that owns the device, the
 current mix, the startup policy and the Remote listeners. Its tray icon sits
 next to the TotalControl GUI icon in the panel; the two are separate entries.
 
-The tray starts TotalControl Server (TCS) automatically. TCS owns the device,
+The tray starts TotalControl (TCS) automatically. TCS owns the device,
 the current mix, the startup policy and the Remote listeners, and it always
 runs: when no unit is present it waits. There is no separate Start or Stop
 action. Quit stops TCS cleanly, disconnects the GUI and Remote clients, then
@@ -284,7 +284,7 @@ GUI** checkbox, checked while the mixer runs; checking it opens the GUI.
 The settings icon toggles the tabbed settings window: a first click opens it,
 a second click closes it. The pin keeps the popup open, and the hamburger
 holds **Autostart minimized**, **About** and **Quit**. **Autostart minimized**
-starts the tray minimized at login. **About** shows **TotalControl Server**,
+starts the tray minimized at login. **About** shows **TotalControl**,
 the distributed revision (for example `0.1`) and the repository link. An
 unpinned popup closes when it loses focus or on Escape. A click outside an
 open menu or the About dialog closes it. Escape closes the menu first, then
