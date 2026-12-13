@@ -22,7 +22,7 @@ The visible behaviour of the GUI is defined in
 | Submix | One hardware output pair of the served unit, addressed by its pair index in the device profile. |
 | Scope | The set of submixes a scoped user may write (§10). |
 | Session | One link connection with its rights, revision cursor and meter subscription. |
-| Epoch | The generation number that closes every session after a unit change. Defined in [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md). |
+| Epoch | The generation number that closes every session after a unit change. A server boot id is part of the epoch, so a restart never reuses an epoch. Defined in [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md). |
 | Revision | The counter of accepted mixer changes of the served unit. |
 | Record | One 8-byte key/value pair. The record key and value shapes are defined in [`TOTALMIX-REMOTE-PROTOCOL-SPEC.md`](TOTALMIX-REMOTE-PROTOCOL-SPEC.md) §4. |
 | Snapshot | The complete record set of the served unit at one revision. |
@@ -126,7 +126,8 @@ name and rights per user, never a token.
 
 TCS then sends one `Snapshot` at the current revision.
 A client whose resume cursor names the current epoch and a revision
-inside the change journal receives the missed deltas instead of a snapshot.
+inside the change journal receives the missed deltas instead of a snapshot,
+except while a startup question is pending (§11).
 A client from another epoch, or outside the journal, receives a snapshot.
 TCS captures the catch-up cursor and the live stream
 under one lock.
@@ -146,26 +147,37 @@ A delta's base revision is the index before its records
 and its revision is the index after them.
 A `Delta` carries its base revision, its revision, the epoch,
 the origin, and the changed records.
-A client whose held revision is not the base revision
+A client applies a delta whose base is at or behind its held revision.
+Records are absolute values.
+Applying them in stream order converges.
+A client whose held revision is behind the base
 discards its state and requests a fresh snapshot.
 A client never applies a delta across a revision gap.
 
-- Records a client wrote itself are withheld from that client's deltas.
-  The Ack confirms them.
-- Records a transition derives reach every session, including the origin.
+- Every changed record reaches every session, including the origin.
+  The originator receives its direct records and the derived records alike.
 - Records from the device reach every session.
 
 A session that falls behind the change journal receives a full-state
 resync delta, or a closing event if the resync does not fit one frame.
+Each session has a bounded outbound queue.
+Meter frames coalesce to the latest frame.
 A session whose outbound delta queue overflows
 receives one resync.
 A second overflow closes the session.
 The client reconnects and resumes (§3).
 
-An Ack advances the originating session's revision cursor to the Ack revision.
+Keepalive runs on the same stream.
+The client sends one Ping per second per session.
+TCS replies Pong at once.
+Any received frame resets the receiver liveness timer.
+The client reconnects after 3 s without a server frame.
+TCS closes the session after 5 s without a client frame.
+
+An Ack correlates one request with one outcome.
+An Ack never advances a cursor.
 Acks and deltas are serialised into the session's one ordered stream.
-A delta that carries only derived records still advances the cursor.
-A client applies each delta only at its base revision (§4 above).
+The cursor advances on Snapshot and Delta frames only.
 
 A unit change bumps the epoch.
 TCS closes every session with a closing event.
@@ -213,14 +225,15 @@ An `Ack` reports one of four outcomes:
 | Applied | The write changed state. The Ack carries the new revision. |
 | Refused | Nothing changed. The Ack names the reason class. |
 | Partially applied | Part of an action applied. The Ack carries the applied and failed counts. |
-| Superseded | A newer unapplied write to the same address replaced this request. Nothing applied. The Ack carries the current cursor revision. |
+| Superseded | A newer unapplied write to the same address replaced this request. Nothing applied. The Ack carries the current revision. |
 
 Refusal reason classes are invalid address, outside scope,
 unavailable control, device busy, stale epoch, and startup question pending.
 A partially applied outcome occurs on scene apply.
 A refused write changes no state.
-A client shows an unconfirmed value as pending until its Ack or
-its confirming delta arrives.
+A client may show its own unconfirmed value as pending.
+Ack Applied promotes the pending value.
+Ack Refused rolls it back to the confirmed state.
 A client never shows a refused value as applied.
 A partially applied value settles to the confirming delta.
 
@@ -488,7 +501,9 @@ A client presents dialogs. TCS decides.
 Rules:
 
 - A dialog instance has one presenter.
-  The first full client with dialog capability that accepts is the presenter.
+  TCS offers one dialog instance to one capable full session at a time.
+  The offered session is the presenter.
+  A presenting client raises its window on the offer.
   Other clients receive `DialogClosed` with the superseded reason.
 - An answer names its dialog instance id.
   TCS refuses an answer for a closed or unknown instance.
@@ -498,13 +513,19 @@ Rules:
 - Only a full client presents or answers a dialog.
   TCS sends no `DialogShow` to a scoped session.
 - The startup mismatch question is answered only through this plane
-  or through the tray card or the settings socket.
-  All three surfaces submit to the same TCS transition.
+  or through the settings socket.
+  All surfaces submit to the same TCS transition.
+  The tray shows the pending state. It does not answer.
 - A settings page presented in a client reads and writes through §9.
   Closing the page is client-local.
     - With no presenter, TCS keeps the question pending.
   The unit is not advertised while a mismatch is pending.
-  The link withholds the snapshot and deltas while the question is pending.
+  The link sends the TCS-state snapshot at connect
+  as the visual reference even while a question is pending.
+  Deltas are withheld while the question is pending.
+  A fresh snapshot follows the answer.
+  The mismatch is presented as two sequential dialogs:
+  Channel and FX settings first, Mixer state second.
   Writes, actions, and settings sets are refused with the
   `startup question pending` reason.
   Meters and engine status continue: they report the device, not
@@ -517,13 +538,13 @@ Rules:
 | Remote listener (RME wire format) | implemented |
 | Settings socket (`get`, `set`, `switch`, `engine`, `mismatch`) | implemented |
 | Link transport (Unix), handshake, snapshot and delta | implemented: server listener, GUI `--connect` client. TCP follows in slice 7. |
-| Link sets and Acks | implemented: atomic batches, journal deltas with origin withholding, superseded and deduplicated requests. |
+| Link sets and Acks | target model (slice H32): atomic batches, journal deltas broadcast to every session including the originator, superseded and deduplicated requests. |
 | Link actions | implemented: reset, snapshots, layouts, presets, group membership/link, trim, audio settings, scene apply/export, undo/redo. |
 | Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains undecoded (§13). |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
 | Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. |
-| Dialog plane | implemented for the startup mismatch: offer/accept/answer with presenter takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
+| Dialog plane | target model (slice H33): GUI-presented sequential mismatch dialogs over a reference snapshot, claim-at-offer presenter, takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
 | User list, rights and submix scope | implemented: TCS user list in settings, TCP challenge-response, submix-scoped write enforcement on the link and on Remote sessions, token validation at `?t=all`. |
 | Remote-protocol redo record | not decoded |
 
@@ -540,6 +561,3 @@ Rules:
 | Journal bound and persistence | Entry count bound, and whether the journal survives a TCS restart. |
 | Credential storage form | Token at rest in TCS settings: plain, or hashed. The challenge-response proof (§2) works over a hash of the token. |
 | Transport encryption for non-loopback TCP | TLS for the link listener, or a deployment rule that requires a secure tunnel. §2 defines the trusted-network assumption until then. |
-| Originator echo and Ack cursor rule | Decided 2026-12-13 (`GUI-TCS-LINK-DESIGN.md` §18, decisions 1–2). Implementation slice H32 amends §4/§5: every session receives every changed record, Ack is correlation only, gap means base ahead of cursor. |
-| Link keepalive and outbound queue bounds | Decided 2026-12-13 (§18 decisions 4–6). Implementation slice H32: 1 Hz client Ping, any-frame liveness, bounded per-session queues with latest-meter coalescing. |
-| Mismatch reference snapshot | Decided 2026-12-13 (§18 decision 12). Implementation slice H33 sends the snapshot at connect while a question is pending and amends the withholding sentence in §11. |

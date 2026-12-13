@@ -226,7 +226,7 @@ settings.
 
 After the chosen state is applied, TotalControl requests a fresh dump and compares it
 again. A remaining difference is reported as `sync_error` in the settings
-answer and by the tray. TotalControl serves the unit and keeps the difference visible
+answer and on the tray status card. TotalControl serves the unit and keeps the difference visible
 rather than claiming a silent sync.
 
 A full-mixer write that is not acknowledged is reported as a write failure,
@@ -259,8 +259,9 @@ unit and lists the decoded differences in groups:
 ```
 
 `applying` is true after an answer is accepted and before the chosen state is
-served; the tray disables the choices while it is set. An answer is refused
-when no question is pending or while `applying` is true.
+served; the presenting GUI disables its choices while it is set. An answer is refused
+when no question is pending or while `applying` is true. The tray reads the
+question for status. It does not answer.
 
 A stop request enters `Stopping`. TotalControl stops accepting new requests, runs the
 release transition for a held unit, closes the listeners and exits.

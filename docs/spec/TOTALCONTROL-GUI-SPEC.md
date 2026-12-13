@@ -2427,9 +2427,9 @@ slots. There is no combined workspace file. The Scene menu loads and saves
 scenes; the GUI config is automatic.
 
 TCS owns the startup mismatch. It holds the device, captures the pre-connect
-read-back and stores the chosen direction. The dialog is shown by the TCS tray
-surface; when the TotalControl GUI is connected it may present the same dialog
-on TCS's behalf. The comparison, the applied choice and the stored policy stay
+read-back and stores the chosen direction. The TotalControl GUI presents the
+dialogs on TCS's behalf. The tray shows the pending state and does not answer.
+The comparison, the applied choice and the stored policy stay
 in TCS. The decision is stored per unit in TCS settings.
 
 The startup mismatch dialog lists the decoded differences as a bullet list. On
@@ -2449,9 +2449,11 @@ beyond the window. The card carries a **Copy details** action for the full
 report; a long error is shown in a bounded scrollable box with its own copy
 action.
 
-The tray presents the pending question as a card with the unit name, the
-decoded bullet list and the three choices. The chosen answer is applied before
-the unit is advertised; the choices are disabled and the card reads
+The tray shows the pending question as a card with the unit name and the
+decoded bullet list. The card carries no choices.
+The GUI presents the two dialogs in sequence.
+The chosen answer is applied before
+the unit is advertised; the GUI choices are disabled and both surfaces read
 `Applying the chosen state` while it is written. A decoded difference that
 remains after the write is shown as a synchronization warning on the served
 unit; TCS does not hide it.
@@ -2528,8 +2530,9 @@ The popup presents one TCS state: `Stopped` while the server is starting,
 [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
 
 In `Mismatch` the popup shows the pending startup card with the decoded
-differences and the three choices. The comparison and the stored choice stay
-in TCS; the tray only presents the question and returns the answer. A foreign
+differences and no choices. The comparison and the stored choice stay
+in TCS; the tray only reports the pending state. The GUI presents the dialogs.
+A foreign
 GUI such as RME Remote never displays this card.
 
 ### 16.1 Vocabulary
@@ -2732,8 +2735,8 @@ OVR rule.
 The tray reads the TCS state from the settings socket. The socket's `get`,
 `set`, `switch` and pending-mismatch answers carry the Remote endpoint, the
 connected client addresses and the pending startup question. A watcher
-refreshes the devices and TCS every two seconds. The tray presents a pending
-mismatch dialog when TCS reports one.
+refreshes the devices and TCS every two seconds. The tray reports a pending
+mismatch when TCS reports one. The GUI presents the mismatch dialogs.
 
 ### 16.11 Mock isolation
 

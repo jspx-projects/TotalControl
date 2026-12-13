@@ -2280,8 +2280,9 @@ audio stack, building from source and project status.
 ## 17. Device settings at startup
 
 At connect TCS compares the unit's stored state with TCS-state. If they differ
-the tray shows a **Startup mismatch** card before it advertises the unit. The
-card lists the decoded differences and offers:
+the unit is not advertised yet. The GUI first syncs to the TCS-state.
+It then presents two dialogs in sequence. The dialogs list the differences
+and offer:
 
 - **Use TotalControl settings (default)** — write TCS-state to the unit.
 - **Use device settings** — adopt the unit's values in TCS-state and keep
@@ -2289,12 +2290,10 @@ card lists the decoded differences and offers:
 - **Always use TotalControl settings and do not ask again** — write TCS-state
   and stop asking for this unit.
 
-The choice is stored per unit in TCS settings. The card carries a **Copy
-details** action for the full report; the list and a long error box scroll
-inside a fixed height. TotalMix Remote never displays this card; the tray
-presents it, and a connected TotalControl GUI may present the same question on
-TCS's behalf. While the chosen state is written the card reads `Applying the
-chosen state` and the choices are disabled.
+The choice is stored per unit in TCS settings. The tray shows a **Startup mismatch**
+status card with a **Copy details** action for the full report.
+The card carries no choices. TotalMix Remote never displays this card.
+While the chosen state is written the dialogs are disabled.
 
 On the UCX TCS captures the pre-connect state before any write and compares
 it with TCS-state. It establishes the unit's pair-link state first, then
