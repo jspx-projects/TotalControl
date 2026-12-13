@@ -29,7 +29,7 @@ echo "WARNING: this stops TCS, writes the unit deliberately, and restarts TCS on
 if [ "${SKIP_BUILD:-0}" != 1 ]; then
   echo "building prepare tool and TCS release binaries"
   cargo build --release --quiet --manifest-path "$ROOT/tools/bench/ucx-state-prepare/Cargo.toml" || exit 1
-  (cd "$UI" && cargo build --release --quiet -p totaldaemon -p totalcontrol-server) || exit 1
+  (cd "$UI" && cargo build --release --quiet -p totaldaemon -p totalcontrol) || exit 1
 fi
 
 # Back up the state document. A Device answer legitimately saves the

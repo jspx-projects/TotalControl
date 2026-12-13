@@ -1,6 +1,6 @@
 //! TotalControl tray entry and popup.
 //!
-//! Starting the tray starts TotalControl Server (TCS).  TCS owns the device,
+//! Starting the tray starts TotalControl (TCS).  TCS owns the device,
 //! the live state and the Remote server, and always runs; with no unit it
 //! waits.  This process is the desktop surface: a StatusNotifierItem that
 //! shows the server state, lists every present unit, selects the served unit
@@ -112,6 +112,9 @@ fn main() -> iced::Result {
         // Without a StatusNotifierItem host the popup is the only surface:
         // open it so the daemon is still reachable.
         events::send(Event::Show);
+    }
+    if totalcontrol_core::tray_config::load().show_gui {
+        launcher::open_mixer();
     }
     thread::spawn(supervise);
     popup::run(initial)

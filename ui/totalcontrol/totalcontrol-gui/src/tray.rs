@@ -35,6 +35,8 @@ pub enum TrayEvent {
     Show,
     /// The icon was clicked: show a hidden window, hide a shown one.
     Toggle,
+    /// Hide the window (the process stays, for the TCS tray checkbox).
+    Hide,
     /// Show the window with the TotalControl settings open.
     Settings,
     /// Flip the card's Dim.
@@ -298,11 +300,28 @@ pub fn claim(mock: bool) -> Instance {
     }
 }
 
+/// Ask a running instance to hide its window.  False when no instance
+/// is listening (nothing to hide).
+pub fn hide_request(mock: bool) -> bool {
+    let path = socket_path(mock);
+    match UnixStream::connect(&path) {
+        Ok(mut stream) => {
+            let _ = stream.write_all(b"hide\n");
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 fn serve(listener: UnixListener) {
     for stream in listener.incoming().flatten() {
         let mut line = String::new();
-        if BufReader::new(stream).read_line(&mut line).is_ok() && line.trim() == "show" {
-            send(TrayEvent::Show);
+        if BufReader::new(stream).read_line(&mut line).is_ok() {
+            match line.trim() {
+                "show" => send(TrayEvent::Show),
+                "hide" => send(TrayEvent::Hide),
+                _ => {}
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ TotalControl is the suite for RME Fireface interfaces on Linux. It replaces
 the vendor's mix application on Linux: routing, gains, EQ, dynamics, FX and
 snapshots, driven through the kernel driver.
 
-The suite has two parts. **TCS** (TotalControl Server) owns the device, the
+The suite has two parts. **TCS** (TotalControl) owns the device, the
 current mix, the saved state, the startup policy and the Remote listeners.
 **TotalControl** is the native mixer GUI. TCS works with no GUI attached, and
 TotalMix Remote can use the same state. The full ownership model is in
@@ -257,11 +257,11 @@ or AppIndicator extension.
 
 ### TCS tray and settings
 
-TCS (TotalControl Server) is the user-space server that owns the device, the
+TCS (TotalControl) is the user-space server that owns the device, the
 current mix, the startup policy and the Remote listeners. Its tray icon sits
 next to the TotalControl GUI icon in the panel; the two are separate entries.
 
-The tray starts TotalControl Server (TCS) automatically. TCS owns the device,
+The tray starts TotalControl (TCS) automatically. TCS owns the device,
 the current mix, the startup policy and the Remote listeners, and it always
 runs: when no unit is present it waits. There is no separate Start or Stop
 action. Quit stops TCS cleanly, disconnects the GUI and Remote clients, then
@@ -284,7 +284,7 @@ GUI** checkbox, checked while the mixer runs; checking it opens the GUI.
 The settings icon toggles the tabbed settings window: a first click opens it,
 a second click closes it. The pin keeps the popup open, and the hamburger
 holds **Autostart minimized**, **About** and **Quit**. **Autostart minimized**
-starts the tray minimized at login. **About** shows **TotalControl Server**,
+starts the tray minimized at login. **About** shows **TotalControl**,
 the distributed revision (for example `0.1`) and the repository link. An
 unpinned popup closes when it loses focus or on Escape. A click outside an
 open menu or the About dialog closes it. Escape closes the menu first, then
@@ -2280,8 +2280,9 @@ audio stack, building from source and project status.
 ## 17. Device settings at startup
 
 At connect TCS compares the unit's stored state with TCS-state. If they differ
-the tray shows a **Startup mismatch** card before it advertises the unit. The
-card lists the decoded differences and offers:
+the unit is not advertised yet. The GUI first syncs to the TCS-state.
+It then presents two dialogs in sequence. The dialogs list the differences
+and offer:
 
 - **Use TotalControl settings (default)** — write TCS-state to the unit.
 - **Use device settings** — adopt the unit's values in TCS-state and keep
@@ -2289,12 +2290,10 @@ card lists the decoded differences and offers:
 - **Always use TotalControl settings and do not ask again** — write TCS-state
   and stop asking for this unit.
 
-The choice is stored per unit in TCS settings. The card carries a **Copy
-details** action for the full report; the list and a long error box scroll
-inside a fixed height. TotalMix Remote never displays this card; the tray
-presents it, and a connected TotalControl GUI may present the same question on
-TCS's behalf. While the chosen state is written the card reads `Applying the
-chosen state` and the choices are disabled.
+The choice is stored per unit in TCS settings. The tray shows a **Startup mismatch**
+status card with a **Copy details** action for the full report.
+The card carries no choices. TotalMix Remote never displays this card.
+While the chosen state is written the dialogs are disabled.
 
 On the UCX TCS captures the pre-connect state before any write and compares
 it with TCS-state. It establishes the unit's pair-link state first, then

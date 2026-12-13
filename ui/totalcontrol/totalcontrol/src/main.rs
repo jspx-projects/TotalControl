@@ -23,22 +23,22 @@ use totalcontrol_core::audio_path;
 use totalcontrol_core::pw_clock;
 use totalcontrol_core::RmeDevice as _;
 
-use totalcontrol_server::backend::{Backend, BlobBackend};
-use totalcontrol_server::core_backend::Device as CoreDevice;
-use totalcontrol_server::http::{self, Device};
-use totalcontrol_server::live_state;
-use totalcontrol_server::mismatch::{
+use totalcontrol::backend::{Backend, BlobBackend};
+use totalcontrol::core_backend::Device as CoreDevice;
+use totalcontrol::http::{self, Device};
+use totalcontrol::live_state;
+use totalcontrol::mismatch::{
     Answer, Group as MismatchGroup, Item as MismatchItem, Pending as PendingMismatch,
     Slot as MismatchSlot, UcxComparison,
 };
-use totalcontrol_server::record::{parse_key, Key};
-use totalcontrol_server::remote_client::{Client, ProbeStep};
-use totalcontrol_server::remote_session::{self, RemoteSessions};
-use totalcontrol_server::settings::{
+use totalcontrol::record::{parse_key, Key};
+use totalcontrol::remote_client::{Client, ProbeStep};
+use totalcontrol::remote_session::{self, RemoteSessions};
+use totalcontrol::settings::{
     adopt_running_rate, apply_quantum_transfer, served_card_and_run_seq, served_card_id,
 };
-use totalcontrol_server::tcs_settings::{Settings as TcsSettings, StartupSync};
-use totalcontrol_server::udp;
+use totalcontrol::tcs_settings::{Settings as TcsSettings, StartupSync};
+use totalcontrol::udp;
 
 const USAGE: &str = "\
 totalcontrol-server — serve one device model to TotalMix Remote
@@ -356,7 +356,7 @@ fn looks_like_state_document(data: &[u8]) -> bool {
 /// as a captured default scene.
 fn apply_default_state(backend: &mut dyn Backend) {
     let reset = [0x05, 0x00, 0x00, 0xd0];
-    let _ = backend.apply(&[(reset, totalcontrol_server::record::f32_value(5002.0))]);
+    let _ = backend.apply(&[(reset, totalcontrol::record::f32_value(5002.0))]);
 }
 
 /// Where an opened unit's state document came from.
@@ -498,7 +498,7 @@ fn default_state_blob(
         }
     }
     .map_err(|error| error.to_string())?;
-    let mut backend = totalcontrol_server::core_backend::CoreBackend::new(mock);
+    let mut backend = totalcontrol::core_backend::CoreBackend::new(mock);
     apply_default_state(&mut backend);
     Ok(backend.persist_live_state())
 }
@@ -748,7 +748,7 @@ fn open_core_unit(
             // serializer does not model: static settings, names and preset
             // payload.  Values already emitted from the model or the live
             // state win.
-            totalcontrol_server::record::decode_records(&blob)
+            totalcontrol::record::decode_records(&blob)
                 .into_iter()
                 .filter(|(key, _)| {
                     let element = key[2] as u16 | (key[3] as u16) << 8;
@@ -916,8 +916,8 @@ fn open_core_unit(
     let write_outcome = backend.write_full_mixer();
     if !matches!(
         write_outcome,
-        totalcontrol_server::mixer_model::WriteOutcome::Acked
-            | totalcontrol_server::mixer_model::WriteOutcome::Confirmed
+        totalcontrol::mixer_model::WriteOutcome::Acked
+            | totalcontrol::mixer_model::WriteOutcome::Confirmed
     ) {
         sync_error = Some(format!(
             "the full mixer write was not acknowledged: {write_outcome:?}"
@@ -1162,7 +1162,7 @@ fn switch_callback(
     settings: Arc<Mutex<TcsSettings>>,
     sync_error: Arc<Mutex<Option<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
-) -> totalcontrol_server::settings::SwitchFn {
+) -> totalcontrol::settings::SwitchFn {
     Arc::new(move |model: &str, serial: Option<&str>| {
         let Some(kind) = kind.as_deref() else {
             return Err("this server serves a captured state, not a device".into());
@@ -1207,7 +1207,7 @@ static SOURCE_LOCK_APPLIED: AtomicU32 = AtomicU32::new(0);
 fn spawn_engine_housekeeping(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     settings: Arc<Mutex<TcsSettings>>,
-    engine: Arc<totalcontrol_server::link::EngineShared>,
+    engine: Arc<totalcontrol::link::EngineShared>,
 ) {
     // Card id cell for the audio-path service.
     {
@@ -1218,7 +1218,7 @@ fn spawn_engine_housekeeping(
                 if SHUTDOWN.load(Ordering::SeqCst) {
                     return;
                 }
-                if let Some(id) = totalcontrol_server::settings::served_card_id(&backend) {
+                if let Some(id) = totalcontrol::settings::served_card_id(&backend) {
                     let mut cell = card.lock().unwrap();
                     if *cell != id {
                         *cell = id;
@@ -1263,7 +1263,7 @@ fn spawn_engine_housekeeping(
     // Audio performance holder: held only while the card streams.
     {
         thread::spawn(move || {
-            let mut holder = totalcontrol_server::audio_perf::Holder::default();
+            let mut holder = totalcontrol::audio_perf::Holder::default();
             loop {
                 if SHUTDOWN.load(Ordering::SeqCst) {
                     return;
@@ -1359,7 +1359,7 @@ fn spawn_engine_service(
             loop {
                 if SHUTDOWN.load(Ordering::SeqCst) {
                     release_own_force(own_force);
-                    if let Some(restore) = totalcontrol_server::settings::allowed_rates_to_restore(
+                    if let Some(restore) = totalcontrol::settings::allowed_rates_to_restore(
                         pw_clock::read_allowed_rates().as_deref(),
                         allowed_written.as_deref(),
                         allowed_saved.as_deref(),
@@ -1430,7 +1430,7 @@ fn spawn_engine_service(
                             }
                             if current == wanted {
                                 allowed_written = Some(wanted);
-                            } else if let Some(write) = totalcontrol_server::settings::allowed_rates_to_write(
+                            } else if let Some(write) = totalcontrol::settings::allowed_rates_to_write(
                                 &current,
                                 allowed_written.as_deref(),
                                 &wanted,
@@ -1523,12 +1523,12 @@ fn spawn_engine_service(
                         if let Some(rate) = guard.desired_rate() {
                             let _ = pw_clock::set_default_rate(rate);
                         }
-                        let sanitized = totalcontrol_server::settings::served_card_id(&backend)
+                        let sanitized = totalcontrol::settings::served_card_id(&backend)
                             .as_deref()
                             .and_then(audio_path::RateCaps::for_card)
                             .and_then(|caps| {
                                 let rate = guard.desired_rate().unwrap_or(0);
-                                let period = totalcontrol_server::settings::policy_period(
+                                let period = totalcontrol::settings::policy_period(
                                     &caps,
                                     rate,
                                     None,
@@ -1582,7 +1582,7 @@ fn spawn_engine_service(
                             .as_deref()
                             .and_then(audio_path::RateCaps::for_card);
                         let period = match caps {
-                            Some(caps) => totalcontrol_server::settings::policy_period(
+                            Some(caps) => totalcontrol::settings::policy_period(
                                 &caps,
                                 quantum_rate,
                                 running_period,
@@ -2056,7 +2056,7 @@ fn spawn_supervisor(
     sync_error: Arc<Mutex<Option<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
     requested: Option<totalcontrol_core::fireface::device::DeviceIdentity>,
-    switch: totalcontrol_server::settings::SwitchFn,
+    switch: totalcontrol::settings::SwitchFn,
 ) {
     thread::spawn(move || {
         let mut last_identity = presence
@@ -2337,7 +2337,7 @@ fn main() {
         Arc::clone(&sync_error),
         Arc::clone(&last_error),
     );
-    totalcontrol_server::settings::serve(
+    totalcontrol::settings::serve(
         Arc::clone(&backend),
         config.http.clone(),
         Arc::clone(&remote),
@@ -2356,15 +2356,15 @@ fn main() {
         let link_settings = Arc::clone(&tcs_settings);
         let link_mismatch = Arc::clone(&mismatch);
         let link_endpoint = config.http.clone();
-        let engine_shared = Arc::new(totalcontrol_server::link::EngineShared::new());
+        let engine_shared = Arc::new(totalcontrol::link::EngineShared::new());
         spawn_engine_housekeeping(
             Arc::clone(&backend),
             Arc::clone(&tcs_settings),
             Arc::clone(&engine_shared),
         );
-        let link_writers: totalcontrol_server::link::Writers =
+        let link_writers: totalcontrol::link::Writers =
             Arc::new(Mutex::new(Vec::new()));
-        totalcontrol_server::surfaces::spawn(
+        totalcontrol::surfaces::spawn(
             Arc::clone(&backend),
             Arc::clone(&remote),
             Arc::clone(&tcs_settings),
@@ -2373,7 +2373,7 @@ fn main() {
         );
         let simulated = config.core.as_deref() == Some("mock");
         std::thread::spawn(move || {
-            totalcontrol_server::link::serve(
+            totalcontrol::link::serve(
                 link_backend,
                 link_remote,
                 link_epoch,
@@ -2480,10 +2480,10 @@ mod presence_tests {
     use std::sync::{Arc, Mutex, MutexGuard, RwLock};
     use totalcontrol_core::fireface::abi::{PRODUCT_UCX, PRODUCT_UC_PC};
     use totalcontrol_core::fireface::device::{DeviceIdentity, Model};
-    use totalcontrol_server::backend::{Backend, BlobBackend};
-    use totalcontrol_server::http::ControlRegistry;
-    use totalcontrol_server::core_backend::CoreBackend;
-    use totalcontrol_server::remote_session::RemoteSessions;
+    use totalcontrol::backend::{Backend, BlobBackend};
+    use totalcontrol::http::ControlRegistry;
+    use totalcontrol::core_backend::CoreBackend;
+    use totalcontrol::remote_session::RemoteSessions;
     use totalcontrol_core::mock::MockDevice;
     use totalcontrol_core::RmeDevice;
 

@@ -12,7 +12,7 @@ device settings are defined there and in the device protocol specifications.
 
 | Term | Shape | Definition |
 |---|---|---|
-| TCS | Process and tray surface | TotalControl Server: the owner of the device, TCS-state, TCS settings and the Remote listeners. |
+| TCS | Process and tray surface | TotalControl: the owner of the device, TCS-state, TCS settings and the Remote listeners. |
 | TCS-state | JSON object | The complete state TCS owns for one unit: mixer, Control Room, snapshots, layouts, groups and masters, labels, opaque Remote records and the optional device observation. |
 | TCS-state file | `state-<unit-key>.tcstate` | TCS's persistence of TCS-state. |
 | Scene | JSON object | A saved projection of TCS-state that is meaningful to recall: channels, matrix overrides, mixer settings and the recallable device settings. |

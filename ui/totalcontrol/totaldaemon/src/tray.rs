@@ -1,4 +1,4 @@
-//! The TotalControl Server StatusNotifierItem.
+//! The TotalControl StatusNotifierItem.
 //!
 //! The icon is the TotalControl desktop entry point.  It shows the server
 //! state, lists every present unit and sends every action to the popup
@@ -95,7 +95,7 @@ impl TrayItem for Tray {
     }
 
     fn title(&self) -> String {
-        "TotalControl Server".into()
+        "TotalControl".into()
     }
 
     fn icon_name(&self) -> String {

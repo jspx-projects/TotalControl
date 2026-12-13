@@ -4,7 +4,7 @@
 //! window with all pages or one page in its own window.  Every window shares
 //! one settings document and one writer.
 //!
-//! Audio asks TotalControl Server for the device.  The OSC, MIDI, TotalControl and
+//! Audio asks TotalControl for the device.  The OSC, MIDI, TotalControl and
 //! Remote pages edit the shared host settings document.
 
 use std::collections::HashMap;
@@ -1500,7 +1500,7 @@ fn totalcontrol_page(state: &State) -> Element<'_, Message> {
                 false,
                 scale,
             ),
-            dialog::help("Read-only until TotalControl Server owns the mixer.", scale),
+            dialog::help("Read-only until TotalControl owns the mixer.", scale),
         ]
         .spacing(theme::SPACE_SM * scale)
         .width(Length::Fill),
@@ -1561,7 +1561,7 @@ fn totalcontrol_page(state: &State) -> Element<'_, Message> {
             ]
             .spacing(theme::SPACE_SM * scale)
             .align_y(iced::Alignment::Center),
-            dialog::help("Read-only until TotalControl Server owns the mixer.", scale),
+            dialog::help("Read-only until TotalControl owns the mixer.", scale),
         ]
         .spacing(theme::SPACE_SM * scale)
         .width(Length::Fill),
@@ -1640,7 +1640,7 @@ fn audio_page(state: &State) -> Element<'_, Message> {
                 state
                     .audio_error
                     .clone()
-                    .unwrap_or_else(|| "TotalControl Server is not running.".into()),
+                    .unwrap_or_else(|| "TotalControl is not running.".into()),
                 scale,
             ),
             row![dialog::action_button("Retry", Message::AudioRetry, scale)],

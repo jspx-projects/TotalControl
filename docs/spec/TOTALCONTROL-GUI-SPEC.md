@@ -2427,9 +2427,9 @@ slots. There is no combined workspace file. The Scene menu loads and saves
 scenes; the GUI config is automatic.
 
 TCS owns the startup mismatch. It holds the device, captures the pre-connect
-read-back and stores the chosen direction. The dialog is shown by the TCS tray
-surface; when the TotalControl GUI is connected it may present the same dialog
-on TCS's behalf. The comparison, the applied choice and the stored policy stay
+read-back and stores the chosen direction. The TotalControl GUI presents the
+dialogs on TCS's behalf. The tray shows the pending state and does not answer.
+The comparison, the applied choice and the stored policy stay
 in TCS. The decision is stored per unit in TCS settings.
 
 The startup mismatch dialog lists the decoded differences as a bullet list. On
@@ -2449,9 +2449,11 @@ beyond the window. The card carries a **Copy details** action for the full
 report; a long error is shown in a bounded scrollable box with its own copy
 action.
 
-The tray presents the pending question as a card with the unit name, the
-decoded bullet list and the three choices. The chosen answer is applied before
-the unit is advertised; the choices are disabled and the card reads
+The tray shows the pending question as a card with the unit name and the
+decoded bullet list. The card carries no choices.
+The GUI presents the two dialogs in sequence.
+The chosen answer is applied before
+the unit is advertised; the GUI choices are disabled and both surfaces read
 `Applying the chosen state` while it is written. A decoded difference that
 remains after the write is shown as a synchronization warning on the served
 unit; TCS does not hide it.
@@ -2518,7 +2520,7 @@ and is stored per unit.
 ## 16. TCS tray surface
 
 The TCS tray is a StatusNotifierItem with an iced popup. Starting the tray
-starts TotalControl Server (TCS). TCS always runs and waits while no unit is
+starts TotalControl (TCS). TCS always runs and waits while no unit is
 present; the tray has no user-visible stopped state. Quit stops TCS cleanly,
 disconnects the GUI and Remote clients, then exits.
 
@@ -2528,8 +2530,9 @@ The popup presents one TCS state: `Stopped` while the server is starting,
 [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
 
 In `Mismatch` the popup shows the pending startup card with the decoded
-differences and the three choices. The comparison and the stored choice stay
-in TCS; the tray only presents the question and returns the answer. A foreign
+differences and no choices. The comparison and the stored choice stay
+in TCS; the tray only reports the pending state. The GUI presents the dialogs.
+A foreign
 GUI such as RME Remote never displays this card.
 
 ### 16.1 Vocabulary
@@ -2577,8 +2580,11 @@ The DEVICES section lists every present supported unit.
 ### 16.4 Remote and mixer
 
 Remote shows the listening endpoint and the connected client addresses, with a
-copy action. Mixer GUI is a `Show TotalControl GUI` checkbox; checking it
-opens the GUI. A checkbox draws its box before its label.
+copy action. Mixer GUI is a `Show TotalControl GUI` checkbox, checked by
+default. The preference is remembered in the tray config: at tray startup a
+checked preference opens the GUI, checking it opens the GUI, and unchecking
+it hides the GUI window (the GUI process stays). A checkbox draws its box
+before its label.
 
 ### 16.5 Top-right controls
 
@@ -2607,7 +2613,7 @@ GUI.
 
 About is an active dialog above the popup, not a disabled menu row. It shows:
 
-- the product name `TotalControl Server`;
+- the product name `TotalControl`;
 - the distributed revision, with trailing `.0` removed: `0.1`, not `0.1.0`;
 - the repository URL `https://github.com/jspx-projects/TotalControl` as a
   link that opens the session browser;
@@ -2729,8 +2735,8 @@ OVR rule.
 The tray reads the TCS state from the settings socket. The socket's `get`,
 `set`, `switch` and pending-mismatch answers carry the Remote endpoint, the
 connected client addresses and the pending startup question. A watcher
-refreshes the devices and TCS every two seconds. The tray presents a pending
-mismatch dialog when TCS reports one.
+refreshes the devices and TCS every two seconds. The tray reports a pending
+mismatch when TCS reports one. The GUI presents the mismatch dialogs.
 
 ### 16.11 Mock isolation
 
@@ -2788,7 +2794,7 @@ windows and the mixer GUI.
 - The first line of a status header is the state word. The second line is the
   identity or the reason. The state and the identity are never fused into one
   phrase.
-- The product name is `TotalControl Server` for the server and tray, and
+- The product name is `TotalControl` for the server and tray, and
   `TotalControl GUI` for the mixer. Together they are `TotalControl`.
 - A distributed revision is `0.1`, `0.2`, and so on, one per RPM or DEB
   release. A display trims a trailing `.0`; the package version may keep the

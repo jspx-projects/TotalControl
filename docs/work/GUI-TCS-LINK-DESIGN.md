@@ -521,3 +521,50 @@ User direction, 2026-12-12. The split is designed in slice 6, not now.
   ports versus USB controllers is the slice-6 design question.
 - The current single MIDI & OSC dialog (one controller listbox
   mixing unit ports and USB devices) is the legacy shape to replace.
+
+## 18. Protocol model decisions (2026-12-13)
+
+User direction, 2026-12-13, after the desk session on the link GUI.
+These decisions are recorded here. Implementation follows in slices
+tracked as H32–H34 in `docs/work/TODO.md`. The specifications move
+with the implementation slices.
+
+Verified by code inspection on 2026-12-13:
+
+- The server sends the Ack before the originator's derived delta.
+- The client reader advances its cursor on Ack (`client.rs:313`).
+- The next delta then looks like a gap and triggers a full resync.
+- Dedupe is per-connection (`link.rs:630`).
+- The GUI mints a new instance id per reconnect (`link_client.rs:499`).
+- Outbound session queues are unbounded (`link.rs:484`).
+- Meter frames are sent unconditionally at the negotiated rate (`link.rs:771`).
+
+Hypothesis, test pending (H34): output records are display-addressed
+on the wire while the projected GUI scene is internal-ordered.
+One round-trip test decides it.
+
+### Decisions
+
+| # | Decision | Consequence |
+|---|---|---|
+| 1 | The server is the central control point. It keeps all clients current. It does not need to remember which client sent a change. | Native link sessions receive every changed record, including the originator's own direct records. Remote UDP sessions keep RME origin omission for TMFX compatibility. |
+| 2 | An Ack is only an Ack. | Ack correlates one request with one outcome. Ack never advances a client cursor. The cursor advances on Snapshot and Delta only. A gap is a delta base ahead of the cursor. |
+| 3 | The GUI applies its own write locally as provisional. | Confirmed layer plus pending overlay. Ack Applied promotes. Ack Refused rolls back. |
+| 4 | Meters flow unconditionally at the negotiated rate. | Silence included. Default 15 Hz. |
+| 5 | Keepalive is any-frame liveness. | The client sends Ping once per second per session. The server replies Pong at once. Any received frame resets the receiver timer. Client timeout 3 s. Server timeout 5 s. |
+| 6 | Outbound queues are bounded per session. | Meters coalesce to the latest frame. Delta overflow closes the session. Snapshot on reconnect heals. |
+| 7 | Dedupe survives reconnect. | One instance id per GUI process. Monotonic request counter across reconnects. Server store keyed by (instance id, request id), bounded. |
+| 8 | A users-list change closes authenticated sessions. | Unix-socket sessions stay open. Clients reconnect with new rights. |
+| 9 | Epoch is the server generation counter. | A unit change bumps it. A random boot id is mixed in so a restart never reuses an epoch. |
+| 10 | All GUIs are equal for now. | No master GUI concept. The server is the master. Rights classes (full, view-only, scoped) remain the control. Offline prepared writes replay after the snapshot and win, with a notice. Epoch or boot mismatch drops the queue. |
+| 11 | Monitor-pair split follows RME laws. | An assigned monitor pair cannot split. The device bit can be split by the front panel. The server re-links on detection (H34). Phones assignments are host-side; the unit receives nothing for them. |
+| 12 | Mismatch presentation: sync first, then dialog. | The server sends the TC reference snapshot at connect even while a question is pending. Two sequential dialogs follow RME order: Channel and FX settings, then Mixer state. The first visible full GUI is presenter. The GUI raises its window on offer. The tray shows status only and answers nothing. |
+| 13 | TC owns all settings. The GUI serves them. | Settings pages and dialogs are fetched from TC and presented by the GUI. GUI-local items stay local. Tray quick info is the exception: connected device and connected GUIs (ours and RME's). The default-GUI checkbox stays. A separately started remote GUI comes later; the TCP protocol already serves it. |
+
+### Open decisions
+
+| Item | State |
+|---|---|
+| Offline replay conflicts | Recommendation: same boot and epoch replays all queued writes, prepared values win, notice shown. Keys changed meanwhile are not skipped. |
+| Structural base revision | Deferred. Fader writes are absolute and last-writer-wins. Add a base revision only if desk evidence shows harm. |
+| Queue bound numbers | Implementation detail. About 2048 frames per session, meters always coalesced. |

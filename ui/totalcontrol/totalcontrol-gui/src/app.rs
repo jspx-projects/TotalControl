@@ -11292,6 +11292,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::Tray(event) => match event {
             crate::tray::TrayEvent::Show => return show_window(state),
+            crate::tray::TrayEvent::Hide => {
+                return if state.window_hidden {
+                    Task::none()
+                } else {
+                    hide_window(state)
+                };
+            }
             crate::tray::TrayEvent::Toggle => {
                 return if state.window_hidden {
                     show_window(state)

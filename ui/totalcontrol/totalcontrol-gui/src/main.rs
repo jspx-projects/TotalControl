@@ -206,6 +206,11 @@ fn main() -> iced::Result {
         });
     let start_fullscreen = args.iter().any(|a| a == "--fullscreen");
 
+    // `--hide` asks a running instance to hide its window and leaves.
+    if args.iter().any(|a| a == "--hide") {
+        tray::hide_request(mock);
+        return Ok(());
+    }
     // One TotalControl per session: a second launch asks the first to show its
     // window (it may be hidden in the tray) and leaves.
     if matches!(tray::claim(mock), tray::Instance::Secondary) {

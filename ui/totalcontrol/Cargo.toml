@@ -10,7 +10,7 @@ members = [
     "totalcontrol-settings",
     "totalcontrol-layout",
     "totalcontrol-link",
-    "totalcontrol-server",
+    "totalcontrol",
 ]
 
 # The GUI is a retained-mode view rebuilt on every interaction: unoptimized

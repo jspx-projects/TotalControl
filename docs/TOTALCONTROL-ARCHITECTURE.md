@@ -363,7 +363,7 @@ A control surface is an adapter at the `Message` boundary.
 Widgets and global subscriptions emit `Message` values. They are the reference
 path for the other adapters.
 
-The tray owns the TotalControl Server lifecycle. Starting the tray starts one
+The tray owns the TotalControl lifecycle. Starting the tray starts one
 TCS process with `--model auto`; TCS selects the unit and waits when none is
 present. The tray shows every present supported unit and marks the served one.
 Selecting a unit switches the running TCS to it. Quit stops TCS, disconnects

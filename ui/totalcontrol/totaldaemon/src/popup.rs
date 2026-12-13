@@ -56,6 +56,7 @@ pub struct Model {
     menu_open: bool,
     about_open: bool,
     mixer_running: bool,
+    show_gui: bool,
     autostart: bool,
     window: Option<window::Id>,
     focused: bool,
@@ -94,7 +95,7 @@ pub fn run(snapshot: Snapshot) -> iced::Result {
         update,
         view,
     )
-    .title(|_: &Model, _| "TotalControl Server".into())
+    .title(|_: &Model, _| "TotalControl".into())
     .theme(|_: &Model, _| Theme::Dark)
     .antialiasing(false)
     .subscription(subscription)
@@ -158,6 +159,7 @@ impl Model {
             menu_open: false,
             about_open: false,
             mixer_running: snapshot.mixer_running,
+            show_gui: totalcontrol_core::tray_config::load().show_gui,
             autostart: snapshot.autostart,
             window: None,
             focused: false,
@@ -240,6 +242,7 @@ impl Model {
             model: Some(model.clone()),
             serial: Some(serial.clone()),
             port: self.selection.port,
+            show_gui: self.selection.show_gui,
         };
         self.state = RunState::Starting(model.clone());
         std::thread::spawn(move || {
@@ -410,6 +413,19 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             state.mixer_running = true;
             Task::none()
         }
+        Event::SetShowGui(show) => {
+            state.show_gui = show;
+            if let Err(error) = totalcontrol_core::tray_config::save_show_gui(show) {
+                eprintln!("cannot save the show-GUI preference: {error}");
+            }
+            if show {
+                launcher::open_mixer();
+                state.mixer_running = true;
+            } else {
+                launcher::hide_mixer();
+            }
+            Task::none()
+        }
         Event::TogglePin => {
             state.pinned = !state.pinned;
             Task::none()
@@ -427,7 +443,7 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             // TCS cleanly, then leave.  The watcher is told to stand down so
             // it cannot start the server again while the stop is in flight.
             if let Err(error) = daemon::shutdown() {
-                eprintln!("cannot stop TotalControl Server: {error}");
+                eprintln!("cannot stop TotalControl: {error}");
             }
             std::process::exit(0)
         }
@@ -816,15 +832,9 @@ fn remote(state: &Model) -> Element<'_, Message> {
 }
 
 fn mixer(state: &Model) -> Element<'_, Message> {
-    checkbox(state.mixer_running)
+    checkbox(state.show_gui)
         .label("Show TotalControl GUI")
-        .on_toggle(|show| {
-            if show {
-                Message::Event(Event::OpenMixer)
-            } else {
-                Message::Noop
-            }
-        })
+        .on_toggle(|show| Message::Event(Event::SetShowGui(show)))
         .style(checkbox_style)
         .size(20)
         .text_size(15)
@@ -903,7 +913,7 @@ fn about_layer() -> Element<'static, Message> {
 fn about_card() -> Element<'static, Message> {
     column![
         text("About").size(18).color(TEXT),
-        text("TotalControl Server").size(17).color(TEXT).width(Length::Fill),
+        text("TotalControl").size(17).color(TEXT).width(Length::Fill),
         text(format!("Version {}", version())).size(15).color(TEXT_SEC),
         text("Fireface transport, mixer server and tray.").size(15).color(TEXT_SEC),
         button(text(REPO_URL).size(15).color(GREEN))

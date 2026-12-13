@@ -3891,6 +3891,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "totalcontrol"
+version = "0.1.0"
+dependencies = [
+ "alsa",
+ "env_logger",
+ "hmac",
+ "libc",
+ "log",
+ "rosc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "totalcontrol-core",
+ "totalcontrol-link",
+ "totalcontrol-mixer",
+ "totalcontrol-protocol",
+]
+
+[[package]]
 name = "totalcontrol-core"
 version = "0.1.0"
 dependencies = [
@@ -3954,26 +3974,6 @@ dependencies = [
 [[package]]
 name = "totalcontrol-protocol"
 version = "0.1.0"
-
-[[package]]
-name = "totalcontrol-server"
-version = "0.1.0"
-dependencies = [
- "alsa",
- "env_logger",
- "hmac",
- "libc",
- "log",
- "rosc",
- "serde",
- "serde_json",
- "sha2",
- "socket2",
- "totalcontrol-core",
- "totalcontrol-link",
- "totalcontrol-mixer",
- "totalcontrol-protocol",
-]
 
 [[package]]
 name = "totalcontrol-settings"

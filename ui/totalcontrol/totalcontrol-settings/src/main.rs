@@ -4,7 +4,7 @@
 //! single-instance socket.  A later launch sends `show all`, `show <page>`,
 //! `toggle` or `hide` to the running process and exits.
 //!
-//! Audio talks to the running TotalControl Server; the OSC, MIDI, TotalControl
+//! Audio talks to the running TotalControl; the OSC, MIDI, TotalControl
 //! and Remote pages edit the shared host settings document.
 
 mod app;
