@@ -596,8 +596,11 @@ fn run_session(
             payload: serde_json::to_vec(&ack).map_err(|e| e.to_string())?,
         },
     )?;
-    let records = snapshot_records(backend);
-    send_snapshot(out, my_epoch, cursor, &records)?;
+    let mut mismatch_pending = mismatch.is_pending();
+    if !mismatch_pending {
+        let records = snapshot_records(backend);
+        send_snapshot(out, my_epoch, cursor, &records)?;
+    }
 
     let (tx, rx) = mpsc::channel::<Frame>();
     std::thread::spawn(move || {
@@ -648,17 +651,17 @@ fn run_session(
                 }
                 KIND_SET | KIND_SET_BATCH => {
                     let gesture = parse_batch(frame).map(|b| b.gesture_id).unwrap_or(0);
-                    apply_batch(out, frame, &pending[i + 1..], backend, remote, link_id, &mut dedupe, rights)?;
+                    apply_batch(out, frame, &pending[i + 1..], backend, remote, link_id, &mut dedupe, rights, mismatch)?;
                     if gesture != 0 {
                         gesture_open = true;
                         last_gesture_touch = std::time::Instant::now();
                     }
                 }
                 KIND_ACTION => {
-                    handle_action(out, frame, backend, remote, link_id, &mut dedupe, &shared.engine, rights)?;
+                    handle_action(out, frame, backend, remote, link_id, &mut dedupe, &shared.engine, rights, mismatch)?;
                 }
                 KIND_SETTINGS => {
-                    handle_settings(out, frame, backend, settings, remote, endpoint, shared, rights)?;
+                    handle_settings(out, frame, backend, settings, remote, endpoint, shared, rights, mismatch)?;
                 }
                 KIND_DIALOG_ACCEPT => {
                     handle_dialog_accept(out, frame, link_id, shared);
@@ -712,9 +715,17 @@ fn run_session(
                 );
             }
         }
+        let now_pending = mismatch.is_pending();
+        if mismatch_pending && !now_pending {
+            // The question resolved: deliver the authoritative snapshot.
+            let revision = remote.lock().unwrap().link_resync(link_id).unwrap_or(0);
+            let records = snapshot_records(backend);
+            let _ = send_snapshot(out, my_epoch, revision, &records);
+        }
+        mismatch_pending = now_pending;
         match remote.lock().unwrap().link_take(link_id) {
             Ok((base, revision, changed)) => {
-                if revision != base || !changed.is_empty() {
+                if !mismatch_pending && (revision != base || !changed.is_empty()) {
                     let payload = encode_delta(my_epoch, base, revision, 0, &changed);
                     send(out, Frame { kind: KIND_DELTA, flags: 0, seq: 0, payload })?;
                 }
@@ -913,6 +924,7 @@ fn apply_batch(
     link_id: u64,
     dedupe: &mut Dedupe,
     rights: &Rights,
+    mismatch: &Arc<MismatchSlot>,
 ) -> Result<(), String> {
     let Some(batch) = parse_batch(frame) else {
         return Ok(());
@@ -920,6 +932,19 @@ fn apply_batch(
     let current_revision = remote.lock().unwrap().current_index();
     if let Some((ack, _)) = dedupe.get(batch.request_id) {
         let ack = ack.clone();
+        write_ack(out, &ack)?;
+        return Ok(());
+    }
+    if mismatch.is_pending() {
+        let ack = Ack {
+            request_id: batch.request_id,
+            outcome: AckOutcome::Refused,
+            revision: current_revision,
+            reason: Some("startup question pending".into()),
+            applied: None,
+            failed: None,
+        };
+        dedupe.put(ack.clone(), None);
         write_ack(out, &ack)?;
         return Ok(());
     }
@@ -1008,6 +1033,7 @@ fn handle_action(
     dedupe: &mut Dedupe,
     engine: &EngineShared,
     rights: &Rights,
+    mismatch: &Arc<MismatchSlot>,
 ) -> Result<(), String> {
     let Ok(request) = serde_json::from_slice::<ActionRequest>(&frame.payload) else {
         return Ok(());
@@ -1019,6 +1045,19 @@ fn handle_action(
         if let Some(result) = &result {
             write_result(out, result)?;
         }
+        return Ok(());
+    }
+    if mismatch.is_pending() && request.name != "export_scene" {
+        let ack = Ack {
+            request_id: request.request_id,
+            outcome: AckOutcome::Refused,
+            revision: remote.lock().unwrap().current_index(),
+            reason: Some("startup question pending".into()),
+            applied: None,
+            failed: None,
+        };
+        dedupe.put(ack.clone(), None);
+        write_ack(out, &ack)?;
         return Ok(());
     }
     if !rights.allows_action(&request.name) {
@@ -1333,6 +1372,7 @@ fn handle_settings(
     endpoint: &str,
     shared: &Shared,
     rights: &Rights,
+    mismatch: &Arc<MismatchSlot>,
 ) -> Result<(), String> {
     let Ok(request) = serde_json::from_slice::<SettingsRequest>(&frame.payload) else {
         return Ok(());
@@ -1349,6 +1389,26 @@ fn handle_settings(
             revision: 0,
             data: None,
             errors: vec!["outside scope".into()],
+        };
+        return send(
+            out,
+            Frame {
+                kind: KIND_SETTINGS_RESULT,
+                flags: 0,
+                seq: 0,
+                payload: serde_json::to_vec(&result).map_err(|e| e.to_string())?,
+            },
+        );
+    }
+    if request.op == "set" && mismatch.is_pending() {
+        let result = SettingsResult {
+            request_id: request.request_id,
+            op: request.op.clone(),
+            page: page.clone(),
+            ok: false,
+            revision: 0,
+            data: None,
+            errors: vec!["startup question pending".into()],
         };
         return send(
             out,
@@ -1907,6 +1967,61 @@ mod tests {
         assert!(matches!(outcomes.get(&1), Some(AckOutcome::Applied)), "inside applied: {outcomes:?}");
         assert!(matches!(outcomes.get(&2), Some(AckOutcome::Refused)), "outside refused: {outcomes:?}");
         client.shutdown();
+    }
+
+
+    #[test]
+    fn mismatch_withholds_snapshot_and_refuses_writes() {
+        let rig = blob_rig("mismatch");
+        rig.mismatch.publish(crate::mismatch::Pending::new(
+            "Fireface UCX".into(),
+            String::new(),
+            "key".into(),
+            vec![crate::mismatch::Item {
+                group: crate::mismatch::Group::ChannelFx,
+                text: "Input 1 gain differs".into(),
+            }],
+        ));
+        let client = Session::connect_unix(&rig.path, Hello::new("mm-test".into())).unwrap();
+        // No snapshot while pending (dialog offer may arrive).
+        let deadline = std::time::Instant::now() + Duration::from_millis(700);
+        let mut saw_snapshot = false;
+        while std::time::Instant::now() < deadline {
+            match client.events.recv_timeout(Duration::from_millis(100)) {
+                Ok(ClientEvent::Snapshot { .. }) => saw_snapshot = true,
+                Ok(ClientEvent::Closed(e)) => panic!("closed: {e}"),
+                _ => {}
+            }
+        }
+        assert!(!saw_snapshot, "snapshot withheld during mismatch");
+        // Writes refused.
+        client
+            .send_set_batch(&[channel_record(0, 0, 0x0002, 0.0)], 9, 0, false)
+            .unwrap();
+        let mut refused = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline && !refused {
+            if let Ok(ClientEvent::Ack(ack)) = client.events.recv_timeout(Duration::from_millis(200)) {
+                refused = ack.request_id == 9
+                    && matches!(ack.outcome, AckOutcome::Refused)
+                    && ack.reason.as_deref() == Some("startup question pending");
+            }
+        }
+        assert!(refused, "write refused while mismatch pending");
+        // Clearing delivers the snapshot.
+        rig.mismatch.clear();
+        let mut delivered = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline && !delivered {
+            if let Ok(ClientEvent::Snapshot { .. }) =
+                client.events.recv_timeout(Duration::from_millis(200))
+            {
+                delivered = true;
+            }
+        }
+        assert!(delivered, "snapshot delivered after mismatch cleared");
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&rig.dir);
     }
 
     #[test]
