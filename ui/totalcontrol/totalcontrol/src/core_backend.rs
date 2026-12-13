@@ -11915,6 +11915,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
             LawId::OutputLinkNormalise => {
+                // MonitorLinkRefusal: a monitor output pair stays
+                // linked. A split write is acknowledged and the
+                // served link stays at 1; state does not change.
+                if !joined
+                    && !self.loading
+                    && block == serialize::BLOCK_SOURCE_OUTPUT
+                    && self.is_monitor_output_pair(source / 2)
+                {
+                    log::warn!(
+                        "output pair {} is a Monitor path; its split is refused",
+                        source / 2
+                    );
+                    return;
+                }
                 self.link_store_law(block, source, joined);
                 if !self.loading {
                     self.normalise_output_pair(source, joined);
@@ -15832,6 +15846,30 @@ mod tests {
         assert!((backend.main_cell(0, 0, 0) + 22.6).abs() < 0.01);
         let polled = backend.poll_changes();
         assert!(!polled.iter().any(|(key, _)| *key == main));
+    }
+
+    #[test]
+    fn a_split_write_to_a_monitor_pair_is_refused() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let internal_pair = (0..backend.device().output_pair_count())
+            .find(|&pair| backend.is_monitor_output_pair(pair))
+            .expect("a monitor pair exists");
+        backend.device_mut().set_output_linked(internal_pair, true).unwrap();
+        let display_pair = crate::core_backend::internal_to_display(
+            &backend.device().output_display_order(),
+            internal_pair,
+        );
+        let key = channel_key(2, (display_pair * 2) as u8, 0x0000, 0);
+        let _ = backend.apply(&[(key, f32_value(0.0))]);
+        assert!(
+            backend.device().output_linked(internal_pair),
+            "monitor pair {internal_pair} must stay linked"
+        );
+        let blob: std::collections::HashMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&blob[&key]), 1.0, "served link stays joined");
     }
 
     #[test]
