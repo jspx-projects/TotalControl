@@ -295,7 +295,12 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
         }
     }
     // Link leaves: the pair vec entries record the written value.
-    if property == 0x0000 {
+    // The served link record belongs to the displayed channels:
+    // both sides of a split pair, the even base only of a joined
+    // pair. An odd channel record is therefore ignored here.
+    // A cumulative client map can hold the odd side's pre-join
+    // record; it must not unlink a joined pair.
+    if property == 0x0000 && ch % 2 == 0 {
         let linked = on(v);
         match block {
             0 => {
@@ -604,6 +609,21 @@ mod tests {
         assert!((scene.outputs[2].volume - 1.0).abs() < 1e-6, "internal AN1 volume {:?}", scene.outputs[2].volume);
         assert_eq!(scene.settings.output_link.get(1), Some(&true), "internal pair 1 link");
         assert!(!scene.outputs[0].mute, "internal Phones pair must stay untouched");
+    }
+
+    #[test]
+    fn stale_odd_link_record_does_not_unlink_a_joined_pair() {
+        // The served blob carries a link record on the even channel
+        // only for a joined pair. A cumulative client map can still
+        // hold the odd channel's pre-join link record (0.0). It must
+        // not win over the even channel's join record (1.0).
+        // Display pair 3 (Phones) is internal pair 0.
+        let records = vec![
+            (key(0x0000, 2, 6), f32_value(1.0)),
+            (key(0x0000, 2, 7), f32_value(0.0)),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        assert_eq!(scene.settings.output_link.get(0), Some(&true));
     }
 
     #[test]

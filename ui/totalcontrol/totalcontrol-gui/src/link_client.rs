@@ -266,6 +266,17 @@ pub fn connect(target: &str) -> Result<LinkInit, String> {
     Ok(LinkInit { device, handle })
 }
 
+fn is_link_record(key: &totalcontrol_link::record::Key) -> bool {
+    // Channel link records: property 0x0000, blocks 0..=2.
+    // Cell level records share property byte 0 but carry a
+    // destination byte from 2 up.
+    if key[0] != 0 || key[1] != 0 {
+        return false;
+    }
+    let element = u16::from_le_bytes([key[2], key[3]]);
+    matches!((element >> 12) & 0x7, 0 | 1 | 2)
+}
+
 fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>) {
     let list: Vec<Record> = records.iter().map(|(k, v)| (*k, *v)).collect();
     let scene = totalcontrol_link::project::records_to_scene(model, &list);
@@ -436,6 +447,13 @@ fn session_loop(
                 }
                 writes.pending.retain(|(_, entries)| !entries.is_empty());
                 publish(&shared, &model, &records);
+                // Link transitions fold or unfold cell records.
+                // Folded records disappear from the served blob.
+                // A cumulative map keeps them stale, so replace the
+                // map with a fresh snapshot after any link delta.
+                if confirmed.iter().any(|k| is_link_record(k)) {
+                    let _ = session.request_resync();
+                }
             }
             Ok(ClientEvent::Ack(ack)) => {
                 handle_ack(&mut records, &shared, &model, &mut writes, &ack);
