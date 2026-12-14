@@ -764,6 +764,14 @@ pub trait RmeDevice {
     /// Get the volume (0.0 – 1.0) for a given channel into a specific output pair.
     fn volume(&self, channel: ChannelId, output: usize) -> Result<f32, Error>;
 
+    /// Record the currently selected submix destination byte (0 =
+    /// Main, otherwise `2 + display channel`). Hosts serve it back
+    /// as block-5 `0x0032` so a following Remote shows the same
+    /// submix. Default: no-op.
+    fn set_current_submix(&mut self, _dest: u8) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// One source's Main-bus send (destination 0), when the backend
     /// carries a Main row. `source` is the mono index: hardware
     /// inputs 0–17, then software playbacks at 18–35. Backends

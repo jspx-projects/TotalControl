@@ -487,6 +487,9 @@ impl RmeDevice for DeviceHandle {
     fn main_send(&self, source: usize) -> Option<totalcontrol_core::scene::MainSend> {
         delegate!(self, main_send(source))
     }
+    fn set_current_submix(&mut self, dest: u8) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_current_submix(dest))
+    }
     fn set_matrix_cell(
         &mut self,
         channel: ChannelId,
@@ -11604,6 +11607,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SelectMainSubmix(on) => {
             close_top_menus(state);
             state.show_main = on;
+            // A following TM client shows the same submix. Main is
+            // destination 0.
+            if on && state.link.is_some() {
+                let _ = state.device.set_current_submix(0);
+            }
             close_route_flyout(state);
         }
         Message::SelectOutput(i) => {
@@ -11616,6 +11624,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             let sel_out = i.min(state.device.output_pair_count().saturating_sub(1));
             state.sel_out = sel_out;
             state.sel_out_side = 0;
+            // A following TM client shows the same submix.
+            if state.link.is_some() {
+                let order = totalcontrol_link::addressing::DisplayOrder::from_pairs(
+                    state.device.output_display_order(),
+                );
+                let dest = (order.display_pair(sel_out) * 2 + 2) as u8;
+                let _ = state.device.set_current_submix(dest);
+            }
             // "Submix linked to MIDI / OSC control": the instances follow
             // the submix selected in the GUI.
             for inst in 0..state.controller_instances.len() {

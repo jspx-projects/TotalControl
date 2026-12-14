@@ -660,6 +660,11 @@ impl RmeDevice for Mirror {
         self.info.capabilities.matrix_cells
     }
 
+    fn set_current_submix(&mut self, dest: u8) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_current_submix(dest));
+        Ok(())
+    }
+
     fn main_send(&self, source: usize) -> Option<totalcontrol_core::scene::MainSend> {
         self.scene
             .main_sends

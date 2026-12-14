@@ -244,6 +244,14 @@ impl RmeDevice for Recorder {
         self.audio("phones_ref", code);
         self.inner.set_phones_ref(code)
     }
+    fn set_current_submix(&mut self, dest: u8) -> Result<(), Error> {
+        self.records.push(crate::payload::block5_record(
+            0x0032,
+            crate::record::f32_value(dest as f32),
+        ));
+        self.inner.set_current_submix(dest)
+    }
+
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
         match channel {
             ChannelId::Input(i) => {
