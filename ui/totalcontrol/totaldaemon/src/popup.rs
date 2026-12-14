@@ -644,14 +644,11 @@ fn mismatch<'a>(pending: &'a daemon::Mismatch) -> Element<'a, Message> {
     ]
     .spacing(8);
     if let Some(error) = pending.error.as_deref() {
-        card = card.push(
-            row![
-                error_box(error.to_string(), RED),
-                copy_button("Copy", error.to_string()),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
+        // The report takes the full card width (less the scrollbar
+        // reserve inside error_box); the copy action sits below it.
+        card = card
+            .push(error_box(error.to_string(), RED))
+            .push(row![Space::new().width(Length::Fill), copy_button("Copy", error.to_string())]);
     }
     if pending.applying {
         card = card.push(text("Applying the chosen state…").size(14).color(AMBER));
@@ -664,9 +661,15 @@ fn mismatch<'a>(pending: &'a daemon::Mismatch) -> Element<'a, Message> {
 }
 
 /// A bounded error box with a scrollbar, so a long diagnostic cannot grow
-/// the popup or the mismatch card.
+/// the popup or the mismatch card. The text width reserves the scrollbar
+/// strip at the right: full width would wrap under it and turn unreadable.
 fn error_box(value: String, color: Color) -> Element<'static, Message> {
-    let body = text(value).size(13).color(color).width(Length::Fill);
+    // Window width minus card padding (10 x2), box padding (6 x2) and the
+    // scrollbar reserve.
+    let body = text(value)
+        .size(13)
+        .color(color)
+        .width(Length::Fixed(WIDTH - 44.0));
     container(scrollable(body).height(Length::Fixed(72.0)))
         .style(list_style)
         .padding([4, 6])
