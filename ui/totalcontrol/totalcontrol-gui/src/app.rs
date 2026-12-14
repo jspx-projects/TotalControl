@@ -3280,9 +3280,9 @@ pub struct TotalControl {
     /// The device service, when the split is enabled.
     pub device_service: Option<crate::device_service::DeviceService>,
     pub device_updates: Option<std::sync::mpsc::Receiver<crate::device_service::Snapshot>>,
-    /// Dialog instance this GUI presents in link mode, if any.
+    /// Dialog instance this GUI presents as a TC client, if any.
     pub link_dialog: Option<u64>,
-    /// Server-computed latency readouts in link mode: (summary, breakdown).
+    /// Server-computed latency readouts as a TC client: (summary, breakdown).
     pub link_latency_out: Option<(String, String)>,
     pub link_latency_in: Option<(String, String)>,
     /// Settings-page revisions already applied from the link cache.
@@ -3731,7 +3731,7 @@ fn new_with_device_handle(
     let controller_protocols = crate::controllers::load::load_all();
     let controller_devices = crate::controllers::discover::controller_devices(&device.card_id());
 
-    let state = TotalControl {
+    let mut state = TotalControl {
         device,
         layout,
         layout_document,
@@ -3957,7 +3957,7 @@ fn new_with_device_handle(
         external_owner_active: false,
     };
 
-    // Link mode: the meter bus is the link session's bus. Attach it
+    // TC client: the meter bus is the session's bus. Attach it
     // here; the device service attach that normally sets it never
     // runs against TCS.
     if state.link.is_some() {
@@ -3990,7 +3990,7 @@ pub(crate) fn maybe_attach_device_service(state: &mut TotalControl) {
 /// Once attached, every sound-server call runs on the service's worker, never
 /// on the UI thread.
 pub(crate) fn maybe_attach_audio_path_service(state: &mut TotalControl) {
-    // Link mode: TCS owns the audio path. The GUI holds no local copy.
+    // TC client: TCS owns the audio path. The GUI holds no local copy.
     if state.link.is_some() {
         return;
     }
@@ -7183,7 +7183,7 @@ fn propagation_set(
     cid: ChannelId,
     link: sidebar::GroupLink,
 ) -> HashSet<ChannelId> {
-    // Link mode: TCS gangs stored fader and solo groups itself (the
+    // TC client: TCS gangs stored fader and solo groups itself (the
     // membership and flags are synced state).  The GUI sends only the
     // origin write.  Mute groups keep the fan-out: TCS applies them as
     // a device override while served mutes stay individual, and this
@@ -7217,14 +7217,14 @@ fn propagation_set(
     set
 }
 
-/// Send one action to TCS in link mode.  No-op without a link.
+/// Send one action to TCS as a TC client.  No-op without a session.
 fn link_action(state: &TotalControl, name: &str, params: serde_json::Value) {
     if let Some(link) = &state.link {
         link.action(name, params);
     }
 }
 
-/// Reset Mix in link mode: the server runs the reset transition.
+/// Reset Mix as a TC client: the server runs the reset transition.
 fn link_reset_mix(state: &mut TotalControl, kind: ResetMix) {
     match kind {
         ResetMix::ResetNames => link_action(state, "reset_names", serde_json::json!({})),
@@ -10506,7 +10506,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     {
         return Task::none();
     }
-    // Link mode: undo/redo and Reset Mix are server actions.
+    // TC client: undo/redo and Reset Mix are server actions.
     if state.link.is_some() {
         match &message {
             Message::Undo => {
@@ -10973,7 +10973,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         // the canvases read the now-active snapshot and schedule a frame.
         Message::MeterWake => {}
         Message::Tick => {
-            // Link mode: pull the session thread's newest scene into the
+            // TC client: pull the session thread's newest scene into the
             // Mirror.  The update stream carries nothing in this mode.
             if state.link.is_some() {
                 let export = state.link.as_ref().and_then(|l| l.take_export());
@@ -11141,7 +11141,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // so the old `!connected` gate would leave the Babyface mock
                 // on screen even after the UC appeared.
                 let fallback_mock = state.device.is_mock() && !state.explicit_mock;
-                // Link mode never opens a device: TCS owns it. The
+                // A TC client never opens a device: TCS owns it. The
                 // reconnect block below is direct-path only.
                 if state.link.is_none()
                     && (!state.connected || fallback_mock)
@@ -11564,7 +11564,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SelectDevice(target) => {
             close_top_menus(state);
-            // Link mode: every selection is the same switch request
+            // TC client: every selection is the same switch request
             // to TCS, real device or mock. TCS arbitrates, closes
             // every session at the epoch bump, and clients resync.
             if state.link.is_some() {
@@ -14454,7 +14454,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     // Controller feedback: refresh the surface window after any change.
     // The encoder only emits deltas, so an unchanged window is free.
     notify_controllers(state);
-    // Link mode: settings rows write the TCS settings plane.  The local
+    // TC client: settings rows write the TCS settings plane.  The local
     // handlers above already updated the display state.
     if state.link.is_some() {
         match &link_sync {
@@ -14900,7 +14900,7 @@ pub fn subscription(state: &TotalControl) -> Subscription<Message> {
     }
     // The notification-area icon and second launches, see `tray`.
     subs.push(crate::tray::subscription().map(Message::Tray));
-    // Only running when `--osc` was passed — see `osc.rs`. Link mode
+    // Only running when `--osc` was passed — see `osc.rs`. TC client
     // hosts OSC and MIDI in TCS; no local engines run here.
     if state.link.is_none() {
         if let Some(config) = &state.osc_config {
@@ -18597,7 +18597,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         .clone()
         .unwrap_or_else(|| state.device.target());
     // The picker lists the active device first, marked by being the
-    // current value, then every alternative. In link mode the list
+    // current value, then every alternative. As a TC client the list
     // comes from TCS: the served unit first, then every other
     // present unit plus the mock unit. In direct operation it lists
     // the open device first, then present devices other than it,

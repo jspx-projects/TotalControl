@@ -164,7 +164,7 @@ pub struct HostSettings {
     /// The generic MIDI controller settings (Settings > MIDI and OSC, MIDI
     /// part).
     pub controllers: ControllerSettings,
-    /// ARC USB surface (Settings > MIDI and OSC, ARC part in link mode;
+    /// ARC USB surface (Settings > MIDI and OSC, ARC part for a TC client;
     /// TCS settings `arc` page is authoritative while linked).
     #[serde(default)]
     pub arc_enabled: bool,

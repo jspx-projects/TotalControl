@@ -204,7 +204,7 @@ fn main() -> iced::Result {
     // beside the real one). `--minimized` starts hidden in it, and only when
     // there is one: a hidden window with no icon has no way back.
     if let Some(target) = &link_path {
-        eprintln!("TotalControl GUI: link mode, connecting to {target}");
+        eprintln!("TotalControl GUI: TC client, connecting to {target}");
     }
     let tray_active = !mock
         && link_path.is_none()
@@ -226,7 +226,7 @@ fn main() -> iced::Result {
             // Restore the operational settings and the active unit's current
             // workspace (view, sidebar, rows, zoom, channel names, scene)
             // before the command line overrides any of it.
-            // Link mode skips this whole block in slice 1: every step
+            // TC client operation skips this whole block: every step
             // writes the device or the host settings file.
             if state.link.is_none() {
             let settings = saved_host.clone().unwrap_or_else(|| {

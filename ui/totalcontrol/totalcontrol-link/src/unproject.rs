@@ -1,6 +1,6 @@
 //! Typed core model (`Scene`) → served records.
 //!
-//! The inverse of [`crate::project`], for scene apply in link mode:
+//! The inverse of [`crate::project`], for scene apply as a TC client:
 //! a GUI-internal scene (undo stacks, factory builders, workspace
 //! scenes) becomes a complete record set the server loads as state.
 //! Fields with no record (trim) are not emitted; the merge load keeps
