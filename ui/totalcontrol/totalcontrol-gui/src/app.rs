@@ -3296,6 +3296,11 @@ pub struct TotalControl {
     /// Whether the served scene carries Main-bus sends. Gates the
     /// Main entry in the submix selector.
     pub link_has_main: bool,
+    /// Device sample rate from TCS engine status, for the title.
+    pub device_rate_hz: Option<u32>,
+    /// TCS endpoint this GUI client connects to, for the title:
+    /// `host:port` over TCP, `localhost` over the Unix socket.
+    pub link_endpoint_label: Option<String>,
     /// The submix selector shows the Main bus instead of a hardware pair.
     pub show_main: bool,
     /// The unit TCS currently serves, as last reported by TCS.
@@ -3621,8 +3626,14 @@ pub fn new_with_device(
 /// handshake until TCS answers; until then the mirror shows the
 /// placeholder profile, disconnected.
 pub fn new_with_link(target: String) -> TotalControl {
+    let label = match target.strip_prefix("tcp://") {
+        Some(rest) => rest.to_string(),
+        None => "localhost".to_string(),
+    };
     let init = crate::link_client::client(&target);
-    new_with_device_handle(init.device, false, None, Some(init.handle))
+    let mut state = new_with_device_handle(init.device, false, None, Some(init.handle));
+    state.link_endpoint_label = Some(label);
+    state
 }
 
 /// Open the startup device: the requested mock, the preferred real unit,
@@ -3940,6 +3951,8 @@ fn new_with_device_handle(
         link,
         link_present: Vec::new(),
         link_has_main: false,
+        device_rate_hz: None,
+        link_endpoint_label: None,
         show_main: false,
         link_served: None,
         link_dialog: None,
@@ -6516,12 +6529,32 @@ pub fn title(state: &TotalControl, _window: window::Id) -> String {
         .model_name()
         .strip_suffix(" (mock)")
         .unwrap_or_else(|| state.device.model_name());
+    let rate = state
+        .device_rate_hz
+        .filter(|r| *r > 0)
+        .or_else(|| state.device.device_rate().filter(|r| *r > 0))
+        .map(|r| {
+            let khz = r as f32 / 1000.0;
+            if (khz.fract()).abs() < 0.01 {
+                format!("{}k", khz.round() as u32)
+            } else {
+                format!("{khz:.1}k")
+            }
+        });
+    let endpoint = match &state.link_endpoint_label {
+        Some(label) => format!(" @{label}"),
+        None => String::new(),
+    };
+    let base = match rate {
+        Some(rate) => format!("TotalControl: {model}{endpoint} - {rate}"),
+        None => format!("TotalControl: {model}{endpoint}"),
+    };
     if !state.connected {
-        format!("TotalControl \u{2014} {model} (disconnected)")
+        format!("{base} (disconnected)")
     } else if state.device.is_mock() {
-        format!("TotalControl \u{2014} {model} (simulated)")
+        format!("{base} (simulated)")
     } else {
-        format!("TotalControl \u{2014} {model}")
+        base
     }
 }
 
@@ -10325,6 +10358,7 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
         })
     });
     state.graph_quantum = num("graph_quantum");
+    state.device_rate_hz = num("device_rate").filter(|r| *r > 0);
     let lat = |k: &str| {
         status.get(k).and_then(|v| {
             Some((
@@ -22829,9 +22863,9 @@ fn control_room_panel(
         !matches!(state.assign_menu, AssignMenu::Closed),
         theme::ACCENT,
     ))
-    // The menu writes the UC/UCX Main Out bit; a unit without that path
-    // shows the button dimmed rather than opening a menu that cannot apply.
-    .on_press_maybe(state.device.is_uc_family().then_some(Message::ToggleAssign));
+    // Assignment is generic Control Room functionality on every
+    // served unit. The button always opens its menu.
+    .on_press_maybe(Some(Message::ToggleAssign));
 
     let group = |cells: Vec<Element<'static, Message>>| -> Element<'static, Message> {
         container(

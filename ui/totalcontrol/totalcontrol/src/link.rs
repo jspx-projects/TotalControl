@@ -2636,6 +2636,7 @@ fn engine_status_json(
             "min_quantum": c.min_quantum, "max_quantum": c.max_quantum,
         })),
         "graph_quantum": snap.graph_quantum,
+        "device_rate": audio_snapshot.get("current_rate").cloned().unwrap_or(serde_json::Value::Null),
         "sink_running": snap.sink_running,
         "host_volume": snap.host_volume.map(|(pct, db)| serde_json::json!([pct, db])),
         "reprepare_gen": snap.reprepare_gen,

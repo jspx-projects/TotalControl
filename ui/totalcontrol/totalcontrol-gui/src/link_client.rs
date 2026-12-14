@@ -503,6 +503,23 @@ fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &
     snap.connected = true;
     snap.active = frame.channels.iter().any(|c| c.rms_db > -60.0);
     snap.at = Some(Instant::now());
+    if trace() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static METERS: AtomicU64 = AtomicU64::new(0);
+        let n = METERS.fetch_add(1, Ordering::Relaxed);
+        if n % 60 == 0 {
+            let loudest = frame
+                .channels
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.rms_db.partial_cmp(&b.1.rms_db).unwrap())
+                .map(|(i, c)| (i, c.rms_db));
+            eprintln!(
+                "link METERS seq={} active={} loudest={loudest:?}",
+                frame.seq, snap.active
+            );
+        }
+    }
 }
 
 fn session_loop(
