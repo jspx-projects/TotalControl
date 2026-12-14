@@ -294,9 +294,12 @@ model-specific paths), per-path fields, control-room assignments, the Phones
 mirror rule, Dim, Mono, Talkback, Listenback, Solo scope and global monitor
 fields. Each path carries a `MonitorAssignment` field whose value is the
 internal output pair, or `-1` when unassigned. The served block-3 assignment
-is the base display channel of that pair. Main Out is always assigned: the
-projection substitutes the profile factory pair when the device carries no
-Main assignment, and a clear request is refused.
+is the base display channel of that pair. Main Out is always assigned on the
+wire: when the stored Main assignment is `-1`, the served value is the
+profile factory pair's display channel. The stored field itself stays `-1`
+until an assignment is made. The projected Main level follows the effective
+pair (the stored assignment, or the factory pair when unassigned). A clear
+request for Main Out is refused.
 
 Monitor is defined by its function, not by the Remote block 3 encoding.
 A monitor path is stereo. Assigning a path to an output pair relinks the pair

@@ -245,8 +245,15 @@ fn push_monitor<D: RmeDevice>(records: &mut Vec<Record>, device: &D, state: &Mix
         else {
             continue;
         };
+        // An unassigned Main Out serves the factory pair (the host law for
+        // a stored state without a Main assignment); every other
+        // unassigned path serves -1.
         let display = if pair < 0.0 {
-            -1.0
+            if property == 0x0011 {
+                device.factory_main_out_channel()
+            } else {
+                -1.0
+            }
         } else {
             (internal_to_display(&order, pair as usize) * 2) as f32
         };
@@ -1260,6 +1267,21 @@ mod tests {
         assert_eq!(value(0x0029), 1.0);
         assert_eq!(value(0x002a), -24.0);
         assert_eq!(value(0x002b), -22.0);
+    }
+
+    #[test]
+    fn an_unassigned_main_serves_the_factory_pair() {
+        let device = MockDevice::open_ucx().expect("mock opens");
+        assert!(device.settings().main_out.is_none());
+        let records = records_of(&serialize(&device));
+        let value = |property| {
+            crate::record::value_f32(&records[&block3_key(property)])
+        };
+        // Main Out is always assigned on the wire: with no stored
+        // assignment the factory pair serves (UCX display channel 6).
+        // Main B has no fallback and serves -1.
+        assert_eq!(value(0x0011), 6.0);
+        assert_eq!(value(0x0012), -1.0);
     }
 
     #[test]

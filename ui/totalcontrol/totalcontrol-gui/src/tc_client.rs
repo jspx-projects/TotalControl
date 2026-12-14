@@ -433,7 +433,8 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
             .collect();
         let an = scene.outputs.get(2).map(|o| o.volume);
         eprintln!(
-            "link PROJECT {} outAN={an:?} publish_us={}",
+            "link PROJECT ts_ms={} {} outAN={an:?} publish_us={}",
+            unix_ms(),
             slots.join(" "),
             started.elapsed().as_micros()
         );
@@ -926,6 +927,15 @@ fn mute_record(
         ChannelId::Output(i) => (2u8, order.display_channel(i)),
     };
     totalcontrol_link::payload::channel_record(block, index as u8, 0x0002, if mute { 1.0 } else { 0.0 })
+}
+
+/// Unix time in milliseconds, for correlating the env-gated trace hooks
+/// across processes when measuring end-to-end lag.
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
 fn trace() -> bool {
