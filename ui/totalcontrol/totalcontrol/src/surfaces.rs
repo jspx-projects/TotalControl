@@ -190,10 +190,23 @@ fn apply_recorder_actions(
                     name: "reset_mix".into(),
                     params: serde_json::json!({ "code": code }),
                 };
-                let _ = crate::link::dispatch_action(&request, backend, remote, tag, engine);
+                let _ = crate::link::dispatch_action(
+                    &request,
+                    backend,
+                    remote,
+                    tag,
+                    engine,
+                    &no_switch(),
+                );
             }
         }
     }
+}
+
+/// Surfaces never switch the served unit. That operation belongs to
+/// TC clients and the settings socket.
+fn no_switch() -> crate::settings::SwitchFn {
+    std::sync::Arc::new(|_, _| Err("unit switch is not available on this surface".into()))
 }
 
 fn apply_translated(
@@ -221,7 +234,14 @@ fn apply_translated(
     apply_recorder_actions(backend, remote, tag, engine, rec_actions);
     for (name, params) in actions {
         let request = totalcontrol_link::ActionRequest { request_id: 0, name, params };
-        let _ = crate::link::dispatch_action(&request, backend, remote, tag, engine);
+        let _ = crate::link::dispatch_action(
+            &request,
+            backend,
+            remote,
+            tag,
+            engine,
+            &no_switch(),
+        );
     }
 }
 
@@ -1430,7 +1450,7 @@ pub fn spawn(
                             params,
                         };
                         let _ = crate::link::dispatch_action(
-                            &request, &backend, &remote, OriginTag::Osc, &engine,
+                            &request, &backend, &remote, OriginTag::Osc, &engine, &no_switch(),
                         );
                     }
                 }

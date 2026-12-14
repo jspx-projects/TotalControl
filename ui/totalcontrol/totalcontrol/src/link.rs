@@ -184,6 +184,64 @@ struct Shared {
     page_revisions: Arc<Mutex<HashMap<String, u64>>>,
     engine: Arc<EngineShared>,
     dedupe: Arc<Mutex<DedupeStore>>,
+    units: Arc<UnitsSlot>,
+    served_mock: Arc<std::sync::atomic::AtomicBool>,
+    switch: crate::settings::SwitchFn,
+}
+
+/// The mock unit entry every present list carries. Model naming must
+/// match what a mock-served session reports as its device model.
+pub const MOCK_MODEL: &str = "Fireface UCX";
+
+/// The present-unit list and served identity, updated by the
+/// supervisor as hardware appears and disappears. The version bumps
+/// only on an actual change; link sessions turn a bump into one
+/// `units_changed` event.
+pub struct UnitsSlot {
+    data: Mutex<UnitsData>,
+    version: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Clone, Default)]
+pub struct UnitsData {
+    pub present: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    pub served: Option<totalcontrol_link::payload::DeviceIdentity>,
+}
+
+impl UnitsSlot {
+    pub fn new() -> Self {
+        UnitsSlot {
+            data: Mutex::new(UnitsData {
+                present: vec![mock_identity()],
+                served: None,
+            }),
+            version: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    pub fn set(&self, data: UnitsData) {
+        let mut guard = self.data.lock().unwrap();
+        if guard.present != data.present || guard.served != data.served {
+            *guard = data;
+            self.version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn snapshot(&self) -> (u64, UnitsData) {
+        (
+            self.version.load(Ordering::Relaxed),
+            self.data.lock().unwrap().clone(),
+        )
+    }
+}
+
+/// The mock unit's wire identity.
+pub fn mock_identity() -> totalcontrol_link::payload::DeviceIdentity {
+    totalcontrol_link::payload::DeviceIdentity {
+        model: MOCK_MODEL.to_string(),
+        serial: String::new(),
+        mock: true,
+    }
 }
 
 pub fn broadcast(writers: &Writers, frame: Frame, exclude: Option<u64>) {
@@ -236,6 +294,9 @@ pub fn serve(
     engine: Arc<EngineShared>,
     writers: Writers,
     simulated: bool,
+    units: Arc<UnitsSlot>,
+    served_mock: Arc<std::sync::atomic::AtomicBool>,
+    switch: crate::settings::SwitchFn,
 ) {
     let Some(path) = socket_path(simulated) else {
         eprintln!("link: no XDG_RUNTIME_DIR, GUI clients cannot connect");
@@ -267,6 +328,9 @@ pub fn serve(
         page_revisions: Arc::new(Mutex::new(HashMap::new())),
         engine,
         dedupe: Arc::new(Mutex::new(DedupeStore::new())),
+        units,
+        served_mock,
+        switch,
     });
     let tcp_enabled = settings
         .lock()
@@ -400,11 +464,11 @@ fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, s
         Some(snap) => {
             let text = |k: &str| snap.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             (
-                DeviceIdentity { model: text("model"), serial: text("serial") },
+                DeviceIdentity { model: text("model"), serial: text("serial"), mock: false },
                 snap.get("caps").cloned().unwrap_or(serde_json::json!({})),
             )
         }
-        None => (DeviceIdentity { model: String::new(), serial: String::new() }, serde_json::json!({})),
+        None => (DeviceIdentity { model: String::new(), serial: String::new(), mock: false }, serde_json::json!({})),
     }
 }
 
@@ -648,8 +712,26 @@ fn run_session(
     rights: &Rights,
     user_name: &str,
 ) -> Result<(), String> {
-    let (device, capabilities) = device_identity(backend);
-    let present_units = if device.model.is_empty() { Vec::new() } else { vec![device.clone()] };
+    let (mut device, capabilities) = device_identity(backend);
+    device.mock = shared
+        .served_mock
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if device.mock {
+        device.model = MOCK_MODEL.to_string();
+        device.serial = String::new();
+    }
+    let present_units = {
+        let (_, data) = shared.units.snapshot();
+        if data.present.is_empty() {
+            if device.model.is_empty() {
+                Vec::new()
+            } else {
+                vec![device.clone()]
+            }
+        } else {
+            data.present
+        }
+    };
     let ack = HelloAck {
         version_major: VERSION_MAJOR,
         version_minor: VERSION_MINOR,
@@ -732,6 +814,7 @@ fn run_session(
     let mut last_engine_text: Option<String> = None;
     let mut offered_dialog: Option<u64> = None;
     let mut last_rx = std::time::Instant::now();
+    let mut last_units_version = shared.units.snapshot().0;
 
     loop {
         // Any client frame proves liveness. The client pings every
@@ -883,6 +966,37 @@ fn run_session(
                 send_snapshot(out, my_epoch, revision, &records)?;
             }
             Err(ChangesError::Gone) => return Ok(()),
+        }
+        // Present-unit changes (hardware plugged or removed on the
+        // TCS host) reach every session as one event. The picker
+        // list is rebuilt from it; no reconnect is needed.
+        let (units_version, units_data) = shared.units.snapshot();
+        if units_version != last_units_version {
+            last_units_version = units_version;
+            let entry = |u: &totalcontrol_link::payload::DeviceIdentity| {
+                serde_json::json!({
+                    "model": u.model,
+                    "serial": u.serial,
+                    "mock": u.mock,
+                })
+            };
+            let detail = serde_json::json!({
+                "present": units_data.present.iter().map(entry).collect::<Vec<_>>(),
+                "served": units_data.served.as_ref().map(entry),
+            });
+            let event = Event {
+                kind: "units_changed".into(),
+                detail,
+            };
+            let _ = send(
+                out,
+                Frame {
+                    kind: KIND_EVENT,
+                    flags: 0,
+                    seq: 0,
+                    payload: serde_json::to_vec(&event).unwrap_or_default(),
+                },
+            );
         }
         if last_meter.elapsed() >= meter_period {
             last_meter = std::time::Instant::now();
@@ -1237,7 +1351,7 @@ fn handle_action(
         return Ok(());
     }
     let (outcome, reason, applied, failed, result) =
-        dispatch_action(&request, backend, remote, crate::remote_session::OriginTag::Link(link_id), &shared.engine);
+        dispatch_action(&request, backend, remote, crate::remote_session::OriginTag::Link(link_id), &shared.engine, &shared.switch);
     let ack = Ack {
         request_id: request.request_id,
         outcome,
@@ -1278,6 +1392,7 @@ pub(crate) fn dispatch_action(
     remote: &Arc<Mutex<RemoteSessions>>,
     origin: crate::remote_session::OriginTag,
     engine: &EngineShared,
+    switch: &crate::settings::SwitchFn,
 ) -> (AckOutcome, Option<String>, Option<u64>, Option<u64>, Option<ActionResult>) {
     let applied_records = |changed: Vec<Record>, direct: Vec<Key>| {
         remote.lock().unwrap().record_apply_tagged(&changed, origin, &direct);
@@ -1294,6 +1409,31 @@ pub(crate) fn dispatch_action(
     let num = |key: &str| request.params.get(key).and_then(|v| v.as_i64());
     let text = |key: &str| request.params.get(key).and_then(|v| v.as_str()).unwrap_or("");
     match request.name.as_str() {
+        "switch_unit" => {
+            // The served unit changes for every client at once. This
+            // blocks for the open; the epoch bump inside the switch
+            // closes this session too, and the Ack may never arrive.
+            // The client reconnects and resyncs either way.
+            let mock = request
+                .params
+                .get("mock")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || text("model") == "mock";
+            let result = if mock {
+                switch("mock", None)
+            } else {
+                let serial = text("serial");
+                switch(
+                    text("model"),
+                    (!serial.is_empty()).then_some(serial),
+                )
+            };
+            match result {
+                Ok(()) => (AckOutcome::Applied, None, None, None, None),
+                Err(error) => (AckOutcome::Refused, Some(error), None, None, None),
+            }
+        }
         "undo" => match backend.lock().unwrap().undo_journal() {
             Ok(changed) => {
                 applied_records(changed, Vec::new());
@@ -1900,6 +2040,9 @@ mod tests {
             page_revisions: Arc::new(Mutex::new(HashMap::new())),
             engine: Arc::new(EngineShared::new()),
             dedupe: Arc::new(Mutex::new(DedupeStore::new())),
+            units: Arc::new(UnitsSlot::new()),
+            served_mock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            switch: Arc::new(|_, _| Err("test rig has no unit switch".into())),
         });
         let rig = TestRig {
             backend: Arc::clone(&backend),
@@ -2069,6 +2212,9 @@ mod tests {
             page_revisions: Arc::new(Mutex::new(HashMap::new())),
             engine: Arc::new(EngineShared::new()),
             dedupe: Arc::new(Mutex::new(DedupeStore::new())),
+            units: Arc::new(UnitsSlot::new()),
+            served_mock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            switch: Arc::new(|_, _| Err("test rig has no unit switch".into())),
         });
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();

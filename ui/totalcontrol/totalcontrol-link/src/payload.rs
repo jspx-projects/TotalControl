@@ -45,10 +45,14 @@ impl Hello {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceIdentity {
     pub model: String,
     pub serial: String,
+    /// True for the synthetic mock unit TCS can serve in place of
+    /// hardware. Older peers omit it; it then reads as false.
+    #[serde(default)]
+    pub mock: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
