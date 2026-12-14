@@ -117,7 +117,7 @@ esac
 
 MODEL=$("$CTL" "$CARD" info 2>/dev/null | sed -n 's/.*model=\([0-9]*\).*/\1/p' || true)
 [ "$MODEL" = "1" ] || fail "this gate is validated for the UC only (model=$MODEL)"
-if pgrep -x totalcontrol-gui >/dev/null 2>&1; then
+if pgrep -f 'TotalControl-GUI|totalcontrol-gui' >/dev/null 2>&1; then
     fail "TotalControl is running; stop it so only one writer owns the mixer"
 fi
 

@@ -61,6 +61,11 @@ pub struct EngineSettings {
 pub struct UnitSettings {
     #[serde(default)]
     pub startup_sync: StartupSync,
+    /// The Mixer group's startup policy. `None` inherits `startup_sync`;
+    /// an always-answer in the mixer dialog (or the startup settings)
+    /// stores its own value here so the two groups can differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_sync_mixer: Option<StartupSync>,
     /// Keys this module does not model, carried through unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -140,6 +145,22 @@ impl Settings {
             .entry(unit_key.to_string())
             .or_default()
             .startup_sync = policy;
+    }
+
+    /// The Mixer group's policy: its own stored value, or the unit's
+    /// Channel/FX policy while unset.
+    pub fn policy_mixer(&self, unit_key: &str) -> StartupSync {
+        self.units
+            .get(unit_key)
+            .and_then(|unit| unit.startup_sync_mixer)
+            .unwrap_or_else(|| self.policy(unit_key))
+    }
+
+    pub fn set_policy_mixer(&mut self, unit_key: &str, policy: StartupSync) {
+        self.units
+            .entry(unit_key.to_string())
+            .or_default()
+            .startup_sync_mixer = Some(policy);
     }
 
     /// The desired idle/default rate.

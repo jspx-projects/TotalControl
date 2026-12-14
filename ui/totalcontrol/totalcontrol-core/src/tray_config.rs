@@ -27,14 +27,6 @@ pub struct Config {
     /// applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
-    /// Whether the tray opens the mixer GUI at startup.  Checked by
-    /// default; the popup checkbox is the preference, remembered here.
-    #[serde(default = "default_show_gui")]
-    pub show_gui: bool,
-}
-
-fn default_show_gui() -> bool {
-    true
 }
 
 impl Default for Config {
@@ -43,7 +35,6 @@ impl Default for Config {
             model: None,
             serial: None,
             port: None,
-            show_gui: default_show_gui(),
         }
     }
 }
@@ -114,13 +105,6 @@ pub fn save_selection(model: &str, serial: &str) -> Result<(), String> {
     save(&config)
 }
 
-/// Remember the show-GUI preference.
-pub fn save_show_gui(show: bool) -> Result<(), String> {
-    let mut config = load();
-    config.show_gui = show;
-    save(&config)
-}
-
 /// Remember the port for the next daemon start.
 pub fn save_port(port: u16) -> Result<(), String> {
     let mut config = load();
@@ -162,15 +146,14 @@ mod tests {
     use super::{parse_port, Config};
 
     #[test]
-    fn show_gui_defaults_on_and_round_trips() {
-        let config = Config::default();
-        assert!(config.show_gui);
+    fn a_legacy_show_gui_key_is_ignored() {
+        // Documents written with the retired show-GUI preference load
+        // with the key ignored, and saves drop it.
+        let config: Config =
+            serde_json::from_str(r#"{"model":"Fireface UCX","show_gui":true}"#).expect("parse");
+        assert_eq!(config.model.as_deref(), Some("Fireface UCX"));
         let text = serde_json::to_string(&config).unwrap();
-        let back: Config = serde_json::from_str(&text).unwrap();
-        assert!(back.show_gui);
-        // Documents written before the field existed load checked.
-        let legacy: Config = serde_json::from_str("{}").unwrap();
-        assert!(legacy.show_gui);
+        assert!(!text.contains("show_gui"), "{text}");
     }
 
     #[test]

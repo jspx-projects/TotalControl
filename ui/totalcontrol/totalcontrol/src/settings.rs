@@ -690,13 +690,21 @@ fn respond(
             .unwrap_or("");
         match Answer::parse(choice) {
             Some(answer) => {
-                if answer == Answer::AlwaysTotalControl {
+                let always_policy = match answer {
+                    Answer::AlwaysTotalControl => Some(StartupSync::TotalControl),
+                    _ => None,
+                };
+                if let Some(policy) = always_policy {
                     if let Some(pending) = &pending {
                         if let Ok(mut settings) = settings.lock() {
-                            settings.set_policy(
-                                &pending.unit_key,
-                                StartupSync::TotalControl,
-                            );
+                            // The always choice persists for the pending
+                            // question's group.
+                            match pending.group {
+                                Some(crate::mismatch::Group::Mixer) => {
+                                    settings.set_policy_mixer(&pending.unit_key, policy)
+                                }
+                                _ => settings.set_policy(&pending.unit_key, policy),
+                            }
                             if let Err(error) = settings.save() {
                                 log::warn!("tcs settings write failed: {error}");
                             }

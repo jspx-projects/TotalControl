@@ -8,6 +8,19 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Spawn a child and reap it on a thread. The tray never blocks on it,
+/// and no child is left as a zombie when it exits.
+fn spawn_and_reap(mut command: Command, what: &str) {
+    match command.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(error) => eprintln!("cannot start {what}: {error}"),
+    }
+}
+
 /// The settings binary: this build directory first, then `PATH`.
 pub fn settings_exe() -> PathBuf {
     if let Some(path) = std::env::var_os("TOTALCONTROL_SETTINGS") {
@@ -33,18 +46,20 @@ pub fn open_settings(page: Option<&str>) {
             child.arg("--all");
         }
     }
-    if let Err(error) = child.spawn() {
-        eprintln!("cannot start the settings application: {error}");
-    }
+    spawn_and_reap(child, "the settings application");
 }
 
 /// Toggle the settings windows: a second activation closes them.  The
 /// running settings process owns the open windows, so it answers `toggle`.
 pub fn toggle_settings() {
-    match Command::new(settings_exe()).arg("--toggle").spawn() {
-        Ok(_) => {}
-        Err(error) => eprintln!("cannot start the settings application: {error}"),
-    }
+    spawn_and_reap(
+        {
+            let mut command = Command::new(settings_exe());
+            command.arg("--toggle");
+            command
+        },
+        "the settings application",
+    );
 }
 
 /// The mixer binary: this build directory first, then `PATH`.
@@ -52,33 +67,42 @@ pub fn mixer_exe() -> PathBuf {
     if let Some(path) = std::env::var_os("TOTALCONTROL_GUI") {
         return PathBuf::from(path);
     }
-    if let Some(sibling) = sibling("totalcontrol-gui") {
-        return sibling;
+    for name in ["TotalControl-GUI", "totalcontrol-gui"] {
+        if let Some(sibling) = sibling(name) {
+            return sibling;
+        }
     }
-    PathBuf::from("totalcontrol-gui")
+    PathBuf::from("TotalControl-GUI")
 }
 
 /// Ask the mixer to open.  Its single-instance socket shows the window when
-/// it is already running.
-pub fn open_mixer() {
-    if let Err(error) = Command::new(mixer_exe()).spawn() {
-        eprintln!("cannot start TotalControl: {error}");
+/// it is already running. This is a manual launch: the GUI is a pure
+/// client and does not start or stop the server. When a server is running,
+/// `served_by` carries its pid so the shown GUI dies with that server,
+/// exactly like the server-launched one; with no server it stays a pure
+/// client and reconnects when one appears.
+pub fn open_mixer(served_by: Option<u32>) {
+    let mut command = Command::new(mixer_exe());
+    if let Some(pid) = served_by {
+        command.arg("--served-by").arg(pid.to_string());
     }
+    spawn_and_reap(command, "TotalControl GUI");
 }
 
-/// Ask a running mixer GUI to hide its window (the process stays).
+/// Ask a running mixer GUI to hide its window. In link mode hiding closes
+/// the window and the GUI exits; the tray checkbox then reads empty.
 pub fn hide_mixer() {
-    if let Err(error) = Command::new(mixer_exe()).arg("--hide").spawn() {
-        eprintln!("cannot hide TotalControl GUI: {error}");
-    }
+    let mut command = Command::new(mixer_exe());
+    command.arg("--hide");
+    spawn_and_reap(command, "TotalControl GUI");
 }
 
 /// Hand a URL to the session's browser.  The About dialog's repository link
 /// uses this, so the desktop decides which browser opens it.
 pub fn open_url(url: &str) {
-    if let Err(error) = Command::new("xdg-open").arg(url).spawn() {
-        eprintln!("cannot open {url}: {error}");
-    }
+    let mut command = Command::new("xdg-open");
+    command.arg(url);
+    spawn_and_reap(command, "xdg-open");
 }
 
 /// Whether TotalControl's single-instance socket accepts a connection.

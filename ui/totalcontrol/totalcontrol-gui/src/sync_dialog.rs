@@ -54,17 +54,23 @@ pub fn mismatch_modal(state: &TotalControl) -> Element<'_, Message> {
     };
 
     let ucx = state.device.is_ucx_model();
+    // Link-mode questions arrive one group at a time (channel/FX, then
+    // mixer state), like the reference host's two dialogs. The direct
+    // path keeps its combined wording.
+    let subtitle = match &mismatch.group_label {
+        Some(label) => format!("{label} of device and TotalControl are different."),
+        None if ucx => "The device and TotalControl mixer states are different.".to_string(),
+        None => {
+            "Channel and FX settings of the device and TotalControl are different.".to_string()
+        }
+    };
     let card = opaque(
         container(
             column![
                 text("Mismatch detected")
                     .color(theme::text_primary())
                     .size(text_size),
-                text(if ucx {
-                    "The device and TotalControl mixer states are different."
-                } else {
-                    "Channel and FX settings of the device and TotalControl are different."
-                })
+                text(subtitle)
                 .color(theme::text_sec())
                 .size(text_size),
                 differences,

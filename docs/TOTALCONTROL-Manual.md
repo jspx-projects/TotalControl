@@ -201,7 +201,7 @@ enrol the signing key in MOK before the kernel will load it.
 From the source build:
 
 ```sh
-./ui/totalcontrol/target/release/totalcontrol-gui
+./ui/totalcontrol/target/release/TotalControl-GUI
 ```
 
 After installing the RPMs, start the application from the desktop menu or
@@ -259,15 +259,32 @@ or AppIndicator extension.
 
 ### TCS tray and settings
 
-TCS (TotalControl) is the user-space server that owns the device, the
-current mix, the startup policy and the Remote listeners. Its tray icon sits
-next to the TotalControl GUI icon in the panel; the two are separate entries.
+TotalControl is one app with three parts working together. You only ever
+see two of them: the tray icon in the panel, and the mixer window. The
+third part is the engine (TCS) running in the background between them. It
+owns the device, the current mix and the Remote listeners, and it has no
+window of its own.
 
-The tray starts TotalControl (TCS) automatically. TCS owns the device,
-the current mix, the startup policy and the Remote listeners, and it always
-runs: when no unit is present it waits. There is no separate Start or Stop
-action. Quit stops TCS cleanly, disconnects the GUI and Remote clients, then
-exits.
+The tray is the app you start. At login it appears in the panel and starts the
+engine behind it. From then on the engine stays in charge: it waits when no
+unit is present, and as soon as a unit is served it opens the mixer window as
+its own child window. With no unit connected no mixer opens on its own; tick
+the mixer's checkbox in the tray popup to open one anyway. Closing the mixer
+window leaves the tray and the engine running, and the window stays closed
+until you tick the checkbox again. Minimizing the mixer keeps it checked.
+
+Quitting the tray stops everything: the engine shuts down cleanly and the
+mixer window closes with it. Killing the engine by hand also closes the
+mixer, and the engine stays stopped until you select a unit in the tray or
+restart it. The engine refuses to run without the tray at all, so what you
+see in the panel is always the whole app: no tray, no engine, no mixer.
+
+On a desktop without tray icons — for example GNOME without the AppIndicator
+extension, or sway under Wayland — a small TotalControl window stays open in
+place of the tray icon. It shows the same state, the same connected Remote
+clients and the same mixer checkbox, and quitting from it stops everything
+in the same way. On GNOME, installing the AppIndicator extension gives you
+the tray icon instead.
 
 Left click opens the TCS popup. The header's first line is **Connected**,
 **Disconnected** or **Startup mismatch**. Under **Connected** the second line
@@ -280,8 +297,15 @@ line. The device list holds every present supported unit. With none it says
 in a bordered, scrollable list. A unit whose driver does not match the
 installed build is listed with a warning and cannot be selected. The Remote
 line shows the endpoint TotalMix Remote connects to and the addresses of the
-connected clients, with a copy action. The mixer line is a **Show TotalControl
-GUI** checkbox, checked while the mixer runs; checking it opens the GUI.
+connected clients, with a copy action. The mixer line is a **Run TotalControl
+GUI** checkbox: checked while the mixer runs (visible or minimized), empty
+when it does not. Checking it opens the mixer or shows its window; unchecking
+it closes the mixer. When a unit becomes connected on this computer, the
+engine also opens the mixer automatically — on every new connection, like
+plugging the unit in raises TotalMix. Closing the mixer stays closed until
+the next connection or until you tick the checkbox. Stopping the engine
+closes the automatically opened mixer with it. A GUI you open yourself while
+no server runs stays open across a TotalControl restart and reconnects.
 
 The settings icon toggles the tabbed settings window: a first click opens it,
 a second click closes it. The pin keeps the popup open, and the hamburger
@@ -420,7 +444,7 @@ through TCS settings.
    `TOTALCONTROL_PORT` at `7010`, then start the tray:
 
    ```sh
-   TOTALCONTROL_HOST_IP=0.0.0.0 TOTALCONTROL_PORT=7010 totaldaemon
+   TOTALCONTROL_HOST_IP=0.0.0.0 TOTALCONTROL_PORT=7010 TotalControl-tray
    ```
 
    For a source build the supplied script takes the same variables:
@@ -888,7 +912,7 @@ gestures and keys the window answers to.
 The build identifier looks like `921a5ec-20261112T150445Z`: the git commit the
 build came from, an optional `dirty` marker for a build with uncommitted
 changes, and the UTC time of the build. Quote it when you report a problem,
-and run `totalcontrol-gui --build-id` to print the identifier of the installed
+and run `TotalControl-GUI --build-id` to print the identifier of the installed
 binary without opening the window.
 
 ### Graphics and window size
@@ -2290,12 +2314,14 @@ and offer:
 - **Use device settings** — adopt the unit's values in TCS-state and keep
   them on the unit.
 - **Always use TotalControl settings and do not ask again** — write TCS-state
-  and stop asking for this unit.
+  and stop asking for this group of settings on this unit.
 
-The choice is stored per unit in TCS settings. The tray shows a **Startup mismatch**
-status card with a **Copy details** action for the full report.
-The card carries no choices. TotalMix Remote never displays this card.
-While the chosen state is written the dialogs are disabled.
+An always choice is stored per group and per unit in TCS settings, so that
+group's dialog does not appear again. Change it back any time in the startup
+settings. The choice is answered in the mixer window, on this computer or
+another one; the tray only shows the **Startup mismatch** status. TotalMix
+Remote never displays this card. While the chosen state is written the
+dialogs are disabled.
 
 On the UCX TCS captures the pre-connect state before any write and compares
 it with TCS-state. It establishes the unit's pair-link state first, then
