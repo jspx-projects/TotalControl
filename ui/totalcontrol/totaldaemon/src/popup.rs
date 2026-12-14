@@ -591,18 +591,8 @@ fn header(state: &Model) -> Element<'_, Message> {
             labels = labels.push(text(detail).size(16).color(TEXT_SEC));
         }
     }
-    if let Some(warning) = state.state.sync_warning() {
-        labels = labels.push(
-            row![
-                error_box(warning.to_string(), AMBER),
-                copy_button("Copy", warning.to_string()),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
-    }
     let labels = labels.spacing(2);
-    row![
+    let top = row![
         dot,
         labels,
         Space::new().width(Length::Fill),
@@ -626,11 +616,22 @@ fn header(state: &Model) -> Element<'_, Message> {
         ),
     ]
     .spacing(4)
-    .align_y(Alignment::Center)
-    .into()
+    .align_y(Alignment::Center);
+    // The sync warning sits below the header row at full width: inside
+    // the labels column it was squeezed to a narrow unreadable strip.
+    let mut outer = column![top].spacing(6);
+    if let Some(warning) = state.state.sync_warning() {
+        outer = outer
+            .push(error_box(warning.to_string(), AMBER))
+            .push(row![
+                Space::new().width(Length::Fill),
+                copy_button("Copy", warning.to_string()),
+            ]);
+    }
+    outer.into()
 }
 
-/// The startup question: the decoded differences and the three choices.
+/// The startup question as tray status only; the GUI presents it.
 fn mismatch<'a>(pending: &'a daemon::Mismatch) -> Element<'a, Message> {
     // Status only: the GUI presents the questions (per group, with the
     // detailed list) and answers them. The tray never answers.
