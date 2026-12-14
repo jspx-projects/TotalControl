@@ -419,7 +419,8 @@ struct PeerInfo {
 }
 
 fn snapshot_records(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Vec<Record> {
-    let guard = backend.lock().unwrap();
+    let mut guard = backend.lock().unwrap();
+    guard.refresh_derived();
     decode_records(&guard.blob())
         .into_iter()
         .filter(|(k, _)| {

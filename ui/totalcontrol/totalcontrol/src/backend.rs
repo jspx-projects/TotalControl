@@ -45,6 +45,14 @@ pub trait Backend: Send {
     /// The complete state, as one blob of records.
     fn blob(&self) -> Vec<u8>;
 
+    /// Recompute derived rows from the current working cells
+    /// before a snapshot is served.  Seeding runs before the
+    /// device dump lands, so derived rows can hold seed
+    /// fallbacks until the first poll recomputes them; a client
+    /// that connects before any poll (no TM heartbeat yet) must
+    /// still receive the derived values.
+    fn refresh_derived(&mut self) {}
+
     /// The state for one `?t=all` fetch, with that fetch's session id.
     ///
     /// The block-5 subcommand 0 record carries the state-session id; its low

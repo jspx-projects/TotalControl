@@ -47,6 +47,12 @@ const INTERPOLATE_METERS: bool = true;
 /// meter motion steppy.
 const METER_INTERP_MS: f32 = 80.0;
 
+/// The fader cap eases faster than the meter bar.  A remote drag
+/// reaches this GUI through the full update path; easing the cap
+/// over the meter's window made it trail elastically behind the
+/// value while the end position stayed correct.
+const CAP_INTERP_MS: f32 = 40.0;
+
 /// How often a moving bus-driven meter schedules its next canvas frame.
 /// Every frame is a whole-window present: the wgpu backend has no damage
 /// tracking, so the compositor recomposites the whole screen for each one.
@@ -123,14 +129,21 @@ impl MeterFrame {
     }
 
     pub(crate) fn at(&self, now: Instant) -> f32 {
-        let t = (now.duration_since(self.since).as_secs_f32() * 1000.0 / METER_INTERP_MS)
-            .clamp(0.0, 1.0);
+        self.at_with(now, METER_INTERP_MS)
+    }
+
+    pub(crate) fn at_with(&self, now: Instant, interp_ms: f32) -> f32 {
+        let t = (now.duration_since(self.since).as_secs_f32() * 1000.0 / interp_ms).clamp(0.0, 1.0);
         self.prev + (self.value - self.prev) * t
     }
 
     pub(crate) fn is_settling(&self, now: Instant) -> bool {
+        self.is_settling_with(now, METER_INTERP_MS)
+    }
+
+    pub(crate) fn is_settling_with(&self, now: Instant, interp_ms: f32) -> bool {
         (self.value - self.prev).abs() > f32::EPSILON
-            && now.duration_since(self.since).as_secs_f32() * 1000.0 < METER_INTERP_MS
+            && now.duration_since(self.since).as_secs_f32() * 1000.0 < interp_ms
     }
 }
 
@@ -894,7 +907,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                             since: *now,
                         };
                     }
-                    still_animating |= display.is_settling(*now);
+                    still_animating |= display.is_settling_with(*now, CAP_INTERP_MS);
                 }
 
                 if bus_live {
@@ -1026,7 +1039,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
             } else {
                 state
                     .display
-                    .map(|d| d.at(Instant::now()))
+                    .map(|d| d.at_with(Instant::now(), CAP_INTERP_MS))
                     .unwrap_or(self.value)
             };
             let marks_left = meter_x + METER_W * self.scale;

@@ -8235,6 +8235,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .map_err(|error| error.to_string())
     }
 
+    fn refresh_derived(&mut self) {
+        self.recompute_main_display();
+        self.sync_main_cells();
+    }
+
     fn poll_changes(&mut self) -> Vec<Record> {
         let _ = self.device.poll_events();
         self.reconcile_input_bools();
@@ -8250,6 +8255,14 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // and device agree before the diff below.
         self.normalize_monitor_links();
         self.reconcile_links();
+        // The Main row is derived from the hardware cells.  Seeding
+        // runs before the device dump lands, so a playback Main
+        // cell can start at its 0 dB fallback; re-derive it here
+        // on every poll so the served row converges as soon as
+        // the hardware cells do, instead of holding the seed
+        // values until some unrelated write recomputes it.
+        self.recompute_main_display();
+        self.sync_main_cells();
         let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let changed = match &self.last_state {
