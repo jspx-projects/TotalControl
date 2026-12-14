@@ -484,6 +484,9 @@ impl RmeDevice for DeviceHandle {
     fn clear_all_routings(&mut self) {
         delegate!(self, clear_all_routings())
     }
+    fn main_send(&self, source: usize) -> Option<totalcontrol_core::scene::MainSend> {
+        delegate!(self, main_send(source))
+    }
     fn set_matrix_cell(
         &mut self,
         channel: ChannelId,
@@ -2119,6 +2122,8 @@ pub enum Message {
     /// Switch to another detected mixer backend/device.
     SelectDevice(DeviceTarget),
     SelectOutput(usize),
+    /// Show the Main bus (destination 0) as the current submix.
+    SelectMainSubmix(bool),
     ModifiersChanged(keyboard::Modifiers),
     /// F11: toggle the window between windowed and fullscreen. The id
     /// comes from the global event handler, the only place that has it.
@@ -3285,6 +3290,11 @@ pub struct TotalControl {
     /// Present units plus the mock entry, as last reported by TCS.
     /// Empty in direct operation.
     pub link_present: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    /// Whether the served scene carries Main-bus sends. Gates the
+    /// Main entry in the submix selector.
+    pub link_has_main: bool,
+    /// The submix selector shows the Main bus instead of a hardware pair.
+    pub show_main: bool,
     /// The unit TCS currently serves, as last reported by TCS.
     pub link_served: Option<totalcontrol_link::payload::DeviceIdentity>,
     /// Shared meter values for the canvases (stage 3).
@@ -3926,6 +3936,8 @@ fn new_with_device_handle(
         device_updates: None,
         link,
         link_present: Vec::new(),
+        link_has_main: false,
+        show_main: false,
         link_served: None,
         link_dialog: None,
         link_latency_out: None,
@@ -6638,6 +6650,32 @@ fn apply_trim(state: &mut TotalControl, cid: ChannelId, db: f32) {
 /// routing at a time: in Submix it is the selected hardware output, in Free
 /// it is the strip's own target (UC manual 26.5.1).  `None` means the strip
 /// has no bound routing, so the fader only stores the value.
+/// The send destination the strips currently show: the Main bus
+/// pseudo-pair while it is selected, else the selected hardware pair.
+pub fn effective_output(state: &TotalControl) -> usize {
+    if state.show_main {
+        totalcontrol_link::addressing::MAIN_PAIR
+    } else {
+        state.sel_out
+    }
+}
+
+/// One source's Main-bus send as `(gain, pan)`. A linked source reads
+/// its pair base, which is the only Main cell the wire serves.
+fn main_send_for(state: &TotalControl, cid: ChannelId) -> (f32, i8) {
+    let (index, base) = match cid {
+        ChannelId::Input(i) => (i, i & !1),
+        ChannelId::Playback(i) => (18 + i, 18 + (i & !1)),
+        ChannelId::Output(_) => return (0.0, 0),
+    };
+    let source = if pair_linked(state, cid) { base } else { index };
+    state
+        .device
+        .main_send(source)
+        .map(|send| (send.gain, send.pan))
+        .unwrap_or((0.0, 0))
+}
+
 fn strip_target_pair(state: &TotalControl, cid: ChannelId) -> Option<usize> {
     // An output strip is its own master, not a routing between channels.
     if matches!(cid, ChannelId::Output(_)) {
@@ -6732,6 +6770,14 @@ fn set_channel_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f
     // The caller passes the level shown next to the fader; the model
     // stores the send before trim.
     let send = effective_to_send(state, cid, v);
+    // Main-bus sends write destination 0 directly. No pair routing
+    // logic applies.
+    if out == totalcontrol_link::addressing::MAIN_PAIR
+        && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
+    {
+        let _ = state.device.set_volume(cid, out, send);
+        return;
+    }
     let bound = if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
         strip_target_pair(state, cid)
     } else {
@@ -6802,6 +6848,9 @@ fn set_channel_mute(state: &mut TotalControl, cid: ChannelId, m: bool) {
 /// The balance shown for a linked pair, derived from its two channel
 /// volumes. Split channels use their own pan.
 fn channel_pan(state: &TotalControl, cid: ChannelId, out: usize) -> i8 {
+    if out == totalcontrol_link::addressing::MAIN_PAIR {
+        return main_send_for(state, cid).1;
+    }
     // A linked pair into one mono output is a balance between its two
     // source cells: the default is hard L on the left block and hard R on
     // the right, and the knob moves the two source levels into that block.
@@ -6870,6 +6919,12 @@ fn channel_pan(state: &TotalControl, cid: ChannelId, out: usize) -> i8 {
 /// parameter: its balance is the difference between the two channel
 /// volumes, so the knob sets the quieter side's level.
 fn set_channel_pan(state: &mut TotalControl, cid: ChannelId, out: usize, pan: i8) {
+    if out == totalcontrol_link::addressing::MAIN_PAIR
+        && matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_))
+    {
+        let _ = state.device.set_pan(cid, out, pan);
+        return;
+    }
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
         if let Some(block) = split_block_for(state, out) {
             // A linked pair stores the balance for this one mono block even
@@ -10264,6 +10319,10 @@ fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkU
         state.assign[3] = s.phones_2_out;
         state.assign[4] = s.phones_3_out;
         state.assign[5] = s.phones_4_out;
+        state.link_has_main = !update.scene.main_sends.is_empty();
+        if !state.link_has_main {
+            state.show_main = false;
+        }
     }
     if !update.units.is_empty() {
         state.link_present = update.units.clone();
@@ -10896,6 +10955,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let update = state.link.as_ref().and_then(|l| l.take_update());
                 if let Some(update) = update {
                     apply_link_update(state, update);
+                    // Remote-originated movement counts as activity:
+                    // keep the fast tick alive while it streams.
+                    state.last_activity = Instant::now();
                 }
             }
             // Controller housekeeping: the loopback-detection note at its
@@ -11539,8 +11601,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             close_route_flyout(state);
             notify_osc_raw(state, "/submix", vec![OscType::Int(state.sel_out as i32)]);
         }
+        Message::SelectMainSubmix(on) => {
+            close_top_menus(state);
+            state.show_main = on;
+            close_route_flyout(state);
+        }
         Message::SelectOutput(i) => {
             close_top_menus(state);
+            state.show_main = false;
             // A click or OSC message can outlive the device it came from
             // (an open submix list, a delayed controller update). Keep the
             // remembered submix inside the current unit's output pairs; the
@@ -14714,6 +14782,14 @@ fn is_active(state: &TotalControl) -> bool {
 pub fn tick_interval(state: &TotalControl) -> Duration {
     if state.window_hidden {
         TICK_HIDDEN
+    } else if state
+        .link
+        .as_ref()
+        .is_some_and(|link| link.has_pending_update())
+    {
+        // A TCS-originated change is waiting. Pull it now, not at
+        // readout pace; remote drags must track like local ones.
+        TICK_ACTIVE
     } else if needs_fast_redraw(state) {
         TICK_ACTIVE
     } else if is_active(state) {
@@ -18463,14 +18539,21 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     // comment); the slots are part of the current workspace.
     // Flat fields, like everything else in the bar: this was the bar's
     // only boxed element (a `chip`), and read as dropped into the corner.
-    let out_labels = state.display_pair_labels();
+    let mut out_labels = state.display_pair_labels();
+    if state.link_has_main {
+        out_labels.push("Main".to_string());
+    }
     let out_labels_pick = out_labels.clone();
     let display_to_internal = state.device.output_display_order();
-    let selected_pair_label = state
-        .pair_labels()
-        .get(state.sel_out)
-        .cloned()
-        .unwrap_or_default();
+    let selected_pair_label = if state.show_main {
+        "Main".to_string()
+    } else {
+        state
+            .pair_labels()
+            .get(state.sel_out)
+            .cloned()
+            .unwrap_or_default()
+    };
     let current_target = state
         .device_target
         .clone()
@@ -18566,6 +18649,9 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
                     out_labels,
                     Some(selected_pair_label.clone()),
                     move |label| {
+                        if label == "Main" {
+                            return Message::SelectMainSubmix(true);
+                        }
                         let display = out_labels_pick
                             .iter()
                             .position(|l| *l == label)
@@ -18920,7 +19006,9 @@ fn strip_params<'a>(
                     None
                 }
             });
-            let (volume, pan) = if let Some(block) =
+            let (volume, pan) = if output_idx == totalcontrol_link::addressing::MAIN_PAIR {
+                main_send_for(state, cid)
+            } else if let Some(block) =
                 selected_output_block(state).filter(|_| output_idx == state.sel_out)
             {
                 // A split output reads the mono cells: a linked pair takes
@@ -19036,7 +19124,9 @@ fn strip_params<'a>(
         ChannelId::Playback(i) => {
             let ch = &state.device.playbacks()[i];
             let linked = state.device.playback_linked(i / 2);
-            let (volume, pan) = if let Some(block) =
+            let (volume, pan) = if output_idx == totalcontrol_link::addressing::MAIN_PAIR {
+                main_send_for(state, cid)
+            } else if let Some(block) =
                 selected_output_block(state).filter(|_| output_idx == state.sel_out)
             {
                 if linked {
@@ -19362,6 +19452,9 @@ fn split_pair_levels(
 /// linked pair reads the peak of its two source cells; a mono source reads
 /// its one cell.  Everywhere else the per-pair send is the state.
 fn channel_level(state: &TotalControl, cid: ChannelId, out: usize) -> f32 {
+    if out == totalcontrol_link::addressing::MAIN_PAIR {
+        return main_send_for(state, cid).0;
+    }
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
         if let Some(block) = split_block_for(state, out) {
             if pair_linked(state, cid) {
@@ -19782,7 +19875,7 @@ fn settings_popover(
     width: f32,
     scale: f32,
 ) -> Element<'_, Message> {
-    let p = strip_params(state, cid, state.sel_out);
+    let p = strip_params(state, cid, effective_output(state));
     let caps = state.device.capabilities();
     // The reference dropdowns in the channel panels are UCX registers; the
     // UC keeps its reference levels in the device sheet's options word.
@@ -22307,7 +22400,7 @@ fn output_row_clipped_pair(
     };
     for ch_idx in channels {
         let cid = ChannelId::Output(ch_idx);
-        let mut params = strip_params(state, cid, state.sel_out);
+        let mut params = strip_params(state, cid, effective_output(state));
         if linked && ch_idx == left {
             if let Some(right) = state.device.outputs().get(left + 1) {
                 params.name = pair_bus_label(&params.name, &right.name);
@@ -22534,7 +22627,7 @@ fn control_room_panel(
             continue;
         }
         let cid = ChannelId::Output(pair * 2);
-        let mut params = strip_params(state, cid, state.sel_out);
+        let mut params = strip_params(state, cid, effective_output(state));
         // The Control Room name is always one of the first six Assign
         // names. View → Names does not change it.
         params.name = ASSIGN_DESTS[dest].to_string();
@@ -23115,7 +23208,7 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
         for &ch_idx in &channels {
             let cid = ChannelId::Input(ch_idx);
             let right_anim = ch_idx == l + 1 && extra < full_right - 0.5;
-            let mut params = strip_params(state, cid, state.sel_out);
+            let mut params = strip_params(state, cid, effective_output(state));
             if linked && ch_idx == l {
                 // Combined "AN1/2"-style label for the linked bus. EQ
                 // (idx < 4 only) still only reaches this representative
@@ -23254,7 +23347,7 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
         for &ch_idx in &channels {
             let cid = ChannelId::Playback(ch_idx);
             let right_anim = ch_idx == l + 1 && extra < full_right - 0.5;
-            let mut params = strip_params(state, cid, state.sel_out);
+            let mut params = strip_params(state, cid, effective_output(state));
             if linked && ch_idx == l {
                 if let Some(right) = state.device.playbacks().get(l + 1) {
                     params.name = pair_bus_label(&params.name, &right.name);
@@ -23380,7 +23473,7 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
         for &ch_idx in &channels {
             let cid = ChannelId::Output(ch_idx);
             let right_anim = ch_idx == l + 1 && extra < full_right - 0.5;
-            let mut params = strip_params(state, cid, state.sel_out);
+            let mut params = strip_params(state, cid, effective_output(state));
             if linked && ch_idx == l {
                 if let Some(right) = state.device.outputs().get(l + 1) {
                     params.name = pair_bus_label(&params.name, &right.name);
@@ -23737,14 +23830,14 @@ fn matrix_view(state: &TotalControl) -> Element<'_, Message> {
 /// The name the Mixer gives one channel strip, including the user's
 /// pair label and the pair-bus fold for a linked pair.
 fn quick_channel_title(state: &TotalControl, cid: ChannelId) -> String {
-    finish_params(state, strip_params(state, cid, state.sel_out)).name
+    finish_params(state, strip_params(state, cid, effective_output(state))).name
 }
 
 /// The title of a linked pair, derived exactly like the Mixer's row: fold
 /// the right channel's own name into the left strip, then let the user's
 /// pair label win in `finish_params`.
 fn quick_pair_title(state: &TotalControl, left: ChannelId, right: ChannelId) -> String {
-    let mut params = strip_params(state, left, state.sel_out);
+    let mut params = strip_params(state, left, effective_output(state));
     let right_name = match right {
         ChannelId::Input(i) => state.device.inputs().get(i).map(|ch| ch.name.as_str()),
         ChannelId::Playback(i) => state.device.playbacks().get(i).map(|ch| ch.name.as_str()),
@@ -23949,9 +24042,13 @@ fn quick_view(state: &TotalControl) -> Element<'_, Message> {
     // Never derive the destination from a submix that belongs to the
     // previous device; a stale selector may reach the view for one frame
     // during a switch.
-    let sel_out = state
-        .sel_out
-        .min(state.device.output_pair_count().saturating_sub(1));
+    let sel_out = if state.show_main {
+        totalcontrol_link::addressing::MAIN_PAIR
+    } else {
+        state
+            .sel_out
+            .min(state.device.output_pair_count().saturating_sub(1))
+    };
 
     // Rebuilt on every layout pass: the content sits behind a `responsive`
     // (the centered form needs the available size, which a `Length::Fill`

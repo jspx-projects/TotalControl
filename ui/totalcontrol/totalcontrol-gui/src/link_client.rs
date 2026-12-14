@@ -113,6 +113,15 @@ impl LinkHandle {
         self.shared.lock().unwrap().pending_export.take()
     }
 
+    /// Whether the session thread published since the last pull.
+    /// The Tick subscription consults this to stay fast while remote
+    /// changes stream in; without it, a TM-origin drag is pulled at
+    /// readout pace and the faders lag far behind the device.
+    pub fn has_pending_update(&self) -> bool {
+        let shared = self.shared.lock().unwrap();
+        shared.generation != shared.seen
+    }
+
     /// The next published state, if the session thread moved since the
     /// last pull.
     pub fn take_update(&self) -> Option<LinkUpdate> {
@@ -740,19 +749,31 @@ fn volume_record(
     };
     match channel {
         // `output` is the internal submix pair; the wire carries the
-        // display pair.
-        ChannelId::Input(i) => totalcontrol_link::payload::cell_level_record(
-            (order.dest_block(output, 0)) as u8,
-            i as u8,
-            false,
-            db,
-        ),
-        ChannelId::Playback(i) => totalcontrol_link::payload::cell_level_record(
-            (order.dest_block(output, 0)) as u8,
-            i as u8,
-            true,
-            db,
-        ),
+        // display pair. The Main pseudo-pair writes destination 0.
+        ChannelId::Input(i) => {
+            if output == totalcontrol_link::addressing::MAIN_PAIR {
+                totalcontrol_link::payload::main_level_record(i as u8, false, db)
+            } else {
+                totalcontrol_link::payload::cell_level_record(
+                    order.dest_block(output, 0) as u8,
+                    i as u8,
+                    false,
+                    db,
+                )
+            }
+        }
+        ChannelId::Playback(i) => {
+            if output == totalcontrol_link::addressing::MAIN_PAIR {
+                totalcontrol_link::payload::main_level_record(i as u8, true, db)
+            } else {
+                totalcontrol_link::payload::cell_level_record(
+                    order.dest_block(output, 0) as u8,
+                    i as u8,
+                    true,
+                    db,
+                )
+            }
+        }
         ChannelId::Output(i) => totalcontrol_link::payload::fader_record(
             order.display_channel(i) as u8,
             0,

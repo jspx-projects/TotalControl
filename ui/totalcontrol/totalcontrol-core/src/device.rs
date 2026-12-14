@@ -764,6 +764,14 @@ pub trait RmeDevice {
     /// Get the volume (0.0 – 1.0) for a given channel into a specific output pair.
     fn volume(&self, channel: ChannelId, output: usize) -> Result<f32, Error>;
 
+    /// One source's Main-bus send (destination 0), when the backend
+    /// carries a Main row. `source` is the mono index: hardware
+    /// inputs 0–17, then software playbacks at 18–35. Backends
+    /// without a Main row return `None` for every source.
+    fn main_send(&self, _source: usize) -> Option<crate::scene::MainSend> {
+        None
+    }
+
     /// Whether the backend exposes independent mono matrix cells.  The
     /// UC/UCX hardware matrix is 36 sources × 18 output blocks; other
     /// backends only have the per-pair channel model.

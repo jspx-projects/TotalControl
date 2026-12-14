@@ -247,16 +247,25 @@ impl RmeDevice for Recorder {
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
         match channel {
             ChannelId::Input(i) => {
-                self.records.push(cell_level_record(self.cell_dest(output), i as u8, false, db_of(volume)));
+                if output == crate::addressing::MAIN_PAIR {
+                    self.records.push(crate::payload::main_level_record(i as u8, false, db_of(volume)));
+                } else {
+                    self.records.push(cell_level_record(self.cell_dest(output), i as u8, false, db_of(volume)));
+                }
             }
             ChannelId::Playback(i) => {
-                self.records.push(cell_level_record(self.cell_dest(output), i as u8, true, db_of(volume)));
+                if output == crate::addressing::MAIN_PAIR {
+                    self.records.push(crate::payload::main_level_record(i as u8, true, db_of(volume)));
+                } else {
+                    self.records.push(cell_level_record(self.cell_dest(output), i as u8, true, db_of(volume)));
+                }
             }
             ChannelId::Output(i) => {
                 self.records.push(fader_record(self.out_display(i) as u8, 0, db_of(volume)));
             }
         }
-        self.inner.set_volume(channel, output, volume)
+        let inner_output = if output == crate::addressing::MAIN_PAIR { 0 } else { output };
+        self.inner.set_volume(channel, inner_output, volume)
     }
     fn clear_all_routings(&mut self) {
         self.actions.push(RecorderAction::ResetCode(1000));
@@ -279,6 +288,23 @@ impl RmeDevice for Recorder {
         self.inner.set_pair_block_balance(channel, block, balance)
     }
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
+        if output == crate::addressing::MAIN_PAIR {
+            use totalcontrol_core::ChannelId;
+            let (src, pb) = match channel {
+                ChannelId::Input(i) => (i, false),
+                ChannelId::Playback(i) => (i, true),
+                ChannelId::Output(_) => {
+                    return self.inner.set_pan(channel, output, pan);
+                }
+            };
+            self.records.push(crate::payload::main_cell_record(
+                src as u8,
+                pb,
+                1,
+                pan as f32 / 100.0,
+            ));
+            return self.inner.set_pan(channel, 0, pan);
+        }
         { if let Some(r) = cell_pan(channel, self.cell_dest(output) as usize, pan as f32 / 100.0) { self.records.push(r); } }
         self.inner.set_pan(channel, output, pan)
     }
@@ -517,10 +543,18 @@ impl RmeDevice for Recorder {
         self.inner.set_input_pair_linked(pair, linked)
     }
     fn set_input_volume(&mut self, pair: usize, which: usize, output: usize, volume: f32) -> Result<(), Error> {
+        if output == crate::addressing::MAIN_PAIR {
+            self.records.push(crate::payload::main_level_record((pair * 2 + which) as u8, false, db_of(volume)));
+            return self.inner.set_input_volume(pair, which, 0, volume);
+        }
         self.records.push(cell_level_record((self.cell_dest(output) + which as u8) as u8, (pair * 2 + which) as u8, false, db_of(volume)));
         self.inner.set_input_volume(pair, which, output, volume)
     }
     fn set_input_balance(&mut self, pair: usize, output: usize, balance: i8) -> Result<(), Error> {
+        if output == crate::addressing::MAIN_PAIR {
+            self.records.push(crate::payload::main_cell_record((pair * 2) as u8, false, 1, balance as f32 / 100.0));
+            return self.inner.set_input_balance(pair, 0, balance);
+        }
         self.records.push(cell_record(self.cell_dest(output), (pair * 2) as u8, false, 1, balance as f32 / 100.0));
         self.inner.set_input_balance(pair, output, balance)
     }
@@ -536,10 +570,18 @@ impl RmeDevice for Recorder {
         self.inner.set_playback_linked(pair, linked)
     }
     fn set_playback_volume(&mut self, pair: usize, which: usize, output: usize, volume: f32) -> Result<(), Error> {
+        if output == crate::addressing::MAIN_PAIR {
+            self.records.push(crate::payload::main_level_record((pair * 2 + which) as u8, true, db_of(volume)));
+            return self.inner.set_playback_volume(pair, which, 0, volume);
+        }
         self.records.push(cell_level_record((self.cell_dest(output) + which as u8) as u8, (pair * 2 + which) as u8, true, db_of(volume)));
         self.inner.set_playback_volume(pair, which, output, volume)
     }
     fn set_playback_balance(&mut self, pair: usize, output: usize, balance: i8) -> Result<(), Error> {
+        if output == crate::addressing::MAIN_PAIR {
+            self.records.push(crate::payload::main_cell_record((pair * 2) as u8, true, 1, balance as f32 / 100.0));
+            return self.inner.set_playback_balance(pair, 0, balance);
+        }
         self.records.push(cell_record(self.cell_dest(output), (pair * 2) as u8, true, 1, balance as f32 / 100.0));
         self.inner.set_playback_balance(pair, output, balance)
     }

@@ -749,6 +749,35 @@ mod tests {
     }
 
     #[test]
+    fn main_bus_cells_project_to_main_sends() {
+        // Destination 0 cells: input 0 at -6 dB pan +0.5, playback 1
+        // (source byte 1, kind source bit set) at 0 dB. A fader
+        // record at destination byte 0 must not be read as a cell.
+        let records = vec![
+            (cell_key(0, 0, 0, false), f32_value(-6.0)),
+            (cell_key(0, 0, 1, false), f32_value(0.5)),
+            (cell_key(0, 1, 0, true), f32_value(0.0)),
+            (crate::payload::fader_record(0, 0, -20.0)),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        let in0 = scene
+            .main_sends
+            .iter()
+            .find(|s| s.source == 0)
+            .expect("input 0 main send");
+        assert!((in0.gain - 0.5011872).abs() < 1e-6, "{in0:?}");
+        assert_eq!(in0.pan, 50);
+        let pb1 = scene
+            .main_sends
+            .iter()
+            .find(|s| s.source == 19)
+            .expect("playback 1 main send");
+        assert!((pb1.gain - 1.0).abs() < 1e-6);
+        // The fader record still lands on output pair 1 (display 0).
+        assert!((scene.outputs[2].volume - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
     fn block3_monitor_fields_project() {
         let records = vec![
             (key(0x0011, 3, 0), f32_value(4.0)),

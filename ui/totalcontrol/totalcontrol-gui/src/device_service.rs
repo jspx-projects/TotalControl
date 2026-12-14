@@ -660,6 +660,14 @@ impl RmeDevice for Mirror {
         self.info.capabilities.matrix_cells
     }
 
+    fn main_send(&self, source: usize) -> Option<totalcontrol_core::scene::MainSend> {
+        self.scene
+            .main_sends
+            .iter()
+            .find(|send| send.source == source)
+            .copied()
+    }
+
     fn matrix_cell(&self, channel: ChannelId, block: usize) -> Option<f32> {
         let source = match channel {
             ChannelId::Input(i) => i,
