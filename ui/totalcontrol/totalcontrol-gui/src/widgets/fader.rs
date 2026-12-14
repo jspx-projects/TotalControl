@@ -50,8 +50,15 @@ const METER_INTERP_MS: f32 = 80.0;
 /// The fader cap eases faster than the meter bar.  A remote drag
 /// reaches this GUI through the full update path; easing the cap
 /// over the meter's window made it trail elastically behind the
-/// value while the end position stayed correct.
-const CAP_INTERP_MS: f32 = 40.0;
+/// value while the end position stayed correct. 20 ms with redraws
+/// scheduled at display rate while easing (see the redraw handler)
+/// keeps the trail near one frame without lingering smoothing.
+const CAP_INTERP_MS: f32 = 20.0;
+
+/// Redraw interval while the cap itself is easing, in ms. Only runs
+/// for the duration of an ease (tens of ms per external change), so
+/// the whole-window present cost stays negligible.
+const CAP_FRAME_MS: u64 = 16;
 
 /// How often a moving bus-driven meter schedules its next canvas frame.
 /// Every frame is a whole-window present: the wgpu backend has no damage
@@ -947,6 +954,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     && self.show_meter
                     && self.bus.is_none()
                     && self.meter.is_settling(*now);
+                let mut cap_settling = false;
 
                 if !state.dragging {
                     // Kept for the settling check; the transition itself
@@ -963,11 +971,16 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                             since: *now,
                         };
                     }
-                    still_animating |= display.is_settling_with(*now, CAP_INTERP_MS);
+                    cap_settling = display.is_settling_with(*now, CAP_INTERP_MS);
+                    still_animating |= cap_settling;
                 }
 
                 if bus_live {
-                    let ms = if bus_moving {
+                    // While the cap eases, frame at display rate so the
+                    // glide is smooth and short; meters keep their rate.
+                    let ms = if cap_settling {
+                        CAP_FRAME_MS
+                    } else if bus_moving {
                         METER_FRAME_MS
                     } else {
                         METER_STILL_POLL_MS
@@ -976,8 +989,13 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                         *now + Duration::from_millis(ms),
                     ))
                 } else if still_animating {
+                    let ms = if cap_settling {
+                        CAP_FRAME_MS
+                    } else {
+                        METER_FRAME_MS
+                    };
                     Some(canvas::Action::request_redraw_at(
-                        *now + Duration::from_millis(METER_FRAME_MS),
+                        *now + Duration::from_millis(ms),
                     ))
                 } else {
                     None
