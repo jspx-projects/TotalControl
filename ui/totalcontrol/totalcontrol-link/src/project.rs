@@ -493,9 +493,17 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
             let chan_index = if is_playback { base - 18 } else { base };
             // Per-channel slot for a linked destination.  A split source
             // writes its own cell level per channel; a linked source
-            // writes the pair level on the base channel, as served.
+            // writes the pair level on the base channel, as served, and
+            // the base record stands for both channels (protocol
+            // section 4.6), so the partner slot mirrors it.  Without
+            // the mirror the partner keeps its base-scene default and
+            // a linked strip reading max(L, R) shows that default.
             let slots: Vec<(usize, f32, i8)> = if linked {
-                vec![(chan_index, volume, pan100)]
+                let mut v = vec![(chan_index, volume, pan100)];
+                if chan_index + 1 < if is_playback { scene.playbacks.len() } else { scene.inputs.len() } {
+                    v.push((chan_index + 1, volume, pan100));
+                }
+                v
             } else {
                 (0..2)
                     .map(|slot| {
@@ -536,12 +544,21 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                 })
             });
             if solo {
-                if is_playback {
-                    if let Some(c) = scene.playbacks.get_mut(chan_index) {
+                // A linked pair is one strip: both members carry the
+                // flag the base record stands for.
+                let targets: &[usize] = if linked {
+                    &[chan_index, chan_index + 1]
+                } else {
+                    &[chan_index]
+                };
+                for &target in targets {
+                    if is_playback {
+                        if let Some(c) = scene.playbacks.get_mut(target) {
+                            c.solo = true;
+                        }
+                    } else if let Some(c) = scene.inputs.get_mut(target) {
                         c.solo = true;
                     }
-                } else if let Some(c) = scene.inputs.get_mut(chan_index) {
-                    c.solo = true;
                 }
             }
         }

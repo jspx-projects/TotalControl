@@ -53,6 +53,13 @@ pub trait Backend: Send {
     /// still receive the derived values.
     fn refresh_derived(&mut self) {}
 
+    /// Restore model-only levels the pre-connect dump captured
+    /// (output fader levels, input gains) after a saved-state load
+    /// overwrote the model with persisted values.  The dump is
+    /// the ground truth for these levels at connect; the load
+    /// must not write them back to the hardware.
+    fn reseed_dump_volumes(&mut self) {}
+
     /// The state for one `?t=all` fetch, with that fetch's session id.
     ///
     /// The block-5 subcommand 0 record carries the state-session id; its low

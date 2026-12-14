@@ -715,6 +715,18 @@ pub trait RmeDevice {
         0.0
     }
 
+    /// Output fader levels and input gains captured by the
+    /// pre-connect dump, as `(channel index, value)` pairs.  Empty
+    /// when the backend has no dump readback; the dump is the
+    /// ground truth for these levels at connect.
+    fn dump_output_volumes(&self) -> Vec<(usize, f32)> {
+        Vec::new()
+    }
+
+    fn dump_input_gains(&self) -> Vec<(usize, u32)> {
+        Vec::new()
+    }
+
     /// The block 5 preset and name tables of this model.
     fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
         crate::presets::DEFAULT_BLOCK5_TABLES

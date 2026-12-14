@@ -8258,6 +8258,29 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.sync_main_cells();
     }
 
+    fn reseed_dump_volumes(&mut self) {
+        let volumes = self.device.as_device().dump_output_volumes();
+        let gains = self.device.as_device().dump_input_gains();
+        if volumes.is_empty() && gains.is_empty() {
+            return;
+        }
+        let applied = volumes.len();
+        for (idx, volume) in volumes {
+            if let Some(out) = self.device.outputs_mut().get_mut(idx) {
+                out.volume = volume;
+            }
+        }
+        if applied > 0 {
+            log::info!("reseeded {applied} output fader level(s) from the startup dump");
+        }
+        for (idx, gain) in gains {
+            if let Some(input) = self.device.inputs_mut().get_mut(idx) {
+                input.gain = Some(gain);
+            }
+        }
+        self.refresh_state();
+    }
+
     fn poll_changes(&mut self) -> Vec<Record> {
         let _ = self.device.poll_events();
         self.reconcile_input_bools();

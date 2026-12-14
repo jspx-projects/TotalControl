@@ -43,6 +43,9 @@ struct Shared {
     info: Option<crate::device_service::DeviceInfo>,
     /// TCS endpoint from the latest handshake, for the title.
     endpoint: Option<String>,
+    /// Served current-submix destination byte (block-5 0x0032):
+    /// 0 = Main, else 2 + display pair * 2 + side.
+    current_submix: Option<u8>,
 }
 
 pub enum Outbound {
@@ -67,6 +70,7 @@ pub struct TcClientUpdate {
     pub served: Option<totalcontrol_link::payload::DeviceIdentity>,
     pub info: Option<crate::device_service::DeviceInfo>,
     pub endpoint: Option<String>,
+    pub current_submix: Option<u8>,
 }
 
 pub struct TcClientHandle {
@@ -144,6 +148,7 @@ impl TcClientHandle {
             served: shared.served.clone(),
             info: shared.info.clone(),
             endpoint: shared.endpoint.clone(),
+            current_submix: shared.current_submix,
         })
     }
 }
@@ -346,6 +351,7 @@ pub fn client(target: &str) -> TcClientInit {
         served: None,
         info: None,
         endpoint: None,
+        current_submix: None,
     }));
     let (commands, inbox) = crate::device_service::CommandSender::pair();
     let info = {
@@ -432,8 +438,13 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
             started.elapsed().as_micros()
         );
     }
+    let submix_key = totalcontrol_link::payload::block5_record(0x0032, [0u8; 4]).0;
+    let current_submix = records
+        .get(&submix_key)
+        .map(|v| totalcontrol_link::record::value_f32(v).round().clamp(0.0, 255.0) as u8);
     let mut shared = shared.lock().unwrap();
     shared.scene = scene;
+    shared.current_submix = current_submix;
     shared.snapshot_names = names;
     shared.generation += 1;
     update_notify().notify_one();

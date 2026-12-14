@@ -6895,6 +6895,33 @@ impl RmeDevice for Fireface {
         }
     }
 
+    fn dump_output_volumes(&self) -> Vec<(usize, f32)> {
+        // A complete dump (sentinel word present) that omits an
+        // output's fader word carries that output at the dump
+        // default: silence.  Reporting only the present words
+        // would leave absent outputs at whatever the persisted
+        // state seeded them with (0 dB), so fill the gaps.
+        if self.pre_connect_words.len() < 1500 {
+            return Vec::new();
+        }
+        let present: std::collections::HashMap<usize, f32> = self
+            .readable_state()
+            .map(|state| state.output_volume.into_iter().collect())
+            .unwrap_or_default();
+        (0..self.outputs.len())
+            .map(|idx| (idx, present.get(&idx).copied().unwrap_or(0.0)))
+            .collect()
+    }
+
+    fn dump_input_gains(&self) -> Vec<(usize, u32)> {
+        if self.pre_connect_words.len() < 1500 {
+            return Vec::new();
+        }
+        self.readable_state()
+            .map(|state| state.input_gain)
+            .unwrap_or_default()
+    }
+
     fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
         self.profile.block5
     }

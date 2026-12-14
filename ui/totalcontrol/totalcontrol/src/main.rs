@@ -873,12 +873,14 @@ fn open_core_unit(
                         )?;
                         let document = comparison.document()?;
                         let changed = backend.load_live_state(&document)?;
+                        backend.reseed_dump_volumes();
                         load_clean(&*backend)?;
                         break changed;
                     }
                     // No dump: the unit has no readable state.  Write the
                     // loaded TCS-state, as the UC path does.
                     let changed = backend.load_live_state(&blob)?;
+                    backend.reseed_dump_volumes();
                     load_clean(&*backend)?;
                     break changed;
                 }
@@ -910,6 +912,7 @@ fn open_core_unit(
     } else {
         match backend.load_live_state(&blob) {
             Ok(changed) => {
+                backend.reseed_dump_volumes();
                 load_clean(&*backend)?;
                 changed
             }

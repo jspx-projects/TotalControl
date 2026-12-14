@@ -10498,6 +10498,25 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
             state.show_main = false;
         }
     }
+    // The served current submix is shared selection state: adopt
+    // it on every update (startup included) so this GUI opens on
+    // the submix TCS serves and follows selections made by other
+    // clients.  Adoption never writes back; local selections go
+    // through note_submix_selected as before.
+    if let Some(dest) = update.current_submix {
+        if dest == 0 {
+            state.show_main = state.tc_has_main;
+        } else {
+            let order = totalcontrol_link::addressing::DisplayOrder::from_pairs(
+                state.device.output_display_order(),
+            );
+            let display_pair = (dest as usize).saturating_sub(2) / 2;
+            let pairs = state.device.output_pair_count().max(1);
+            state.sel_out = order.internal_pair(display_pair).min(pairs - 1);
+            state.sel_out_side = (dest as usize).saturating_sub(2) % 2;
+            state.show_main = false;
+        }
+    }
     if !update.units.is_empty() {
         state.tc_present = update.units.clone();
     }
@@ -25496,6 +25515,7 @@ mod tests {
             served: None,
             info: None,
             endpoint: None,
+            current_submix: None,
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
