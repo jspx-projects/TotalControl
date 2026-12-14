@@ -1004,12 +1004,16 @@ pub(crate) fn project_monitor<D: RmeDevice>(
         }?;
         Some(order.get(channel / 2).copied().unwrap_or(channel / 2))
     };
+    // The stored assignment is the grounded value only. The factory pair
+    // substitutes at serving time (the serializer) and for the level
+    // projection below; it must not be persisted as if it were assigned,
+    // or a later load replays the fallback as a stored assignment.
     let main = settings
         .main_out
         .or_else(|| factory_main_pair(device));
     let assignment = |path: &PathId| -> Option<usize> {
         match path.kind {
-            MonitorPath::Main => main,
+            MonitorPath::Main => settings.main_out,
             MonitorPath::MainB => settings.main_b_out,
             MonitorPath::Phones => phones_pair(path.index as usize),
             MonitorPath::Other => None,
@@ -1017,12 +1021,19 @@ pub(crate) fn project_monitor<D: RmeDevice>(
     };
 
     for spec in profile.monitor {
-        let pair = assignment(&spec.id);
+        let stored = assignment(&spec.id);
+        // The level follows the effective pair: the stored assignment, or
+        // the factory pair for an unassigned Main.
+        let pair = if spec.id.kind == MonitorPath::Main && stored.is_none() {
+            main
+        } else {
+            stored
+        };
         let mut channel = ChannelState::default();
         channel.fields.insert(
             FieldId::MonitorAssignment,
             FieldValue {
-                value: Value::Number(pair.map(|pair| pair as f32).unwrap_or(-1.0)),
+                value: Value::Number(stored.map(|pair| pair as f32).unwrap_or(-1.0)),
                 meta,
             },
         );
@@ -2242,19 +2253,23 @@ mod tests {
     }
 
     #[test]
-    fn main_out_falls_back_to_the_factory_pair() {
+    fn main_assignment_stays_unset_without_a_stored_assignment() {
         let device = MockDevice::open_ucx().expect("mock opens");
         assert!(device.settings().main_out.is_none());
         let state = project(&device, &UCX);
-        let assignment = state.monitor.paths[&PathId {
+        let path = &state.monitor.paths[&PathId {
             kind: MonitorPath::Main,
             index: 0,
-        }]
-        .fields[&FieldId::MonitorAssignment]
-            .value
-            .clone();
-        // UCX display channel 6 is internal pair 0.
-        assert!(matches!(assignment, Value::Number(v) if close(v, 0.0)));
+        }];
+        let assignment = path.fields[&FieldId::MonitorAssignment].value.clone();
+        // Unknown stays unknown in the stored state; the factory pair
+        // substitutes only when serving (see the serializer test) and
+        // for the projected level below.
+        assert!(matches!(assignment, Value::Number(v) if close(v, -1.0)));
+        // The level follows the factory pair (UCX display channel 6 is
+        // internal pair 0, the mock's unity output).
+        let level = path.fields[&FieldId::MonitorLevel].value.clone();
+        assert!(matches!(level, Value::Number(v) if close(v, 0.0)));
     }
 
     #[test]

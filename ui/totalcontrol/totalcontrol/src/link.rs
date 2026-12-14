@@ -50,6 +50,15 @@ fn claim_socket(path: &PathBuf) -> std::io::Result<UnixListener> {
 }
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+/// Unix time in milliseconds, for correlating the env-gated trace hooks
+/// across processes when measuring end-to-end lag.
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
 const DEDUPE_CAP: usize = 4096;
 
 /// Bound of one session outbound queue.
@@ -952,7 +961,8 @@ fn run_session(
                     let keys: Vec<String> =
                         changed.iter().map(|(k, _)| format!("{:02x?}", k)).collect();
                     eprintln!(
-                        "link take base={base} rev={revision} n={} {:?}",
+                        "link take ts_ms={} base={base} rev={revision} n={} {:?}",
+                        unix_ms(),
                         changed.len(),
                         keys
                     );

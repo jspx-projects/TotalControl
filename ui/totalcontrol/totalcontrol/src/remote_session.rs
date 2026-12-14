@@ -186,6 +186,15 @@ pub enum ChangesError {
     Lost,
 }
 
+/// Unix time in milliseconds, for correlating the env-gated trace hooks
+/// across processes when measuring end-to-end lag.
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
 /// The pools and the shared change log.
 pub struct RemoteSessions {
     state: [Option<StateSlot>; STATE_SESSION_MAX],
@@ -389,7 +398,8 @@ impl RemoteSessions {
             }
             if Self::trace_on() {
                 eprintln!(
-                    "remote log idx={index} key={:02x?} origin={:?}",
+                    "remote log ts_ms={} idx={index} key={:02x?} origin={:?}",
+                    unix_ms(),
                     key, origin
                 );
             }

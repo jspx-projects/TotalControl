@@ -258,11 +258,21 @@ fn log_frame(kind: &str, base: u64, revision: u64, records: &[Record]) {
             .map(|(k, v)| format!("{:02x?}={}", k, crate::record::value_f32(v)))
             .collect();
         eprintln!(
-            "link {kind} base={base} rev={revision} n={} [{}]",
+            "link ts_ms={} {kind} base={base} rev={revision} n={} [{}]",
+            unix_ms(),
             records.len(),
             keys.join(" ")
         );
     }
+}
+
+/// Unix time in milliseconds, for correlating the env-gated trace hooks
+/// across processes when measuring end-to-end lag.
+pub(crate) fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
 fn reader_loop<R: Read>(

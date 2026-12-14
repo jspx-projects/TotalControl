@@ -751,6 +751,14 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if state.pending_shift.take().is_some() {
                     // Released in place: a Shift+click, the group gesture.
+                    // Clear any drag state too: a release that ends a
+                    // shift-pending press must never leave the widget
+                    // believing it is still dragging, which would freeze
+                    // every later external update at the pressed value.
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.display = Some(MeterFrame::still(self.value));
                     return self.on_select.as_ref().map(|on_select| {
                         canvas::Action::publish(on_select()).and_capture()
                     });

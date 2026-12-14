@@ -452,6 +452,21 @@ fn apply_job(
 /// One worker owns the whole apply sequence.  The receive loop never waits
 /// for it, so later frames are read and acknowledged while a large set is
 /// still being written to the device.
+/// Whether a later set from the same client covers every record key of
+/// an earlier queued set. The earlier set then cannot change the outcome:
+/// the later set writes every key it wrote, with newer values.
+fn superseded_by_later(batch: &[ApplyRequest], index: usize) -> bool {
+    let earlier = &batch[index];
+    batch[index + 1..].iter().any(|later| {
+        later.key == earlier.key
+            && later.epoch == earlier.epoch
+            && earlier
+                .writes
+                .iter()
+                .all(|(key, _)| later.writes.iter().any(|(later_key, _)| later_key == key))
+    })
+}
+
 fn apply_worker(
     backend: Arc<Mutex<Box<dyn Backend>>>,
     jobs: Receiver<ApplyRequest>,
@@ -460,7 +475,39 @@ fn apply_worker(
     state_fetch_waiting: Arc<AtomicUsize>,
     remote: Arc<Mutex<RemoteSessions>>,
 ) {
-    while let Ok(job) = jobs.recv() {
+    while let Ok(first) = jobs.recv() {
+        // Coalesce the ready backlog: a drag delivers sets faster than
+        // the serialized apply (state snapshot, device write, confirm)
+        // can retire them, so the queue grows and the final value lands
+        // seconds late. Sets already covered by a later set from the
+        // same client are finished without applying; the later set (or
+        // a still later one) carries the final value for every key.
+        let mut batch: Vec<ApplyRequest> = vec![first];
+        while batch.len() < 256 {
+            match jobs.try_recv() {
+                Ok(job) => batch.push(job),
+                Err(_) => break,
+            }
+        }
+        let dropped: Vec<bool> = (0..batch.len())
+            .map(|index| superseded_by_later(&batch, index))
+            .collect();
+        for (job, superseded) in batch.into_iter().zip(dropped) {
+            if superseded {
+                // Finished without applying: the barrier still completes,
+                // and no delta is recorded for the covered keys.
+                let outcome = ApplyOutcome {
+                    key: job.key,
+                    epoch: job.epoch,
+                    sequence: job.sequence,
+                    delta: Vec::new(),
+                    direct: Vec::new(),
+                };
+                if results.send(outcome).is_err() {
+                    return;
+                }
+                continue;
+            }
         // A state fetch has priority over the set backlog.  Finish the set
         // already in hand, then let the fetch read the model before taking
         // the next set.  Without this the worker reacquires the model lock
@@ -486,7 +533,7 @@ fn apply_worker(
                     direct: Vec::new(),
                 };
                 if results.send(outcome).is_err() {
-                    break;
+                    return;
                 }
                 continue;
             }
@@ -538,7 +585,8 @@ fn apply_worker(
                 .collect(),
         };
         if results.send(outcome).is_err() {
-            break;
+            return;
+        }
         }
     }
 }
