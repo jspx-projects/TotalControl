@@ -5,6 +5,7 @@
 //! [`project`].  Application code works with typed addresses and values;
 //! this crate owns the wire encoding.
 
+pub mod addressing;
 pub mod client;
 pub mod frame;
 pub mod payload;

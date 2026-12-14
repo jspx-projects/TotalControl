@@ -1,15 +1,11 @@
 //! `totalcontrol-gui` — Graphical RME interface controller.
 //!
 //! ```bash
-//! cargo run -p totalcontrol-gui              # with real hardware
-//! cargo run -p totalcontrol-gui -- --mock    # simulation (Fireface UCX)
-//! cargo run -p totalcontrol-gui -- --mock-ucx # simulation (Fireface UCX)
-//! cargo run -p totalcontrol-gui -- --mock-uc  # simulation (Fireface UC)
-//! cargo run -p totalcontrol-gui -- --mock --osc   # + OSC 1.96 surface
-//! cargo run -p totalcontrol-gui -- --mock --osc --osc-mode global  # + Global OSC
+//! cargo run -p totalcontrol-gui              # TC client against TCS
+//! cargo run -p totalcontrol-gui -- --connect tcp://host:7011  # remote TCS
 //! cargo run -p totalcontrol-gui -- --view mixer  # open straight on the Mixer page
 //! cargo run -p totalcontrol-gui -- --fullscreen  # start fullscreen (F11 toggles)
-//! cargo run -p totalcontrol-gui -- --mock-ucx --flyouts settings:input:0  # open a panel
+//! cargo run -p totalcontrol-gui -- --flyouts settings:input:0  # open a panel
 //! cargo run -p totalcontrol-gui -- --build-id  # print the build identifier and exit
 //! ```
 
@@ -23,7 +19,7 @@ mod device_service;
 mod host_settings;
 mod icon;
 mod layouts;
-mod link_client;
+mod tc_client;
 mod mackie;
 mod matrix;
 mod midi;
@@ -99,19 +95,10 @@ fn main() -> iced::Result {
         println!("{}", about::BUILD_ID);
         return Ok(());
     }
-    // `--mock` simulates a Fireface UCX; `--mock-uc` simulates the
-    // reduced UC surface, so the gated UI can be used without the hardware.
-    if args.iter().any(|a| a == "--mock-ucx") {
-        std::env::set_var("TOTALCONTROL_MOCK_MODEL", "ucx");
-    } else if args.iter().any(|a| a == "--mock-uc") {
-        std::env::set_var("TOTALCONTROL_MOCK_MODEL", "uc");
-    } else if args.iter().any(|a| a == "--mock-classic") {
-        std::env::set_var("TOTALCONTROL_MOCK_MODEL", "classic");
-    }
-    let mock = args.iter().any(|a| a == "--mock")
-        || args.iter().any(|a| a == "--mock-ucx")
-        || args.iter().any(|a| a == "--mock-uc")
-        || args.iter().any(|a| a == "--mock-classic");
+    // The GUI is always a TC client. Simulation is served by TCS
+    // itself (select the mock unit in the device picker); there is
+    // no local --mock mode.
+    let mock = false;
     // Control-only/DAW mode: the DAW owns the PCM device.  Keep TotalControl on
     // the ALSA control plane only; see docs/PIPEWIRE-PRO-AUDIO.md.
     if args.iter().any(|a| a == "--control-only") {
@@ -143,15 +130,14 @@ fn main() -> iced::Result {
     });
 
     let start_view = parse_view(&args);
-    // `--connect [path|tcp://host:port]`: run as a TCS link client.
-    // No path means the standard runtime socket (mock socket under
-    // --mock).  Without the flag, a running TCS link socket selects
-    // link mode automatically; the direct device path remains only
-    // for machines with no TCS socket present.
+    // `--connect [path|tcp://host:port]`: run as a TC client against
+    // TCS. No path means the standard runtime socket. The GUI always
+    // runs as a TC client; the bootstrap thread retries until TCS
+    // answers.
     let default_link = std::env::var_os("XDG_RUNTIME_DIR").map(|base| {
         std::path::PathBuf::from(base)
             .join("totalcontrol")
-            .join(if mock { "link-mock.sock" } else { "link.sock" })
+            .join("link.sock")
     });
     let link_path: Option<String> = if args.iter().any(|a| a == "--connect") {
         let given = arg_value(&args, "--connect").filter(|v| !v.starts_with("--"));
@@ -159,13 +145,10 @@ fn main() -> iced::Result {
             Some(v) => Some(v),
             None => default_link.as_ref().map(|p| p.to_string_lossy().into_owned()),
         }
-    } else if !mock {
+    } else {
         default_link
             .as_ref()
-            .filter(|p| p.exists())
             .map(|p| p.to_string_lossy().into_owned())
-    } else {
-        None
     };
     // Screenshot/automation overrides.  These are applied after the saved
     // layout, so one launch can open exactly the panels a check needs.
@@ -176,34 +159,7 @@ fn main() -> iced::Result {
     let start_flyouts = arg_value(&args, "--flyouts");
     // Open the device sheet before the first frame, for screenshots.
     let start_device_panel = args.iter().any(|a| a == "--device-panel");
-    let host_settings_path = host_settings::HostSettings::path();
-    let saved_host = host_settings_path
-        .as_ref()
-        .map(|path| host_settings::HostSettings::load(path));
-    // `gui.json` is a migration input only.  It still supplies the device
-    // choice until the first host settings file exists.
-    let legacy_prefs = prefs::path().map(|path| prefs::load(&path));
     let saved_size = Size::new(1280.0, 800.0);
-    let (preferred_device, preferred_serial) = saved_host
-        .as_ref()
-        .and_then(|host| host.active())
-        .map(|(_, unit)| {
-            (
-                app::DeviceKind::from_canonical_model(&unit.model),
-                unit.serial.clone(),
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                legacy_prefs
-                    .as_ref()
-                    .and_then(|prefs| prefs.device.as_deref())
-                    .and_then(app::DeviceKind::from_label),
-                legacy_prefs
-                    .as_ref()
-                    .and_then(|prefs| prefs.device_serial.clone()),
-            )
-        });
     let start_fullscreen = args.iter().any(|a| a == "--fullscreen");
 
     // `--hide` asks a running instance to hide its window and leaves.
@@ -221,7 +177,7 @@ fn main() -> iced::Result {
     // beside the real one). `--minimized` starts hidden in it, and only when
     // there is one: a hidden window with no icon has no way back.
     if let Some(target) = &link_path {
-        eprintln!("TotalControl GUI: link mode, connecting to {target}");
+        eprintln!("TotalControl GUI: TC client, connecting to {target}");
     }
     let tray_active = !mock
         && link_path.is_none()
@@ -237,46 +193,12 @@ fn main() -> iced::Result {
     // exits with its last window).
     iced::daemon(
         move || {
-            let mut state = match link_path.clone() {
-                Some(path) => app::new_with_link(path),
-                None => app::new_with_device(
-                    mock,
-                    osc_config.clone(),
-                    preferred_device,
-                    preferred_serial.clone(),
-                ),
-            };
-            // Restore the operational settings and the active unit's current
-            // workspace (view, sidebar, rows, zoom, channel names, scene)
-            // before the command line overrides any of it.
-            // Link mode skips this whole block in slice 1: every step
-            // writes the device or the host settings file.
-            if state.link.is_none() {
-            let settings = saved_host.clone().unwrap_or_else(|| {
-                legacy_prefs
-                    .as_ref()
-                    .map(host_settings::from_legacy)
-                    .unwrap_or_default()
-            });
-            app::apply_host_settings(&mut state, settings);
-            state.host_settings_path = host_settings_path.clone();
-            app::restore_startup_workspace(&mut state);
-            app::save_host_settings_now(&mut state);
-            app::apply_startup_sync(&mut state);
-            app::adopt_active_master_members(&mut state);
-            if !state.startup_compare_pending {
-                if let Err(e) = app::apply_control_room_assignments(&mut state) {
-                    log::debug!("Control Room assignments not restored: {e}");
-                }
-                app::sync_surround_bridge(&mut state);
-                app::maybe_attach_audio_path_service(&mut state);
-                app::restore_engine(&mut state);
-                // Startup sync needs the direct handle: it drains the UCX
-                // state stream and reads the unit before the mirror exists.
-                // Move the handle to the service only once that is done.
-                app::maybe_attach_device_service(&mut state);
-            }
-            }
+            let mut state = app::new_tc_client(
+                link_path.clone().unwrap_or_else(|| "link.sock".to_string()),
+            );
+            // The GUI is a TC client on every host.  TCS owns the
+            // device and the host settings; nothing here opens a
+            // device or writes them locally.
             if let Some(view) = start_view {
                 state.view = view;
             }

@@ -1,18 +1,18 @@
 //! Native GUI link listener (CLIENT-SPEC).
 //!
-//! Handshake, snapshot, journal deltas with origin withholding, meter
+//! Handshake, snapshot, journal deltas broadcast to every session, meter
 //! frames, atomic link writes with Ack/superseded/dedupe outcomes,
 //! named actions, the settings plane, and the dialog plane
 //! (startup-mismatch presentation).  One writer thread per session
 //! owns the stream; broadcasts go through the writer registry.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use totalcontrol_link::frame::*;
 use totalcontrol_link::payload::*;
@@ -50,9 +50,118 @@ fn claim_socket(path: &PathBuf) -> std::io::Result<UnixListener> {
 }
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
-const DEDUPE_CAP: usize = 1024;
+const DEDUPE_CAP: usize = 4096;
 
-pub type Writers = Arc<Mutex<Vec<(u64, mpsc::Sender<Frame>)>>>;
+/// Bound of one session outbound queue.
+const OUT_QUEUE_CAP: usize = 2048;
+
+/// One session outbound queue.
+/// Meter frames are latest-only: enqueueing a meter frame drops
+/// every queued meter frame first. A non-meter frame at the bound
+/// closes the queue; the session ends and reconnect resyncs.
+pub struct OutQueue {
+    queue: Mutex<(VecDeque<Frame>, bool)>,
+    ready: Condvar,
+}
+
+impl OutQueue {
+    pub fn new() -> Self {
+        OutQueue {
+            queue: Mutex::new((VecDeque::new(), false)),
+            ready: Condvar::new(),
+        }
+    }
+
+    pub fn push(&self, frame: Frame) -> Result<(), String> {
+        let mut guard = self.queue.lock().unwrap();
+        if guard.1 {
+            return Err("session outbound queue closed".into());
+        }
+        if frame.kind == KIND_METERS {
+            guard.0.retain(|queued| queued.kind != KIND_METERS);
+            if guard.0.len() >= OUT_QUEUE_CAP {
+                return Ok(());
+            }
+        } else if guard.0.len() >= OUT_QUEUE_CAP {
+            guard.1 = true;
+            self.ready.notify_all();
+            return Err("session outbound queue full".into());
+        }
+        guard.0.push_back(frame);
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    pub fn pop(&self) -> Option<Frame> {
+        let mut guard = self.queue.lock().unwrap();
+        loop {
+            if let Some(frame) = guard.0.pop_front() {
+                return Some(frame);
+            }
+            if guard.1 {
+                return None;
+            }
+            guard = self.ready.wait(guard).unwrap();
+        }
+    }
+
+    pub fn close(&self) {
+        let mut guard = self.queue.lock().unwrap();
+        guard.1 = true;
+        self.ready.notify_all();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.queue.lock().unwrap().1
+    }
+}
+
+/// Session writer registry: link id, authenticated user name
+/// where present, and the session outbound queue.
+pub type Writers = Arc<Mutex<Vec<(u64, Option<String>, Arc<OutQueue>)>>>;
+
+/// Close every authenticated link session.
+/// Called when the user list changes. Unix sessions carry no
+/// user name and stay open.
+pub fn close_authenticated_sessions(writers: &Writers) {
+    let guard = writers.lock().unwrap();
+    for (_, user, queue) in guard.iter() {
+        if user.is_some() {
+            queue.close();
+        }
+    }
+}
+
+/// Cross-reconnect Ack dedupe, keyed by (instance id, request id).
+struct DedupeStore {
+    map: HashMap<(String, u64), (Ack, Option<ActionResult>)>,
+    order: VecDeque<(String, u64)>,
+}
+
+impl DedupeStore {
+    fn new() -> Self {
+        DedupeStore {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&self, instance: &str, request_id: u64) -> Option<(Ack, Option<ActionResult>)> {
+        self.map.get(&(instance.to_string(), request_id)).cloned()
+    }
+
+    fn put(&mut self, instance: &str, ack: Ack, result: Option<ActionResult>) {
+        let key = (instance.to_string(), ack.request_id);
+        if self.map.insert(key.clone(), (ack, result)).is_none() {
+            self.order.push_back(key);
+            while self.order.len() > DEDUPE_CAP {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                }
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 struct DialogState {
@@ -74,13 +183,72 @@ struct Shared {
     dialog: Arc<Mutex<DialogState>>,
     page_revisions: Arc<Mutex<HashMap<String, u64>>>,
     engine: Arc<EngineShared>,
+    dedupe: Arc<Mutex<DedupeStore>>,
+    units: Arc<UnitsSlot>,
+    served_mock: Arc<std::sync::atomic::AtomicBool>,
+    switch: crate::settings::SwitchFn,
+}
+
+/// The mock unit entry every present list carries. Model naming must
+/// match what a mock-served session reports as its device model.
+pub const MOCK_MODEL: &str = "Fireface UCX";
+
+/// The present-unit list and served identity, updated by the
+/// supervisor as hardware appears and disappears. The version bumps
+/// only on an actual change; link sessions turn a bump into one
+/// `units_changed` event.
+pub struct UnitsSlot {
+    data: Mutex<UnitsData>,
+    version: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Clone, Default)]
+pub struct UnitsData {
+    pub present: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    pub served: Option<totalcontrol_link::payload::DeviceIdentity>,
+}
+
+impl UnitsSlot {
+    pub fn new() -> Self {
+        UnitsSlot {
+            data: Mutex::new(UnitsData {
+                present: vec![mock_identity()],
+                served: None,
+            }),
+            version: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    pub fn set(&self, data: UnitsData) {
+        let mut guard = self.data.lock().unwrap();
+        if guard.present != data.present || guard.served != data.served {
+            *guard = data;
+            self.version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn snapshot(&self) -> (u64, UnitsData) {
+        (
+            self.version.load(Ordering::Relaxed),
+            self.data.lock().unwrap().clone(),
+        )
+    }
+}
+
+/// The mock unit's wire identity.
+pub fn mock_identity() -> totalcontrol_link::payload::DeviceIdentity {
+    totalcontrol_link::payload::DeviceIdentity {
+        model: MOCK_MODEL.to_string(),
+        serial: String::new(),
+        mock: true,
+    }
 }
 
 pub fn broadcast(writers: &Writers, frame: Frame, exclude: Option<u64>) {
     let guard = writers.lock().unwrap();
-    for (id, tx) in guard.iter() {
+    for (id, _, tx) in guard.iter() {
         if exclude != Some(*id) {
-            let _ = tx.send(frame.clone());
+            let _ = tx.push(frame.clone());
         }
     }
 }
@@ -126,6 +294,9 @@ pub fn serve(
     engine: Arc<EngineShared>,
     writers: Writers,
     simulated: bool,
+    units: Arc<UnitsSlot>,
+    served_mock: Arc<std::sync::atomic::AtomicBool>,
+    switch: crate::settings::SwitchFn,
 ) {
     let Some(path) = socket_path(simulated) else {
         eprintln!("link: no XDG_RUNTIME_DIR, GUI clients cannot connect");
@@ -156,6 +327,10 @@ pub fn serve(
         dialog: Arc::new(Mutex::new(DialogState::default())),
         page_revisions: Arc::new(Mutex::new(HashMap::new())),
         engine,
+        dedupe: Arc::new(Mutex::new(DedupeStore::new())),
+        units,
+        served_mock,
+        switch,
     });
     let tcp_enabled = settings
         .lock()
@@ -244,7 +419,8 @@ struct PeerInfo {
 }
 
 fn snapshot_records(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Vec<Record> {
-    let guard = backend.lock().unwrap();
+    let mut guard = backend.lock().unwrap();
+    guard.refresh_derived();
     decode_records(&guard.blob())
         .into_iter()
         .filter(|(k, _)| {
@@ -255,7 +431,7 @@ fn snapshot_records(backend: &Arc<Mutex<Box<dyn Backend>>>) -> Vec<Record> {
 }
 
 fn send_snapshot(
-    tx: &mpsc::Sender<Frame>,
+    tx: &Arc<OutQueue>,
     epoch: u64,
     revision: u64,
     records: &[Record],
@@ -263,7 +439,7 @@ fn send_snapshot(
     let mut chunk: Vec<Record> = Vec::new();
     for record in records {
         if !chunk.is_empty() && 16 + (chunk.len() + 1) * 8 > MAX_SNAPSHOT_PAYLOAD {
-            tx.send(Frame {
+            tx.push(Frame {
                 kind: KIND_SNAPSHOT,
                 flags: FLAG_MORE,
                 seq: 0,
@@ -274,7 +450,7 @@ fn send_snapshot(
         }
         chunk.push(*record);
     }
-    tx.send(Frame {
+    tx.push(Frame {
         kind: KIND_SNAPSHOT,
         flags: 0,
         seq: 0,
@@ -289,11 +465,11 @@ fn device_identity(backend: &Arc<Mutex<Box<dyn Backend>>>) -> (DeviceIdentity, s
         Some(snap) => {
             let text = |k: &str| snap.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
             (
-                DeviceIdentity { model: text("model"), serial: text("serial") },
+                DeviceIdentity { model: text("model"), serial: text("serial"), mock: false },
                 snap.get("caps").cloned().unwrap_or(serde_json::json!({})),
             )
         }
-        None => (DeviceIdentity { model: String::new(), serial: String::new() }, serde_json::json!({})),
+        None => (DeviceIdentity { model: String::new(), serial: String::new(), mock: false }, serde_json::json!({})),
     }
 }
 
@@ -309,30 +485,6 @@ fn served_unit_key(backend: &Arc<Mutex<Box<dyn Backend>>>) -> String {
     }
 }
 
-struct Dedupe {
-    map: HashMap<u64, (Ack, Option<ActionResult>)>,
-    order: VecDeque<u64>,
-}
-
-impl Dedupe {
-    fn new() -> Self {
-        Dedupe { map: HashMap::new(), order: VecDeque::new() }
-    }
-    fn get(&self, request_id: u64) -> Option<&(Ack, Option<ActionResult>)> {
-        self.map.get(&request_id)
-    }
-    fn put(&mut self, ack: Ack, result: Option<ActionResult>) {
-        let id = ack.request_id;
-        if self.map.insert(id, (ack, result)).is_none() {
-            self.order.push_back(id);
-            while self.order.len() > DEDUPE_CAP {
-                if let Some(old) = self.order.pop_front() {
-                    self.map.remove(&old);
-                }
-            }
-        }
-    }
-}
 
 struct Batch {
     request_id: u64,
@@ -353,11 +505,11 @@ fn parse_batch(frame: &Frame) -> Option<Batch> {
     })
 }
 
-fn send(tx: &mpsc::Sender<Frame>, frame: Frame) -> Result<(), String> {
-    tx.send(frame).map_err(|e| e.to_string())
+fn send(out: &Arc<OutQueue>, frame: Frame) -> Result<(), String> {
+    out.push(frame)
 }
 
-fn write_ack(tx: &mpsc::Sender<Frame>, ack: &Ack) -> Result<(), String> {
+fn write_ack(tx: &Arc<OutQueue>, ack: &Ack) -> Result<(), String> {
     send(
         tx,
         Frame {
@@ -403,6 +555,7 @@ fn session(
     // Authentication and rights (CLIENT-SPEC §2, §10).
     let mut rights = Rights::Full;
     let mut user_name = "local".to_string();
+    let mut authenticated = false;
     if peer.tcp {
         let named = hello.user_name.as_deref().filter(|s| !s.is_empty());
         match named {
@@ -451,6 +604,7 @@ fn session(
                 }
                 rights = user.rights.clone();
                 user_name = name.to_string();
+                authenticated = true;
             }
             None if !peer.loopback => {
                 let _ = write_frame(
@@ -481,29 +635,39 @@ fn session(
     let session_id = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let my_epoch = epoch.load(Ordering::SeqCst);
     let (link_id, cursor) = remote.lock().unwrap().link_open();
-    let (out_tx, out_rx) = mpsc::channel::<Frame>();
-    std::thread::spawn(move || {
-        let mut w = writer;
-        let mut seq: u32 = 0;
-        for mut frame in out_rx.iter() {
-            frame.seq = seq;
-            seq = seq.wrapping_add(1);
-            if write_frame(&mut w, &frame).is_err() {
-                return;
+    let out_queue = Arc::new(OutQueue::new());
+    {
+        let queue = Arc::clone(&out_queue);
+        std::thread::spawn(move || {
+            let mut w = writer;
+            let mut seq: u32 = 0;
+            while let Some(mut frame) = queue.pop() {
+                frame.seq = seq;
+                seq = seq.wrapping_add(1);
+                if write_frame(&mut w, &frame).is_err() {
+                    queue.close();
+                    return;
+                }
             }
-        }
-    });
+        });
+    }
     {
         let mut writers = shared.writers.lock().unwrap();
-        writers.push((link_id, out_tx.clone()));
+        let registered_user = if authenticated {
+            Some(user_name.clone())
+        } else {
+            None
+        };
+        writers.push((link_id, registered_user, Arc::clone(&out_queue)));
     }
+    let out_tx = out_queue;
     let result = run_session(
         &out_tx, reader, &backend, &remote, &epoch, &settings, &mismatch, &endpoint, &shared,
         my_epoch, link_id, cursor, session_id, &hello, &rights, &user_name,
     );
     {
         let mut writers = shared.writers.lock().unwrap();
-        writers.retain(|(id, _)| *id != link_id);
+        writers.retain(|(id, _, _)| *id != link_id);
     }
     remote.lock().unwrap().link_close(link_id);
     // Presenter loss: re-offer the dialog to the remaining clients.
@@ -532,7 +696,7 @@ fn session(
 
 #[allow(clippy::too_many_arguments)]
 fn run_session(
-    out: &mpsc::Sender<Frame>,
+    out: &Arc<OutQueue>,
     reader: Box<dyn std::io::Read + Send>,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
@@ -549,8 +713,26 @@ fn run_session(
     rights: &Rights,
     user_name: &str,
 ) -> Result<(), String> {
-    let (device, capabilities) = device_identity(backend);
-    let present_units = if device.model.is_empty() { Vec::new() } else { vec![device.clone()] };
+    let (mut device, capabilities) = device_identity(backend);
+    device.mock = shared
+        .served_mock
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if device.mock {
+        device.model = MOCK_MODEL.to_string();
+        device.serial = String::new();
+    }
+    let present_units = {
+        let (_, data) = shared.units.snapshot();
+        if data.present.is_empty() {
+            if device.model.is_empty() {
+                Vec::new()
+            } else {
+                vec![device.clone()]
+            }
+        } else {
+            data.present
+        }
+    };
     let ack = HelloAck {
         version_major: VERSION_MAJOR,
         version_minor: VERSION_MINOR,
@@ -559,6 +741,7 @@ fn run_session(
         revision: cursor,
         device,
         present_units,
+        endpoint: endpoint.to_string(),
         capabilities,
         user_name: user_name.to_string(),
         rights: match rights {
@@ -627,14 +810,20 @@ fn run_session(
     let meter_period = Duration::from_millis((1000 / meter_hz as u64).max(1));
     let mut meter_seq: u64 = 0;
     let mut last_meter = std::time::Instant::now() - meter_period;
-    let mut dedupe = Dedupe::new();
     let mut gesture_open = false;
     let mut last_gesture_touch = std::time::Instant::now();
     let mut last_engine_build = std::time::Instant::now() - Duration::from_millis(250);
     let mut last_engine_text: Option<String> = None;
     let mut offered_dialog: Option<u64> = None;
+    let mut last_rx = std::time::Instant::now();
+    let mut last_units_version = shared.units.snapshot().0;
 
     loop {
+        // Any client frame proves liveness. The client pings every
+        // second at idle, so 5 s of complete silence means expiry.
+        if out.is_closed() || last_rx.elapsed() > Duration::from_secs(5) {
+            return Ok(());
+        }
         let mut pending: Vec<Frame> = Vec::new();
         loop {
             match rx.try_recv() {
@@ -645,6 +834,9 @@ fn run_session(
             if pending.len() >= 64 {
                 break;
             }
+        }
+        if !pending.is_empty() {
+            last_rx = std::time::Instant::now();
         }
         for (i, frame) in pending.iter().enumerate() {
             match frame.kind {
@@ -658,14 +850,14 @@ fn run_session(
                 }
                 KIND_SET | KIND_SET_BATCH => {
                     let gesture = parse_batch(frame).map(|b| b.gesture_id).unwrap_or(0);
-                    apply_batch(out, frame, &pending[i + 1..], backend, remote, link_id, &mut dedupe, rights, mismatch)?;
+                    apply_batch(out, frame, &pending[i + 1..], backend, remote, link_id, shared, &hello.instance_id, rights, mismatch)?;
                     if gesture != 0 {
                         gesture_open = true;
                         last_gesture_touch = std::time::Instant::now();
                     }
                 }
                 KIND_ACTION => {
-                    handle_action(out, frame, backend, remote, link_id, &mut dedupe, &shared.engine, rights, mismatch)?;
+                    handle_action(out, frame, backend, remote, link_id, shared, &hello.instance_id, rights, mismatch)?;
                 }
                 KIND_SETTINGS => {
                     handle_settings(out, frame, backend, settings, remote, endpoint, shared, rights, mismatch)?;
@@ -756,7 +948,16 @@ fn run_session(
         mismatch_pending = now_pending;
         match remote.lock().unwrap().link_take(link_id) {
             Ok((base, revision, changed)) => {
-                if !mismatch_pending && (revision != base || !changed.is_empty()) {
+                if std::env::var_os("TOTALCONTROL_LOG_REMOTE").is_some() && !changed.is_empty() {
+                    let keys: Vec<String> =
+                        changed.iter().map(|(k, _)| format!("{:02x?}", k)).collect();
+                    eprintln!(
+                        "link take base={base} rev={revision} n={} {:?}",
+                        changed.len(),
+                        keys
+                    );
+                }
+                if !mismatch_pending && revision != base {
                     let payload = encode_delta(my_epoch, base, revision, 0, &changed);
                     send(out, Frame { kind: KIND_DELTA, flags: 0, seq: 0, payload })?;
                 }
@@ -768,26 +969,73 @@ fn run_session(
             }
             Err(ChangesError::Gone) => return Ok(()),
         }
+        // Present-unit changes (hardware plugged or removed on the
+        // TCS host) reach every session as one event. The picker
+        // list is rebuilt from it; no reconnect is needed.
+        let (units_version, units_data) = shared.units.snapshot();
+        if units_version != last_units_version {
+            last_units_version = units_version;
+            let entry = |u: &totalcontrol_link::payload::DeviceIdentity| {
+                serde_json::json!({
+                    "model": u.model,
+                    "serial": u.serial,
+                    "mock": u.mock,
+                })
+            };
+            let detail = serde_json::json!({
+                "present": units_data.present.iter().map(entry).collect::<Vec<_>>(),
+                "served": units_data.served.as_ref().map(entry),
+            });
+            let event = Event {
+                kind: "units_changed".into(),
+                detail,
+            };
+            let _ = send(
+                out,
+                Frame {
+                    kind: KIND_EVENT,
+                    flags: 0,
+                    seq: 0,
+                    payload: serde_json::to_vec(&event).unwrap_or_default(),
+                },
+            );
+        }
         if last_meter.elapsed() >= meter_period {
             last_meter = std::time::Instant::now();
             let words = backend.lock().unwrap().meters();
-            let mut channels = Vec::with_capacity(56);
-            for word in words.iter() {
-                channels.push(MeterChannel {
-                    rms_db: meter::rms_db(*word),
-                    peak_db: meter::peak_db(*word),
-                    over: meter::over(*word),
-                });
-            }
-            channels.truncate(54);
-            channels.push(MeterChannel::default());
-            channels.push(MeterChannel::default());
+            let channels = meter_channels(&words);
             meter_seq += 1;
             let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels };
             send(out, Frame { kind: KIND_METERS, flags: 0, seq: 0, payload: frame.encode() })?;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// One link meter frame's channels from the device meter words:
+/// the first 18 slots of each 20-slot bank (inputs, playbacks,
+/// outputs), then silent FX send and return.  The words carry the
+/// TotalMix sine-normalised RMS code, so the RMS level leaves the
+/// normalisation behind here: the frame carries true dB, and a
+/// client comparing against TotalMix would otherwise read every
+/// RMS bar 3.01 dB hot.  Silence is the meter floor, never the
+/// 0.0 dB a defaulted channel would report.
+fn meter_channels(words: &[u32; meter::SLOTS]) -> Vec<MeterChannel> {
+    let mut channels = Vec::with_capacity(56);
+    for bank in 0..meter::BANKS {
+        let base = bank * meter::BANK_SLOTS;
+        for word in &words[base..base + 18] {
+            channels.push(MeterChannel {
+                rms_db: meter::rms_db(*word) - meter::SINE_NORM_DB,
+                peak_db: meter::peak_db(*word),
+                over: meter::over(*word),
+            });
+        }
+    }
+    let silent = MeterChannel { rms_db: meter::FLOOR_DB, peak_db: meter::FLOOR_DB, over: false };
+    channels.push(silent);
+    channels.push(silent);
+    channels
 }
 
 fn mismatch_key(pending: &crate::mismatch::Pending) -> String {
@@ -800,7 +1048,7 @@ fn mismatch_key(pending: &crate::mismatch::Pending) -> String {
 }
 
 fn offer_mismatch(
-    out: &mpsc::Sender<Frame>,
+    out: &Arc<OutQueue>,
     mismatch: &Arc<MismatchSlot>,
     link_id: u64,
     shared: &Shared,
@@ -856,7 +1104,7 @@ fn offer_mismatch(
     }
 }
 
-fn handle_dialog_accept(out: &mpsc::Sender<Frame>, frame: &Frame, link_id: u64, shared: &Shared) {
+fn handle_dialog_accept(out: &Arc<OutQueue>, frame: &Frame, link_id: u64, shared: &Shared) {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(&frame.payload) else { return };
     let id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
     let taken = {
@@ -895,7 +1143,7 @@ fn handle_dialog_accept(out: &mpsc::Sender<Frame>, frame: &Frame, link_id: u64, 
 }
 
 fn handle_dialog_answer(
-    out: &mpsc::Sender<Frame>,
+    out: &Arc<OutQueue>,
     frame: &Frame,
     link_id: u64,
     mismatch: &Arc<MismatchSlot>,
@@ -962,13 +1210,14 @@ fn handle_dialog_answer(
 
 #[allow(clippy::too_many_arguments)]
 fn apply_batch(
-    out: &mpsc::Sender<Frame>,
+    out: &Arc<OutQueue>,
     frame: &Frame,
     later: &[Frame],
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
     link_id: u64,
-    dedupe: &mut Dedupe,
+    shared: &Shared,
+    instance_id: &str,
     rights: &Rights,
     mismatch: &Arc<MismatchSlot>,
 ) -> Result<(), String> {
@@ -976,7 +1225,7 @@ fn apply_batch(
         return Ok(());
     };
     let current_revision = remote.lock().unwrap().current_index();
-    if let Some((ack, _)) = dedupe.get(batch.request_id) {
+    if let Some((ack, _)) = shared.dedupe.lock().unwrap().get(instance_id, batch.request_id) {
         let ack = ack.clone();
         write_ack(out, &ack)?;
         return Ok(());
@@ -990,7 +1239,7 @@ fn apply_batch(
             applied: None,
             failed: None,
         };
-        dedupe.put(ack.clone(), None);
+        shared.dedupe.lock().unwrap().put(instance_id, ack.clone(), None);
         write_ack(out, &ack)?;
         return Ok(());
     }
@@ -1006,7 +1255,7 @@ fn apply_batch(
             applied: None,
             failed: None,
         };
-        dedupe.put(ack.clone(), None);
+        shared.dedupe.lock().unwrap().put(instance_id, ack.clone(), None);
         write_ack(out, &ack)?;
         return Ok(());
     }
@@ -1024,7 +1273,7 @@ fn apply_batch(
             applied: None,
             failed: None,
         };
-        dedupe.put(ack.clone(), None);
+        shared.dedupe.lock().unwrap().put(instance_id, ack.clone(), None);
         write_ack(out, &ack)?;
         return Ok(());
     }
@@ -1037,7 +1286,7 @@ fn apply_batch(
             applied: None,
             failed: None,
         };
-        dedupe.put(ack.clone(), None);
+        shared.dedupe.lock().unwrap().put(instance_id, ack.clone(), None);
         write_ack(out, &ack)?;
         return Ok(());
     }
@@ -1064,27 +1313,27 @@ fn apply_batch(
         applied: None,
         failed: None,
     };
-    dedupe.put(ack.clone(), None);
+    shared.dedupe.lock().unwrap().put(instance_id, ack.clone(), None);
     write_ack(out, &ack)?;
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn handle_action(
-    out: &mpsc::Sender<Frame>,
+    out: &Arc<OutQueue>,
     frame: &Frame,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     remote: &Arc<Mutex<RemoteSessions>>,
     link_id: u64,
-    dedupe: &mut Dedupe,
-    engine: &EngineShared,
+    shared: &Shared,
+    instance_id: &str,
     rights: &Rights,
     mismatch: &Arc<MismatchSlot>,
 ) -> Result<(), String> {
     let Ok(request) = serde_json::from_slice::<ActionRequest>(&frame.payload) else {
         return Ok(());
     };
-    if let Some((ack, result)) = dedupe.get(request.request_id) {
+    if let Some((ack, result)) = shared.dedupe.lock().unwrap().get(instance_id, request.request_id) {
         let ack = ack.clone();
         let result = result.clone();
         write_ack(out, &ack)?;
@@ -1102,7 +1351,7 @@ fn handle_action(
             applied: None,
             failed: None,
         };
-        dedupe.put(ack.clone(), None);
+        shared.dedupe.lock().unwrap().put(instance_id, ack.clone(), None);
         write_ack(out, &ack)?;
         return Ok(());
     }
@@ -1115,12 +1364,12 @@ fn handle_action(
             applied: None,
             failed: None,
         };
-        dedupe.put(ack.clone(), None);
+        shared.dedupe.lock().unwrap().put(instance_id, ack.clone(), None);
         write_ack(out, &ack)?;
         return Ok(());
     }
     let (outcome, reason, applied, failed, result) =
-        dispatch_action(&request, backend, remote, crate::remote_session::OriginTag::Link(link_id), engine);
+        dispatch_action(&request, backend, remote, crate::remote_session::OriginTag::Link(link_id), &shared.engine, &shared.switch);
     let ack = Ack {
         request_id: request.request_id,
         outcome,
@@ -1129,7 +1378,7 @@ fn handle_action(
         applied,
         failed,
     };
-    dedupe.put(ack.clone(), result.clone());
+    shared.dedupe.lock().unwrap().put(instance_id, ack.clone(), result.clone());
     write_ack(out, &ack)?;
     if let Some(result) = &result {
         write_result(out, result)?;
@@ -1137,7 +1386,7 @@ fn handle_action(
     Ok(())
 }
 
-fn write_result(out: &mpsc::Sender<Frame>, result: &ActionResult) -> Result<(), String> {
+fn write_result(out: &Arc<OutQueue>, result: &ActionResult) -> Result<(), String> {
     send(
         out,
         Frame {
@@ -1161,6 +1410,7 @@ pub(crate) fn dispatch_action(
     remote: &Arc<Mutex<RemoteSessions>>,
     origin: crate::remote_session::OriginTag,
     engine: &EngineShared,
+    switch: &crate::settings::SwitchFn,
 ) -> (AckOutcome, Option<String>, Option<u64>, Option<u64>, Option<ActionResult>) {
     let applied_records = |changed: Vec<Record>, direct: Vec<Key>| {
         remote.lock().unwrap().record_apply_tagged(&changed, origin, &direct);
@@ -1177,6 +1427,31 @@ pub(crate) fn dispatch_action(
     let num = |key: &str| request.params.get(key).and_then(|v| v.as_i64());
     let text = |key: &str| request.params.get(key).and_then(|v| v.as_str()).unwrap_or("");
     match request.name.as_str() {
+        "switch_unit" => {
+            // The served unit changes for every client at once. This
+            // blocks for the open; the epoch bump inside the switch
+            // closes this session too, and the Ack may never arrive.
+            // The client reconnects and resyncs either way.
+            let mock = request
+                .params
+                .get("mock")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || text("model") == "mock";
+            let result = if mock {
+                switch("mock", None)
+            } else {
+                let serial = text("serial");
+                switch(
+                    text("model"),
+                    (!serial.is_empty()).then_some(serial),
+                )
+            };
+            match result {
+                Ok(()) => (AckOutcome::Applied, None, None, None, None),
+                Err(error) => (AckOutcome::Refused, Some(error), None, None, None),
+            }
+        }
         "undo" => match backend.lock().unwrap().undo_journal() {
             Ok(changed) => {
                 applied_records(changed, Vec::new());
@@ -1410,7 +1685,7 @@ const AUDIO_DEVICE_KEYS: &[&str] = &[
 
 #[allow(clippy::too_many_arguments)]
 fn handle_settings(
-    out: &mpsc::Sender<Frame>,
+    out: &Arc<OutQueue>,
     frame: &Frame,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
     settings: &Arc<Mutex<TcsSettings>>,
@@ -1470,6 +1745,9 @@ fn handle_settings(
         let change = request.change.clone().unwrap_or(serde_json::Value::Null);
         match apply_settings_page(&page, &change, backend, settings, remote, endpoint) {
             Ok(()) => {
+                if page == "remote_clients" && change.get("users").is_some() {
+                    close_authenticated_sessions(&shared.writers);
+                }
                 let revision = {
                     let mut revs = shared.page_revisions.lock().unwrap();
                     let entry = revs.entry(page.clone()).or_insert(0);
@@ -1755,6 +2033,27 @@ mod tests {
     use totalcontrol_link::payload::channel_record;
     use totalcontrol_link::record::f32_value;
 
+    #[test]
+    fn meter_channels_take_18_per_bank_and_true_rms() {
+        let mut words = [0u32; meter::SLOTS];
+        // Bank slots 18 and 19 are padding the frame must skip.
+        words[0] = meter::word(-12.0, -3.0, true);
+        words[18] = meter::word(0.0, 0.0, false);
+        words[20] = meter::word(-20.0, -20.0, false);
+        words[40] = meter::word(-6.0, -6.0, false);
+        let channels = meter_channels(&words);
+        assert_eq!(channels.len(), 56);
+        // RMS leaves the TotalMix sine normalisation behind.
+        assert!((channels[0].rms_db - -12.0).abs() < 0.06, "rms {}", channels[0].rms_db);
+        assert!((channels[0].peak_db - -3.0).abs() < 0.06);
+        assert!(channels[0].over);
+        assert!((channels[18].rms_db - -20.0).abs() < 0.06, "playback bank");
+        assert!((channels[36].rms_db - -6.0).abs() < 0.06, "output bank");
+        // FX slots ride at the meter floor, not 0.0 dB.
+        assert_eq!(channels[54].rms_db, meter::FLOOR_DB);
+        assert_eq!(channels[55].rms_db, meter::FLOOR_DB);
+    }
+
     struct TestRig {
         backend: Arc<Mutex<Box<dyn Backend>>>,
         remote: Arc<Mutex<RemoteSessions>>,
@@ -1779,6 +2078,10 @@ mod tests {
             dialog: Arc::new(Mutex::new(DialogState::default())),
             page_revisions: Arc::new(Mutex::new(HashMap::new())),
             engine: Arc::new(EngineShared::new()),
+            dedupe: Arc::new(Mutex::new(DedupeStore::new())),
+            units: Arc::new(UnitsSlot::new()),
+            served_mock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            switch: Arc::new(|_, _| Err("test rig has no unit switch".into())),
         });
         let rig = TestRig {
             backend: Arc::clone(&backend),
@@ -1947,6 +2250,10 @@ mod tests {
             dialog: Arc::new(Mutex::new(DialogState::default())),
             page_revisions: Arc::new(Mutex::new(HashMap::new())),
             engine: Arc::new(EngineShared::new()),
+            dedupe: Arc::new(Mutex::new(DedupeStore::new())),
+            units: Arc::new(UnitsSlot::new()),
+            served_mock: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            switch: Arc::new(|_, _| Err("test rig has no unit switch".into())),
         });
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -2368,6 +2675,7 @@ fn engine_status_json(
             "min_quantum": c.min_quantum, "max_quantum": c.max_quantum,
         })),
         "graph_quantum": snap.graph_quantum,
+        "device_rate": audio_snapshot.get("current_rate").cloned().unwrap_or(serde_json::Value::Null),
         "sink_running": snap.sink_running,
         "host_volume": snap.host_volume.map(|(pct, db)| serde_json::json!([pct, db])),
         "reprepare_gen": snap.reprepare_gen,

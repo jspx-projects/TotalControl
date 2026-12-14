@@ -127,6 +127,24 @@ pub struct Scene {
 
     /// Global device-level settings.
     pub settings: DeviceSettings,
+
+    /// Main-bus sends (destination 0), one per routed mono source.
+    /// The per-pair channel model has no Main row, so the link
+    /// projection carries these beside it. Empty for direct captures
+    /// and legacy scenes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main_sends: Vec<MainSend>,
+}
+
+/// One source's send into the Main bus (destination 0).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MainSend {
+    /// 0–17 hardware input, 18–35 software playback.
+    pub source: usize,
+    /// Linear gain, 1.0 = 0 dB. Zero is no routing.
+    pub gain: f32,
+    /// Send pan/balance, -100..100.
+    pub pan: i8,
 }
 
 /// One mono matrix cell that is not implied by the per-pair channel model.
@@ -149,6 +167,7 @@ impl Scene {
             inputs: Vec::new(),
             playbacks: Vec::new(),
             outputs: Vec::new(),
+            main_sends: Vec::new(),
             settings: DeviceSettings {
                 clock_source: "Internal".into(),
                 clock_sources: Vec::new(),

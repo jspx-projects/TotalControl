@@ -45,10 +45,14 @@ impl Hello {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceIdentity {
     pub model: String,
     pub serial: String,
+    /// True for the synthetic mock unit TCS can serve in place of
+    /// hardware. Older peers omit it; it then reads as false.
+    #[serde(default)]
+    pub mock: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +74,10 @@ pub struct HelloAck {
     pub revision: u64,
     pub device: DeviceIdentity,
     pub present_units: Vec<DeviceIdentity>,
+    /// The endpoint TCS serves on this host, for display. Empty
+    /// when the peer predates it.
+    #[serde(default)]
+    pub endpoint: String,
     /// Device profile capabilities (channel topology, supported controls).
     pub capabilities: serde_json::Value,
     pub user_name: String,
@@ -304,14 +312,27 @@ pub fn block5_record(property: u16, value: crate::record::Value) -> Record {
     (key, value)
 }
 
-/// Encode one mixer-cell field write as a record.
-/// `field`: 0 level, 1 pan, 2 flags.
-pub fn cell_record(dest_block: u8, src: u8, playback: bool, field: u8, value: f32) -> Record {
-    let dest = 2 + dest_block;
+fn cell_record_dest(dest: u8, src: u8, playback: bool, field: u8, value: f32) -> Record {
     let source_block: u8 = if playback { 1 } else { 0 };
     let group_bit = (parity(src as u16) ^ parity(dest as u16) ^ source_block as u16 ^ parity(field as u16)) as u8;
     let kind = 0x40 | (group_bit << 7) | source_block;
     ([field, dest, src, kind], crate::record::f32_value(value))
+}
+
+/// Encode one mixer-cell field write as a record.
+/// `field`: 0 level, 1 pan, 2 flags.
+pub fn cell_record(dest_block: u8, src: u8, playback: bool, field: u8, value: f32) -> Record {
+    cell_record_dest(2 + dest_block, src, playback, field, value)
+}
+
+/// Encode one Main-bus cell field write (destination 0).
+pub fn main_cell_record(src: u8, playback: bool, field: u8, value: f32) -> Record {
+    cell_record_dest(0, src, playback, field, value)
+}
+
+/// Encode one Main-bus cell level write, level in dB.
+pub fn main_level_record(src: u8, playback: bool, level_db: f32) -> Record {
+    main_cell_record(src, playback, 0, level_db)
 }
 
 /// Odd parity over a whole record key (REMOTE-PROTOCOL-SPEC §4.11).

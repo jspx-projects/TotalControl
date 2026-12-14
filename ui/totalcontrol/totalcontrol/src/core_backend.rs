@@ -529,6 +529,13 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// is not written until this is true, so a reconnect or an unread device
     /// never authorizes a hazard write.
     device_state_known: bool,
+    /// Whether cell seeding may import levels from the device model.
+    /// Real hardware models carry default cell levels until the
+    /// dump/stream fills them; importing those defaults at
+    /// construction poisons the working cells (and the persisted
+    /// document on the next save).  Mock devices are complete at
+    /// construction and keep the import.
+    seed_import_cells: bool,
     /// The committed 32-byte buffer of every block 5 slot, keyed by
     /// `(base, slot)`.
     block5: std::collections::BTreeMap<(u16, u16), [u8; 32]>,
@@ -737,7 +744,9 @@ impl Device {
         match self {
             Device::Mock(device) => Box::new(CoreBackend::new(device).with_extra(extra)),
             #[cfg(feature = "alsa")]
-            Device::Fireface(device) => Box::new(CoreBackend::new(device).with_extra(extra)),
+            Device::Fireface(device) => {
+                Box::new(CoreBackend::new_with_seed_import(device, false).with_extra(extra))
+            }
         }
     }
 
@@ -940,6 +949,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
+        Self::new_with_seed_import(device, true)
+    }
+
+    pub fn new_with_seed_import(device: D, seed_import_cells: bool) -> Self {
         let block5 = serialize::default_block5_slots(&device).into_iter().collect();
         let mut backend = Self {
             device: DeviceGate::new(device),
@@ -967,6 +980,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             suppress_delta: std::collections::BTreeSet::new(),
             last_state: None,
             device_state_known: false,
+            seed_import_cells,
             block5,
             block5_pending: [0u8; 32],
             snapshots: vec![None; 8],
@@ -6359,7 +6373,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 );
             }
         }
-        let records = decode_records(&serialize::serialize(self.device.as_device()));
+        let records = if self.seed_import_cells {
+            decode_records(&serialize::serialize(self.device.as_device()))
+        } else {
+            Vec::new()
+        };
         for (key, value) in records {
             let Some(block) = crate::state_map::cell_source_block(&key) else {
                 continue;
@@ -8235,6 +8253,34 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .map_err(|error| error.to_string())
     }
 
+    fn refresh_derived(&mut self) {
+        self.recompute_main_display();
+        self.sync_main_cells();
+    }
+
+    fn reseed_dump_volumes(&mut self) {
+        let volumes = self.device.as_device().dump_output_volumes();
+        let gains = self.device.as_device().dump_input_gains();
+        if volumes.is_empty() && gains.is_empty() {
+            return;
+        }
+        let applied = volumes.len();
+        for (idx, volume) in volumes {
+            if let Some(out) = self.device.outputs_mut().get_mut(idx) {
+                out.volume = volume;
+            }
+        }
+        if applied > 0 {
+            log::info!("reseeded {applied} output fader level(s) from the startup dump");
+        }
+        for (idx, gain) in gains {
+            if let Some(input) = self.device.inputs_mut().get_mut(idx) {
+                input.gain = Some(gain);
+            }
+        }
+        self.refresh_state();
+    }
+
     fn poll_changes(&mut self) -> Vec<Record> {
         let _ = self.device.poll_events();
         self.reconcile_input_bools();
@@ -8244,7 +8290,20 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.reconcile_output_bools();
         self.reconcile_output_numbers(false);
         self.reconcile_cells();
+        // A monitor output pair is linked by definition. The device
+        // bit can still be split by the front panel: the unit does
+        // not know the assignment. Re-link it here so served state
+        // and device agree before the diff below.
+        self.normalize_monitor_links();
         self.reconcile_links();
+        // The Main row is derived from the hardware cells.  Seeding
+        // runs before the device dump lands, so a playback Main
+        // cell can start at its 0 dB fallback; re-derive it here
+        // on every poll so the served row converges as soon as
+        // the hardware cells do, instead of holding the seed
+        // values until some unrelated write recomputes it.
+        self.recompute_main_display();
+        self.sync_main_cells();
         let current: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
             decode_records(&self.blob()).into_iter().collect();
         let changed = match &self.last_state {
@@ -11910,6 +11969,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             }
             LawId::OutputLinkNormalise => {
+                // MonitorLinkRefusal: a monitor output pair stays
+                // linked. A split write is acknowledged and the
+                // served link stays at 1; state does not change.
+                if !joined
+                    && !self.loading
+                    && block == serialize::BLOCK_SOURCE_OUTPUT
+                    && self.is_monitor_output_pair(source / 2)
+                {
+                    log::warn!(
+                        "output pair {} is a Monitor path; its split is refused",
+                        source / 2
+                    );
+                    return;
+                }
                 self.link_store_law(block, source, joined);
                 if !self.loading {
                     self.normalise_output_pair(source, joined);
@@ -14028,6 +14101,30 @@ mod tests {
     }
 
     #[test]
+    fn a_tc_client_solo_batch_reaches_the_device_and_the_blob() {
+        // The exact records the TC GUI sends for S on input 3
+        // while its Phones submix (internal pair 0, display
+        // destination blocks 6 and 7, wire dest bytes 8 and 9)
+        // is shown.  The pair is linked, so the served blob
+        // carries the flag on the base block only; that single
+        // record is what a TotalMix client receives and shows
+        // in its Phones view.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let base = cell_key(2, 8, 2, 0);
+        let right = cell_key(2, 9, 2, 0);
+        assert_eq!(base, [0x02, 0x08, 0x02, 0xc0]);
+        assert_eq!(right, [0x02, 0x09, 0x02, 0x40]);
+        let changed = backend.apply(&[(base, f32_value(64.0)), (right, f32_value(64.0))]);
+        assert_eq!(changed, vec![(base, f32_value(64.0))]);
+        assert!(backend.device_mut().solo_at(ChannelId::Input(2), 0).unwrap());
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&base], f32_value(64.0));
+    }
+
+    #[test]
     fn a_playback_cell_reaches_the_device() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
@@ -15827,6 +15924,45 @@ mod tests {
         assert!((backend.main_cell(0, 0, 0) + 22.6).abs() < 0.01);
         let polled = backend.poll_changes();
         assert!(!polled.iter().any(|(key, _)| *key == main));
+    }
+
+    #[test]
+    fn a_split_write_to_a_monitor_pair_is_refused() {
+        use crate::record::f32_value;
+        use crate::state_map::channel_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let internal_pair = (0..backend.device().output_pair_count())
+            .find(|&pair| backend.is_monitor_output_pair(pair))
+            .expect("a monitor pair exists");
+        backend.device_mut().set_output_linked(internal_pair, true).unwrap();
+        let display_pair = crate::core_backend::internal_to_display(
+            &backend.device().output_display_order(),
+            internal_pair,
+        );
+        let key = channel_key(2, (display_pair * 2) as u8, 0x0000, 0);
+        let _ = backend.apply(&[(key, f32_value(0.0))]);
+        assert!(
+            backend.device().output_linked(internal_pair),
+            "monitor pair {internal_pair} must stay linked"
+        );
+        let blob: std::collections::HashMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&blob[&key]), 1.0, "served link stays joined");
+    }
+
+    #[test]
+    fn a_polled_device_split_of_a_monitor_pair_relinks() {
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let pair = (0..backend.device().output_pair_count())
+            .find(|&pair| backend.is_monitor_output_pair(pair))
+            .expect("a monitor pair exists");
+        backend.device_mut().set_output_linked(pair, false).unwrap();
+        assert!(!backend.device().output_linked(pair));
+        let _ = backend.poll_changes();
+        assert!(
+            backend.device().output_linked(pair),
+            "monitor pair {pair} must be re-linked by the poll"
+        );
     }
 
     #[test]

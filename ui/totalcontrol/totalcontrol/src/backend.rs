@@ -45,6 +45,21 @@ pub trait Backend: Send {
     /// The complete state, as one blob of records.
     fn blob(&self) -> Vec<u8>;
 
+    /// Recompute derived rows from the current working cells
+    /// before a snapshot is served.  Seeding runs before the
+    /// device dump lands, so derived rows can hold seed
+    /// fallbacks until the first poll recomputes them; a client
+    /// that connects before any poll (no TM heartbeat yet) must
+    /// still receive the derived values.
+    fn refresh_derived(&mut self) {}
+
+    /// Restore model-only levels the pre-connect dump captured
+    /// (output fader levels, input gains) after a saved-state load
+    /// overwrote the model with persisted values.  The dump is
+    /// the ground truth for these levels at connect; the load
+    /// must not write them back to the hardware.
+    fn reseed_dump_volumes(&mut self) {}
+
     /// The state for one `?t=all` fetch, with that fetch's session id.
     ///
     /// The block-5 subcommand 0 record carries the state-session id; its low

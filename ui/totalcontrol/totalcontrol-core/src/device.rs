@@ -715,6 +715,18 @@ pub trait RmeDevice {
         0.0
     }
 
+    /// Output fader levels and input gains captured by the
+    /// pre-connect dump, as `(channel index, value)` pairs.  Empty
+    /// when the backend has no dump readback; the dump is the
+    /// ground truth for these levels at connect.
+    fn dump_output_volumes(&self) -> Vec<(usize, f32)> {
+        Vec::new()
+    }
+
+    fn dump_input_gains(&self) -> Vec<(usize, u32)> {
+        Vec::new()
+    }
+
     /// The block 5 preset and name tables of this model.
     fn block5_tables(&self) -> &'static [crate::presets::Block5Table] {
         crate::presets::DEFAULT_BLOCK5_TABLES
@@ -763,6 +775,22 @@ pub trait RmeDevice {
 
     /// Get the volume (0.0 – 1.0) for a given channel into a specific output pair.
     fn volume(&self, channel: ChannelId, output: usize) -> Result<f32, Error>;
+
+    /// Record the currently selected submix destination byte (0 =
+    /// Main, otherwise `2 + display channel`). Hosts serve it back
+    /// as block-5 `0x0032` so a following Remote shows the same
+    /// submix. Default: no-op.
+    fn set_current_submix(&mut self, _dest: u8) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// One source's Main-bus send (destination 0), when the backend
+    /// carries a Main row. `source` is the mono index: hardware
+    /// inputs 0–17, then software playbacks at 18–35. Backends
+    /// without a Main row return `None` for every source.
+    fn main_send(&self, _source: usize) -> Option<crate::scene::MainSend> {
+        None
+    }
 
     /// Whether the backend exposes independent mono matrix cells.  The
     /// UC/UCX hardware matrix is 36 sources × 18 output blocks; other

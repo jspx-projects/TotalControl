@@ -518,6 +518,28 @@ impl RmeDevice for MockDevice {
         true
     }
 
+    // The stored profile capabilities are the mock's answers, like
+    // the hardware backend's profile.  Without these overrides the
+    // trait defaults answer false, and a client that captures its
+    // capability info from a mock profile (the TC client's served
+    // info) loses phase, loopback, stereo split and output
+    // balance even though the profile declares them.
+    fn phase_supported(&self) -> bool {
+        self.capabilities().phase
+    }
+
+    fn loopback_supported(&self) -> bool {
+        self.capabilities().loopback
+    }
+
+    fn stereo_split_supported(&self) -> bool {
+        self.capabilities().stereo_split
+    }
+
+    fn output_balance_supported(&self) -> bool {
+        self.capabilities().output_balance
+    }
+
     fn is_connected(&self) -> bool {
         self.connected
     }
@@ -1879,6 +1901,7 @@ impl RmeDevice for MockDevice {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            main_sends: Vec::new(),
         }
     }
 

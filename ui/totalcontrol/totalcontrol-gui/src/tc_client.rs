@@ -1,0 +1,1260 @@
+//! The GUI's TC client (CLIENT-SPEC): one TCS connection.  The
+//! session thread maintains the served record set, projects it to
+//! the typed model, and publishes scene generations the Tick
+//! handler pulls into the Mirror.  Meter frames write the shared
+//! meter bus.  Mirror writes drain from the command inbox and go
+//! to TCS as record batches.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use totalcontrol_core::{MockDevice, Scene};
+use totalcontrol_link::client::{ClientEvent, Session};
+use totalcontrol_link::payload::Hello;
+use totalcontrol_link::record::Record;
+
+pub use totalcontrol_link::{Recorder, RecorderAction};
+
+use crate::app::DeviceHandle;
+use crate::device_service::{Mirror, Snapshot};
+
+pub const READ_ONLY_NOTICE: &str =
+    "Connected to TCS — mixer controls are live. Settings and dialogs arrive in slice 4.";
+
+struct Shared {
+    scene: Scene,
+    generation: u64,
+    seen: u64,
+    connected: bool,
+    notice: Option<String>,
+    pending_export: Option<String>,
+    settings: std::collections::HashMap<String, (u64, serde_json::Value)>,
+    engine: Option<serde_json::Value>,
+    logs: Vec<(String, String)>,
+    dialog: Option<(u64, String, serde_json::Value)>,
+    snapshot_names: [String; 8],
+    /// Present units plus the mock entry, as last reported by TCS.
+    units: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    served: Option<totalcontrol_link::payload::DeviceIdentity>,
+    /// Served-unit identity from the latest handshake. Replaces the
+    /// placeholder mock-profile info once TCS answers.
+    info: Option<crate::device_service::DeviceInfo>,
+    /// TCS endpoint from the latest handshake, for the title.
+    endpoint: Option<String>,
+    /// Served current-submix destination byte (block-5 0x0032):
+    /// 0 = Main, else 2 + display pair * 2 + side.
+    current_submix: Option<u8>,
+}
+
+pub enum Outbound {
+    Action { name: String, params: serde_json::Value },
+    SettingsGet { page: String },
+    SettingsSet { page: String, change: serde_json::Value },
+    DialogAccept(u64),
+    DialogAnswer { id: u64, choice: String },
+    RenameSnapshot { slot: usize, name: String },
+}
+
+pub struct TcClientUpdate {
+    pub scene: Scene,
+    pub connected: bool,
+    pub notice: Option<String>,
+    pub settings: std::collections::HashMap<String, (u64, serde_json::Value)>,
+    pub engine: Option<serde_json::Value>,
+    pub logs: Vec<(String, String)>,
+    pub dialog: Option<(u64, String, serde_json::Value)>,
+    pub snapshot_names: [String; 8],
+    pub units: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    pub served: Option<totalcontrol_link::payload::DeviceIdentity>,
+    pub info: Option<crate::device_service::DeviceInfo>,
+    pub endpoint: Option<String>,
+    pub current_submix: Option<u8>,
+}
+
+pub struct TcClientHandle {
+    shared: Arc<Mutex<Shared>>,
+    action_tx: std::sync::mpsc::Sender<Outbound>,
+}
+
+pub struct TcClientInit {
+    pub device: DeviceHandle,
+    pub handle: TcClientHandle,
+}
+
+impl TcClientHandle {
+    /// Queue one named action for the session thread.
+    pub fn action(&self, name: &str, params: serde_json::Value) {
+        let _ = self.action_tx.send(Outbound::Action { name: name.to_string(), params });
+    }
+
+    pub fn settings_get(&self, page: &str) {
+        let _ = self.action_tx.send(Outbound::SettingsGet { page: page.to_string() });
+    }
+
+    pub fn settings_set(&self, page: &str, change: serde_json::Value) {
+        let _ = self.action_tx.send(Outbound::SettingsSet { page: page.to_string(), change });
+    }
+
+    pub fn dialog_accept(&self, id: u64) {
+        let _ = self.action_tx.send(Outbound::DialogAccept(id));
+    }
+
+    pub fn dialog_answer(&self, id: u64, choice: &str) {
+        let _ = self
+            .action_tx
+            .send(Outbound::DialogAnswer { id, choice: choice.to_string() });
+    }
+
+    pub fn rename_snapshot(&self, slot: usize, name: &str) {
+        let _ = self
+            .action_tx
+            .send(Outbound::RenameSnapshot { slot, name: name.to_string() });
+    }
+
+    /// Take a completed scene export document, if one arrived.
+    pub fn take_export(&self) -> Option<String> {
+        self.shared.lock().unwrap().pending_export.take()
+    }
+
+    /// Whether the session thread published since the last pull.
+    /// The Tick subscription consults this to stay fast while remote
+    /// changes stream in; without it, a TM-origin drag is pulled at
+    /// readout pace and the faders lag far behind the device.
+    pub fn has_pending_update(&self) -> bool {
+        let shared = self.shared.lock().unwrap();
+        shared.generation != shared.seen
+    }
+
+    /// The next published state, if the session thread moved since the
+    /// last pull.
+    pub fn take_update(&self) -> Option<TcClientUpdate> {
+        let mut shared = self.shared.lock().unwrap();
+        if shared.generation == shared.seen && shared.notice.is_none() {
+            return None;
+        }
+        shared.seen = shared.generation;
+        Some(TcClientUpdate {
+            scene: shared.scene.clone(),
+            connected: shared.connected,
+            notice: shared.notice.take(),
+            settings: shared.settings.clone(),
+            engine: shared.engine.clone(),
+            logs: std::mem::take(&mut shared.logs),
+            dialog: shared.dialog.clone(),
+            snapshot_names: shared.snapshot_names.clone(),
+            units: shared.units.clone(),
+            served: shared.served.clone(),
+            info: shared.info.clone(),
+            endpoint: shared.endpoint.clone(),
+            current_submix: shared.current_submix,
+        })
+    }
+}
+
+fn instance_id() -> String {
+    // One id per process, stable across reconnects.
+    // The server dedupes retries by (instance id, request id).
+    static INSTANCE_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    INSTANCE_ID
+        .get_or_init(|| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            format!("gui-{}-{}", std::process::id(), now.as_micros())
+        })
+        .clone()
+}
+
+fn mock_handle(model: &str) -> DeviceHandle {
+    let upper = model.to_ascii_uppercase();
+    let mock = if upper.contains("UCX") {
+        MockDevice::open_ucx()
+    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
+        MockDevice::open_babyface_classic()
+    } else {
+        MockDevice::open_uc()
+    };
+    match mock {
+        Ok(m) => DeviceHandle::Mock(m),
+        Err(_) => DeviceHandle::open_mock(),
+    }
+}
+
+fn connect_session(target: &str, hello: Hello) -> Result<Session, String> {
+    if let Some(addr) = target.strip_prefix("tcp://") {
+        let token = std::env::var("TOTALCONTROL_LINK_TOKEN").ok();
+        let mut hello = hello;
+        if token.is_some() {
+            hello.user_name = Some(
+                std::env::var("TOTALCONTROL_LINK_USER").unwrap_or_else(|_| "local".into()),
+            );
+        }
+        Session::connect_tcp(addr, hello, token.as_deref())
+    } else {
+        Session::connect_unix(Path::new(target), hello)
+    }
+}
+
+/// One handshake against TCS at `target`: connect, HelloAck, and the
+/// first snapshot when TCS sends one. A startup mismatch withholds
+/// the snapshot; the empty record set is returned then and the
+/// session thread delivers the snapshot when the question resolves.
+fn connect_raw(
+    target: &str,
+) -> Result<
+    (
+        Session,
+        totalcontrol_link::payload::HelloAck,
+        BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+        String,
+    ),
+    String,
+> {
+    let mut last_err = String::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (mut session, hello_ack) = loop {
+        let hello = Hello::new(instance_id());
+        match connect_session(target, hello) {
+            Ok(s) => {
+                let ack = s.hello_ack.clone();
+                break (s, ack);
+            }
+            Err(e) => {
+                last_err = e;
+                if Instant::now() >= deadline {
+                    return Err(format!("cannot connect to TCS link {target}: {last_err}"));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    let model = if hello_ack.device.model.is_empty() {
+        "Fireface UCX".to_string()
+    } else {
+        hello_ack.device.model.clone()
+    };
+    // First snapshot, synchronously.
+    let mut records: BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value> =
+        BTreeMap::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match session.events.recv_timeout(Duration::from_millis(250)) {
+            Ok(ClientEvent::Snapshot { records: snap, .. }) => {
+                for (k, v) in snap {
+                    records.insert(k, v);
+                }
+                break;
+            }
+            Ok(ClientEvent::Closed(e)) => return Err(format!("link closed during snapshot: {e}")),
+            Ok(_) => {}
+            Err(_) => {
+                if Instant::now() >= deadline {
+                    // No snapshot yet: TCS is holding the startup
+                    // mismatch question and withholds state until it
+                    // is answered.  Connected with an empty model;
+                    // the session thread delivers the snapshot when
+                    // the question resolves.
+                    log::info!("link: connected, snapshot pending (mismatch?)");
+                    break;
+                }
+            }
+        }
+    }
+    Ok((session, hello_ack, records, model))
+}
+
+/// Served-unit identity for the mirror: topology from the mock
+/// profile for `model`, identity from the HelloAck.
+fn served_info(
+    hello_ack: &totalcontrol_link::payload::HelloAck,
+    model: &str,
+) -> crate::device_service::DeviceInfo {
+    let info = {
+        let mock = mock_handle(&model);
+        let mut info = crate::device_service::capture_info(&mock);
+        // The topology comes from the mock profile, but the served
+        // unit is real hardware behind TCS. Reporting mock here makes
+        // the Tick fallback replace this mirror with a direct device,
+        // and labels the window simulated. Identity comes from the
+        // HelloAck instead.
+        info.is_mock = false;
+        // TCS meters ride the link meter frames, playback included.
+        info.device_playback_meters = true;
+        if !hello_ack.device.model.is_empty() {
+            info.model_name = hello_ack.device.model.clone();
+        }
+        if let Some(kind) = crate::app::DeviceKind::from_canonical_model(&info.canonical_model) {
+            info.kind = kind;
+        }
+        let serial = (!hello_ack.device.serial.is_empty())
+            .then(|| hello_ack.device.serial.clone());
+        info.serial = serial.clone();
+        info.target = crate::app::DeviceTarget {
+            kind: info.kind,
+            serial,
+            incompatible: false,
+        };
+        info
+    };
+    info
+}
+
+/// Adopt one handshake's units list, served identity, and mirror
+/// identity into the shared state.
+fn adopt_hello(
+    shared: &Arc<Mutex<Shared>>,
+    ack: &totalcontrol_link::payload::HelloAck,
+    model: &str,
+) {
+    let mut shared = shared.lock().unwrap();
+    shared.info = Some(served_info(ack, model));
+    if !ack.endpoint.is_empty() {
+        shared.endpoint = Some(ack.endpoint.clone());
+    }
+    shared.units = ack.present_units.clone();
+    shared.served = if ack.device.model.is_empty() {
+        None
+    } else {
+        Some(ack.device.clone())
+    };
+    shared.generation += 1;
+    update_notify().notify_one();
+}
+
+/// Start the TC client against TCS at `target` (a Unix socket path
+/// or a `tcp://host:port` address). The window opens immediately:
+/// the bootstrap thread retries the handshake until TCS answers,
+/// then the session thread owns the connection. Until then the
+/// mirror shows the placeholder profile, disconnected.
+pub fn client(target: &str) -> TcClientInit {
+    let meters = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
+    let scene = totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+    let shared = Arc::new(Mutex::new(Shared {
+        scene: scene.clone(),
+        generation: 0,
+        seen: 0,
+        connected: false,
+        notice: None,
+        pending_export: None,
+        settings: std::collections::HashMap::new(),
+        engine: None,
+        logs: Vec::new(),
+        dialog: None,
+        snapshot_names: Default::default(),
+        units: vec![totalcontrol_link::payload::DeviceIdentity {
+            model: "Fireface UCX".to_string(),
+            serial: String::new(),
+            mock: true,
+        }],
+        served: None,
+        info: None,
+        endpoint: None,
+        current_submix: None,
+    }));
+    let (commands, inbox) = crate::device_service::CommandSender::pair();
+    let info = {
+        let mock = mock_handle("Fireface UCX");
+        crate::device_service::capture_info(&mock)
+    };
+    let device = DeviceHandle::Mirror(Mirror::new(
+        Snapshot {
+            scene,
+            info,
+            connected: false,
+            hardware_volume: None,
+            panel_selection: None,
+            at: Instant::now(),
+            errors: vec![READ_ONLY_NOTICE.to_string()],
+        },
+        commands,
+        Arc::clone(&meters),
+    ));
+    let (action_tx, action_rx) = std::sync::mpsc::channel::<Outbound>();
+    let handle = TcClientHandle { shared: Arc::clone(&shared), action_tx };
+    let owned_path = target.to_string();
+    std::thread::spawn(move || {
+        let mut action_rx = Some(action_rx);
+        loop {
+            match connect_raw(&owned_path) {
+                Ok((session, ack, records, model)) => {
+                    adopt_hello(&shared, &ack, &model);
+                    publish(&shared, &model, &records);
+                    let rx = action_rx.take().expect("session action channel");
+                    session_loop(
+                        owned_path.clone(),
+                        session,
+                        records,
+                        model,
+                        Arc::clone(&shared),
+                        Arc::clone(&meters),
+                        Arc::clone(&inbox),
+                        rx,
+                    );
+                    // The session thread only returns when its event
+                    // channel dies. Stay disconnected from here.
+                    mark_disconnected(&shared);
+                    return;
+                }
+                Err(_) => {
+                    mark_disconnected(&shared);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+        }
+    });
+    TcClientInit { device, handle }
+}
+
+fn is_link_record(key: &totalcontrol_link::record::Key) -> bool {
+    // Channel link records: property 0x0000, blocks 0..=2.
+    // Cell level records share property byte 0 but carry a
+    // destination byte from 2 up.
+    if key[0] != 0 || key[1] != 0 {
+        return false;
+    }
+    let element = u16::from_le_bytes([key[2], key[3]]);
+    matches!((element >> 12) & 0x7, 0 | 1 | 2)
+}
+
+fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>) {
+    let started = Instant::now();
+    let list: Vec<Record> = records.iter().map(|(k, v)| (*k, *v)).collect();
+    let scene = totalcontrol_link::project::records_to_scene(model, &list);
+    let names = snapshot_names(records);
+    if trace() {
+        let slots: Vec<String> = scene
+            .inputs
+            .iter()
+            .take(4)
+            .enumerate()
+            .map(|(i, c)| format!("in{i}={:?}", c.volumes))
+            .collect();
+        let an = scene.outputs.get(2).map(|o| o.volume);
+        eprintln!(
+            "link PROJECT {} outAN={an:?} publish_us={}",
+            slots.join(" "),
+            started.elapsed().as_micros()
+        );
+    }
+    let submix_key = totalcontrol_link::payload::block5_record(0x0032, [0u8; 4]).0;
+    let current_submix = records
+        .get(&submix_key)
+        .map(|v| totalcontrol_link::record::value_f32(v).round().clamp(0.0, 255.0) as u8);
+    let mut shared = shared.lock().unwrap();
+    shared.scene = scene;
+    shared.current_submix = current_submix;
+    shared.snapshot_names = names;
+    shared.generation += 1;
+    update_notify().notify_one();
+    shared.connected = true;
+    drop(shared);
+    // Wake the GUI at once: a TM-originated drag must not wait for
+    // the next idle tick to reach the faders.
+    update_notify().notify_one();
+}
+
+/// The eight snapshot slot names from the served block-5 name buffers.
+fn snapshot_names(
+    records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+) -> [String; 8] {
+    std::array::from_fn(|slot| {
+        let mut buf = [0u8; 32];
+        for chunk in 0..8 {
+            let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
+            if let Some(value) = records.get(&totalcontrol_link::payload::block5_record(property, [0u8; 4]).0) {
+                buf[chunk * 4..chunk * 4 + 4].copy_from_slice(value);
+            }
+        }
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(32);
+        String::from_utf8_lossy(&buf[..end]).trim_end().to_string()
+    })
+}
+
+fn rename_snapshot_records(
+    session: &Session,
+    records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    slot: usize,
+    name: &str,
+    writes: &mut WriteState,
+) {
+    if slot >= 8 {
+        return;
+    }
+    // Current 32-byte buffer from served records; replace prefix+terminator.
+    let mut buf = [0u8; 32];
+    for chunk in 0..8 {
+        let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
+        if let Some(value) = records.get(&totalcontrol_link::payload::block5_record(property, [0u8; 4]).0) {
+            buf[chunk * 4..chunk * 4 + 4].copy_from_slice(value);
+        }
+    }
+    for (i, b) in name.bytes().take(31).enumerate() {
+        buf[i] = b;
+    }
+    if name.len() < 32 {
+        buf[name.len()] = 0;
+    }
+    let mut chunk_records = Vec::with_capacity(8);
+    for chunk in 0..8 {
+        let property = 0x0014u16 + slot as u16 + (chunk as u16) * 0x100;
+        let mut value = [0u8; 4];
+        value.copy_from_slice(&buf[chunk * 4..chunk * 4 + 4]);
+        chunk_records.push(totalcontrol_link::payload::block5_record(property, value));
+    }
+    writes.next_request += 1;
+    let _ = session.send_set_batch(&chunk_records, writes.next_request, 0, false);
+}
+
+/// Wake edges for the GUI subscriptions: a published scene wakes
+/// the Tick handler at once, and the first active meter frame
+/// after silence wakes the meter canvases.
+static UPDATE_NOTIFY: std::sync::OnceLock<Arc<tokio::sync::Notify>> = std::sync::OnceLock::new();
+static METER_NOTIFY: std::sync::OnceLock<Arc<tokio::sync::Notify>> = std::sync::OnceLock::new();
+
+fn update_notify() -> Arc<tokio::sync::Notify> {
+    Arc::clone(UPDATE_NOTIFY.get_or_init(|| Arc::new(tokio::sync::Notify::new())))
+}
+
+fn meter_notify() -> Arc<tokio::sync::Notify> {
+    Arc::clone(METER_NOTIFY.get_or_init(|| Arc::new(tokio::sync::Notify::new())))
+}
+
+/// Yields whenever the session thread publishes a new scene.
+pub fn update_stream() -> impl iced::futures::Stream<Item = ()> {
+    iced::futures::stream::unfold(update_notify(), |notify| async move {
+        notify.notified().await;
+        Some(((), notify))
+    })
+}
+
+/// Yields when meter activity starts after silence.
+pub fn meter_stream() -> impl iced::futures::Stream<Item = ()> {
+    iced::futures::stream::unfold(meter_notify(), |notify| async move {
+        notify.notified().await;
+        Some(((), notify))
+    })
+}
+
+/// Linear amplitude for a frame level in dB.  The meter bus carries
+/// linear amplitudes (the device service writes the same scale);
+/// storing dB here drew every meter at the floor.
+fn db_to_linear(db: f32) -> f32 {
+    if !db.is_finite() || db <= -200.0 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
+}
+
+fn write_meters(
+    bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>,
+    frame: &totalcontrol_link::payload::MeterFrame,
+    order: &totalcontrol_link::addressing::DisplayOrder,
+) {
+    let mut snap = bus.lock().unwrap();
+    let peak = |i: usize| frame.channels.get(i).map(|c| db_to_linear(c.peak_db)).unwrap_or(0.0);
+    let rms = |i: usize| frame.channels.get(i).map(|c| db_to_linear(c.rms_db)).unwrap_or(0.0);
+    let over = |i: usize| frame.channels.get(i).map(|c| c.over).unwrap_or(false);
+    let was_active = snap.active;
+    for i in 0..18 {
+        snap.inputs[i] = rms(i);
+        snap.input_peaks[i] = peak(i);
+        snap.playbacks[i] = rms(18 + i);
+        snap.playback_peaks[i] = peak(18 + i);
+        // Frame outputs are in display (TotalMix row) order; the
+        // bus slots are internal channels, like the device
+        // service writes.  Without the remap the AN 1/2 strip
+        // showed the AN 3/4 signal on the UCX.
+        let internal = order.internal_channel(i);
+        if internal < 18 {
+            snap.outputs[internal] = rms(36 + i);
+            snap.output_peaks[internal] = peak(36 + i);
+        }
+    }
+    if let Some(fx) = frame.channels.get(54) {
+        snap.fx[0] = db_to_linear(fx.rms_db);
+    }
+    if let Some(fx) = frame.channels.get(55) {
+        snap.fx[1] = db_to_linear(fx.rms_db);
+    }
+    snap.input_ovr = Some(std::array::from_fn(|i| over(i)));
+    snap.playback_ovr = Some(std::array::from_fn(|i| over(18 + i)));
+    snap.output_ovr = Some(std::array::from_fn(|internal| over(36 + order.display_channel(internal))));
+    snap.connected = true;
+    // -60 dB in linear amplitude is 0.001.  The FX slots ride at
+    // channels 54 and 55 and carry silence when TCS has no FX
+    // readings, so they never hold the bus active on their own.
+    snap.active = snap.inputs.iter().chain(&snap.playbacks).chain(&snap.outputs).any(|v| *v > 0.001);
+    snap.at = Some(Instant::now());
+    let now_active = snap.active;
+    drop(snap);
+    if now_active && !was_active {
+        meter_notify().notify_one();
+    }
+    if trace() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static METERS: AtomicU64 = AtomicU64::new(0);
+        let n = METERS.fetch_add(1, Ordering::Relaxed);
+        if n % 60 == 0 {
+            let loudest = frame
+                .channels
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.rms_db.partial_cmp(&b.1.rms_db).unwrap())
+                .map(|(i, c)| (i, c.rms_db));
+            eprintln!(
+                "link METERS seq={} active={} loudest={loudest:?}",
+                frame.seq, now_active
+            );
+        }
+    }
+}
+
+fn session_loop(
+    path: String,
+    mut session: Session,
+    mut records: BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    model: String,
+    shared: Arc<Mutex<Shared>>,
+    meters: Arc<Mutex<crate::device_service::MeterSnapshot>>,
+    inbox: Arc<crate::device_service::CommandInbox>,
+    action_rx: std::sync::mpsc::Receiver<Outbound>,
+) {
+    if trace() {
+        eprintln!("link SESSION inbox={:p}", Arc::as_ptr(&inbox));
+    }
+    let mut writes = WriteState::default();
+    let mut last_ping = Instant::now();
+    let mut last_rx = Instant::now();
+    let meter_order = totalcontrol_link::addressing::DisplayOrder::for_model(&model);
+    let mut publish_dirty = false;
+    let mut last_publish = Instant::now() - Duration::from_millis(16);
+    loop {
+        if last_ping.elapsed() >= Duration::from_secs(1) {
+            let _ = session.ping();
+            last_ping = Instant::now();
+        }
+        if last_rx.elapsed() > Duration::from_secs(3) {
+            // No server frame of any kind for 3 s: the connection is
+            // dead or half-open. Reconnect; the snapshot re-syncs.
+            session.shutdown();
+            session = reconnect(&path, &shared);
+            adopt_hello(&shared, &session.hello_ack.clone(), &model);
+            last_rx = Instant::now();
+            last_ping = Instant::now();
+        }
+        while let Ok(outbound) = action_rx.try_recv() {
+            writes.next_request += 1;
+            let request_id = writes.next_request;
+            match outbound {
+                Outbound::Action { name, params } => {
+                    let _ = session.send_action(&name, params, request_id);
+                }
+                Outbound::SettingsGet { page } => {
+                    let _ = session.send_settings_get(&page, request_id);
+                }
+                Outbound::SettingsSet { page, change } => {
+                    let _ = session.send_settings_set(&page, change, request_id);
+                }
+                Outbound::DialogAccept(id) => {
+                    let _ = session.send_dialog_accept(id);
+                }
+                Outbound::DialogAnswer { id, choice } => {
+                    let _ = session.send_dialog_answer(id, &choice);
+                }
+                Outbound::RenameSnapshot { slot, name } => {
+                    rename_snapshot_records(&session, &records, slot, &name, &mut writes);
+                }
+            }
+        }
+        drain_writes(&inbox, &session, &shared, &mut writes, &model, &mut records);
+        let ev = session.events.recv_timeout(Duration::from_millis(5));
+        if ev.is_ok() {
+            last_rx = Instant::now();
+        }
+        let timed_out = matches!(ev, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        match ev {
+            Ok(ClientEvent::Snapshot { records: snap, .. }) => {
+                records = snap.into_iter().collect();
+                writes.pending.clear();
+                publish_dirty = true;
+            }
+            Ok(ClientEvent::Delta { records: delta, .. }) => {
+                let confirmed: Vec<_> = delta.iter().map(|(k, _)| *k).collect();
+                for (k, v) in delta {
+                    records.insert(k, v);
+                }
+                // Echoed keys are confirmed. Drop them from pending.
+                for (_, entries) in writes.pending.iter_mut() {
+                    entries.retain(|(k, _, _)| !confirmed.contains(k));
+                }
+                writes.pending.retain(|(_, entries)| !entries.is_empty());
+                publish_dirty = true;
+                // Link transitions fold or unfold cell records.
+                // Folded records disappear from the served blob.
+                // A cumulative map keeps them stale, so replace the
+                // map with a fresh snapshot after any link delta.
+                if confirmed.iter().any(|k| is_link_record(k)) {
+                    let _ = session.request_resync();
+                }
+            }
+            Ok(ClientEvent::Ack(ack)) => {
+                handle_ack(&mut records, &shared, &model, &mut writes, &ack);
+            }
+            Ok(ClientEvent::Meters(frame)) => write_meters(&meters, &frame, &meter_order),
+            Ok(ClientEvent::SettingsResult(result)) => {
+                if result.ok {
+                    if let Some(data) = result.data {
+                        let mut shared = shared.lock().unwrap();
+                        shared
+                            .settings
+                            .insert(result.page.clone(), (result.revision, data));
+                        shared.generation += 1;
+                        update_notify().notify_one();
+                    }
+                }
+            }
+            Ok(ClientEvent::Event(event)) if event.kind == "units_changed" => {
+                let present: Vec<totalcontrol_link::payload::DeviceIdentity> =
+                    serde_json::from_value(
+                        event.detail.get("present").cloned().unwrap_or_default(),
+                    )
+                    .unwrap_or_default();
+                let served: Option<totalcontrol_link::payload::DeviceIdentity> =
+                    serde_json::from_value(
+                        event.detail.get("served").cloned().unwrap_or_default(),
+                    )
+                    .ok()
+                    .flatten();
+                let mut shared = shared.lock().unwrap();
+                if !present.is_empty() {
+                    shared.units = present;
+                }
+                shared.served = served;
+                shared.generation += 1;
+                update_notify().notify_one();
+            }
+            Ok(ClientEvent::Event(event)) if event.kind == "settings_changed" => {
+                if let Some(page) = event.detail.get("page").and_then(|v| v.as_str()) {
+                    writes.next_request += 1;
+                    let _ = session.send_settings_get(page, writes.next_request);
+                }
+            }
+            Ok(ClientEvent::DialogShow(show)) => {
+                let mut shared = shared.lock().unwrap();
+                shared.dialog = Some((show.id, show.page, show.payload));
+                shared.generation += 1;
+                update_notify().notify_one();
+            }
+            Ok(ClientEvent::DialogClosed(closed)) => {
+                let mut shared = shared.lock().unwrap();
+                if shared.dialog.as_ref().is_some_and(|(id, _, _)| *id == closed.id) {
+                    shared.dialog = None;
+                }
+                shared.generation += 1;
+                update_notify().notify_one();
+            }
+            Ok(ClientEvent::EngineStatus(status)) => {
+                if let Some(diag) = status.get("diagnostics") {
+                    if let Ok(counters) =
+                        serde_json::from_value::<totalcontrol_core::fireface::abi::HwdepDiagnostics>(
+                            diag.clone(),
+                        )
+                    {
+                        meters.lock().unwrap().counters = Some(counters);
+                    }
+                }
+                let mut shared = shared.lock().unwrap();
+                shared.engine = Some(status);
+                shared.generation += 1;
+                update_notify().notify_one();
+            }
+            Ok(ClientEvent::Log { source, line }) => {
+                let mut shared = shared.lock().unwrap();
+                if shared.logs.len() >= 500 {
+                    shared.logs.remove(0);
+                }
+                shared.logs.push((source, line));
+                shared.generation += 1;
+                update_notify().notify_one();
+            }
+            Ok(ClientEvent::ActionResult(result)) => {
+                if let Some(data) = result.data {
+                    shared.lock().unwrap().pending_export = Some(data);
+                }
+            }
+            Ok(ClientEvent::Gap { .. }) => {
+                let _ = session.request_resync();
+            }
+            Ok(ClientEvent::Event(event)) if event.kind == "epoch_close" => {
+                session.shutdown();
+                session = reconnect(&path, &shared);
+                adopt_hello(&shared, &session.hello_ack.clone(), &model);
+                last_rx = Instant::now();
+                last_ping = Instant::now();
+            }
+            Ok(ClientEvent::Closed(_)) => {
+                session.shutdown();
+                session = reconnect(&path, &shared);
+                adopt_hello(&shared, &session.hello_ack.clone(), &model);
+                last_rx = Instant::now();
+                last_ping = Instant::now();
+            }
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                mark_disconnected(&shared);
+                return;
+            }
+        }
+        // Publish coalescing: a TM drag delivers deltas faster
+        // than a full projection runs.  Fold every delta that
+        // arrives within one projection window, then publish the
+        // newest map once.  A timeout flushes the tail so the
+        // final value of a drag lands within one recv window.
+        if publish_dirty
+            && (timed_out || last_publish.elapsed() >= Duration::from_millis(4))
+        {
+            publish(&shared, &model, &records);
+            publish_dirty = false;
+            last_publish = Instant::now();
+        }
+    }
+}
+
+fn mark_disconnected(shared: &Arc<Mutex<Shared>>) {
+    let mut s = shared.lock().unwrap();
+    s.connected = false;
+    s.generation += 1;
+    update_notify().notify_one();
+}
+
+/// Reconnect until the server answers.
+///
+/// A client must keep maintaining state: giving up would leave the window
+/// frozen with writes queued forever, which looks like lost updates.  The
+/// shared state is marked disconnected while waiting so the window says so,
+/// and the first update after the handshake clears the flag.
+fn reconnect(target: &str, shared: &Arc<Mutex<Shared>>) -> Session {
+    let mut announced = false;
+    loop {
+        let hello = Hello::new(instance_id());
+        if let Ok(s) = connect_session(target, hello) {
+            return s;
+        }
+        if !announced {
+            mark_disconnected(shared);
+            announced = true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Fader/mute write translation and gesture bookkeeping (slice 2).
+/// Other Mirror commands (Run closures, scene apply) have no typed
+/// link form yet; they are dropped here and arrive in slice 3.
+#[derive(Default)]
+struct WriteState {
+    next_request: u64,
+    gesture_id: u64,
+    last_write: Option<Instant>,
+    last_key: Option<(u8, usize, usize)>,
+    noticed_drop: bool,
+    /// Provisional writes awaiting their Ack:
+    /// request id -> (key, provisional value, confirmed value before it).
+    pending: Vec<(u64, Vec<(totalcontrol_link::record::Key, totalcontrol_link::record::Value, Option<totalcontrol_link::record::Value>)>)>,
+}
+
+fn volume_record(
+    channel: totalcontrol_core::ChannelId,
+    output: usize,
+    value: f32,
+    order: &totalcontrol_link::addressing::DisplayOrder,
+) -> totalcontrol_link::record::Record {
+    use totalcontrol_core::ChannelId;
+    let db = if value <= 0.0 {
+        -300.0
+    } else {
+        (20.0 * value.log10()).clamp(-65.0, 6.0)
+    };
+    match channel {
+        // `output` is the internal submix pair; the wire carries the
+        // display pair. The Main pseudo-pair writes destination 0.
+        ChannelId::Input(i) => {
+            if output == totalcontrol_link::addressing::MAIN_PAIR {
+                totalcontrol_link::payload::main_level_record(i as u8, false, db)
+            } else {
+                totalcontrol_link::payload::cell_level_record(
+                    order.dest_block(output, 0) as u8,
+                    i as u8,
+                    false,
+                    db,
+                )
+            }
+        }
+        ChannelId::Playback(i) => {
+            if output == totalcontrol_link::addressing::MAIN_PAIR {
+                totalcontrol_link::payload::main_level_record(i as u8, true, db)
+            } else {
+                totalcontrol_link::payload::cell_level_record(
+                    order.dest_block(output, 0) as u8,
+                    i as u8,
+                    true,
+                    db,
+                )
+            }
+        }
+        ChannelId::Output(i) => totalcontrol_link::payload::fader_record(
+            order.display_channel(i) as u8,
+            0,
+            db,
+        ),
+    }
+}
+
+fn mute_record(
+    channel: totalcontrol_core::ChannelId,
+    mute: bool,
+    order: &totalcontrol_link::addressing::DisplayOrder,
+) -> totalcontrol_link::record::Record {
+    use totalcontrol_core::ChannelId;
+    let (block, index) = match channel {
+        ChannelId::Input(i) => (0u8, i),
+        ChannelId::Playback(i) => (1u8, i),
+        ChannelId::Output(i) => (2u8, order.display_channel(i)),
+    };
+    totalcontrol_link::payload::channel_record(block, index as u8, 0x0002, if mute { 1.0 } else { 0.0 })
+}
+
+fn trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("TOTALCONTROL_LOG_WRITES").is_some())
+}
+
+fn trace_records(label: &str, records: &[(totalcontrol_link::record::Key, totalcontrol_link::record::Value)]) {
+    if !trace() {
+        return;
+    }
+    let list: Vec<String> = records
+        .iter()
+        .map(|(k, v)| format!("{:02x?}={:.2}", k, totalcontrol_link::record::value_f32(v)))
+        .collect();
+    eprintln!("link {label} n={} [{}]", records.len(), list.join(" "));
+}
+
+fn records_map_insert(
+    records: &mut BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    key: totalcontrol_link::record::Key,
+    value: totalcontrol_link::record::Value,
+) -> Option<totalcontrol_link::record::Value> {
+    records.insert(key, value)
+}
+
+/// Settle provisional writes against one Ack.
+/// Applied keeps the provisional values. Refused rolls back
+/// only keys still holding the provisional value.
+fn handle_ack(
+    records: &mut BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+    shared: &Arc<Mutex<Shared>>,
+    model: &str,
+    writes: &mut WriteState,
+    ack: &totalcontrol_link::Ack,
+) {
+    use totalcontrol_link::AckOutcome;
+    let Some(pos) = writes.pending.iter().position(|(id, _)| *id == ack.request_id) else {
+        return;
+    };
+    let (_, entries) = writes.pending.remove(pos);
+    if trace() {
+        eprintln!(
+            "link ACK req={} outcome={:?} revision={} reason={:?}",
+            ack.request_id, ack.outcome, ack.revision, ack.reason
+        );
+    }
+    if matches!(ack.outcome, AckOutcome::Refused) {
+        for (key, provisional, previous) in entries {
+            if records.get(&key) == Some(&provisional) {
+                match previous {
+                    Some(value) => {
+                        records.insert(key, value);
+                    }
+                    None => {
+                        records.remove(&key);
+                    }
+                }
+            }
+        }
+        publish(shared, model, records);
+    }
+}
+
+fn drain_writes(
+    inbox: &Arc<crate::device_service::CommandInbox>,
+    session: &Session,
+    shared: &Arc<Mutex<Shared>>,
+    state: &mut WriteState,
+    model: &str,
+    confirmed: &mut BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+) {
+    use crate::device_service::Command;
+    let commands = inbox.drain();
+    if commands.is_empty() {
+        return;
+    }
+    if trace() {
+        let kinds: Vec<&str> = commands
+            .iter()
+            .map(|c| match c {
+                crate::device_service::Command::SetVolume(..) => "SetVolume",
+                crate::device_service::Command::SetMute(..) => "SetMute",
+                crate::device_service::Command::ApplyScene(_) => "ApplyScene",
+                crate::device_service::Command::Run(_) => "Run",
+                crate::device_service::Command::Stop => "Stop",
+            })
+            .collect();
+        eprintln!("link DRAIN {} commands {:?} inbox={:p}", commands.len(), kinds, Arc::as_ptr(inbox));
+    }
+    // Output wire channels are display-addressed.
+    // GUI channel ids are internal.
+    let order = totalcontrol_link::addressing::DisplayOrder::for_model(model);
+    let mut records: Vec<totalcontrol_link::record::Record> = Vec::new();
+    let mut pending_actions: Vec<RecorderAction> = Vec::new();
+    let mut gesture_key: Option<(u8, usize, usize)> = None;
+    for command in commands {
+        match command {
+            Command::SetVolume(channel, output, value) => {
+                use totalcontrol_core::ChannelId;
+                gesture_key = Some(match channel {
+                    ChannelId::Input(i) => (0, i, output),
+                    ChannelId::Playback(i) => (1, i, output),
+                    ChannelId::Output(i) => (2, i, output),
+                });
+                records.push(volume_record(channel, output, value, &order));
+            }
+            Command::SetMute(channel, mute) => {
+                records.push(mute_record(channel, mute, &order));
+            }
+            Command::ApplyScene(_) => {
+                note_once(shared, state, "Scene apply arrives in slice 3.");
+            }
+            Command::Run(f) => {
+                let mut handle = DeviceHandle::Recorder(Recorder::new(model));
+                f(&mut handle);
+                if let DeviceHandle::Recorder(rec) = handle {
+                    records.extend(rec.records);
+                    for action in rec.actions {
+                        pending_actions.push(action);
+                    }
+                }
+            }
+            Command::Stop => {}
+        }
+    }
+    if records.is_empty() && pending_actions.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    let new_gesture = match (state.last_write, gesture_key, state.last_key) {
+        (Some(last), Some(key), Some(prev)) => {
+            now.duration_since(last) > Duration::from_millis(700) || key != prev
+        }
+        _ => true,
+    };
+    if new_gesture {
+        state.gesture_id += 1;
+    }
+    if gesture_key.is_some() {
+        state.last_key = gesture_key;
+    }
+    state.last_write = Some(now);
+    state.next_request += 1;
+    if !records.is_empty() {
+        state.next_request += 1;
+        let request_id = state.next_request;
+        // Provisional apply: show our own write at once.
+        // The echo delta confirms it. A refusal rolls back.
+        let mut pending_entries = Vec::with_capacity(records.len());
+        for (k, v) in &records {
+            let previous = records_map_insert(confirmed, *k, *v);
+            pending_entries.push((*k, *v, previous));
+        }
+        state.pending.push((request_id, pending_entries));
+        publish(shared, model, confirmed);
+        trace_records(&format!("SEND req={request_id} gesture={}", state.gesture_id), &records);
+        let _ = session.send_set_batch(&records, request_id, state.gesture_id, false);
+    }
+    for action in pending_actions {
+        state.next_request += 1;
+        let request_id = state.next_request;
+        match action {
+            RecorderAction::AudioSetting(change) => {
+                let _ = session.send_action(
+                    "audio_setting",
+                    serde_json::json!({ "change": change }),
+                    request_id,
+                );
+            }
+            RecorderAction::Trim { block, index, db } => {
+                let _ = session.send_action(
+                    "set_trim",
+                    serde_json::json!({ "block": block, "index": index, "db": db }),
+                    request_id,
+                );
+            }
+            RecorderAction::ResetCode(code) => {
+                let _ = session.send_action(
+                    "reset_mix",
+                    serde_json::json!({ "code": code }),
+                    request_id,
+                );
+            }
+            RecorderAction::Scene(scene) => {
+                let records = totalcontrol_link::unproject::scene_to_records(&scene);
+                let blob = totalcontrol_link::record::encode_records(&records);
+                let _ = session.send_action(
+                    "apply_scene_records",
+                    serde_json::json!({ "blob_hex": totalcontrol_link::recorder::hex_encode(&blob) }),
+                    request_id,
+                );
+            }
+        }
+    }
+}
+
+fn note_once(shared: &Arc<Mutex<Shared>>, state: &mut WriteState, message: &str) {
+    if !state.noticed_drop {
+        state.noticed_drop = true;
+        shared.lock().unwrap().notice = Some(message.to_string());
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use totalcontrol_core::RmeDevice;
+
+    #[test]
+    fn meter_frames_write_linear_levels_to_the_bus() {
+        // The bus carries linear amplitudes, like the device
+        // service writes.  A -6 dB frame level must land as ~0.5,
+        // not as -6.0 (which every canvas draws at the floor).
+        assert!((db_to_linear(-6.0) - 0.5012).abs() < 0.001);
+        assert_eq!(db_to_linear(0.0), 1.0);
+        assert_eq!(db_to_linear(f32::NEG_INFINITY), 0.0);
+        assert_eq!(db_to_linear(-200.0), 0.0);
+
+        let bus = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
+        let mut channels: Vec<totalcontrol_link::payload::MeterChannel> =
+            (0..56).map(|_| totalcontrol_link::payload::MeterChannel::default()).collect();
+        for c in &mut channels {
+            c.rms_db = -200.0;
+            c.peak_db = -200.0;
+        }
+        channels[0].rms_db = -6.0;
+        channels[0].peak_db = 0.0;
+        channels[18].rms_db = -20.0;
+        channels[36].rms_db = -12.0;
+        channels[42].rms_db = -20.0;
+        let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels };
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
+        write_meters(&bus, &frame, &order);
+        let snap = bus.lock().unwrap();
+        assert!((snap.inputs[0] - 0.5012).abs() < 0.001, "input 0 linear");
+        assert_eq!(snap.input_peaks[0], 1.0);
+        assert!((snap.playbacks[0] - 0.1).abs() < 0.001, "playback 0 linear");
+        // Frame output 0 is display AN 1 left; internal channel 2
+        // on the UCX.  Frame output 6 is display Phones left;
+        // internal channel 0.
+        assert!((snap.outputs[2] - 0.2512).abs() < 0.001, "AN1 left at internal 2");
+        assert!((snap.outputs[0] - 0.1).abs() < 0.001, "Phones left at internal 0");
+        assert!(snap.active, "a live level holds the bus active");
+    }
+
+    #[test]
+    fn solo_at_through_the_device_handle_records_cell_flags() {
+        // The strip S path: Mirror forwards set_solo_at as a Run
+        // closure onto a Recorder handle.  The handle must forward
+        // the pair to the Recorder; the trait default would call
+        // set_solo and record nothing.  Internal pair 0 is the
+        // Phones pair: display destination blocks 6 and 7.
+        let mut handle = DeviceHandle::Recorder(Recorder::new("Fireface UCX"));
+        handle
+            .set_solo_at(totalcontrol_core::ChannelId::Input(0), 0, true)
+            .unwrap();
+        let DeviceHandle::Recorder(rec) = handle else { panic!("recorder") };
+        assert_eq!(rec.records.len(), 2);
+        assert_eq!(
+            rec.records[0],
+            totalcontrol_link::payload::cell_record(6, 0, false, 2, 64.0)
+        );
+        assert_eq!(
+            rec.records[1],
+            totalcontrol_link::payload::cell_record(7, 0, false, 2, 64.0)
+        );
+    }
+
+    #[test]
+    fn gui_output_writes_use_display_channels() {
+        // Internal pair 0 (Phones) is display pair 3 on the UCX.
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
+        assert_eq!(
+            volume_record(totalcontrol_core::ChannelId::Output(0), 0, 1.0, &order),
+            totalcontrol_link::payload::fader_record(6, 0, 0.0)
+        );
+        assert_eq!(
+            mute_record(totalcontrol_core::ChannelId::Output(0), true, &order),
+            totalcontrol_link::payload::channel_record(2, 6, 0x0002, 1.0)
+        );
+        assert_eq!(
+            mute_record(totalcontrol_core::ChannelId::Output(1), true, &order),
+            totalcontrol_link::payload::channel_record(2, 7, 0x0002, 1.0)
+        );
+    }
+
+    #[test]
+    fn a_mic_send_into_ph_uses_the_display_destination() {
+        // sel_out 0 is the Phones pair internally; display pair 3.
+        // The wire destination byte is 2 + display_pair*2 = 8.
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
+        let (key, _) = volume_record(totalcontrol_core::ChannelId::Input(0), 0, 1.0, &order);
+        let mut expected = totalcontrol_link::payload::cell_level_record(6, 0, false, 0.0).0;
+        expected[3] = 0x40 | ((((0u8).count_ones() ^ 6u16.count_ones()) & 1) as u8) << 7;
+        assert_eq!(key[0], 0);
+        assert_eq!(key[1], 8, "destination byte must be display pair 3");
+        assert_eq!(key[2], 0, "source is mic 1");
+    }
+
+    #[test]
+    fn recorder_output_writes_use_display_channels() {
+        let mut rec = Recorder::new("Fireface UCX");
+        rec.set_output_volume(0, 0, 1.0).unwrap();
+        rec.set_output_mute(0, 1, true).unwrap();
+        let DeviceHandle::Recorder(rec) = DeviceHandle::Recorder(rec) else {
+            panic!("recorder");
+        };
+        assert!(rec
+            .records
+            .contains(&totalcontrol_link::payload::fader_record(6, 0, 0.0)));
+        assert!(rec.records.contains(
+            &totalcontrol_link::payload::channel_record(2, 7, 0x0002, 1.0)
+        ));
+    }
+
+    #[test]
+    fn recorder_translates_setters_to_records() {
+        let mut rec = Recorder::new("Fireface UCX");
+        rec.set_phantom(0, true).unwrap();
+        rec.set_input_pair_linked(1, false).unwrap();
+        let mut handle = DeviceHandle::Recorder(rec);
+        // A closure through the recorder device handle records too.
+        handle.set_autoset(1, true).unwrap();
+        let DeviceHandle::Recorder(rec) = handle else { panic!("recorder") };
+        assert_eq!(rec.records.len(), 3);
+        assert_eq!(rec.records[0], totalcontrol_link::payload::channel_record(0, 0, 0x000d, 1.0));
+        assert_eq!(rec.records[1], totalcontrol_link::payload::channel_record(0, 2, 0x0000, 0.0));
+        assert_eq!(rec.records[2], totalcontrol_link::payload::channel_record(0, 1, 0x0010, 1.0));
+    }
+}

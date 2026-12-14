@@ -712,7 +712,29 @@ fn open_core_unit(
     mismatch: &MismatchSlot,
     settings: &Arc<Mutex<TcsSettings>>,
     reset_balance_pan: bool,
+    ephemeral: bool,
 ) -> Result<Opened, String> {
+    if kind == "mock" && ephemeral {
+        // The mock unit: default state every time, nothing persisted,
+        // no startup comparison. Switching away discards it whole.
+        let device = CoreDevice::open_identity(kind, model, None)
+            .map_err(|error| format!("cannot open {kind}: {error}"))?;
+        let served_name = device.default_name();
+        let backend = if reset_balance_pan {
+            let mut backend = device.backend();
+            backend.set_reset_balance_pan(true);
+            backend
+        } else {
+            device.backend()
+        };
+        return Ok(Opened {
+            backend,
+            served_name,
+            state_path: None,
+            presence: None,
+            sync_error: None,
+        });
+    }
     let mut device = CoreDevice::open_identity(kind, model, serial)
         .map_err(|error| format!("cannot open {kind}: {error}"))?;
     info!("device: {kind}");
@@ -851,12 +873,14 @@ fn open_core_unit(
                         )?;
                         let document = comparison.document()?;
                         let changed = backend.load_live_state(&document)?;
+                        backend.reseed_dump_volumes();
                         load_clean(&*backend)?;
                         break changed;
                     }
                     // No dump: the unit has no readable state.  Write the
                     // loaded TCS-state, as the UC path does.
                     let changed = backend.load_live_state(&blob)?;
+                    backend.reseed_dump_volumes();
                     load_clean(&*backend)?;
                     break changed;
                 }
@@ -888,6 +912,7 @@ fn open_core_unit(
     } else {
         match backend.load_live_state(&blob) {
             Ok(changed) => {
+                backend.reseed_dump_volumes();
                 load_clean(&*backend)?;
                 changed
             }
@@ -1023,8 +1048,18 @@ fn switch_unit(
     extra: Option<&Path>,
     model: &str,
     serial: Option<&str>,
+    served_mock: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let _guard = begin_transition(switching)?;
+    // Model "mock" selects the synthetic unit TCS serves in place of
+    // hardware. It is a served unit like any other: selected until an
+    // explicit switch, and its state is never persisted.
+    let is_mock_switch = model == "mock";
+    let (effective_kind, effective_model) = if is_mock_switch {
+        ("mock", "ucx")
+    } else {
+        (kind, model)
+    };
 
     // An ownership transition never advertises the old unit.  The client
     // sees the transition as a close and reconnects to the new identity.
@@ -1070,8 +1105,8 @@ fn switch_unit(
     // The open takes seconds; keep the backend lock free so the listener
     // keeps answering with "no device" while the unit is prepared.
     let opened = match open_core_unit(
-        kind,
-        Some(model),
+        effective_kind,
+        Some(effective_model),
         serial,
         None,
         extra,
@@ -1079,6 +1114,7 @@ fn switch_unit(
         mismatch,
         settings,
         false,
+        is_mock_switch,
     ) {
         Ok(opened) => opened,
         Err(error) => {
@@ -1137,9 +1173,22 @@ fn switch_unit(
         device.id = new_device_id();
         info!("switched to {} as id {}", device.name, device.id);
     }
+    // A session that attached while the unit was being prepared
+    // carries the epoch from switch entry but was served by the
+    // placeholder backend.  Bump again at swap completion so it
+    // closes by epoch mismatch and reconnects to the real unit,
+    // instead of holding the placeholder snapshot forever.
+    let epoch = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Ok(mut remote) = remote.lock() {
+        remote.reset_for(epoch);
+    }
+    if let Ok(mut control) = control.lock() {
+        control.close_all();
+    }
     if let Ok(mut slot) = sync_error.lock() {
         *slot = opened.sync_error;
     }
+    served_mock.store(is_mock_switch, Ordering::SeqCst);
     present.store(true, Ordering::SeqCst);
     mismatch.clear();
     Ok(())
@@ -1162,6 +1211,7 @@ fn switch_callback(
     settings: Arc<Mutex<TcsSettings>>,
     sync_error: Arc<Mutex<Option<String>>>,
     last_error: Arc<Mutex<Option<String>>>,
+    served_mock: Arc<AtomicBool>,
 ) -> totalcontrol::settings::SwitchFn {
     Arc::new(move |model: &str, serial: Option<&str>| {
         let Some(kind) = kind.as_deref() else {
@@ -1184,6 +1234,7 @@ fn switch_callback(
             extra.as_deref(),
             model,
             serial,
+            &served_mock,
         );
         if let Ok(mut error) = last_error.lock() {
             *error = result.as_ref().err().cloned();
@@ -2057,6 +2108,8 @@ fn spawn_supervisor(
     last_error: Arc<Mutex<Option<String>>>,
     requested: Option<totalcontrol_core::fireface::device::DeviceIdentity>,
     switch: totalcontrol::settings::SwitchFn,
+    served_mock: Arc<AtomicBool>,
+    units: Arc<totalcontrol::link::UnitsSlot>,
 ) {
     thread::spawn(move || {
         let mut last_identity = presence
@@ -2071,6 +2124,44 @@ fn spawn_supervisor(
                 return;
             }
             if switching.load(Ordering::SeqCst) {
+                continue;
+            }
+            // Publish the present list for link clients. The mock
+            // entry is always listed; the served identity marks the
+            // unit every session is bound to.
+            {
+                let held_now = presence.lock().ok().and_then(|p| p.clone());
+                let served = if served_mock.load(Ordering::SeqCst) {
+                    Some(totalcontrol::link::mock_identity())
+                } else {
+                    held_now.as_ref().map(|unit| {
+                        totalcontrol_link::payload::DeviceIdentity {
+                            model: unit.identity.model.name().to_string(),
+                            serial: unit.identity.serial.clone(),
+                            mock: false,
+                        }
+                    })
+                };
+                let mut present_list: Vec<totalcontrol_link::payload::DeviceIdentity> =
+                    totalcontrol_core::fireface::device::Fireface::enumerate()
+                        .into_iter()
+                        .map(|info| totalcontrol_link::payload::DeviceIdentity {
+                            model: info.model.name().to_string(),
+                            serial: info.serial.clone(),
+                            mock: false,
+                        })
+                        .collect();
+                present_list.push(totalcontrol::link::mock_identity());
+                units.set(totalcontrol::link::UnitsData {
+                    present: present_list,
+                    served,
+                });
+            }
+            // A held mock unit stays served until an explicit switch.
+            // The supervisor never adopts hardware over it.
+            if served_mock.load(Ordering::SeqCst) {
+                present.store(true, Ordering::SeqCst);
+                misses = 0;
                 continue;
             }
             let held = presence.lock().ok().and_then(|presence| presence.clone());
@@ -2152,6 +2243,17 @@ fn spawn_supervisor(
     });
 }
 
+/// Random per-process epoch base. A restart never reuses an
+/// epoch value, so stale client cursors and queued writes
+/// cannot match by coincidence.
+fn boot_epoch_base() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    ((std::process::id() as u64) << 32) ^ nanos | 1
+}
+
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
@@ -2209,6 +2311,7 @@ fn main() {
             &mismatch,
             &tcs_settings,
             config.reset_balance_pan,
+            false,
         ) {
             Ok(opened) => opened,
             Err(error) => {
@@ -2262,7 +2365,7 @@ fn main() {
     let save_now = Arc::new(AtomicBool::new(false));
     let udp_stop = Arc::new(AtomicBool::new(false));
     let udp_done = Arc::new(AtomicBool::new(false));
-    let session_epoch = Arc::new(AtomicU64::new(0));
+    let session_epoch = Arc::new(AtomicU64::new(boot_epoch_base()));
     let state_fetch_waiting = Arc::new(AtomicUsize::new(0));
     let apply_barrier = Arc::new(remote_session::ApplyBarrier::new());
     let control = Arc::new(Mutex::new(http::ControlRegistry::new()));
@@ -2276,6 +2379,10 @@ fn main() {
                 .unwrap_or(false),
     ));
     let switching = Arc::new(AtomicBool::new(false));
+    let served_mock = Arc::new(AtomicBool::new(
+        config.core.as_deref() == Some("mock"),
+    ));
+    let units = Arc::new(totalcontrol::link::UnitsSlot::new());
     let last_error = Arc::new(Mutex::new(initial_error));
     if let Ok(mut slot) = sync_error.lock() {
         *slot = opened.sync_error;
@@ -2336,7 +2443,9 @@ fn main() {
         Arc::clone(&tcs_settings),
         Arc::clone(&sync_error),
         Arc::clone(&last_error),
+        Arc::clone(&served_mock),
     );
+    let link_writers: totalcontrol::link::Writers = Arc::new(Mutex::new(Vec::new()));
     totalcontrol::settings::serve(
         Arc::clone(&backend),
         config.http.clone(),
@@ -2347,6 +2456,7 @@ fn main() {
         Arc::clone(&mismatch),
         Arc::clone(&tcs_settings),
         Arc::clone(&sync_error),
+        Arc::clone(&link_writers),
         config.core.as_deref() == Some("mock"),
     );
     {
@@ -2362,8 +2472,6 @@ fn main() {
             Arc::clone(&tcs_settings),
             Arc::clone(&engine_shared),
         );
-        let link_writers: totalcontrol::link::Writers =
-            Arc::new(Mutex::new(Vec::new()));
         totalcontrol::surfaces::spawn(
             Arc::clone(&backend),
             Arc::clone(&remote),
@@ -2372,6 +2480,9 @@ fn main() {
             Arc::clone(&engine_shared),
         );
         let simulated = config.core.as_deref() == Some("mock");
+        let link_units = Arc::clone(&units);
+        let link_served_mock = Arc::clone(&served_mock);
+        let link_switch = Arc::clone(&switch);
         std::thread::spawn(move || {
             totalcontrol::link::serve(
                 link_backend,
@@ -2383,6 +2494,9 @@ fn main() {
                 engine_shared,
                 link_writers,
                 simulated,
+                link_units,
+                link_served_mock,
+                link_switch,
             );
         });
     }
@@ -2401,6 +2515,8 @@ fn main() {
             Arc::clone(&last_error),
             requested.clone(),
             Arc::clone(&switch),
+            Arc::clone(&served_mock),
+            Arc::clone(&units),
         );
     }
 
@@ -2535,7 +2651,7 @@ mod presence_tests {
     ) -> Result<super::Opened, String> {
         let mismatch = MismatchSlot::new();
         let settings = Arc::new(Mutex::new(TcsSettings::default()));
-        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false)
+        open_core_unit(kind, model, None, None, None, None, &mismatch, &settings, false, false)
     }
 
     #[test]

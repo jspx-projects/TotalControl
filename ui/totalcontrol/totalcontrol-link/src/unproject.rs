@@ -1,6 +1,6 @@
 //! Typed core model (`Scene`) → served records.
 //!
-//! The inverse of [`crate::project`], for scene apply in link mode:
+//! The inverse of [`crate::project`], for scene apply as a TC client:
 //! a GUI-internal scene (undo stacks, factory builders, workspace
 //! scenes) becomes a complete record set the server loads as state.
 //! Fields with no record (trim) are not emitted; the merge load keeps
@@ -118,8 +118,9 @@ fn playback_records(out: &mut Vec<Record>, c: &PlaybackChannel) {
     out.push(channel_record(1, i as u8, 0x0011, c.talkback_select as f32));
 }
 
-fn output_records(out: &mut Vec<Record>, c: &OutputChannel) {
-    let i = c.id;
+fn output_records(out: &mut Vec<Record>, order: &crate::addressing::DisplayOrder, c: &OutputChannel) {
+    // Wire records address outputs by display channel.
+    let i = order.display_channel(c.id);
     name_records(out, 2, i, &c.name);
     out.push(channel_record(2, i as u8, 0x0002, on(c.mute)));
     out.push(channel_record(2, i as u8, 0x0003, c.fx_return_db));
@@ -180,12 +181,15 @@ fn cell_records(out: &mut Vec<Record>, scene: &Scene) {
     let has_override = |src: usize, block: usize| {
         scene.matrix_overrides.iter().any(|o| o.source == src && o.block == block)
     };
+    let order = crate::addressing::DisplayOrder::for_model(&scene.model);
     for s in &sources {
         for dest_pair in 0..dest_pairs {
             let vol = s.volumes.get(dest_pair).copied().unwrap_or(0.0);
             let pan = s.pans.get(dest_pair).copied().unwrap_or(0) as f32 / 100.0;
+            // The model stores the send per internal pair; the wire
+            // addresses the display destination block.
             for side in 0..2 {
-                let block = dest_pair * 2 + side;
+                let block = order.dest_block(dest_pair, side);
                 let srcs: &[usize] = if s.linked { &[s.base] } else { &[s.base, s.base + 1] };
                 for &src in srcs {
                     if has_override(src, block) {
@@ -203,6 +207,7 @@ fn cell_records(out: &mut Vec<Record>, scene: &Scene) {
         }
     }
     for o in &scene.matrix_overrides {
+        // `o.block` is a display destination block in a projected scene.
         let playback = o.source >= 18;
         let src = if playback { o.source - 18 } else { o.source };
         out.push(cell_record(o.block as u8, src as u8, playback, 0, db_of(o.gain)));
@@ -219,9 +224,14 @@ fn cell_records(out: &mut Vec<Record>, scene: &Scene) {
     }
 }
 
-fn block3_records(out: &mut Vec<Record>, scene: &Scene) {
+fn block3_records(out: &mut Vec<Record>, order: &crate::addressing::DisplayOrder, scene: &Scene) {
     let s = &scene.settings;
-    let opt = |v: Option<usize>| v.map(|x| x as f32).unwrap_or(-1.0);
+    // Assignment values are internal pairs in typed settings.
+    // The wire carries base display channels.
+    let opt = |v: Option<usize>| {
+        v.map(|pair| order.assignment_wire(Some(pair)))
+            .unwrap_or(-1.0)
+    };
     out.push(block3_record(0x0010, on(s.speaker_b_linked)));
     out.push(block3_record(0x0011, opt(s.main_out)));
     out.push(block3_record(0x0012, opt(s.main_b_out)));
@@ -230,7 +240,12 @@ fn block3_records(out: &mut Vec<Record>, scene: &Scene) {
     out.push(block3_record(0x0015, opt(s.phones_3_out)));
     out.push(block3_record(0x0016, opt(s.phones_4_out)));
     out.push(block3_record(0x0017, on(s.speaker_b)));
-    let cued = scene.outputs.iter().find(|o| o.cue).map(|o| o.id as f32).unwrap_or(-1.0);
+    let cued = scene
+        .outputs
+        .iter()
+        .find(|o| o.cue)
+        .map(|o| order.display_channel(o.id) as f32)
+        .unwrap_or(-1.0);
     out.push(block3_record(0x0018, cued));
     out.push(block3_record(0x0019, s.cue_target_pair.map(|p| (p + 1) as f32).unwrap_or(0.0)));
     out.push(block3_record(0x001a, on(s.dim)));
@@ -283,6 +298,7 @@ fn echo_records(out: &mut Vec<Record>, echo: &Echo) {
 
 /// Emit the complete record set for one typed scene.
 pub fn scene_to_records(scene: &Scene) -> Vec<Record> {
+    let order = crate::addressing::DisplayOrder::for_model(&scene.model);
     let mut out = Vec::new();
     for (pair, c) in scene.inputs.iter().enumerate() {
         if pair % 2 == 0 {
@@ -297,12 +313,17 @@ pub fn scene_to_records(scene: &Scene) -> Vec<Record> {
     for (pair, c) in scene.outputs.iter().enumerate() {
         if pair % 2 == 0 {
             let linked = scene.settings.output_link.get(pair / 2).copied().unwrap_or(false);
-            out.push(channel_record(2, c.id as u8, 0x0000, on(linked)));
+            out.push(channel_record(
+                2,
+                order.display_channel(c.id) as u8,
+                0x0000,
+                on(linked),
+            ));
         }
-        output_records(&mut out, c);
+        output_records(&mut out, &order, c);
     }
     cell_records(&mut out, scene);
-    block3_records(&mut out, scene);
+    block3_records(&mut out, &order, scene);
     out
 }
 
