@@ -96,12 +96,17 @@ impl Recorder {
 
     /// Internal submix pair to its wire destination block.
     fn cell_dest(&self, internal_pair: usize) -> u8 {
-        (crate::project::to_display_pair(&self.inner.output_display_order(), internal_pair) * 2) as u8
+        crate::addressing::DisplayOrder::from_pairs(self.inner.output_display_order())
+            .dest_block(internal_pair, 0) as u8
+    }
+
+    fn order(&self) -> crate::addressing::DisplayOrder {
+        crate::addressing::DisplayOrder::from_pairs(self.inner.output_display_order())
     }
 
     /// Internal output channel to its display wire channel.
     fn out_display(&self, internal: usize) -> usize {
-        crate::project::to_display_channel(&self.inner.output_display_order(), internal)
+        self.order().display_channel(internal)
     }
 
     fn chan(&mut self, block: u8, idx: usize, prop: u16, v: f32) {
@@ -274,7 +279,7 @@ impl RmeDevice for Recorder {
         self.inner.set_pair_block_balance(channel, block, balance)
     }
     fn set_pan(&mut self, channel: ChannelId, output: usize, pan: i8) -> Result<(), Error> {
-        { if let Some(r) = cell_pan(channel, output * 2, pan as f32 / 100.0) { self.records.push(r); } }
+        { if let Some(r) = cell_pan(channel, self.cell_dest(output) as usize, pan as f32 / 100.0) { self.records.push(r); } }
         self.inner.set_pan(channel, output, pan)
     }
     fn set_mute(&mut self, channel: ChannelId, mute: bool) -> Result<(), Error> {
@@ -406,11 +411,17 @@ impl RmeDevice for Recorder {
         self.inner.set_main_recall(db)
     }
     fn set_main_out(&mut self, pair: Option<usize>) -> Result<(), Error> {
-        self.chan3(0x0011, pair.map(|p| (p * 2) as f32).unwrap_or(-1.0));
+        self.chan3(
+            0x0011,
+            pair.map(|p| self.out_display(p * 2) as f32).unwrap_or(-1.0),
+        );
         self.inner.set_main_out(pair)
     }
     fn set_main_out_b(&mut self, pair: Option<usize>) -> Result<(), Error> {
-        self.chan3(0x0012, pair.map(|p| (p * 2) as f32).unwrap_or(-1.0));
+        self.chan3(
+            0x0012,
+            pair.map(|p| self.out_display(p * 2) as f32).unwrap_or(-1.0),
+        );
         self.inner.set_main_out_b(pair)
     }
     fn set_mute_fx(&mut self, on: bool) -> Result<(), Error> {

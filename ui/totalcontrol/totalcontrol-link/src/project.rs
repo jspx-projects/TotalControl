@@ -35,11 +35,18 @@ fn base_scene(model: &str) -> Scene {
     base_scene_and_order(model).0
 }
 
-/// The mock base scene and its output display order.
-/// Served records address outputs by display channel.
-/// The scene array is internal-ordered. `order[display_pair]`
-/// is the internal pair.
-fn base_scene_and_order(model: &str) -> (Scene, Vec<usize>) {
+/// The mock base scene and its output display order, cached per
+/// model. Projection runs on every delta; opening a mock device per
+/// call dominated that cost. Served records address outputs by
+/// display channel. The scene array is internal-ordered.
+fn base_scene_and_order(model: &str) -> (Scene, crate::addressing::DisplayOrder) {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<BTreeMap<String, (Scene, Vec<usize>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let key = model.to_ascii_uppercase();
+    if let Some((scene, order)) = cache.lock().unwrap().get(&key) {
+        return (scene.clone(), crate::addressing::DisplayOrder::from_pairs(order.clone()));
+    }
     let upper = model.to_ascii_uppercase();
     let mock = if upper.contains("UCX") {
         MockDevice::open_ucx()
@@ -48,7 +55,7 @@ fn base_scene_and_order(model: &str) -> (Scene, Vec<usize>) {
     } else {
         MockDevice::open_uc()
     };
-    match mock {
+    let (scene, order) = match mock {
         Ok(device) => {
             let order = device.output_display_order();
             (device.capture_scene(), order)
@@ -60,29 +67,18 @@ fn base_scene_and_order(model: &str) -> (Scene, Vec<usize>) {
             }
             Err(_) => (Scene::new(model), Vec::new()),
         },
-    }
-}
-
-fn to_internal_pair(order: &[usize], display_pair: usize) -> usize {
-    order.get(display_pair).copied().unwrap_or(display_pair)
-}
-
-fn to_internal_channel(order: &[usize], display_channel: usize) -> usize {
-    to_internal_pair(order, display_channel / 2) * 2 + display_channel % 2
+    };
+    cache
+        .lock()
+        .unwrap()
+        .insert(key, (scene.clone(), order.clone()));
+    (scene, crate::addressing::DisplayOrder::from_pairs(order))
 }
 
 /// The display order for `model`, for writers converting internal
 /// scene indices to display wire channels.
 pub fn display_order(model: &str) -> Vec<usize> {
-    base_scene_and_order(model).1
-}
-
-pub fn to_display_pair(order: &[usize], internal_pair: usize) -> usize {
-    order.iter().position(|&p| p == internal_pair).unwrap_or(internal_pair)
-}
-
-pub fn to_display_channel(order: &[usize], internal_channel: usize) -> usize {
-    to_display_pair(order, internal_channel / 2) * 2 + internal_channel % 2
+    base_scene_and_order(model).1.pairs().to_vec()
 }
 
 struct Cells {
@@ -119,10 +115,30 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
         pan: BTreeMap::new(),
         flags: BTreeMap::new(),
     };
+    // Main-bus cells (destination byte 0) ride beside the hardware
+    // destinations in `scene.main_sends`.
+    let mut main_level: BTreeMap<usize, f32> = BTreeMap::new();
+    let mut main_pan: BTreeMap<usize, f32> = BTreeMap::new();
 
     for (key, value) in records {
         let v = value_f32(value);
         // Mixer cells: 00 <dest> <src> <kind>, bit 6 of kind always set.
+        if key[0] <= 2
+            && matches!(key[3] & 0x7f, 0x40 | 0x41)
+            && key[1] == 0
+        {
+            let src = key[2] as usize + if key[3] & 1 == 1 { 18 } else { 0 };
+            match key[0] {
+                0 => {
+                    main_level.insert(src, v);
+                }
+                1 => {
+                    main_pan.insert(src, v);
+                }
+                _ => {}
+            }
+            continue;
+        }
         if key[0] <= 2 && key[3] & 0x40 != 0 && key[1] >= 2 {
             let dest_block = (key[1] - 2) as usize;
             let src = key[2] as usize + if key[3] & 1 == 1 { 18 } else { 0 };
@@ -147,7 +163,7 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
                 // Output records are display-addressed. Convert once here;
                 // every later stage works in the internal scene order.
                 let channel = if block == 2 {
-                    to_internal_channel(&order, channel)
+                    order.internal_channel(channel)
                 } else {
                     channel
                 };
@@ -166,7 +182,7 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
                 // linked pair is served on its even channel and stands for
                 // both sides.
                 if element & 0x0200 != 0 {
-                    let ch = to_internal_channel(&order, (element & 0xff) as usize);
+                    let ch = order.internal_channel((element & 0xff) as usize);
                     faders.insert((ch, property as u8), v);
                 }
             }
@@ -220,6 +236,14 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
             }
         }
     }
+    scene.main_sends = main_level
+        .iter()
+        .map(|(&source, &db)| totalcontrol_core::scene::MainSend {
+            source,
+            gain: amp(db),
+            pan: (main_pan.get(&source).copied().unwrap_or(0.0) * 100.0).round() as i8,
+        })
+        .collect();
     apply_cells(&mut scene, &order, &cells);
     scene
 }
@@ -390,7 +414,7 @@ fn apply_dynamics(dyn_: &mut Option<Dynamics>, property: u16, v: f32) {
     }
 }
 
-fn apply_cells(scene: &mut Scene, order: &[usize], cells: &Cells) {
+fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells: &Cells) {
     scene.matrix_overrides.clear();
     let dest_pairs = scene.outputs.len().div_ceil(2).max(1);
     let level = |src: usize, block: usize| cells.level.get(&(src, block)).copied();
@@ -409,7 +433,7 @@ fn apply_cells(scene: &mut Scene, order: &[usize], cells: &Cells) {
         let (b0, b1) = (dest_pair * 2, dest_pair * 2 + 1);
         // The model keeps the destination pair in internal order; a split
         // destination is read through the per-side matrix cells.
-        let internal_dest = to_internal_pair(order, dest_pair);
+        let internal_dest = order.internal_pair(dest_pair);
         let dest_split = !scene
             .settings
             .output_link
@@ -524,7 +548,7 @@ fn apply_cells(scene: &mut Scene, order: &[usize], cells: &Cells) {
     }
 }
 
-fn apply_block3(scene: &mut Scene, order: &[usize], property: u16, v: f32) {
+fn apply_block3(scene: &mut Scene, order: &crate::addressing::DisplayOrder, property: u16, v: f32) {
     let s = &mut scene.settings;
     let chan = |v: f32| -> Option<usize> {
         if v < 0.0 {
@@ -535,18 +559,18 @@ fn apply_block3(scene: &mut Scene, order: &[usize], property: u16, v: f32) {
     };
     match property {
         0x0010 => s.speaker_b_linked = on(v),
-        // Assignment values are display pairs on the wire.
+        // Assignment values are base display channels on the wire.
         // Typed settings carry internal pairs.
-        0x0011 => s.main_out = chan(v).map(|pair| to_internal_pair(order, pair)),
-        0x0012 => s.main_b_out = chan(v).map(|pair| to_internal_pair(order, pair)),
-        0x0013 => s.phones_out = chan(v).map(|pair| to_internal_pair(order, pair)),
-        0x0014 => s.phones_2_out = chan(v).map(|pair| to_internal_pair(order, pair)),
-        0x0015 => s.phones_3_out = chan(v).map(|pair| to_internal_pair(order, pair)),
-        0x0016 => s.phones_4_out = chan(v).map(|pair| to_internal_pair(order, pair)),
+        0x0011 => s.main_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
+        0x0012 => s.main_b_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
+        0x0013 => s.phones_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
+        0x0014 => s.phones_2_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
+        0x0015 => s.phones_3_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
+        0x0016 => s.phones_4_out = chan(v).map(|ch| order.internal_channel(ch) / 2),
         0x0017 => s.speaker_b = on(v),
         0x0018 => {
             // The cue value is a display channel on the wire.
-            let cued = chan(v).map(|ch| to_internal_channel(order, ch));
+            let cued = chan(v).map(|ch| order.internal_channel(ch));
             for (idx, out) in scene.outputs.iter_mut().enumerate() {
                 out.cue = cued == Some(idx);
             }
@@ -732,7 +756,9 @@ mod tests {
             (key(0x001b, 3, 0), f32_value(-12.0)),
         ];
         let scene = records_to_scene("Fireface UCX", &records);
-        assert_eq!(scene.settings.main_out, Some(4));
+        // Wire value 4 is a base display channel: pair 2 on the wire,
+        // internal pair 3 on the UCX.
+        assert_eq!(scene.settings.main_out, Some(3));
         assert!(scene.settings.dim);
         assert_eq!(scene.settings.dim_amount_db, -12.0);
     }

@@ -9341,6 +9341,7 @@ impl RmeDevice for Fireface {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings,
+            main_sends: Vec::new(),
         }
     }
 

@@ -730,7 +730,7 @@ fn volume_record(
     channel: totalcontrol_core::ChannelId,
     output: usize,
     value: f32,
-    order: &[usize],
+    order: &totalcontrol_link::addressing::DisplayOrder,
 ) -> totalcontrol_link::record::Record {
     use totalcontrol_core::ChannelId;
     let db = if value <= 0.0 {
@@ -742,19 +742,19 @@ fn volume_record(
         // `output` is the internal submix pair; the wire carries the
         // display pair.
         ChannelId::Input(i) => totalcontrol_link::payload::cell_level_record(
-            (totalcontrol_link::project::to_display_pair(order, output) * 2) as u8,
+            (order.dest_block(output, 0)) as u8,
             i as u8,
             false,
             db,
         ),
         ChannelId::Playback(i) => totalcontrol_link::payload::cell_level_record(
-            (totalcontrol_link::project::to_display_pair(order, output) * 2) as u8,
+            (order.dest_block(output, 0)) as u8,
             i as u8,
             true,
             db,
         ),
         ChannelId::Output(i) => totalcontrol_link::payload::fader_record(
-            totalcontrol_link::project::to_display_channel(order, i) as u8,
+            order.display_channel(i) as u8,
             0,
             db,
         ),
@@ -764,13 +764,13 @@ fn volume_record(
 fn mute_record(
     channel: totalcontrol_core::ChannelId,
     mute: bool,
-    order: &[usize],
+    order: &totalcontrol_link::addressing::DisplayOrder,
 ) -> totalcontrol_link::record::Record {
     use totalcontrol_core::ChannelId;
     let (block, index) = match channel {
         ChannelId::Input(i) => (0u8, i),
         ChannelId::Playback(i) => (1u8, i),
-        ChannelId::Output(i) => (2u8, totalcontrol_link::project::to_display_channel(order, i)),
+        ChannelId::Output(i) => (2u8, order.display_channel(i)),
     };
     totalcontrol_link::payload::channel_record(block, index as u8, 0x0002, if mute { 1.0 } else { 0.0 })
 }
@@ -865,7 +865,7 @@ fn drain_writes(
     }
     // Output wire channels are display-addressed.
     // GUI channel ids are internal.
-    let order = totalcontrol_link::project::display_order(model);
+    let order = totalcontrol_link::addressing::DisplayOrder::for_model(model);
     let mut records: Vec<totalcontrol_link::record::Record> = Vec::new();
     let mut pending_actions: Vec<RecorderAction> = Vec::new();
     let mut gesture_key: Option<(u8, usize, usize)> = None;
@@ -986,7 +986,7 @@ mod tests {
     #[test]
     fn gui_output_writes_use_display_channels() {
         // Internal pair 0 (Phones) is display pair 3 on the UCX.
-        let order = totalcontrol_link::project::display_order("Fireface UCX");
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
         assert_eq!(
             volume_record(totalcontrol_core::ChannelId::Output(0), 0, 1.0, &order),
             totalcontrol_link::payload::fader_record(6, 0, 0.0)
@@ -1005,7 +1005,7 @@ mod tests {
     fn a_mic_send_into_ph_uses_the_display_destination() {
         // sel_out 0 is the Phones pair internally; display pair 3.
         // The wire destination byte is 2 + display_pair*2 = 8.
-        let order = totalcontrol_link::project::display_order("Fireface UCX");
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
         let (key, _) = volume_record(totalcontrol_core::ChannelId::Input(0), 0, 1.0, &order);
         let mut expected = totalcontrol_link::payload::cell_level_record(6, 0, false, 0.0).0;
         expected[3] = 0x40 | ((((0u8).count_ones() ^ 6u16.count_ones()) & 1) as u8) << 7;

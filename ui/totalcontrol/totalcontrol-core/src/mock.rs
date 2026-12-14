@@ -1879,6 +1879,7 @@ impl RmeDevice for MockDevice {
             playbacks: self.playbacks.clone(),
             outputs: self.outputs.clone(),
             settings: self.settings.clone(),
+            main_sends: Vec::new(),
         }
     }
 
