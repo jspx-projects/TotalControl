@@ -622,6 +622,21 @@ impl RmeDevice for DeviceHandle {
     fn solo(&self, ch: ChannelId) -> Result<bool, totalcontrol_core::Error> {
         delegate!(self, solo(ch))
     }
+    fn set_solo_at(
+        &mut self,
+        ch: ChannelId,
+        pair: usize,
+        s: bool,
+    ) -> Result<(), totalcontrol_core::Error> {
+        // Forward the pair.  Without this delegate the trait
+        // default drops the pair and calls set_solo, which has no
+        // per-destination wire form: strip S buttons reached the
+        // Recorder and recorded nothing.
+        delegate!(self, set_solo_at(ch, pair, s))
+    }
+    fn solo_at(&self, ch: ChannelId, pair: usize) -> Result<bool, totalcontrol_core::Error> {
+        delegate!(self, solo_at(ch, pair))
+    }
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_phantom(idx, on))
     }

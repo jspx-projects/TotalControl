@@ -531,7 +531,11 @@ fn db_to_linear(db: f32) -> f32 {
     }
 }
 
-fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &totalcontrol_link::payload::MeterFrame) {
+fn write_meters(
+    bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>,
+    frame: &totalcontrol_link::payload::MeterFrame,
+    order: &totalcontrol_link::addressing::DisplayOrder,
+) {
     let mut snap = bus.lock().unwrap();
     let peak = |i: usize| frame.channels.get(i).map(|c| db_to_linear(c.peak_db)).unwrap_or(0.0);
     let rms = |i: usize| frame.channels.get(i).map(|c| db_to_linear(c.rms_db)).unwrap_or(0.0);
@@ -542,8 +546,15 @@ fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &
         snap.input_peaks[i] = peak(i);
         snap.playbacks[i] = rms(18 + i);
         snap.playback_peaks[i] = peak(18 + i);
-        snap.outputs[i] = rms(36 + i);
-        snap.output_peaks[i] = peak(36 + i);
+        // Frame outputs are in display (TotalMix row) order; the
+        // bus slots are internal channels, like the device
+        // service writes.  Without the remap the AN 1/2 strip
+        // showed the AN 3/4 signal on the UCX.
+        let internal = order.internal_channel(i);
+        if internal < 18 {
+            snap.outputs[internal] = rms(36 + i);
+            snap.output_peaks[internal] = peak(36 + i);
+        }
     }
     if let Some(fx) = frame.channels.get(54) {
         snap.fx[0] = db_to_linear(fx.rms_db);
@@ -553,7 +564,7 @@ fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &
     }
     snap.input_ovr = Some(std::array::from_fn(|i| over(i)));
     snap.playback_ovr = Some(std::array::from_fn(|i| over(18 + i)));
-    snap.output_ovr = Some(std::array::from_fn(|i| over(36 + i)));
+    snap.output_ovr = Some(std::array::from_fn(|internal| over(36 + order.display_channel(internal))));
     snap.connected = true;
     // -60 dB in linear amplitude is 0.001.  The FX slots ride at
     // channels 54 and 55 and carry silence when TCS has no FX
@@ -600,6 +611,9 @@ fn session_loop(
     let mut writes = WriteState::default();
     let mut last_ping = Instant::now();
     let mut last_rx = Instant::now();
+    let meter_order = totalcontrol_link::addressing::DisplayOrder::for_model(&model);
+    let mut publish_dirty = false;
+    let mut last_publish = Instant::now() - Duration::from_millis(16);
     loop {
         if last_ping.elapsed() >= Duration::from_secs(1) {
             let _ = session.ping();
@@ -643,11 +657,12 @@ fn session_loop(
         if ev.is_ok() {
             last_rx = Instant::now();
         }
+        let timed_out = matches!(ev, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
         match ev {
             Ok(ClientEvent::Snapshot { records: snap, .. }) => {
                 records = snap.into_iter().collect();
                 writes.pending.clear();
-                publish(&shared, &model, &records);
+                publish_dirty = true;
             }
             Ok(ClientEvent::Delta { records: delta, .. }) => {
                 let confirmed: Vec<_> = delta.iter().map(|(k, _)| *k).collect();
@@ -659,7 +674,7 @@ fn session_loop(
                     entries.retain(|(k, _, _)| !confirmed.contains(k));
                 }
                 writes.pending.retain(|(_, entries)| !entries.is_empty());
-                publish(&shared, &model, &records);
+                publish_dirty = true;
                 // Link transitions fold or unfold cell records.
                 // Folded records disappear from the served blob.
                 // A cumulative map keeps them stale, so replace the
@@ -671,7 +686,7 @@ fn session_loop(
             Ok(ClientEvent::Ack(ack)) => {
                 handle_ack(&mut records, &shared, &model, &mut writes, &ack);
             }
-            Ok(ClientEvent::Meters(frame)) => write_meters(&meters, &frame),
+            Ok(ClientEvent::Meters(frame)) => write_meters(&meters, &frame, &meter_order),
             Ok(ClientEvent::SettingsResult(result)) => {
                 if result.ok {
                     if let Some(data) = result.data {
@@ -776,6 +791,18 @@ fn session_loop(
                 mark_disconnected(&shared);
                 return;
             }
+        }
+        // Publish coalescing: a TM drag delivers deltas faster
+        // than a full projection runs.  Fold every delta that
+        // arrives within one projection window, then publish the
+        // newest map once.  A timeout flushes the tail so the
+        // final value of a drag lands within one recv window.
+        if publish_dirty
+            && (timed_out || last_publish.elapsed() >= Duration::from_millis(10))
+        {
+            publish(&shared, &model, &records);
+            publish_dirty = false;
+            last_publish = Instant::now();
         }
     }
 }
@@ -1113,14 +1140,43 @@ mod tests {
         channels[0].peak_db = 0.0;
         channels[18].rms_db = -20.0;
         channels[36].rms_db = -12.0;
+        channels[42].rms_db = -20.0;
         let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels };
-        write_meters(&bus, &frame);
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
+        write_meters(&bus, &frame, &order);
         let snap = bus.lock().unwrap();
         assert!((snap.inputs[0] - 0.5012).abs() < 0.001, "input 0 linear");
         assert_eq!(snap.input_peaks[0], 1.0);
         assert!((snap.playbacks[0] - 0.1).abs() < 0.001, "playback 0 linear");
-        assert!((snap.outputs[0] - 0.2512).abs() < 0.001, "output 0 linear");
+        // Frame output 0 is display AN 1 left; internal channel 2
+        // on the UCX.  Frame output 6 is display Phones left;
+        // internal channel 0.
+        assert!((snap.outputs[2] - 0.2512).abs() < 0.001, "AN1 left at internal 2");
+        assert!((snap.outputs[0] - 0.1).abs() < 0.001, "Phones left at internal 0");
         assert!(snap.active, "a live level holds the bus active");
+    }
+
+    #[test]
+    fn solo_at_through_the_device_handle_records_cell_flags() {
+        // The strip S path: Mirror forwards set_solo_at as a Run
+        // closure onto a Recorder handle.  The handle must forward
+        // the pair to the Recorder; the trait default would call
+        // set_solo and record nothing.  Internal pair 0 is the
+        // Phones pair: display destination blocks 6 and 7.
+        let mut handle = DeviceHandle::Recorder(Recorder::new("Fireface UCX"));
+        handle
+            .set_solo_at(totalcontrol_core::ChannelId::Input(0), 0, true)
+            .unwrap();
+        let DeviceHandle::Recorder(rec) = handle else { panic!("recorder") };
+        assert_eq!(rec.records.len(), 2);
+        assert_eq!(
+            rec.records[0],
+            totalcontrol_link::payload::cell_record(6, 0, false, 2, 64.0)
+        );
+        assert_eq!(
+            rec.records[1],
+            totalcontrol_link::payload::cell_record(7, 0, false, 2, 64.0)
+        );
     }
 
     #[test]

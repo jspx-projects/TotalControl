@@ -1002,34 +1002,39 @@ fn run_session(
         if last_meter.elapsed() >= meter_period {
             last_meter = std::time::Instant::now();
             let words = backend.lock().unwrap().meters();
-            // The frame carries 18 channels per bank (CLIENT-SPEC
-            // section 7).  The meter words keep the device banks of
-            // 20 slots, so take the first 18 slots of each bank;
-            // flattening all 60 words shifted every playback by
-            // two slots and every output by four at the client.
-            let mut channels = Vec::with_capacity(56);
-            for bank in 0..meter::BANKS {
-                let base = bank * meter::BANK_SLOTS;
-                for word in &words[base..base + 18] {
-                    channels.push(MeterChannel {
-                        rms_db: meter::rms_db(*word),
-                        peak_db: meter::peak_db(*word),
-                        over: meter::over(*word),
-                    });
-                }
-            }
-            // FX send and return ride as silence until TCS carries
-            // FX readings.  Silence is the meter floor, never the
-            // 0.0 dB a defaulted channel would report.
-            let silent = MeterChannel { rms_db: meter::FLOOR_DB, peak_db: meter::FLOOR_DB, over: false };
-            channels.push(silent);
-            channels.push(silent);
+            let channels = meter_channels(&words);
             meter_seq += 1;
             let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels };
             send(out, Frame { kind: KIND_METERS, flags: 0, seq: 0, payload: frame.encode() })?;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// One link meter frame's channels from the device meter words:
+/// the first 18 slots of each 20-slot bank (inputs, playbacks,
+/// outputs), then silent FX send and return.  The words carry the
+/// TotalMix sine-normalised RMS code, so the RMS level leaves the
+/// normalisation behind here: the frame carries true dB, and a
+/// client comparing against TotalMix would otherwise read every
+/// RMS bar 3.01 dB hot.  Silence is the meter floor, never the
+/// 0.0 dB a defaulted channel would report.
+fn meter_channels(words: &[u32; meter::SLOTS]) -> Vec<MeterChannel> {
+    let mut channels = Vec::with_capacity(56);
+    for bank in 0..meter::BANKS {
+        let base = bank * meter::BANK_SLOTS;
+        for word in &words[base..base + 18] {
+            channels.push(MeterChannel {
+                rms_db: meter::rms_db(*word) - meter::SINE_NORM_DB,
+                peak_db: meter::peak_db(*word),
+                over: meter::over(*word),
+            });
+        }
+    }
+    let silent = MeterChannel { rms_db: meter::FLOOR_DB, peak_db: meter::FLOOR_DB, over: false };
+    channels.push(silent);
+    channels.push(silent);
+    channels
 }
 
 fn mismatch_key(pending: &crate::mismatch::Pending) -> String {
@@ -2026,6 +2031,27 @@ mod tests {
     use totalcontrol_link::client::{ClientEvent, Session};
     use totalcontrol_link::payload::channel_record;
     use totalcontrol_link::record::f32_value;
+
+    #[test]
+    fn meter_channels_take_18_per_bank_and_true_rms() {
+        let mut words = [0u32; meter::SLOTS];
+        // Bank slots 18 and 19 are padding the frame must skip.
+        words[0] = meter::word(-12.0, -3.0, true);
+        words[18] = meter::word(0.0, 0.0, false);
+        words[20] = meter::word(-20.0, -20.0, false);
+        words[40] = meter::word(-6.0, -6.0, false);
+        let channels = meter_channels(&words);
+        assert_eq!(channels.len(), 56);
+        // RMS leaves the TotalMix sine normalisation behind.
+        assert!((channels[0].rms_db - -12.0).abs() < 0.06, "rms {}", channels[0].rms_db);
+        assert!((channels[0].peak_db - -3.0).abs() < 0.06);
+        assert!(channels[0].over);
+        assert!((channels[18].rms_db - -20.0).abs() < 0.06, "playback bank");
+        assert!((channels[36].rms_db - -6.0).abs() < 0.06, "output bank");
+        // FX slots ride at the meter floor, not 0.0 dB.
+        assert_eq!(channels[54].rms_db, meter::FLOOR_DB);
+        assert_eq!(channels[55].rms_db, meter::FLOOR_DB);
+    }
 
     struct TestRig {
         backend: Arc<Mutex<Box<dyn Backend>>>,
