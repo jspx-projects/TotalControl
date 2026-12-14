@@ -351,6 +351,11 @@ impl RemoteSessions {
         self.touch_udp(key);
     }
 
+    fn trace_on() -> bool {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *TRACE.get_or_init(|| std::env::var_os("TOTALCONTROL_LOG_REMOTE").is_some())
+    }
+
     /// Append applied records to the shared change log.
     ///
     /// `origin` is the nonce of the session that wrote them; `None` marks a
@@ -381,6 +386,12 @@ impl RemoteSessions {
                 | Some(OriginTag::Midi)
                 | Some(OriginTag::Link(_))
                 | None => {}
+            }
+            if Self::trace_on() {
+                eprintln!(
+                    "remote log idx={index} key={:02x?} origin={:?}",
+                    key, origin
+                );
             }
             self.changes.push_back(Change {
                 index,
@@ -496,12 +507,21 @@ impl RemoteSessions {
         }
         let cursor = slot.cursor;
         slot.cursor = self.write_index;
-        Ok(self
+        let out: Vec<Record> = self
             .changes
             .iter()
             .filter(|change| change.index >= cursor && change.origin != Some(OriginTag::Remote(key.nonce)))
             .map(|change| (change.key, change.value))
-            .collect())
+            .collect();
+        if Self::trace_on() {
+            eprintln!(
+                "remote drain nonce={} cursor={cursor} rev={} out={}",
+                key.nonce,
+                self.write_index,
+                out.len()
+            );
+        }
+        Ok(out)
     }
 
     /// Drop a session's UDP entry.  Its state session follows its countdown.

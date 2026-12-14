@@ -109,6 +109,16 @@ impl CommandInbox {
     }
 
     fn send(&self, command: Command) -> bool {
+        if std::env::var_os("TOTALCONTROL_LOG_WRITES").is_some() {
+            let kind = match &command {
+                Command::SetVolume(..) => "SetVolume",
+                Command::SetMute(..) => "SetMute",
+                Command::ApplyScene(_) => "ApplyScene",
+                Command::Run(_) => "Run",
+                Command::Stop => "Stop",
+            };
+            eprintln!("link CMD enqueue {kind} inbox={:p}", self as *const _);
+        }
         if self.stop.load(Ordering::Relaxed) {
             return false;
         }

@@ -863,6 +863,15 @@ fn run_session(
         mismatch_pending = now_pending;
         match remote.lock().unwrap().link_take(link_id) {
             Ok((base, revision, changed)) => {
+                if std::env::var_os("TOTALCONTROL_LOG_REMOTE").is_some() && !changed.is_empty() {
+                    let keys: Vec<String> =
+                        changed.iter().map(|(k, _)| format!("{:02x?}", k)).collect();
+                    eprintln!(
+                        "link take base={base} rev={revision} n={} {:?}",
+                        changed.len(),
+                        keys
+                    );
+                }
                 if !mismatch_pending && revision != base {
                     let payload = encode_delta(my_epoch, base, revision, 0, &changed);
                     send(out, Frame { kind: KIND_DELTA, flags: 0, seq: 0, payload })?;
