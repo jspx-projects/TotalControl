@@ -2532,8 +2532,8 @@ unit selection and never restarts an exited server on its own. TCS requires
 the tray (see [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md)
 section 2) and waits while no unit is present. Quit stops TCS cleanly,
 disconnects the GUI and Remote clients, then exits. The server launches the
-same-host GUI as its child; the tray checkbox only launches, shows or hides
-it. Without a StatusNotifier host the popup window replaces the icon: it
+same-host GUI as its child on every new device adoption; the tray checkbox
+only launches, shows or hides it. Without a StatusNotifier host the popup window replaces the icon: it
 starts pinned, it reopens when closed, and only Quit removes it. The tray
 surface is otherwise identical in both forms.
 

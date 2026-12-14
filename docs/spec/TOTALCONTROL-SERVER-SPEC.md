@@ -72,11 +72,14 @@ exited server on its own: a killed or crashed TotalControl stays stopped until t
 acts. Quit sends the stop request, waits for TotalControl to release the unit and close
 its listeners, then exits.
 
-The server process owns the same-host GUI. Starting TotalControl launches `TotalControl-GUI`
-as its child with the local link endpoint; the GUI exits when the server process exits,
-however it dies. A manually started GUI is a pure client on any host: it neither starts
-nor stops the server, and it survives server restarts. `--no-gui` (or `TOTALCONTROL_NO_GUI`)
-suppresses the same-host launch for headless serving.
+The server process owns the same-host GUI. On every new device adoption, TotalControl
+launches `TotalControl-GUI` as its child with the local link endpoint (a switch or a
+replug is a new adoption). While no unit is served it launches nothing automatically.
+Closing the GUI does not relaunch it for the same adoption; the next adoption does. The
+GUI exits when the server process exits, however it dies. A manually started GUI is a
+pure client on any host: it neither starts nor stops the server, and it survives server
+restarts. `--no-gui` (or `TOTALCONTROL_NO_GUI`) suppresses the same-host launch for
+headless serving.
 
 ## 3. States
 

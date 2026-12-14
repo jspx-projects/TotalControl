@@ -449,10 +449,12 @@ fn gui_disabled(config: &Config) -> bool {
         || std::env::var_os("TOTALCONTROL_NO_GUI").is_some_and(|v| v != "0")
 }
 
-/// A launched GUI child: its pid and the thread that reaps it.
+/// A launched GUI child: its pid, the thread that reaps it, and whether
+/// that thread has collected it.
 struct GuiChild {
     pid: u32,
     reaper: std::thread::JoinHandle<()>,
+    exited: Arc<AtomicBool>,
 }
 
 /// Launch the same-host GUI as a child of this server process.
@@ -494,14 +496,21 @@ fn spawn_gui_child(simulated: bool) -> Option<GuiChild> {
         }
     };
     let pid = child.id();
+    let exited = Arc::new(AtomicBool::new(false));
+    let exited_flag = Arc::clone(&exited);
     let reaper = std::thread::spawn(move || {
         match child.wait() {
             Ok(status) => info!("GUI child exited: {status}"),
             Err(error) => eprintln!("GUI child wait failed: {error}"),
         }
+        exited_flag.store(true, Ordering::SeqCst);
     });
     info!("launched GUI child {pid}");
-    Some(GuiChild { pid, reaper })
+    Some(GuiChild {
+        pid,
+        reaper,
+        exited,
+    })
 }
 
 /// The tray's single-instance socket: `$XDG_RUNTIME_DIR/totalcontrol-server.sock`,
@@ -572,6 +581,63 @@ fn stop_gui_child(gui: GuiChild) {
         libc::kill(gui.pid as libc::pid_t, libc::SIGTERM);
     }
     let _ = gui.reaper.join();
+}
+
+/// Whether the served unit is a new adoption since the last automatic
+/// GUI launch: a name is served and it differs from the name last
+/// launched for. Closing the GUI does not retrigger on the same adoption;
+/// the next adoption (release, switch, replug) does.
+fn adoption_is_new(current: &str, last_launched_for: &str) -> bool {
+    !current.is_empty() && current != last_launched_for
+}
+
+/// Own the same-host GUI's automatic lifetime. Launches it on every new
+/// device adoption (never while waiting with no device), notices when the
+/// user closes it, and stops it on server shutdown. A manually launched
+/// GUI (tray checkbox, another terminal, another host) is untouched: if
+/// one is already running, the automatic spawn is a show request to it
+/// via its single-instance socket and exits immediately.
+fn spawn_gui_supervisor(
+    served: Arc<RwLock<Device>>,
+    simulated: bool,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut gui: Option<GuiChild> = None;
+        let mut last_launched_for = String::new();
+        loop {
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                if let Some(gui) = gui.take() {
+                    stop_gui_child(gui);
+                }
+                return;
+            }
+            if let Some(child) = &gui {
+                if child.exited.load(Ordering::SeqCst) {
+                    // The reaper has collected it; drop the handle. The
+                    // same adoption does not relaunch it.
+                    gui = None;
+                }
+            }
+            let current = served
+                .read()
+                .map(|device| device.name.clone())
+                .unwrap_or_default();
+            if adoption_is_new(&current, &last_launched_for) {
+                // One attempt per adoption, even if the binary is
+                // missing: the tray launch remains available either way.
+                last_launched_for = current;
+                if let Some(child) = spawn_gui_child(simulated) {
+                    if gui.is_none() {
+                        gui = Some(child);
+                    }
+                    // A GUI is already running: this spawn was a show
+                    // request and exits at once; its detached reaper
+                    // thread still waits for it.
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    })
 }
 
 /// Save TCS-state at most once a minute, immediately on a client
@@ -2740,13 +2806,17 @@ fn main() {
         }
     });
 
-    // The same-host GUI is this server's child. A manually started GUI
-    // (another host, or a second terminal) is a pure client and is never
-    // spawned or stopped from here.
-    let gui = if gui_disabled(&config) {
+    // The same-host GUI is this server's child, launched automatically
+    // when the first unit is served and never relaunched automatically
+    // after the user closes it. A manually started GUI (another host, or
+    // a second terminal) is a pure client and is never spawned from here.
+    let gui_supervisor = if gui_disabled(&config) {
         None
     } else {
-        spawn_gui_child(config.core.as_deref() == Some("mock"))
+        Some(spawn_gui_supervisor(
+            Arc::clone(&served),
+            config.core.as_deref() == Some("mock"),
+        ))
     };
 
     http::serve(
@@ -2761,8 +2831,11 @@ fn main() {
         Arc::clone(&tcs_settings),
     );
     let _ = udp_thread.join();
-    if let Some(gui) = gui {
-        stop_gui_child(gui);
+    // The GUI supervisor stops the GUI child on the shutdown flag and
+    // exits; join it so no GUI outlives this server process.
+    SHUTDOWN.store(true, Ordering::SeqCst);
+    if let Some(supervisor) = gui_supervisor {
+        let _ = supervisor.join();
     }
 }
 
@@ -3016,6 +3089,21 @@ mod presence_tests {
         require_tray_at(&path).expect("answering tray socket");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn the_gui_auto_launches_on_every_new_adoption() {
+        use super::adoption_is_new;
+        // No device served: never automatic.
+        assert!(!adoption_is_new("", ""));
+        assert!(!adoption_is_new("", "Fireface UCX (1)"));
+        // First adoption launches; the same adoption never relaunches,
+        // even after the user closes the GUI.
+        assert!(adoption_is_new("Fireface UCX (1)", ""));
+        assert!(!adoption_is_new("Fireface UCX (1)", "Fireface UCX (1)"));
+        // A switch or replug is a new adoption and launches again.
+        assert!(adoption_is_new("Fireface UC (1)", "Fireface UCX (1)"));
+        assert!(adoption_is_new("Fireface UCX (1)", "Fireface UC (1)"));
     }
 
     #[test]

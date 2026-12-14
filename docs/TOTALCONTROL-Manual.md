@@ -265,12 +265,13 @@ third part is the engine (TCS) running in the background between them. It
 owns the device, the current mix and the Remote listeners, and it has no
 window of its own.
 
-The tray is the app you start. At login it appears in the panel, starts the
-engine behind it, and the engine opens the mixer window. From then on the
-engine stays in charge: it waits when no unit is present, and it keeps the
-mixer window running as its own child window. Closing the mixer window
-leaves the tray and the engine running; tick the mixer's checkbox in the
-tray popup to bring the window back. Minimizing the mixer keeps it checked.
+The tray is the app you start. At login it appears in the panel and starts the
+engine behind it. From then on the engine stays in charge: it waits when no
+unit is present, and as soon as a unit is served it opens the mixer window as
+its own child window. With no unit connected no mixer opens on its own; tick
+the mixer's checkbox in the tray popup to open one anyway. Closing the mixer
+window leaves the tray and the engine running, and the window stays closed
+until you tick the checkbox again. Minimizing the mixer keeps it checked.
 
 Quitting the tray stops everything: the engine shuts down cleanly and the
 mixer window closes with it. Killing the engine by hand also closes the
@@ -299,10 +300,12 @@ line shows the endpoint TotalMix Remote connects to and the addresses of the
 connected clients, with a copy action. The mixer line is a **Run TotalControl
 GUI** checkbox: checked while the mixer runs (visible or minimized), empty
 when it does not. Checking it opens the mixer or shows its window; unchecking
-it closes the mixer. Starting TotalControl on this computer also opens the
-mixer automatically; stopping TotalControl closes that automatically opened
-mixer with it. A GUI you open yourself while no server runs stays open across
-a TotalControl restart and reconnects.
+it closes the mixer. When a unit becomes connected on this computer, the
+engine also opens the mixer automatically — on every new connection, like
+plugging the unit in raises TotalMix. Closing the mixer stays closed until
+the next connection or until you tick the checkbox. Stopping the engine
+closes the automatically opened mixer with it. A GUI you open yourself while
+no server runs stays open across a TotalControl restart and reconnects.
 
 The settings icon toggles the tabbed settings window: a first click opens it,
 a second click closes it. The pin keeps the popup open, and the hamburger
