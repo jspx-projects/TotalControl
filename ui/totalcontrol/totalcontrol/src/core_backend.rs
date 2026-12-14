@@ -1862,7 +1862,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// Reconcile one model-owned input boolean from the write outcome and
     /// read-back.
     ///
-    /// Only an acknowledged write with a matching read-back is `InSync`.  A
+    /// An acknowledged write is `InSync` with the requested value; the
+    /// poll reconcile remains the authority for genuine divergence.  A
     /// rejected or timed-out write stays `Divergent` even when the read-back
     /// happens to match, so a failed request is not reported as success.
     fn reconcile_channel_bool(
@@ -1897,7 +1898,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return;
         };
         match outcome {
-            WriteOutcome::Acked if actual == Some(expected) => {
+            // An acknowledged write trusts the requested value. The
+            // immediate read-back lagging the device cache is not a
+            // divergence: substituting it served a stale value that the
+            // next poll flipped back, oscillating the served leaf
+            // around the true one. The poll reconcile stays the
+            // authority for genuine divergence.
+            WriteOutcome::Acked => {
+                if actual.is_some_and(|value| value != expected) {
+                    log::debug!(
+                        "channel {field_id:?}: acked write, read-back {actual:?} still lagging"
+                    );
+                }
                 field.value = Value::Bool(stored);
                 field.meta.sync = Sync::InSync;
             }
@@ -3622,7 +3634,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return;
         };
         match outcome {
-            WriteOutcome::Acked if actual == Some(requested) => {
+            // An acknowledged write trusts the requested value. The
+            // immediate read-back lagging the device cache is not a
+            // divergence: substituting it served a stale value that the
+            // next poll flipped back, oscillating the served leaf
+            // around the true one (visible as fader jitter on remote
+            // drags). The poll reconcile stays the authority for
+            // genuine divergence.
+            WriteOutcome::Acked => {
+                if actual.is_some_and(|value| value != requested) {
+                    log::debug!(
+                        "channel {field_id:?}: acked write, read-back {actual:?} still lagging"
+                    );
+                }
                 field.value = Value::Number(requested);
                 field.meta.sync = Sync::InSync;
             }
@@ -13991,6 +14015,38 @@ mod tests {
     /// The display channel of an internal output pair.
     fn display_channel<D: RmeDevice>(device: &D, pair: usize) -> usize {
         internal_to_display(&device.output_display_order(), pair) * 2
+    }
+
+    #[test]
+    fn an_acked_write_trusts_the_requested_value_over_a_lagging_read_back() {
+        use crate::mixer_model::{ChannelState, FieldValue, ValueMeta};
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device.as_device());
+        let id = mixer_projection::family_id(&profile, Family::Output, 0).expect("output id");
+        backend.state.channels.entry(id).or_default().fields.insert(
+            FieldId::OutputFaderLevel,
+            FieldValue {
+                value: Value::Number(0.0),
+                meta: ValueMeta::new(
+                    Authority::Device,
+                    Sync::Pending,
+                    Storage::Primary,
+                    Persistence::Snapshot,
+                ),
+            },
+        );
+        // Acked write whose read-back still shows the old device cache:
+        // the requested value stands (poll reconciles later), instead of
+        // substituting the stale read-back and oscillating.
+        backend.reconcile_channel_number(id, FieldId::OutputFaderLevel, -20.0, WriteOutcome::Acked, Some(0.0));
+        let field = &backend.state.channels[&id].fields[&FieldId::OutputFaderLevel];
+        assert_eq!(field.value, Value::Number(-20.0));
+        assert_eq!(field.meta.sync, Sync::InSync);
+        // A rejected write still substitutes the read-back as Divergent.
+        backend.reconcile_channel_number(id, FieldId::OutputFaderLevel, -30.0, WriteOutcome::Rejected, Some(-20.0));
+        let field = &backend.state.channels[&id].fields[&FieldId::OutputFaderLevel];
+        assert_eq!(field.value, Value::Number(-20.0));
+        assert_eq!(field.meta.sync, Sync::Divergent);
     }
 
     #[test]
