@@ -650,8 +650,10 @@ profile flag and not a separate store.
 Output phase and output FX return are model-owned scalar actions. The record
 channel is a display index; the action converts it to the internal output
 channel. Phase is per side. FX return is pair-wide on a linked pair, and the
-action writes both sides. A write is `InSync` on an acknowledged device write
-with a matching read-back; a clamp or failed write is `Divergent`.
+action writes both sides. A write is `InSync` with the requested value on an
+acknowledged device write; a lagging immediate read-back does not diverge it.
+The poll reconcile remains the authority for genuine divergence. A clamp or
+failed write is `Divergent`.
 
 Playback phase is host-owned. It has no device register; the action writes the
 device model that the projection reads and stores the field with authority
@@ -972,9 +974,10 @@ input-pair link or split writes the two input link registers `0x0402` and
 matrix coefficients follow the rebuilt cells through the write plan.
 
 The model owns the link leaves of the input, playback and output families,
-including the hidden odd side, and the rebuilt cells. A link write follows the
-device read-back: the model leaf is `InSync` when the read-back equals the
-requested value and `Divergent` otherwise. The served link record is the even
+including the hidden odd side, and the rebuilt cells. A link write is `InSync`
+with the requested value on acknowledgement; a lagging immediate read-back
+does not diverge it, and the poll reconcile remains the authority. A failed
+write is `Divergent`. The served link record is the even
 base while the pair is linked and both channels while it is split.
 
 A join stores the written member's link leaf first. The pair mirror then

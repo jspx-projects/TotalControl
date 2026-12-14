@@ -432,8 +432,10 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
             .map(|(i, c)| format!("in{i}={:?}", c.volumes))
             .collect();
         let an = scene.outputs.get(2).map(|o| o.volume);
+        let ph = scene.outputs.get(0).map(|o| o.volume);
+        let ph2 = scene.outputs.get(1).map(|o| o.volume);
         eprintln!(
-            "link PROJECT ts_ms={} {} outAN={an:?} publish_us={}",
+            "link PROJECT ts_ms={} {} outAN={an:?} outPH={ph:?}/{ph2:?} publish_us={}",
             unix_ms(),
             slots.join(" "),
             started.elapsed().as_micros()
