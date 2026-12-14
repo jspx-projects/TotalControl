@@ -11462,6 +11462,21 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // to TCS, real device or mock. TCS arbitrates, closes
             // every session at the epoch bump, and clients resync.
             if state.link.is_some() {
+                // Re-selecting the served unit is a no-op. It heads
+                // the picker list only so the current device is
+                // always visible there.
+                let tserial = target.serial.as_deref().unwrap_or("");
+                let tmock = matches!(
+                    target.kind,
+                    DeviceKind::MockUcx | DeviceKind::MockUc | DeviceKind::MockBabyfaceClassic
+                );
+                if state
+                    .link_served
+                    .as_ref()
+                    .is_some_and(|s| s.serial == tserial && s.mock == tmock)
+                {
+                    return Task::none();
+                }
                 let serial = target.serial.as_deref().unwrap_or("");
                 let (model, mock) = match target.kind {
                     DeviceKind::MockUcx | DeviceKind::MockUc | DeviceKind::MockBabyfaceClassic => {
@@ -18448,38 +18463,45 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         .device_target
         .clone()
         .unwrap_or_else(|| state.device.target());
-    // The picker lists alternatives to the active device. In link
-    // mode the list comes from TCS: every present unit plus the mock
-    // unit, minus the served one. In direct operation it lists
-    // present devices other than the open one, plus the simulations,
-    // which are always selectable there. The active device itself
-    // shows as the picker's current value, never as a menu entry.
+    // The picker lists the active device first, marked by being the
+    // current value, then every alternative. In link mode the list
+    // comes from TCS: the served unit first, then every other
+    // present unit plus the mock unit. In direct operation it lists
+    // the open device first, then present devices other than it,
+    // plus the simulations, which are always selectable there.
+    let identity_target = |u: &totalcontrol_link::payload::DeviceIdentity| DeviceTarget {
+        kind: if u.mock {
+            DeviceKind::MockUcx
+        } else {
+            DeviceKind::from_canonical_model(&u.model).unwrap_or(DeviceKind::Fireface)
+        },
+        serial: (!u.serial.is_empty()).then(|| u.serial.clone()),
+        incompatible: false,
+    };
     let mut targets: Vec<DeviceTarget> = if state.link.is_some() {
-        state
-            .link_present
-            .iter()
-            .filter(|u| Some(*u) != state.link_served.as_ref())
-            .map(|u| DeviceTarget {
-                kind: if u.mock {
-                    DeviceKind::MockUcx
-                } else {
-                    DeviceKind::from_canonical_model(&u.model)
-                        .unwrap_or(DeviceKind::Fireface)
-                },
-                serial: (!u.serial.is_empty()).then(|| u.serial.clone()),
-                incompatible: false,
-            })
-            .collect()
+        let mut t: Vec<DeviceTarget> = state
+            .link_served
+            .as_ref()
+            .map(|u| vec![identity_target(u)])
+            .unwrap_or_default();
+        t.extend(
+            state
+                .link_present
+                .iter()
+                .filter(|u| Some(*u) != state.link_served.as_ref())
+                .map(|u| identity_target(u)),
+        );
+        t
     } else {
-        let mut t: Vec<DeviceTarget> = DeviceHandle::available_targets()
+        let mut t: Vec<DeviceTarget> = vec![current_target.clone()];
+        t.extend(DeviceHandle::available_targets()
             .into_iter()
             .filter(|t| {
                 !matches!(
                     t.kind,
                     DeviceKind::MockUcx | DeviceKind::MockUc | DeviceKind::MockBabyfaceClassic
                 ) && t != &current_target
-            })
-            .collect();
+            }));
         for kind in [
             DeviceKind::MockUcx,
             DeviceKind::MockUc,
