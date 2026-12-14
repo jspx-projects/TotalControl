@@ -165,6 +165,7 @@ refactoring — not driver correctness.
 | # | Item | Status |
 |---|---|---|
 | F1 | Driver/host code refactor after the many development changes (structure, naming, dead code), once behaviour is stable at M1. | open |
+| F2 | **Terminology and code hygiene.** Many internal names are opaque to a new reader (for example "blob" for the served record set, "projection" for records-to-scene conversion, "direct" records, "superseded" batches). Rename only with user-approved names, one concept at a time, retiring the old name everywhere (spec, code, comments, manual, tests) in the same change. No behaviour change. | host | open |
 
 ---
 
