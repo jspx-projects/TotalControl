@@ -201,7 +201,7 @@ enrol the signing key in MOK before the kernel will load it.
 From the source build:
 
 ```sh
-./ui/totalcontrol/target/release/totalcontrol-gui
+./ui/totalcontrol/target/release/TotalControl-GUI
 ```
 
 After installing the RPMs, start the application from the desktop menu or
@@ -280,8 +280,13 @@ line. The device list holds every present supported unit. With none it says
 in a bordered, scrollable list. A unit whose driver does not match the
 installed build is listed with a warning and cannot be selected. The Remote
 line shows the endpoint TotalMix Remote connects to and the addresses of the
-connected clients, with a copy action. The mixer line is a **Show TotalControl
-GUI** checkbox, checked while the mixer runs; checking it opens the GUI.
+connected clients, with a copy action. The mixer line is a **Run TotalControl
+GUI** checkbox: checked while the mixer runs (visible or minimized), empty
+when it does not. Checking it opens the mixer or shows its window; unchecking
+it closes the mixer. Starting TotalControl on this computer also opens the
+mixer automatically; stopping TotalControl closes that automatically opened
+mixer with it. A GUI you open yourself while no server runs stays open across
+a TotalControl restart and reconnects.
 
 The settings icon toggles the tabbed settings window: a first click opens it,
 a second click closes it. The pin keeps the popup open, and the hamburger
@@ -888,7 +893,7 @@ gestures and keys the window answers to.
 The build identifier looks like `921a5ec-20261112T150445Z`: the git commit the
 build came from, an optional `dirty` marker for a build with uncommitted
 changes, and the UTC time of the build. Quote it when you report a problem,
-and run `totalcontrol-gui --build-id` to print the identifier of the installed
+and run `TotalControl-GUI --build-id` to print the identifier of the installed
 binary without opening the window.
 
 ### Graphics and window size

@@ -71,6 +71,7 @@ Client mode (drive a running TotalMix FX):
     --probe-pause-ms <n>  pause between probe steps (default: 300)
     --probe-hold-ms <n>  pause after a probe write, before its restore
     --no-session-wait  development: do not wait for the first state delta
+    --no-gui           do not launch the same-host GUI child
     --reset-bal-pan    serve with the ResetBalPan host preference on
     --dump-after <path>  write the state after the probe
 ";
@@ -99,6 +100,7 @@ struct Config {
     probe_pause_ms: u64,
     probe_hold_ms: u64,
     no_session_wait: bool,
+    no_gui: bool,
     dump_after: Option<PathBuf>,
     reset_balance_pan: bool,
 }
@@ -129,6 +131,7 @@ impl Config {
             probe_pause_ms: 300,
             probe_hold_ms: 0,
             no_session_wait: false,
+            no_gui: false,
             dump_after: None,
             reset_balance_pan: false,
         };
@@ -176,6 +179,7 @@ impl Config {
                     config.probe_hold_ms = value()?.parse().map_err(|_| "bad --probe-hold-ms")?
                 }
                 "--no-session-wait" => config.no_session_wait = true,
+                "--no-gui" => config.no_gui = true,
                 "--reset-bal-pan" => config.reset_balance_pan = true,
                 "--dump-after" => config.dump_after = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
@@ -409,6 +413,99 @@ fn install_signal_handlers() {
         libc::signal(libc::SIGINT, on_signal as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as libc::sighandler_t);
     }
+}
+
+/// The same-host GUI binary: `$TOTALCONTROL_GUI`, then a sibling of this
+/// executable (`TotalControl-GUI` first, the pre-rename name second), then
+/// `PATH`. `None` when no candidate file exists.
+fn gui_exe() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TOTALCONTROL_GUI") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in ["TotalControl-GUI", "totalcontrol-gui"] {
+                let sibling = dir.join(name);
+                if sibling.is_file() {
+                    return Some(sibling);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether the same-host GUI launch is opted out (`--no-gui` or
+/// `TOTALCONTROL_NO_GUI`).
+fn gui_disabled(config: &Config) -> bool {
+    config.no_gui
+        || std::env::var_os("TOTALCONTROL_NO_GUI").is_some_and(|v| v != "0")
+}
+
+/// A launched GUI child: its pid and the thread that reaps it.
+struct GuiChild {
+    pid: u32,
+    reaper: std::thread::JoinHandle<()>,
+}
+
+/// Launch the same-host GUI as a child of this server process.
+///
+/// The child carries `--served-by <server pid>`: the GUI exits when this
+/// process is gone, however it dies. `PR_SET_PDEATHSIG` covers the window
+/// before the GUI's own watchdog starts, and the reaper thread owns the
+/// `Child` so the GUI is waited for on every path (no zombies).
+fn spawn_gui_child(simulated: bool) -> Option<GuiChild> {
+    let exe = gui_exe()?;
+    let link = totalcontrol::link::socket_path(simulated)?;
+    let mut command = std::process::Command::new(&exe);
+    command
+        .arg("--connect")
+        .arg(link.as_os_str())
+        .arg("--served-by")
+        .arg(std::process::id().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The parent may already have died between fork and here.
+            if libc::getppid() == 1 {
+                return Err(std::io::Error::from_raw_os_error(libc::EPIPE));
+            }
+            Ok(())
+        });
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("cannot start the GUI: {error}");
+            return None;
+        }
+    };
+    let pid = child.id();
+    let reaper = std::thread::spawn(move || {
+        match child.wait() {
+            Ok(status) => info!("GUI child exited: {status}"),
+            Err(error) => eprintln!("GUI child wait failed: {error}"),
+        }
+    });
+    info!("launched GUI child {pid}");
+    Some(GuiChild { pid, reaper })
+}
+
+/// Stop the GUI child with SIGTERM and wait for the reaper to collect it.
+fn stop_gui_child(gui: GuiChild) {
+    unsafe {
+        libc::kill(gui.pid as libc::pid_t, libc::SIGTERM);
+    }
+    let _ = gui.reaper.join();
 }
 
 /// Save TCS-state at most once a minute, immediately on a client
@@ -2569,6 +2666,15 @@ fn main() {
         }
     });
 
+    // The same-host GUI is this server's child. A manually started GUI
+    // (another host, or a second terminal) is a pure client and is never
+    // spawned or stopped from here.
+    let gui = if gui_disabled(&config) {
+        None
+    } else {
+        spawn_gui_child(config.core.as_deref() == Some("mock"))
+    };
+
     http::serve(
         listener,
         backend,
@@ -2581,6 +2687,9 @@ fn main() {
         Arc::clone(&tcs_settings),
     );
     let _ = udp_thread.join();
+    if let Some(gui) = gui {
+        stop_gui_child(gui);
+    }
 }
 
 #[cfg(test)]

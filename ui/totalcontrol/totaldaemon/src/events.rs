@@ -38,8 +38,9 @@ pub enum Event {
     /// Close the settings windows when they are open, otherwise open them.
     ToggleSettings,
     OpenMixer,
-    /// Set the show-GUI preference (persisted; opens or hides the GUI).
-    SetShowGui(bool),
+    /// Set the mixer GUI's visibility from the tray checkbox: checked
+    /// launches or shows it, unchecked hides (closes) it.
+    SetMixerVisible(bool),
     /// Show the About dialog, opening the popup when it is hidden.
     About,
     TogglePin,

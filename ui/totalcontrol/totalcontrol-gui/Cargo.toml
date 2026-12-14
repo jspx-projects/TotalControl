@@ -5,6 +5,10 @@ edition = "2021"
 description = "GUI for TotalControl — direct control of RME hardware DSP mixers on Linux"
 license = "GPL-3.0-only"
 
+[[bin]]
+name = "TotalControl-GUI"
+path = "src/main.rs"
+
 [features]
 default = ["alsa"]
 # ALSA class-compliant backend (Linux only) — pass-through to totalcontrol-core

@@ -711,6 +711,13 @@ fn start_server() -> Result<(), String> {
             }
         }
         if !matches!(probe(), Probe::Stopped) {
+            // Hand a directly spawned child to a reaper thread so it is
+            // waited for when it exits instead of lingering as a zombie.
+            if let Some(mut child) = child.take() {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(150));

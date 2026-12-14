@@ -411,7 +411,7 @@ repository link and the shortcut table.
 
 The build identifier is `<git hash>[-dirty]-<UTC build time>`, stamped at
 compile time. `dirty` marks a build from a working tree with uncommitted
-changes. The same string is printed by `totalcontrol-gui --build-id`, which
+changes. The same string is printed by `TotalControl-GUI --build-id`, which
 exits without opening a window or taking the single-instance lock.
 
 ### 2.0 FX fader
@@ -2586,11 +2586,13 @@ The DEVICES section lists every present supported unit.
 ### 16.4 Remote and mixer
 
 Remote shows the listening endpoint and the connected client addresses, with a
-copy action. Mixer GUI is a `Show TotalControl GUI` checkbox, checked by
-default. The preference is remembered in the tray config: at tray startup a
-checked preference opens the GUI, checking it opens the GUI, and unchecking
-it hides the GUI window (the GUI process stays). A checkbox draws its box
-before its label.
+copy action. Mixer GUI is a `Run TotalControl GUI` checkbox. The checkbox is
+live state, not a preference: checked while a GUI process runs (visible or
+minimized), empty when none runs. Checking it launches the GUI or shows the
+running one's window; unchecking hides the window, which closes the GUI in
+link mode. A launched GUI is a pure client: it neither starts nor stops the
+server. The same-host GUI the server launches needs no tray action. A checkbox
+draws its box before its label.
 
 ### 16.5 Top-right controls
 
@@ -2611,9 +2613,9 @@ minimized`, `About` and `Quit`. `Autostart minimized` starts the tray minimized
 at login. The menu has no inert rows: every row is an action, a checkable
 choice, a submenu or the state line.
 
-The menu does not carry Start, Stop, Rescan or an Open TotalControl entry. TCS
-runs whenever the tray runs, and the `Show TotalControl GUI` checkbox opens the
-GUI.
+The menu does not carry Start, Stop or Rescan. The tray starts TCS once at
+startup and on a unit selection; a TCS that exited stays stopped until the
+user acts. The popup body's mixer checkbox launches, shows or hides the GUI.
 
 ### 16.7 About
 

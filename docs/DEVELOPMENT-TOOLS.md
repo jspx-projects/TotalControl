@@ -491,7 +491,7 @@ Build: `gcc -O2 -Ikernel -o fireface-hwdep tools/fireface-hwdep.c` and
 
 | Step | Command | Why |
 |---|---|---|
-| 1. Close the GUI | stop `totalcontrol-gui` | One shared hwdep event FIFO: a second reader steals dump/state events, and the GUI's scene reapply overwrites routing and mutes mid-measurement. |
+| 1. Close the GUI | stop `TotalControl-GUI` | One shared hwdep event FIFO: a second reader steals dump/state events, and the GUI's scene reapply overwrites routing and mutes mid-measurement. |
 | 2. Free the PCM | `pactl set-card-profile <card> off` | A direct-ALSA tool needs `hw:` open; IF1 writes are bulk transfers with a 100 ms timeout that race ISO audio traffic, so they land only while the PCM is idle. |
 | 3. Configure | `fireface-hwdep loopback-setup AN5/6 pb1` | Zeroes the output submix, writes unity matrix coefficients, sets output volume 0 dB, **unmutes the capture inputs**, enables internal loopback. Add `--cable` for an external cable (loopback flag off). |
 | 4a. Internal, sample-exact | `alsa-latency-probe pattern hw:0,0 48000 2 1 2 5 6 18` | Digital tap: bit-exact comparison is meaningful. Reports exact / Q23-truncated / zero / other per channel. |

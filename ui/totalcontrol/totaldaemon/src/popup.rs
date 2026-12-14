@@ -56,7 +56,6 @@ pub struct Model {
     menu_open: bool,
     about_open: bool,
     mixer_running: bool,
-    show_gui: bool,
     autostart: bool,
     window: Option<window::Id>,
     focused: bool,
@@ -159,7 +158,6 @@ impl Model {
             menu_open: false,
             about_open: false,
             mixer_running: snapshot.mixer_running,
-            show_gui: totalcontrol_core::tray_config::load().show_gui,
             autostart: snapshot.autostart,
             window: None,
             focused: false,
@@ -242,7 +240,6 @@ impl Model {
             model: Some(model.clone()),
             serial: Some(serial.clone()),
             port: self.selection.port,
-            show_gui: self.selection.show_gui,
         };
         self.state = RunState::Starting(model.clone());
         std::thread::spawn(move || {
@@ -409,20 +406,17 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             Task::none()
         }
         Event::OpenMixer => {
-            launcher::open_mixer();
+            launcher::open_mixer(served_by_pid());
             state.mixer_running = true;
             Task::none()
         }
-        Event::SetShowGui(show) => {
-            state.show_gui = show;
-            if let Err(error) = totalcontrol_core::tray_config::save_show_gui(show) {
-                eprintln!("cannot save the show-GUI preference: {error}");
-            }
-            if show {
-                launcher::open_mixer();
+        Event::SetMixerVisible(visible) => {
+            if visible {
+                launcher::open_mixer(served_by_pid());
                 state.mixer_running = true;
             } else {
                 launcher::hide_mixer();
+                state.mixer_running = false;
             }
             Task::none()
         }
@@ -831,10 +825,26 @@ fn remote(state: &Model) -> Element<'_, Message> {
     .into()
 }
 
+/// The running server's pid, when one answers. A GUI launched from the
+/// tray carries it as `--served-by` so it dies with that server; with no
+/// server the GUI is a pure client and reconnects when one appears.
+fn served_by_pid() -> Option<u32> {
+    match daemon::probe() {
+        crate::daemon::Probe::Running(running) => Some(running.pid),
+        crate::daemon::Probe::NoDevice { pid, .. }
+        | crate::daemon::Probe::Mismatch { pid, .. } => Some(pid),
+        crate::daemon::Probe::Stopped => None,
+    }
+}
+
 fn mixer(state: &Model) -> Element<'_, Message> {
-    checkbox(state.show_gui)
-        .label("Show TotalControl GUI")
-        .on_toggle(|show| Message::Event(Event::SetShowGui(show)))
+    // The checkbox is live state, not a preference: checked while a GUI
+    // process runs (visible or minimized), empty when none runs. Checking
+    // launches or shows it; unchecking hides it, which closes the GUI in
+    // link mode. The server-launched GUI needs no tray action.
+    checkbox(state.mixer_running)
+        .label("Run TotalControl GUI")
+        .on_toggle(|visible| Message::Event(Event::SetMixerVisible(visible)))
         .style(checkbox_style)
         .size(20)
         .text_size(15)

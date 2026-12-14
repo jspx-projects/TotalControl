@@ -59,11 +59,18 @@ assumes that an open, a switch or a release took effect.
 TotalControl works with no GUI process attached. The tray is a TotalControl surface, not a
 separate GUI client.
 
-The tray owns the server lifecycle. Starting the tray starts one TotalControl process
-with `--model auto`; TotalControl then selects the unit. Quit sends the stop request,
-waits for TotalControl to release the unit and close its listeners, then exits. TotalControl
-always runs while the tray runs, and waits in `Waiting` when no unit is
-present.
+The tray starts the server lifecycle. Starting the tray starts one TotalControl process
+with `--model auto` once; TotalControl then selects the unit and waits in `Waiting` when
+no unit is present. A unit selection starts a stopped server. The tray never restarts an
+exited server on its own: a killed or crashed TotalControl stays stopped until the user
+acts. Quit sends the stop request, waits for TotalControl to release the unit and close
+its listeners, then exits.
+
+The server process owns the same-host GUI. Starting TotalControl launches `TotalControl-GUI`
+as its child with the local link endpoint; the GUI exits when the server process exits,
+however it dies. A manually started GUI is a pure client on any host: it neither starts
+nor stops the server, and it survives server restarts. `--no-gui` (or `TOTALCONTROL_NO_GUI`)
+suppresses the same-host launch for headless serving.
 
 ## 3. States
 

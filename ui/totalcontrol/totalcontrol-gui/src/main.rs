@@ -173,6 +173,18 @@ fn main() -> iced::Result {
         eprintln!("TotalControl is already running: asked it to show its window.");
         return Ok(());
     }
+    // Launched by the server on this host (`--served-by <pid>`): this GUI
+    // is the server's child and dies with it. A manually started GUI has
+    // no served-by pid and lives as a pure client across server restarts.
+    if let Some(server_pid) = arg_value(&args, "--served-by").and_then(|v| v.parse::<u32>().ok()) {
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if !std::path::Path::new(&format!("/proc/{server_pid}")).exists() {
+                eprintln!("TotalControl server {server_pid} is gone; exiting");
+                std::process::exit(0);
+            }
+        });
+    }
     // The tray icon (not for the simulation, which would put a second icon
     // beside the real one). `--minimized` starts hidden in it, and only when
     // there is one: a hidden window with no icon has no way back.

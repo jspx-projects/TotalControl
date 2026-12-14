@@ -82,21 +82,22 @@ fn serve(listener: UnixListener) {
     }
 }
 
-/// Keep TCS running and keep the popup true to the machine.
+/// Start TCS once, then keep the popup true to the machine.
 ///
-/// The tray owns the server lifecycle: TCS always runs and waits with no
-/// device, and the watcher restarts it if it exits.  A unit that is plugged in
-/// or removed, a server that restarts, and the Remote client list are all
-/// reflected without the user asking for a rescan.
+/// The tray starts the server at startup and on explicit user actions
+/// (selecting a unit). It never restarts a server that exited: a killed
+/// server stays dead until the user acts. The watcher only publishes
+/// snapshots. A unit that is plugged in or removed and the Remote client
+/// list are reflected without the user asking for a rescan.
 ///
 /// The two-second poll is the fallback until a D-Bus state subscription
 /// exists.  The listing is a sysfs read and the probe is one settings-socket
 /// round trip.
 fn supervise() {
+    if let Err(error) = daemon::ensure_server() {
+        eprintln!("{error}");
+    }
     loop {
-        if let Err(error) = daemon::ensure_server() {
-            eprintln!("{error}");
-        }
         events::send(Event::Snapshot(tray::Snapshot::now()));
         thread::sleep(Duration::from_secs(2));
     }
@@ -112,9 +113,6 @@ fn main() -> iced::Result {
         // Without a StatusNotifierItem host the popup is the only surface:
         // open it so the daemon is still reachable.
         events::send(Event::Show);
-    }
-    if totalcontrol_core::tray_config::load().show_gui {
-        launcher::open_mixer();
     }
     thread::spawn(supervise);
     popup::run(initial)
