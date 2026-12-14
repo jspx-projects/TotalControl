@@ -53,6 +53,9 @@ pub struct Model {
     selection: Selection,
     state: RunState,
     pinned: bool,
+    /// A StatusNotifier host answered at startup. Without one the popup
+    /// window replaces the tray icon and stays pinned and reopening.
+    tray_host: bool,
     menu_open: bool,
     about_open: bool,
     mixer_running: bool,
@@ -81,15 +84,17 @@ pub enum Message {
     Noop,
 }
 
-/// Run the popup daemon.  It opens no window until the tray asks for one.
-pub fn run(snapshot: Snapshot) -> iced::Result {
+/// Run the popup daemon.  With a tray host it opens no window until the
+/// tray asks for one. Without one it starts pinned: the popup window is
+/// the tray's only visible surface, so it must never close itself away.
+pub fn run(snapshot: Snapshot, tray_active: bool) -> iced::Result {
     force_x11_positioning();
     iced::daemon(
         move || {
             // The event loop has been created; child processes get the
             // session backends again.
             restore_session_backend();
-            (Model::new(snapshot.clone()), Task::none())
+            (Model::new(snapshot.clone(), tray_active), Task::none())
         },
         update,
         view,
@@ -149,12 +154,13 @@ fn restore_session_backend() {
 }
 
 impl Model {
-    fn new(snapshot: Snapshot) -> Self {
+    fn new(snapshot: Snapshot, tray_active: bool) -> Self {
         Self {
             units: snapshot.units.clone(),
             selection: snapshot.selection.clone(),
             state: snapshot.state.clone(),
-            pinned: false,
+            pinned: !tray_active,
+            tray_host: tray_active,
             menu_open: false,
             about_open: false,
             mixer_running: snapshot.mixer_running,
@@ -276,6 +282,13 @@ pub fn update(state: &mut Model, message: Message) -> Task<Message> {
             if state.window == Some(id) {
                 state.window = None;
                 state.focused = false;
+                // Without a tray host the window is the tray: closing it
+                // (Escape past the last layer) reopens it. Only Quit,
+                // which sets the daemon's quitting flag first, ends it.
+                if !state.tray_host && !daemon::quitting() {
+                    state.pinned = true;
+                    return open_window(state);
+                }
             }
             Task::none()
         }
@@ -421,6 +434,12 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             Task::none()
         }
         Event::TogglePin => {
+            // Without a tray host the popup stays pinned: it is the only
+            // visible surface, so unpinning would strand the tray.
+            if !state.tray_host {
+                state.pinned = true;
+                return Task::none();
+            }
             state.pinned = !state.pinned;
             Task::none()
         }

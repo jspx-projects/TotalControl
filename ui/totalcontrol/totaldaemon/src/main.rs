@@ -115,5 +115,5 @@ fn main() -> iced::Result {
         events::send(Event::Show);
     }
     thread::spawn(supervise);
-    popup::run(initial)
+    popup::run(initial, tray_active)
 }

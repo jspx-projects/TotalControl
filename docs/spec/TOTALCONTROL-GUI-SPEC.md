@@ -2533,7 +2533,9 @@ the tray (see [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md)
 section 2) and waits while no unit is present. Quit stops TCS cleanly,
 disconnects the GUI and Remote clients, then exits. The server launches the
 same-host GUI as its child; the tray checkbox only launches, shows or hides
-it.
+it. Without a StatusNotifier host the popup window replaces the icon: it
+starts pinned, it reopens when closed, and only Quit removes it. The tray
+surface is otherwise identical in both forms.
 
 The popup presents one TCS state: `Stopped` while the server is starting,
 `Starting <model>` during a switch, `Running`, `Mismatch`, `NoDevice` or

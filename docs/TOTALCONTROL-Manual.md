@@ -278,6 +278,13 @@ mixer, and the engine stays stopped until you select a unit in the tray or
 restart it. The engine refuses to run without the tray at all, so what you
 see in the panel is always the whole app: no tray, no engine, no mixer.
 
+On a desktop without tray icons — for example GNOME without the AppIndicator
+extension, or sway under Wayland — a small TotalControl window stays open in
+place of the tray icon. It shows the same state, the same connected Remote
+clients and the same mixer checkbox, and quitting from it stops everything
+in the same way. On GNOME, installing the AppIndicator extension gives you
+the tray icon instead.
+
 Left click opens the TCS popup. The header's first line is **Connected**,
 **Disconnected** or **Startup mismatch**. Under **Connected** the second line
 names the served unit and its serial; under **Disconnected** it gives the
