@@ -74,6 +74,15 @@ pub(crate) const PAINT_EPSILON: f32 = 0.001;
 /// Whether a value moved far enough along the tapered travel to change a
 /// pixel.  Without this, a decaying peak re-armed the meter's next frame
 /// (and so a whole-window present) on every tick.
+/// Whether a drag lost its release: still dragging, no press or move
+/// input for over 400 ms, and the cursor is no longer over the widget.
+/// A live drag always has recent moves inside the bounds.
+fn lost_release(dragging: bool, last_move: Option<Instant>, now: Instant, over: bool) -> bool {
+    dragging
+        && !over
+        && last_move.is_some_and(|t| now.duration_since(t) > Duration::from_millis(400))
+}
+
 fn paint_moved(before: f32, after: f32) -> bool {
     (vol_to_t(before) - vol_to_t(after)).abs() > PAINT_EPSILON
 }
@@ -604,6 +613,11 @@ pub struct State {
     /// timing, makes the cap track the cursor 1:1 no matter how events
     /// happen to batch.
     drag_t: Option<f32>,
+    /// When the current drag last saw press or move input. A release
+    /// lost to focus loss mid-drag would otherwise strand `dragging`
+    /// forever, freezing every external update at the pressed value;
+    /// the redraw handler recovers from that (see there).
+    last_drag_move: Option<Instant>,
     /// Same accumulator problem as `drag_t`, for wheel-scroll nudges — a
     /// fast trackpad swipe fires many `Pixels` events per gesture, easily
     /// several per rendered frame. No press/release frames a scroll
@@ -698,10 +712,12 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     state.last_click = None;
                     state.drag_pos = None;
                     state.drag_t = None;
+                    state.last_drag_move = None;
                     return Some(canvas::Action::publish((self.on_reset)()).and_capture());
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
+                state.last_drag_move = Some(now);
 
                 let value = locate(pos.y);
                 state.drag_pos = Some(pos.y);
@@ -719,6 +735,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     state.pending_shift = None;
                     state.last_click = Some(Instant::now());
                     state.dragging = true;
+                    state.last_drag_move = Some(Instant::now());
                     state.drag_pos = Some(pos.y);
                     state.drag_t = Some(vol_to_t(press_value));
                     return Some(
@@ -746,6 +763,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 }
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(t);
+                state.last_drag_move = Some(Instant::now());
                 Some(canvas::Action::publish((self.on_drag)(t_to_vol(t))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -758,6 +776,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     state.dragging = false;
                     state.drag_pos = None;
                     state.drag_t = None;
+                    state.last_drag_move = None;
                     state.display = Some(MeterFrame::still(self.value));
                     return self.on_select.as_ref().map(|on_select| {
                         canvas::Action::publish(on_select()).and_capture()
@@ -770,6 +789,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 state.dragging = false;
                 state.drag_pos = None;
                 state.drag_t = None;
+                state.last_drag_move = None;
                 // While dragging, draw() reads the local drag target and
                 // never touches `display` — resync it to the just-released
                 // position now, so the next external change eases in from
@@ -831,6 +851,22 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
             // to the normal Tick-driven rate on its own once caught up
             // (see `MeterFrame`).
             canvas::Event::Window(window::Event::RedrawRequested(now)) => {
+                // Recover a drag whose release was lost (focus loss
+                // mid-drag): the pointer has been gone from this widget
+                // for a while and no move has arrived. Without this the
+                // widget believes it is still dragging and ignores every
+                // external value forever, until the next click.
+                if lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                }
                 let mut bus_live = false;
                 let mut bus_moving = false;
                 if let Some((bus, slot)) = &self.bus {
@@ -1967,6 +2003,40 @@ mod tests {
             vol_to_t(peak) > vol_to_t(level) + 1.0 / height,
             "the tapered display curve must keep at least one pixel between the bar and the peak line"
         );
+    }
+
+    #[test]
+    fn a_lost_release_is_detected_only_when_stale_and_outside() {
+        let now = Instant::now();
+        // Dragging, last input long ago, cursor gone: release was lost.
+        assert!(super::lost_release(
+            true,
+            Some(now - Duration::from_millis(500)),
+            now,
+            false
+        ));
+        // Recent input: a live drag.
+        assert!(!super::lost_release(
+            true,
+            Some(now - Duration::from_millis(50)),
+            now,
+            false
+        ));
+        // Cursor still over the widget: not lost, however old the move.
+        assert!(!super::lost_release(
+            true,
+            Some(now - Duration::from_secs(5)),
+            now,
+            true
+        ));
+        // Not dragging: nothing to recover.
+        assert!(!super::lost_release(
+            false,
+            Some(now - Duration::from_secs(5)),
+            now,
+            false
+        ));
+        assert!(!super::lost_release(true, None, now, false));
     }
 
     #[test]

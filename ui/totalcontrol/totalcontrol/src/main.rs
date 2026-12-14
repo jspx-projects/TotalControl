@@ -474,7 +474,9 @@ fn spawn_gui_child(simulated: bool) -> Option<GuiChild> {
         .arg(std::process::id().to_string())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        // The GUI's stderr is the server's log: its traces and panics
+        // must survive, or a server-launched GUI fails silently.
+        .stderr(std::process::Stdio::inherit());
     unsafe {
         use std::os::unix::process::CommandExt;
         command.pre_exec(|| {
