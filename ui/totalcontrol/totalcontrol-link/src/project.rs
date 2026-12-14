@@ -221,6 +221,13 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
     for ((ch, field), v) in faders {
         let pair = ch / 2;
         let linked = scene.settings.output_link.get(pair).copied().unwrap_or(false);
+        // A linked pair is served on its even channel only. An odd
+        // fader record in the cumulative map (for example a locally
+        // provisional-written record the server never echoes) must
+        // not overwrite the side the even record mirrors.
+        if linked && ch % 2 == 1 {
+            continue;
+        }
         let targets: Vec<usize> = if linked && ch % 2 == 0 {
             vec![ch, ch + 1]
         } else {
@@ -757,6 +764,13 @@ mod tests {
         let fader = (crate::payload::fader_record(6, 0, -30.0).0, f32_value(-30.0));
         let scene = records_to_scene("Fireface UCX", &[link, fader]);
         let want = 10f32.powf(-30.0 / 20.0);
+        assert!((scene.outputs[0].volume - want).abs() < 1e-4, "{:?}", scene.outputs[0].volume);
+        assert!((scene.outputs[1].volume - want).abs() < 1e-4, "{:?}", scene.outputs[1].volume);
+        // A stale odd record in the cumulative map (a provisional
+        // local write the server never echoes for a linked pair)
+        // must not overwrite the mirrored side.
+        let stale_odd = crate::payload::fader_record(7, 0, -23.32);
+        let scene = records_to_scene("Fireface UCX", &[link, fader, stale_odd]);
         assert!((scene.outputs[0].volume - want).abs() < 1e-4, "{:?}", scene.outputs[0].volume);
         assert!((scene.outputs[1].volume - want).abs() < 1e-4, "{:?}", scene.outputs[1].volume);
         // A split pair keeps the served side only.

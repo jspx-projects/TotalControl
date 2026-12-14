@@ -200,6 +200,10 @@ The client returns to the handshake state and re-registers.
 The link library projects snapshot and delta records
 to typed mixer state for the client application.
 Application code consumes addresses and field values, never records.
+The projection applies the linked-pair output fader law
+([`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §6.6).
+An odd member fader record contributes nothing while the pair is linked.
+The even member record stands for both members.
 
 ## 5. Writes and actions
 
