@@ -267,7 +267,10 @@ The tray starts TotalControl (TCS) automatically. TCS owns the device,
 the current mix, the startup policy and the Remote listeners, and it always
 runs: when no unit is present it waits. There is no separate Start or Stop
 action. Quit stops TCS cleanly, disconnects the GUI and Remote clients, then
-exits.
+exits. TCS refuses to start without the tray, and stops when the tray exits:
+no tray means no server. Start TotalControl from the desktop entry or the
+session autostart. A server stopped by hand stays stopped until you select a
+unit or restart the tray.
 
 Left click opens the TCS popup. The header's first line is **Connected**,
 **Disconnected** or **Startup mismatch**. Under **Connected** the second line

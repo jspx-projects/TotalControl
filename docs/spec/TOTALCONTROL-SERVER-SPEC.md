@@ -61,7 +61,11 @@ separate GUI client.
 
 The tray starts the server lifecycle. Starting the tray starts one TotalControl process
 with `--model auto` once; TotalControl then selects the unit and waits in `Waiting` when
-no unit is present. A unit selection starts a stopped server. The tray never restarts an
+no unit is present. A normally started TotalControl process refuses to run without the
+tray: it requires the tray's single-instance socket to answer, and fails with that
+instruction otherwise. While running it watches that socket and shuts down when the
+tray stops answering. No tray means no server. `--no-tray` (or `TOTALCONTROL_NO_TRAY`)
+opts out for headless serving. A unit selection starts a stopped server. The tray never restarts an
 exited server on its own: a killed or crashed TotalControl stays stopped until the user
 acts. Quit sends the stop request, waits for TotalControl to release the unit and close
 its listeners, then exits.

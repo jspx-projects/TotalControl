@@ -72,6 +72,7 @@ Client mode (drive a running TotalMix FX):
     --probe-hold-ms <n>  pause after a probe write, before its restore
     --no-session-wait  development: do not wait for the first state delta
     --no-gui           do not launch the same-host GUI child
+    --no-tray          serve without the TotalControl tray (headless)
     --reset-bal-pan    serve with the ResetBalPan host preference on
     --dump-after <path>  write the state after the probe
 ";
@@ -101,6 +102,7 @@ struct Config {
     probe_hold_ms: u64,
     no_session_wait: bool,
     no_gui: bool,
+    no_tray: bool,
     dump_after: Option<PathBuf>,
     reset_balance_pan: bool,
 }
@@ -132,6 +134,7 @@ impl Config {
             probe_hold_ms: 0,
             no_session_wait: false,
             no_gui: false,
+            no_tray: false,
             dump_after: None,
             reset_balance_pan: false,
         };
@@ -180,6 +183,7 @@ impl Config {
                 }
                 "--no-session-wait" => config.no_session_wait = true,
                 "--no-gui" => config.no_gui = true,
+                "--no-tray" => config.no_tray = true,
                 "--reset-bal-pan" => config.reset_balance_pan = true,
                 "--dump-after" => config.dump_after = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
@@ -498,6 +502,68 @@ fn spawn_gui_child(simulated: bool) -> Option<GuiChild> {
     });
     info!("launched GUI child {pid}");
     Some(GuiChild { pid, reaper })
+}
+
+/// The tray's single-instance socket: `$XDG_RUNTIME_DIR/totalcontrol-server.sock`,
+/// or the temp directory when no runtime dir is set (the same fallback the
+/// tray uses to claim it).
+fn tray_socket_path() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    dir.join("totalcontrol-server.sock")
+}
+
+/// Whether the tray requirement is opted out (`--no-tray` or
+/// `TOTALCONTROL_NO_TRAY`).
+fn tray_disabled(config: &Config) -> bool {
+    config.no_tray
+        || std::env::var_os("TOTALCONTROL_NO_TRAY").is_some_and(|v| v != "0")
+}
+
+/// The tray is part of the product: a normally started server refuses to
+/// run without it. The tray is started by the desktop/autostart entry and
+/// starts this server itself; headless serving passes `--no-tray`.
+fn require_tray_at(path: &Path) -> Result<(), String> {
+    std::os::unix::net::UnixStream::connect(path).map_err(|error| {
+        format!(
+            "the TotalControl tray is not running ({}: {error}); \
+             start TotalControl from the desktop entry or autostart, \
+             or pass --no-tray for headless serving",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn require_tray() -> Result<(), String> {
+    require_tray_at(&tray_socket_path())
+}
+
+/// No tray, no server: while the tray requirement applies, watch its
+/// socket and start shutdown once it stops answering (three failed
+/// one-second probes). This is the same flag the signal handler sets.
+fn spawn_tray_watchdog(path: PathBuf) {
+    std::thread::spawn(move || {
+        let mut failures = 0u32;
+        loop {
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            match std::os::unix::net::UnixStream::connect(&path) {
+                Ok(_) => failures = 0,
+                Err(_) => {
+                    failures += 1;
+                    if failures >= 3 {
+                        eprintln!("the TotalControl tray is gone; shutting down");
+                        SHUTDOWN.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
 }
 
 /// Stop the GUI child with SIGTERM and wait for the reaper to collect it.
@@ -2370,6 +2436,14 @@ fn main() {
         return;
     }
 
+    if !tray_disabled(&config) {
+        if let Err(error) = require_tray() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        spawn_tray_watchdog(tray_socket_path());
+    }
+
     let is_fireface = config.core.as_deref() == Some("fireface");
     let requested = requested_identity(&config);
     let mismatch = Arc::new(MismatchSlot::new());
@@ -2924,6 +2998,24 @@ mod presence_tests {
             "cannot open fireface: No RME device found matching: Fireface UCX"
         ));
         assert!(!is_config_error("cannot load state /state: typed mixer has an unknown field key x"));
+    }
+
+    #[test]
+    fn a_server_without_the_tray_is_refused() {
+        use super::require_tray_at;
+        let dir = std::env::temp_dir().join(format!("tc-tray-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("totalcontrol-server.sock");
+        // Nothing listening: refused with the tray instruction.
+        let _ = std::fs::remove_file(&path);
+        let error = require_tray_at(&path).expect_err("no tray, no server");
+        assert!(error.contains("tray is not running"), "{error}");
+        assert!(error.contains("--no-tray"), "{error}");
+        // A listening tray socket satisfies the requirement.
+        let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind tray socket");
+        require_tray_at(&path).expect("answering tray socket");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]
