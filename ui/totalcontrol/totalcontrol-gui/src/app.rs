@@ -3948,6 +3948,13 @@ fn new_with_device_handle(
 /// `new_with_device` because startup sync (scene readback, mismatch check,
 /// meter tap) must run on the direct handle first.
 pub(crate) fn maybe_attach_device_service(state: &mut TotalControl) {
+    // A link session owns the write path: its own thread drains the
+    // command inbox and sends records to TCS.  Attaching the direct-path
+    // service would replace the link mirror with one whose commands
+    // nobody forwards.
+    if state.link.is_some() {
+        return;
+    }
     if crate::device_service::requested() {
         attach_device_service(state);
     }
@@ -3958,6 +3965,10 @@ pub(crate) fn maybe_attach_device_service(state: &mut TotalControl) {
 /// Once attached, every sound-server call runs on the service's worker, never
 /// on the UI thread.
 pub(crate) fn maybe_attach_audio_path_service(state: &mut TotalControl) {
+    // Link mode: TCS owns the audio path. The GUI holds no local copy.
+    if state.link.is_some() {
+        return;
+    }
     if state.audio_path_service.is_some() {
         return;
     }
@@ -11016,7 +11027,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // so the old `!connected` gate would leave the Babyface mock
                 // on screen even after the UC appeared.
                 let fallback_mock = state.device.is_mock() && !state.explicit_mock;
-                if (!state.connected || fallback_mock) && !state.explicit_mock {
+                // Link mode never opens a device: TCS owns it. The
+                // reconnect block below is direct-path only.
+                if state.link.is_none()
+                    && (!state.connected || fallback_mock)
+                    && !state.explicit_mock
+                {
                     // A running simulation must give way to a real unit that
                     // appeared; only then fall back to the stored target.
                     let fresh = if fallback_mock {
@@ -11434,6 +11450,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SelectDevice(target) => {
             close_top_menus(state);
+            // Link mode: the unit switch belongs to TCS, never to a
+            // direct device open in this process.
+            if state.link.is_some() {
+                return Task::none();
+            }
             if let Err(e) = switch_device(state, target) {
                 fail(state, "switch device", &e);
             }
@@ -14710,14 +14731,17 @@ pub fn subscription(state: &TotalControl) -> Subscription<Message> {
     }
     // The notification-area icon and second launches, see `tray`.
     subs.push(crate::tray::subscription().map(Message::Tray));
-    // Only running when `--osc` was passed — see `osc.rs`.
-    if let Some(config) = &state.osc_config {
-        subs.push(Subscription::run_with(*config, osc::worker));
-    }
-    // The MIDI controllers — see `midi.rs`.
-    for instance in &state.controller_instances {
-        if let Some(config) = &instance.worker {
-            subs.push(Subscription::run_with(config.clone(), crate::midi::worker));
+    // Only running when `--osc` was passed — see `osc.rs`. Link mode
+    // hosts OSC and MIDI in TCS; no local engines run here.
+    if state.link.is_none() {
+        if let Some(config) = &state.osc_config {
+            subs.push(Subscription::run_with(*config, osc::worker));
+        }
+        // The MIDI controllers — see `midi.rs`.
+        for instance in &state.controller_instances {
+            if let Some(config) = &instance.worker {
+                subs.push(Subscription::run_with(config.clone(), crate::midi::worker));
+            }
         }
     }
     Subscription::batch(subs)
