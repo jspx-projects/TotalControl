@@ -37,6 +37,12 @@ struct Shared {
     logs: Vec<(String, String)>,
     dialog: Option<(u64, String, serde_json::Value)>,
     snapshot_names: [String; 8],
+    /// Present units plus the mock entry, as last reported by TCS.
+    units: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    served: Option<totalcontrol_link::payload::DeviceIdentity>,
+    /// Served-unit identity from the latest handshake. Replaces the
+    /// placeholder mock-profile info once TCS answers.
+    info: Option<crate::device_service::DeviceInfo>,
 }
 
 pub enum Outbound {
@@ -57,6 +63,9 @@ pub struct LinkUpdate {
     pub logs: Vec<(String, String)>,
     pub dialog: Option<(u64, String, serde_json::Value)>,
     pub snapshot_names: [String; 8],
+    pub units: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    pub served: Option<totalcontrol_link::payload::DeviceIdentity>,
+    pub info: Option<crate::device_service::DeviceInfo>,
 }
 
 pub struct LinkHandle {
@@ -121,6 +130,9 @@ impl LinkHandle {
             logs: std::mem::take(&mut shared.logs),
             dialog: shared.dialog.clone(),
             snapshot_names: shared.snapshot_names.clone(),
+            units: shared.units.clone(),
+            served: shared.served.clone(),
+            info: shared.info.clone(),
         })
     }
 }
@@ -169,10 +181,21 @@ fn connect_session(target: &str, hello: Hello) -> Result<Session, String> {
     }
 }
 
-/// Connect to the TCS link at `target` (a Unix socket path or a
-/// `tcp://host:port` address): synchronous handshake and first
-/// snapshot, then a session thread owns the connection.
-pub fn connect(target: &str) -> Result<LinkInit, String> {
+/// One handshake against TCS at `target`: connect, HelloAck, and the
+/// first snapshot when TCS sends one. A startup mismatch withholds
+/// the snapshot; the empty record set is returned then and the
+/// session thread delivers the snapshot when the question resolves.
+fn connect_raw(
+    target: &str,
+) -> Result<
+    (
+        Session,
+        totalcontrol_link::payload::HelloAck,
+        BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>,
+        String,
+    ),
+    String,
+> {
     let mut last_err = String::new();
     let deadline = Instant::now() + Duration::from_secs(3);
     let (mut session, hello_ack) = loop {
@@ -223,23 +246,15 @@ pub fn connect(target: &str) -> Result<LinkInit, String> {
             }
         }
     }
-    let initial_records: Vec<Record> = records.iter().map(|(k, v)| (*k, *v)).collect();
-    let scene = totalcontrol_link::project::records_to_scene(&model, &initial_records);
-    let meters = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
-    let shared = Arc::new(Mutex::new(Shared {
-        scene: scene.clone(),
-        generation: 0,
-        seen: 0,
-        connected: true,
-        notice: None,
-        pending_export: None,
-        settings: std::collections::HashMap::new(),
-        engine: None,
-        logs: Vec::new(),
-        dialog: None,
-        snapshot_names: Default::default(),
-    }));
-    let (commands, inbox) = crate::device_service::CommandSender::pair();
+    Ok((session, hello_ack, records, model))
+}
+
+/// Served-unit identity for the mirror: topology from the mock
+/// profile for `model`, identity from the HelloAck.
+fn served_info(
+    hello_ack: &totalcontrol_link::payload::HelloAck,
+    model: &str,
+) -> crate::device_service::DeviceInfo {
     let info = {
         let mock = mock_handle(&model);
         let mut info = crate::device_service::capture_info(&mock);
@@ -265,11 +280,65 @@ pub fn connect(target: &str) -> Result<LinkInit, String> {
         };
         info
     };
+    info
+}
+
+/// Adopt one handshake's units list, served identity, and mirror
+/// identity into the shared state.
+fn adopt_hello(
+    shared: &Arc<Mutex<Shared>>,
+    ack: &totalcontrol_link::payload::HelloAck,
+    model: &str,
+) {
+    let mut shared = shared.lock().unwrap();
+    shared.info = Some(served_info(ack, model));
+    shared.units = ack.present_units.clone();
+    shared.served = if ack.device.model.is_empty() {
+        None
+    } else {
+        Some(ack.device.clone())
+    };
+    shared.generation += 1;
+}
+
+/// Start the TC client against TCS at `target` (a Unix socket path
+/// or a `tcp://host:port` address). The window opens immediately:
+/// the bootstrap thread retries the handshake until TCS answers,
+/// then the session thread owns the connection. Until then the
+/// mirror shows the placeholder profile, disconnected.
+pub fn client(target: &str) -> LinkInit {
+    let meters = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
+    let scene = totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
+    let shared = Arc::new(Mutex::new(Shared {
+        scene: scene.clone(),
+        generation: 0,
+        seen: 0,
+        connected: false,
+        notice: None,
+        pending_export: None,
+        settings: std::collections::HashMap::new(),
+        engine: None,
+        logs: Vec::new(),
+        dialog: None,
+        snapshot_names: Default::default(),
+        units: vec![totalcontrol_link::payload::DeviceIdentity {
+            model: "Fireface UCX".to_string(),
+            serial: String::new(),
+            mock: true,
+        }],
+        served: None,
+        info: None,
+    }));
+    let (commands, inbox) = crate::device_service::CommandSender::pair();
+    let info = {
+        let mock = mock_handle("Fireface UCX");
+        crate::device_service::capture_info(&mock)
+    };
     let device = DeviceHandle::Mirror(Mirror::new(
         Snapshot {
             scene,
             info,
-            connected: true,
+            connected: false,
             hardware_volume: None,
             panel_selection: None,
             at: Instant::now(),
@@ -282,9 +351,36 @@ pub fn connect(target: &str) -> Result<LinkInit, String> {
     let handle = LinkHandle { shared: Arc::clone(&shared), action_tx };
     let owned_path = target.to_string();
     std::thread::spawn(move || {
-        session_loop(owned_path, session, records, model, shared, meters, inbox, action_rx);
+        let mut action_rx = Some(action_rx);
+        loop {
+            match connect_raw(&owned_path) {
+                Ok((session, ack, records, model)) => {
+                    adopt_hello(&shared, &ack, &model);
+                    publish(&shared, &model, &records);
+                    let rx = action_rx.take().expect("session action channel");
+                    session_loop(
+                        owned_path.clone(),
+                        session,
+                        records,
+                        model,
+                        Arc::clone(&shared),
+                        Arc::clone(&meters),
+                        Arc::clone(&inbox),
+                        rx,
+                    );
+                    // The session thread only returns when its event
+                    // channel dies. Stay disconnected from here.
+                    mark_disconnected(&shared);
+                    return;
+                }
+                Err(_) => {
+                    mark_disconnected(&shared);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+        }
     });
-    Ok(LinkInit { device, handle })
+    LinkInit { device, handle }
 }
 
 fn is_link_record(key: &totalcontrol_link::record::Key) -> bool {
@@ -424,6 +520,7 @@ fn session_loop(
             // dead or half-open. Reconnect; the snapshot re-syncs.
             session.shutdown();
             session = reconnect(&path, &shared);
+            adopt_hello(&shared, &session.hello_ack.clone(), &model);
             last_rx = Instant::now();
             last_ping = Instant::now();
         }
@@ -496,6 +593,25 @@ fn session_loop(
                     }
                 }
             }
+            Ok(ClientEvent::Event(event)) if event.kind == "units_changed" => {
+                let present: Vec<totalcontrol_link::payload::DeviceIdentity> =
+                    serde_json::from_value(
+                        event.detail.get("present").cloned().unwrap_or_default(),
+                    )
+                    .unwrap_or_default();
+                let served: Option<totalcontrol_link::payload::DeviceIdentity> =
+                    serde_json::from_value(
+                        event.detail.get("served").cloned().unwrap_or_default(),
+                    )
+                    .ok()
+                    .flatten();
+                let mut shared = shared.lock().unwrap();
+                if !present.is_empty() {
+                    shared.units = present;
+                }
+                shared.served = served;
+                shared.generation += 1;
+            }
             Ok(ClientEvent::Event(event)) if event.kind == "settings_changed" => {
                 if let Some(page) = event.detail.get("page").and_then(|v| v.as_str()) {
                     writes.next_request += 1;
@@ -547,12 +663,14 @@ fn session_loop(
             Ok(ClientEvent::Event(event)) if event.kind == "epoch_close" => {
                 session.shutdown();
                 session = reconnect(&path, &shared);
+                adopt_hello(&shared, &session.hello_ack.clone(), &model);
                 last_rx = Instant::now();
                 last_ping = Instant::now();
             }
             Ok(ClientEvent::Closed(_)) => {
                 session.shutdown();
                 session = reconnect(&path, &shared);
+                adopt_hello(&shared, &session.hello_ack.clone(), &model);
                 last_rx = Instant::now();
                 last_ping = Instant::now();
             }

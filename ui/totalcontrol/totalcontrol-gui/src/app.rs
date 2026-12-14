@@ -3282,6 +3282,11 @@ pub struct TotalControl {
     /// The TCS link session in `--connect` mode.  Its thread publishes
     /// scene generations the Tick handler pulls into the Mirror.
     pub link: Option<crate::link_client::LinkHandle>,
+    /// Present units plus the mock entry, as last reported by TCS.
+    /// Empty in direct operation.
+    pub link_present: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    /// The unit TCS currently serves, as last reported by TCS.
+    pub link_served: Option<totalcontrol_link::payload::DeviceIdentity>,
     /// Shared meter values for the canvases (stage 3).
     pub meter_bus: Option<std::sync::Arc<std::sync::Mutex<crate::device_service::MeterSnapshot>>>,
     /// The kernel driver's period floor (`urb_frames` for the UC), read at
@@ -3599,18 +3604,12 @@ pub fn new_with_device(
 }
 
 /// Build the application state against a TCS link session (`--connect`).
-/// The GUI opens no device.  On connection failure it falls back to the
-/// simulation with the failure as its first notice.
+/// The GUI opens no device. The bootstrap thread retries the
+/// handshake until TCS answers; until then the mirror shows the
+/// placeholder profile, disconnected.
 pub fn new_with_link(target: String) -> TotalControl {
-    match crate::link_client::connect(&target) {
-        Ok(init) => new_with_device_handle(init.device, false, None, Some(init.handle)),
-        Err(error) => {
-            eprintln!("{error}; falling back to the simulation");
-            let mut state = new_with_device_handle(DeviceHandle::open_mock(), true, None, None);
-            state.notice = Some((error, Instant::now()));
-            state
-        }
-    }
+    let init = crate::link_client::client(&target);
+    new_with_device_handle(init.device, false, None, Some(init.handle))
 }
 
 /// Open the startup device: the requested mock, the preferred real unit,
@@ -3926,6 +3925,8 @@ fn new_with_device_handle(
         device_service: None,
         device_updates: None,
         link,
+        link_present: Vec::new(),
+        link_served: None,
         link_dialog: None,
         link_latency_out: None,
         link_latency_in: None,
@@ -10252,10 +10253,17 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
 /// Pull one link session publication into the application state:
 /// mirror scene, snapshot names, TCS settings cache, dialog offer.
 fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkUpdate) {
+    if !update.units.is_empty() {
+        state.link_present = update.units.clone();
+    }
+    if update.served.is_some() || state.link.is_some() {
+        state.link_served = update.served.clone();
+    }
     if let DeviceHandle::Mirror(m) = &mut state.device {
+        let info = update.info.clone().unwrap_or_else(|| m.info().clone());
         m.update(crate::device_service::Snapshot {
             scene: update.scene,
-            info: m.info().clone(),
+            info,
             connected: update.connected,
             hardware_volume: m.hardware_volume(),
             panel_selection: m.panel_selection(),
@@ -11450,9 +11458,29 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::SelectDevice(target) => {
             close_top_menus(state);
-            // Link mode: the unit switch belongs to TCS, never to a
-            // direct device open in this process.
+            // Link mode: every selection is the same switch request
+            // to TCS, real device or mock. TCS arbitrates, closes
+            // every session at the epoch bump, and clients resync.
             if state.link.is_some() {
+                let serial = target.serial.as_deref().unwrap_or("");
+                let (model, mock) = match target.kind {
+                    DeviceKind::MockUcx | DeviceKind::MockUc | DeviceKind::MockBabyfaceClassic => {
+                        ("mock", true)
+                    }
+                    DeviceKind::Uc => ("uc", false),
+                    DeviceKind::Ucx => ("ucx", false),
+                    DeviceKind::BabyfaceClassic => ("babyface-classic", false),
+                    DeviceKind::Fireface | DeviceKind::Digiface => ("auto", false),
+                };
+                link_action(
+                    state,
+                    "switch_unit",
+                    serde_json::json!({
+                        "model": model,
+                        "serial": if mock { String::new() } else { serial.to_string() },
+                        "mock": mock,
+                    }),
+                );
                 return Task::none();
             }
             if let Err(e) = switch_device(state, target) {
@@ -18420,10 +18448,47 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         .device_target
         .clone()
         .unwrap_or_else(|| state.device.target());
-    let mut targets = DeviceHandle::available_targets();
-    if !targets.contains(&current_target) {
-        targets.push(current_target.clone());
-    }
+    // The picker lists alternatives to the active device. In link
+    // mode the list comes from TCS: every present unit plus the mock
+    // unit, minus the served one. In direct operation it lists
+    // present devices other than the open one, plus the simulations,
+    // which are always selectable there. The active device itself
+    // shows as the picker's current value, never as a menu entry.
+    let mut targets: Vec<DeviceTarget> = if state.link.is_some() {
+        state
+            .link_present
+            .iter()
+            .filter(|u| Some(*u) != state.link_served.as_ref())
+            .map(|u| DeviceTarget {
+                kind: if u.mock {
+                    DeviceKind::MockUcx
+                } else {
+                    DeviceKind::from_canonical_model(&u.model)
+                        .unwrap_or(DeviceKind::Fireface)
+                },
+                serial: (!u.serial.is_empty()).then(|| u.serial.clone()),
+                incompatible: false,
+            })
+            .collect()
+    } else {
+        let mut t: Vec<DeviceTarget> = DeviceHandle::available_targets()
+            .into_iter()
+            .filter(|t| {
+                !matches!(
+                    t.kind,
+                    DeviceKind::MockUcx | DeviceKind::MockUc | DeviceKind::MockBabyfaceClassic
+                ) && t != &current_target
+            })
+            .collect();
+        for kind in [
+            DeviceKind::MockUcx,
+            DeviceKind::MockUc,
+            DeviceKind::MockBabyfaceClassic,
+        ] {
+            t.push(DeviceTarget::kind_only(kind));
+        }
+        t
+    };
     let device_labels: Vec<String> = targets.iter().map(DeviceTarget::menu_label).collect();
     let targets_for_pick = targets.clone();
     let current_incompatible = current_target.incompatible;
