@@ -242,7 +242,28 @@ pub fn connect(target: &str) -> Result<LinkInit, String> {
     let (commands, inbox) = crate::device_service::CommandSender::pair();
     let info = {
         let mock = mock_handle(&model);
-        crate::device_service::capture_info(&mock)
+        let mut info = crate::device_service::capture_info(&mock);
+        // The topology comes from the mock profile, but the served
+        // unit is real hardware behind TCS. Reporting mock here makes
+        // the Tick fallback replace this mirror with a direct device,
+        // and labels the window simulated. Identity comes from the
+        // HelloAck instead.
+        info.is_mock = false;
+        if !hello_ack.device.model.is_empty() {
+            info.model_name = hello_ack.device.model.clone();
+        }
+        if let Some(kind) = crate::app::DeviceKind::from_canonical_model(&info.canonical_model) {
+            info.kind = kind;
+        }
+        let serial = (!hello_ack.device.serial.is_empty())
+            .then(|| hello_ack.device.serial.clone());
+        info.serial = serial.clone();
+        info.target = crate::app::DeviceTarget {
+            kind: info.kind,
+            serial,
+            incompatible: false,
+        };
+        info
     };
     let device = DeviceHandle::Mirror(Mirror::new(
         Snapshot {
@@ -281,6 +302,16 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     let list: Vec<Record> = records.iter().map(|(k, v)| (*k, *v)).collect();
     let scene = totalcontrol_link::project::records_to_scene(model, &list);
     let names = snapshot_names(records);
+    if trace() {
+        let slots: Vec<String> = scene
+            .inputs
+            .iter()
+            .take(4)
+            .enumerate()
+            .map(|(i, c)| format!("in{i}={:?}", c.volumes))
+            .collect();
+        eprintln!("link PROJECT {}", slots.join(" "));
+    }
     let mut shared = shared.lock().unwrap();
     shared.scene = scene;
     shared.snapshot_names = names;
@@ -377,6 +408,9 @@ fn session_loop(
     inbox: Arc<crate::device_service::CommandInbox>,
     action_rx: std::sync::mpsc::Receiver<Outbound>,
 ) {
+    if trace() {
+        eprintln!("link SESSION inbox={:p}", Arc::as_ptr(&inbox));
+    }
     let mut writes = WriteState::default();
     let mut last_ping = Instant::now();
     let mut last_rx = Instant::now();
@@ -389,17 +423,9 @@ fn session_loop(
             // No server frame of any kind for 3 s: the connection is
             // dead or half-open. Reconnect; the snapshot re-syncs.
             session.shutdown();
-            match reconnect(&path) {
-                Some(s) => {
-                    session = s;
-                    last_rx = Instant::now();
-                    last_ping = Instant::now();
-                }
-                None => {
-                    mark_disconnected(&shared);
-                    return;
-                }
-            }
+            session = reconnect(&path, &shared);
+            last_rx = Instant::now();
+            last_ping = Instant::now();
         }
         while let Ok(outbound) = action_rx.try_recv() {
             writes.next_request += 1;
@@ -520,23 +546,15 @@ fn session_loop(
             }
             Ok(ClientEvent::Event(event)) if event.kind == "epoch_close" => {
                 session.shutdown();
-                match reconnect(&path) {
-                    Some(s) => session = s,
-                    None => {
-                        mark_disconnected(&shared);
-                        return;
-                    }
-                }
+                session = reconnect(&path, &shared);
+                last_rx = Instant::now();
+                last_ping = Instant::now();
             }
             Ok(ClientEvent::Closed(_)) => {
                 session.shutdown();
-                match reconnect(&path) {
-                    Some(s) => session = s,
-                    None => {
-                        mark_disconnected(&shared);
-                        return;
-                    }
-                }
+                session = reconnect(&path, &shared);
+                last_rx = Instant::now();
+                last_ping = Instant::now();
             }
             Ok(_) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -554,15 +572,22 @@ fn mark_disconnected(shared: &Arc<Mutex<Shared>>) {
     s.generation += 1;
 }
 
-fn reconnect(target: &str) -> Option<Session> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+/// Reconnect until the server answers.
+///
+/// A client must keep maintaining state: giving up would leave the window
+/// frozen with writes queued forever, which looks like lost updates.  The
+/// shared state is marked disconnected while waiting so the window says so,
+/// and the first update after the handshake clears the flag.
+fn reconnect(target: &str, shared: &Arc<Mutex<Shared>>) -> Session {
+    let mut announced = false;
     loop {
         let hello = Hello::new(instance_id());
         if let Ok(s) = connect_session(target, hello) {
-            return Some(s);
+            return s;
         }
-        if Instant::now() >= deadline {
-            return None;
+        if !announced {
+            mark_disconnected(shared);
+            announced = true;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -596,12 +621,20 @@ fn volume_record(
         (20.0 * value.log10()).clamp(-65.0, 6.0)
     };
     match channel {
-        ChannelId::Input(i) => {
-            totalcontrol_link::payload::cell_level_record((output * 2) as u8, i as u8, false, db)
-        }
-        ChannelId::Playback(i) => {
-            totalcontrol_link::payload::cell_level_record((output * 2) as u8, i as u8, true, db)
-        }
+        // `output` is the internal submix pair; the wire carries the
+        // display pair.
+        ChannelId::Input(i) => totalcontrol_link::payload::cell_level_record(
+            (totalcontrol_link::project::to_display_pair(order, output) * 2) as u8,
+            i as u8,
+            false,
+            db,
+        ),
+        ChannelId::Playback(i) => totalcontrol_link::payload::cell_level_record(
+            (totalcontrol_link::project::to_display_pair(order, output) * 2) as u8,
+            i as u8,
+            true,
+            db,
+        ),
         ChannelId::Output(i) => totalcontrol_link::payload::fader_record(
             totalcontrol_link::project::to_display_channel(order, i) as u8,
             0,
@@ -622,6 +655,22 @@ fn mute_record(
         ChannelId::Output(i) => (2u8, totalcontrol_link::project::to_display_channel(order, i)),
     };
     totalcontrol_link::payload::channel_record(block, index as u8, 0x0002, if mute { 1.0 } else { 0.0 })
+}
+
+fn trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("TOTALCONTROL_LOG_WRITES").is_some())
+}
+
+fn trace_records(label: &str, records: &[(totalcontrol_link::record::Key, totalcontrol_link::record::Value)]) {
+    if !trace() {
+        return;
+    }
+    let list: Vec<String> = records
+        .iter()
+        .map(|(k, v)| format!("{:02x?}={:.2}", k, totalcontrol_link::record::value_f32(v)))
+        .collect();
+    eprintln!("link {label} n={} [{}]", records.len(), list.join(" "));
 }
 
 fn records_map_insert(
@@ -647,6 +696,12 @@ fn handle_ack(
         return;
     };
     let (_, entries) = writes.pending.remove(pos);
+    if trace() {
+        eprintln!(
+            "link ACK req={} outcome={:?} revision={} reason={:?}",
+            ack.request_id, ack.outcome, ack.revision, ack.reason
+        );
+    }
     if matches!(ack.outcome, AckOutcome::Refused) {
         for (key, provisional, previous) in entries {
             if records.get(&key) == Some(&provisional) {
@@ -676,6 +731,19 @@ fn drain_writes(
     let commands = inbox.drain();
     if commands.is_empty() {
         return;
+    }
+    if trace() {
+        let kinds: Vec<&str> = commands
+            .iter()
+            .map(|c| match c {
+                crate::device_service::Command::SetVolume(..) => "SetVolume",
+                crate::device_service::Command::SetMute(..) => "SetMute",
+                crate::device_service::Command::ApplyScene(_) => "ApplyScene",
+                crate::device_service::Command::Run(_) => "Run",
+                crate::device_service::Command::Stop => "Stop",
+            })
+            .collect();
+        eprintln!("link DRAIN {} commands {:?} inbox={:p}", commands.len(), kinds, Arc::as_ptr(inbox));
     }
     // Output wire channels are display-addressed.
     // GUI channel ids are internal.
@@ -743,6 +811,7 @@ fn drain_writes(
         }
         state.pending.push((request_id, pending_entries));
         publish(shared, model, confirmed);
+        trace_records(&format!("SEND req={request_id} gesture={}", state.gesture_id), &records);
         let _ = session.send_set_batch(&records, request_id, state.gesture_id, false);
     }
     for action in pending_actions {
@@ -812,6 +881,19 @@ mod tests {
             mute_record(totalcontrol_core::ChannelId::Output(1), true, &order),
             totalcontrol_link::payload::channel_record(2, 7, 0x0002, 1.0)
         );
+    }
+
+    #[test]
+    fn a_mic_send_into_ph_uses_the_display_destination() {
+        // sel_out 0 is the Phones pair internally; display pair 3.
+        // The wire destination byte is 2 + display_pair*2 = 8.
+        let order = totalcontrol_link::project::display_order("Fireface UCX");
+        let (key, _) = volume_record(totalcontrol_core::ChannelId::Input(0), 0, 1.0, &order);
+        let mut expected = totalcontrol_link::payload::cell_level_record(6, 0, false, 0.0).0;
+        expected[3] = 0x40 | ((((0u8).count_ones() ^ 6u16.count_ones()) & 1) as u8) << 7;
+        assert_eq!(key[0], 0);
+        assert_eq!(key[1], 8, "destination byte must be display pair 3");
+        assert_eq!(key[2], 0, "source is mic 1");
     }
 
     #[test]
