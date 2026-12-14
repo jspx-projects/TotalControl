@@ -632,8 +632,12 @@ pub struct State {
     /// instead of snapping, the same way the VU meter does. Not consulted
     /// while `dragging` is true: the user's own drag already updates on
     /// every mouse event, so layering interpolation on top of that would
-    /// only add latency, not smoothness.
-    display: Option<MeterFrame>,
+    /// only add latency, not smoothness. Interior mutable because the
+    /// transition to a new external value is created in `draw`, which
+    /// runs on every frame; creating it only in the redraw-request
+    /// handler froze the cap forever once the meter bus went idle and
+    /// stopped scheduling redraws.
+    display: std::cell::RefCell<Option<MeterFrame>>,
     /// Latest meter frames read from the shared bus, updated on the canvas's
     /// own redraws and never through a view rebuild.
     bus: Option<BusState>,
@@ -783,7 +787,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     state.drag_pos = None;
                     state.drag_t = None;
                     state.last_drag_move = None;
-                    state.display = Some(MeterFrame::still(self.value));
+                    *state.display.borrow_mut() = Some(MeterFrame::still(self.value));
                     return self.on_select.as_ref().map(|on_select| {
                         canvas::Action::publish(on_select()).and_capture()
                     });
@@ -802,7 +806,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 // here rather than from whatever `display` was cached at
                 // before the drag started (which would show as a snap-back
                 // glitch the instant dragging ends).
-                state.display = Some(MeterFrame::still(released));
+                *state.display.borrow_mut() = Some(MeterFrame::still(released));
                 Some(canvas::Action::publish((self.on_release)()).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
@@ -945,9 +949,11 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     && self.meter.is_settling(*now);
 
                 if !state.dragging {
-                    let display = state
-                        .display
-                        .get_or_insert_with(|| MeterFrame::still(self.value));
+                    // Kept for the settling check; the transition itself
+                    // is (re)created in draw, which runs every frame even
+                    // when no redraw was scheduled from here.
+                    let mut display = state.display.borrow_mut();
+                    let display = display.get_or_insert_with(|| MeterFrame::still(self.value));
                     if paint_moved(display.value, self.value) {
                         *display = MeterFrame {
                             prev: display.at(*now),
@@ -1087,10 +1093,25 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
             let display_value = if state.dragging {
                 state.drag_t.map(t_to_vol).unwrap_or(self.value)
             } else {
-                state
-                    .display
-                    .map(|d| d.at_with(Instant::now(), CAP_INTERP_MS))
-                    .unwrap_or(self.value)
+                // Create the ease transition here, in draw: this runs on
+                // every frame the window redraws (Tick, bus, input), so
+                // an external value change always starts moving the cap
+                // even when no redraw was scheduled from the widget.
+                // Creating it only in the redraw-request handler froze
+                // the cap forever once the meter bus went idle.
+                let now = Instant::now();
+                let mut display = state.display.borrow_mut();
+                let display = display.get_or_insert_with(|| MeterFrame::still(self.value));
+                if paint_moved(display.value, self.value) {
+                    *display = MeterFrame {
+                        prev: display.at(now),
+                        value: self.value,
+                        peak: display.peak,
+                        peak_since: display.peak_since,
+                        since: now,
+                    };
+                }
+                display.at_with(now, CAP_INTERP_MS)
             };
             let marks_left = meter_x + METER_W * self.scale;
             let key = hash_of(|h| {
