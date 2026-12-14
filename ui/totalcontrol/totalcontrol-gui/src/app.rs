@@ -1233,6 +1233,30 @@ impl DeviceHandle {
         None
     }
 
+    /// Peak levels from the shared meter bus (TC client), in the
+    /// same internal channel order as the bus RMS values.  The
+    /// numeric readouts follow TotalMix in printing held peaks.
+    pub fn bus_input_peaks(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) => Some(d.meters().input_peaks.to_vec()),
+            _ => None,
+        }
+    }
+
+    pub fn bus_playback_peaks(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) => Some(d.meters().playback_peaks.to_vec()),
+            _ => None,
+        }
+    }
+
+    pub fn bus_output_peaks(&self) -> Option<Vec<f32>> {
+        match self {
+            DeviceHandle::Mirror(d) => Some(d.meters().output_peaks.to_vec()),
+            _ => None,
+        }
+    }
+
     /// Instantaneous playback OVR flags from the device, when it exposes
     /// them.  The meter service applies the consecutive count.
     pub fn device_playback_ovr(&self) -> Option<Vec<bool>> {
@@ -2805,6 +2829,14 @@ pub struct TotalControl {
     pub strength_playbacks: Vec<[Option<f32>; 2]>,
     pub strength_outputs: Vec<[Option<f32>; 2]>,
     pub strength_at: Instant,
+    /// Peak-hold ballistics for the numeric readouts.  TotalMix's
+    /// numeric level follows the peak field with hold, not the
+    /// RMS bar value: on noise it reads the peaks, several dB
+    /// above the RMS floor.  These anims are fed the peak levels;
+    /// the readout prints their held peak.
+    pub peak_inputs: Vec<MeterAnim>,
+    pub peak_playbacks: Vec<MeterAnim>,
+    pub peak_outputs: Vec<MeterAnim>,
     /// UCX FX bus meters: send and return.
     pub fx_meters: [MeterAnim; 2],
     /// UCX FX bus overload indicators: send and return.
@@ -3499,12 +3531,10 @@ const PEAK_RELEASE_START: f32 = 0.26;
 const PEAK_RELEASE_END: f32 = 0.06;
 const PEAK_RELEASE_MS: f32 = 260.0;
 
-/// The numeric strength readout from raw meter levels: the same
-/// values the bars draw, at the tick's instant.  The readout must
-/// not ride the bars' ballistics chain (attack/release smoothing
-/// sampled on the slow tick): TotalMix prints the meter word's
-/// own level, and a second smoothing stage read systematically
-/// off it on program material even when the bars matched.  A
+/// The numeric strength readout layout from meter levels.  The
+/// caller passes held peak levels: TotalMix's numeric level
+/// follows the peak field with hold, while its bar follows RMS,
+/// so the readout must not ride the RMS ballistics chain.  A
 /// linked pair carries its right-hand value in the left
 /// channel's `[1]` slot; split channels leave it empty.
 fn strength_from_levels(
@@ -3786,6 +3816,9 @@ fn new_with_device_handle(
         strength_inputs: vec![[None, None]; n_inputs],
         strength_playbacks: vec![[None, None]; n_playbacks],
         strength_outputs: vec![[None, None]; n_outputs],
+        peak_inputs: vec![MeterAnim::new(); n_inputs],
+        peak_playbacks: vec![MeterAnim::new(); n_playbacks],
+        peak_outputs: vec![MeterAnim::new(); n_outputs],
         strength_at: Instant::now(),
         fx_meters: [MeterAnim::new(), MeterAnim::new()],
         fx_overload: [false, false],
@@ -11470,17 +11503,66 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // The numerical strength fields read the tick's snapshot.  The
             // guard is shorter than the 250 ms metered tick so no tick is
             // skipped; the tick is their clock, not a second timer.
+            // Numeric readouts print held peaks, like TotalMix:
+            // its number follows the peak field with hold, while
+            // the bar follows RMS.  Feed the peak anims from the
+            // bus peak levels (falling back to the RMS levels
+            // where no peak source exists).
+            let in_peaks = trim_meter_levels(
+                &state
+                    .device
+                    .bus_input_peaks()
+                    .unwrap_or_else(|| in_levels.clone()),
+                &input_trims,
+            );
+            let pb_peaks = trim_meter_levels(
+                &state
+                    .device
+                    .bus_playback_peaks()
+                    .unwrap_or_else(|| pb_levels.clone()),
+                &playback_trims,
+            );
+            let out_peaks = state
+                .device
+                .bus_output_peaks()
+                .unwrap_or_else(|| out_levels.clone());
+            for (i, m) in state.peak_inputs.iter_mut().enumerate() {
+                m.step_elapsed(in_peaks.get(i).copied().unwrap_or(0.0));
+            }
+            for (i, m) in state.peak_playbacks.iter_mut().enumerate() {
+                m.step_elapsed(pb_peaks.get(i).copied().unwrap_or(0.0));
+            }
+            for (i, m) in state.peak_outputs.iter_mut().enumerate() {
+                m.step_elapsed(out_peaks.get(i).copied().unwrap_or(0.0));
+            }
             if state.strength_at.elapsed() >= Duration::from_millis(STRENGTH_READOUT_GUARD_MS) {
                 state.strength_at = Instant::now();
-                state.strength_inputs = strength_from_levels(&in_levels, |pair| {
-                    state.device.input_pair_linked(pair)
-                });
-                state.strength_playbacks = strength_from_levels(&pb_levels, |pair| {
-                    state.device.playback_linked(pair)
-                });
-                state.strength_outputs = strength_from_levels(&out_levels, |pair| {
-                    state.device.output_linked(pair)
-                });
+                if std::env::var_os("TOTALCONTROL_LOG_WRITES").is_some() {
+                    eprintln!(
+                        "strength connected={} in0rms={:?} in0pk={:?} in0hold={:?} pb0rms={:?} pb0pk={:?}",
+                        state.connected,
+                        in_levels.get(0),
+                        in_peaks.get(0),
+                        state.peak_inputs.first().map(|m| m.frame().peak),
+                        pb_levels.get(0),
+                        pb_peaks.get(0)
+                    );
+                }
+                let held = |anims: &[MeterAnim]| -> Vec<f32> {
+                    anims.iter().map(|m| m.frame().peak).collect()
+                };
+                state.strength_inputs =
+                    strength_from_levels(&held(&state.peak_inputs), |pair| {
+                        state.device.input_pair_linked(pair)
+                    });
+                state.strength_playbacks =
+                    strength_from_levels(&held(&state.peak_playbacks), |pair| {
+                        state.device.playback_linked(pair)
+                    });
+                state.strength_outputs =
+                    strength_from_levels(&held(&state.peak_outputs), |pair| {
+                        state.device.output_linked(pair)
+                    });
             }
             if state.osc_tx.is_some() {
                 notify_rme_meters(state);
@@ -14752,6 +14834,9 @@ fn switch_device(state: &mut TotalControl, target: DeviceTarget) -> Result<(), S
     state.strength_inputs = vec![[None, None]; state.device.inputs().len()];
     state.strength_playbacks = vec![[None, None]; state.device.playbacks().len()];
     state.strength_outputs = vec![[None, None]; state.device.outputs().len()];
+    state.peak_inputs = vec![MeterAnim::new(); state.device.inputs().len()];
+    state.peak_playbacks = vec![MeterAnim::new(); state.device.playbacks().len()];
+    state.peak_outputs = vec![MeterAnim::new(); state.device.outputs().len()];
     state.strength_at = Instant::now();
     state.fx_meters = [MeterAnim::new(), MeterAnim::new()];
     state.fx_overload = [false, false];

@@ -413,6 +413,7 @@ fn is_link_record(key: &totalcontrol_link::record::Key) -> bool {
 }
 
 fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value>) {
+    let started = Instant::now();
     let list: Vec<Record> = records.iter().map(|(k, v)| (*k, *v)).collect();
     let scene = totalcontrol_link::project::records_to_scene(model, &list);
     let names = snapshot_names(records);
@@ -424,7 +425,12 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
             .enumerate()
             .map(|(i, c)| format!("in{i}={:?}", c.volumes))
             .collect();
-        eprintln!("link PROJECT {}", slots.join(" "));
+        let an = scene.outputs.get(2).map(|o| o.volume);
+        eprintln!(
+            "link PROJECT {} outAN={an:?} publish_us={}",
+            slots.join(" "),
+            started.elapsed().as_micros()
+        );
     }
     let mut shared = shared.lock().unwrap();
     shared.scene = scene;
