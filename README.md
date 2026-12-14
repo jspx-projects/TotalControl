@@ -171,7 +171,7 @@ The repository contains separate works under different licenses:
   [LICENSE](LICENSE).
 - `ui/totalcontrol/totalcontrol-core` — **MIT**.
 - `ui/totalcontrol/totalcontrol-gui` and `ui/totalcontrol/totalcontrol-tui` — **GPL-3.0-only**.
-- `ui/totalcontrol/totalcontrol-server`, `totaldaemon`,
+- `ui/totalcontrol/totalcontrol-server`, `TotalControl-tray`,
   `totalcontrol-settings` and `totalcontrol-layout` — **GPL-3.0-only**.
 
 The UI notices are in [ui/totalcontrol/LICENSE](ui/totalcontrol/LICENSE) and

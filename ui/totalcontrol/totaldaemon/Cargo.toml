@@ -5,6 +5,10 @@ edition = "2021"
 description = "TotalControl Server tray entry: device and settings launcher"
 license = "GPL-3.0-only"
 
+[[bin]]
+name = "TotalControl-tray"
+path = "src/main.rs"
+
 [dependencies]
 iced = { version = "0.14", features = ["advanced", "canvas"] }
 ksni = { version = "0.3.7", features = ["blocking"] }

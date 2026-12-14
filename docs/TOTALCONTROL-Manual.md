@@ -259,18 +259,24 @@ or AppIndicator extension.
 
 ### TCS tray and settings
 
-TCS (TotalControl) is the user-space server that owns the device, the
-current mix, the startup policy and the Remote listeners. Its tray icon sits
-next to the TotalControl GUI icon in the panel; the two are separate entries.
+TotalControl is one app with three parts working together. You only ever
+see two of them: the tray icon in the panel, and the mixer window. The
+third part is the engine (TCS) running in the background between them. It
+owns the device, the current mix and the Remote listeners, and it has no
+window of its own.
 
-The tray starts TotalControl (TCS) automatically. TCS owns the device,
-the current mix, the startup policy and the Remote listeners, and it always
-runs: when no unit is present it waits. There is no separate Start or Stop
-action. Quit stops TCS cleanly, disconnects the GUI and Remote clients, then
-exits. TCS refuses to start without the tray, and stops when the tray exits:
-no tray means no server. Start TotalControl from the desktop entry or the
-session autostart. A server stopped by hand stays stopped until you select a
-unit or restart the tray.
+The tray is the app you start. At login it appears in the panel, starts the
+engine behind it, and the engine opens the mixer window. From then on the
+engine stays in charge: it waits when no unit is present, and it keeps the
+mixer window running as its own child window. Closing the mixer window
+leaves the tray and the engine running; tick the mixer's checkbox in the
+tray popup to bring the window back. Minimizing the mixer keeps it checked.
+
+Quitting the tray stops everything: the engine shuts down cleanly and the
+mixer window closes with it. Killing the engine by hand also closes the
+mixer, and the engine stays stopped until you select a unit in the tray or
+restart it. The engine refuses to run without the tray at all, so what you
+see in the panel is always the whole app: no tray, no engine, no mixer.
 
 Left click opens the TCS popup. The header's first line is **Connected**,
 **Disconnected** or **Startup mismatch**. Under **Connected** the second line
@@ -428,7 +434,7 @@ through TCS settings.
    `TOTALCONTROL_PORT` at `7010`, then start the tray:
 
    ```sh
-   TOTALCONTROL_HOST_IP=0.0.0.0 TOTALCONTROL_PORT=7010 totaldaemon
+   TOTALCONTROL_HOST_IP=0.0.0.0 TOTALCONTROL_PORT=7010 TotalControl-tray
    ```
 
    For a source build the supplied script takes the same variables:

@@ -63,29 +63,29 @@ for path in specs:
 print(f"preflight: {len(specs)} spec(s) parse as arrays")
 PY
 
-stop_daemon() {
-  pkill -TERM -x totaldaemon 2>/dev/null || true
+stop_tray() {
+  pkill -TERM -x 'TotalControl-tr' 2>/dev/null || true
   pkill -TERM -x totalcontrol-se 2>/dev/null || true
   local waited=0
-  while pgrep -x totaldaemon >/dev/null 2>&1 || pgrep -x totalcontrol-se >/dev/null 2>&1; do
+  while pgrep -x 'TotalControl-tr' >/dev/null 2>&1 || pgrep -x totalcontrol-se >/dev/null 2>&1; do
     if [ "$waited" -ge 10 ]; then
-      pkill -KILL -x totaldaemon 2>/dev/null || true
+      pkill -KILL -x 'TotalControl-tr' 2>/dev/null || true
       pkill -KILL -x totalcontrol-se 2>/dev/null || true
     fi
     sleep 0.25
     waited=$((waited + 1))
     if [ "$waited" -ge 40 ]; then
-      echo "daemon did not stop" >&2
+      echo "tray did not stop" >&2
       return 1
     fi
   done
 }
 
-start_daemon() {
+start_tray() {
   local log=$1
   # --fork detaches the daemon from this script's process tree so bash
   # does not wait for it at exit.
-  (cd "$UI" && setsid --fork nohup ./target/release/totaldaemon >"$log" 2>&1 < /dev/null &)
+  (cd "$UI" && setsid --fork nohup ./target/release/TotalControl-tray >"$log" 2>&1 < /dev/null &)
   disown -a 2>/dev/null || true
   # Readiness barrier: the settings socket answers a get.
   python3 - <<'PY'
@@ -124,7 +124,7 @@ cleanup() {
   CLEANED=1
   trap - EXIT INT TERM
   echo "=== cleanup: restore user state and restart TCS"
-  stop_daemon || true
+  stop_tray || true
   # Put the user's document and settings back first: a Device answer
   # legally saved the adopted state over $STATE during the trial, and
   # restore_state must load the user's document, not the adopted one.
@@ -136,7 +136,7 @@ cleanup() {
   fi
   "$TOOL" restore_state "$STATE" "$CARD" >"$WORKDIR/restore.log" 2>&1 \
     || echo "WARNING: restore_state failed; see $WORKDIR/restore.log"
-  start_daemon "$WORKDIR/final.daemon.log" || rc=1
+  start_tray "$WORKDIR/final.tray.log" || rc=1
   if ! python3 "$ROOT/tools/bench/ucx-mismatch-matrix/answer.py" --expect-clean \
       >"$WORKDIR/final-check.log" 2>&1; then
     echo "WARNING: final start is not clean; see $WORKDIR/final-check.log"
@@ -156,7 +156,7 @@ for spec in "$SPECS"/*.json; do
   fi
   TRIALS=$((TRIALS + 1))
   echo "=== $name"
-  stop_daemon || { echo "FAIL $name: daemon did not stop"; exit 1; }
+  stop_tray || { echo "FAIL $name: tray did not stop"; exit 1; }
   # Deterministic baseline for every trial: the previous trial's answer
   # may have saved a different document over $STATE.
   cp "$WORKDIR/state.tcstate.backup" "$STATE" || exit 1
@@ -166,7 +166,7 @@ for spec in "$SPECS"/*.json; do
     tail -8 "$WORKDIR/$name.prepare.log"
     exit 1
   fi
-  start_daemon "$WORKDIR/$name.daemon.log" || { echo "FAIL $name: daemon did not start"; exit 1; }
+  start_tray "$WORKDIR/$name.tray.log" || { echo "FAIL $name: tray did not start"; exit 1; }
   if ! python3 "$ROOT/tools/bench/ucx-mismatch-matrix/answer.py" "$CHOICES" \
       >"$WORKDIR/$name.answer.log" 2>&1; then
     echo "FAIL $name: answer/final check failed"
@@ -175,8 +175,8 @@ for spec in "$SPECS"/*.json; do
   fi
   cat "$WORKDIR/$name.answer.log"
   # Second start must be clean: no dialog, no sync_error.
-  stop_daemon || { echo "FAIL $name: daemon did not stop for second start"; exit 1; }
-  start_daemon "$WORKDIR/$name.second-daemon.log" || { echo "FAIL $name: second start failed"; exit 1; }
+  stop_tray || { echo "FAIL $name: tray did not stop for second start"; exit 1; }
+  start_tray "$WORKDIR/$name.second-tray.log" || { echo "FAIL $name: second start failed"; exit 1; }
   if ! python3 "$ROOT/tools/bench/ucx-mismatch-matrix/answer.py" --expect-clean \
       >"$WORKDIR/$name.second.log" 2>&1; then
     echo "FAIL $name: second start is not clean"

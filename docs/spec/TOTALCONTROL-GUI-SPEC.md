@@ -2525,10 +2525,15 @@ and is stored per unit.
 
 ## 16. TCS tray surface
 
-The TCS tray is a StatusNotifierItem with an iced popup. Starting the tray
-starts TotalControl (TCS). TCS always runs and waits while no unit is
-present; the tray has no user-visible stopped state. Quit stops TCS cleanly,
-disconnects the GUI and Remote clients, then exits.
+The TCS tray is the `TotalControl-tray` process: a StatusNotifierItem with an
+iced popup. It is an interactive tray applet, not a daemon. Starting the tray
+starts TotalControl (TCS) once; the tray starts it again only on an explicit
+unit selection and never restarts an exited server on its own. TCS requires
+the tray (see [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md)
+section 2) and waits while no unit is present. Quit stops TCS cleanly,
+disconnects the GUI and Remote clients, then exits. The server launches the
+same-host GUI as its child; the tray checkbox only launches, shows or hides
+it.
 
 The popup presents one TCS state: `Stopped` while the server is starting,
 `Starting <model>` during a switch, `Running`, `Mismatch`, `NoDevice` or

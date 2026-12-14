@@ -18,6 +18,8 @@ is defined in [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md).
 | Term | Meaning |
 |---|---|
 | TotalControl | The server product: the `totalcontrol` process and its tray surface. The abbreviation TCS survives only in compatibility identifiers (TCS-state, TCS settings, file names). |
+| Tray app | The `TotalControl-tray` process: the StatusNotifierItem surface the user sees and clicks. It is an interactive applet, not a daemon. |
+| Tray socket | `$XDG_RUNTIME_DIR/totalcontrol-server.sock`, the tray's single-instance socket. Its presence is the tray requirement the server checks. |
 | Unit | A Fireface present in the operating system, identified by model and serial. |
 | Identity | The model and serial pair of one unit. |
 | Unit key | The file-safe model and serial pair that names one unit's TCS-state. |
