@@ -3499,20 +3499,25 @@ const PEAK_RELEASE_START: f32 = 0.26;
 const PEAK_RELEASE_END: f32 = 0.06;
 const PEAK_RELEASE_MS: f32 = 260.0;
 
-/// Copy the current meter values into the slow M1 readout layout.  A linked
-/// pair carries its right-hand value in the left channel's `[1]` slot; split
-/// channels leave it empty.
-fn strength_snapshot(
-    meters: &[MeterAnim],
+/// The numeric strength readout from raw meter levels: the same
+/// values the bars draw, at the tick's instant.  The readout must
+/// not ride the bars' ballistics chain (attack/release smoothing
+/// sampled on the slow tick): TotalMix prints the meter word's
+/// own level, and a second smoothing stage read systematically
+/// off it on program material even when the bars matched.  A
+/// linked pair carries its right-hand value in the left
+/// channel's `[1]` slot; split channels leave it empty.
+fn strength_from_levels(
+    levels: &[f32],
     linked: impl Fn(usize) -> bool,
 ) -> Vec<[Option<f32>; 2]> {
-    meters
+    levels
         .iter()
         .enumerate()
-        .map(|(i, m)| {
-            let left = Some(m.frame().value);
+        .map(|(i, level)| {
+            let left = Some(*level);
             let right = if i % 2 == 0 && linked(i / 2) {
-                meters.get(i + 1).map(|r| r.frame().value)
+                levels.get(i + 1).copied().map(Some).unwrap_or(None)
             } else {
                 None
             };
@@ -10287,7 +10292,9 @@ fn note_submix_selected(state: &mut TotalControl) {
         let order = totalcontrol_link::addressing::DisplayOrder::from_pairs(
             state.device.output_display_order(),
         );
-        (order.display_pair(state.sel_out) * 2 + 2) as u8
+        // Wire destination byte: the pair's first destination
+        // block (display numbering) plus the hardware base of 2.
+        (order.dest_block(state.sel_out, 0) + 2) as u8
     };
     let _ = state.device.set_current_submix(dest);
 }
@@ -11465,13 +11472,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // skipped; the tick is their clock, not a second timer.
             if state.strength_at.elapsed() >= Duration::from_millis(STRENGTH_READOUT_GUARD_MS) {
                 state.strength_at = Instant::now();
-                state.strength_inputs = strength_snapshot(&state.input_meters, |pair| {
+                state.strength_inputs = strength_from_levels(&in_levels, |pair| {
                     state.device.input_pair_linked(pair)
                 });
-                state.strength_playbacks = strength_snapshot(&state.playback_meters, |pair| {
+                state.strength_playbacks = strength_from_levels(&pb_levels, |pair| {
                     state.device.playback_linked(pair)
                 });
-                state.strength_outputs = strength_snapshot(&state.output_meters, |pair| {
+                state.strength_outputs = strength_from_levels(&out_levels, |pair| {
                     state.device.output_linked(pair)
                 });
             }
@@ -24381,7 +24388,7 @@ mod tests {
         pitch_slider_max, ring_cushion_ns, max_stall_is_red,
         power_sum_output_meters, quantum_pending, rate_authority_target,
         reorder_pair_volumes, running_graph_quantum, save_workspace_to, solo_armed,
-        strength_snapshot, strip_params, strip_target_pair, sync_control_room_runtime,
+        strength_from_levels, strip_params, strip_target_pair, sync_control_room_runtime,
         temporary_group_exists, trim_factor, trim_meter_levels,
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
         ucx_urb_frames, update, zoom, AssignMenu, ChannelId, DeviceHandle,
@@ -25969,18 +25976,14 @@ mod tests {
     }
 
     #[test]
-    fn strength_snapshot_links_pairs_and_leaves_split_empty() {
-        let mut m = vec![MeterAnim::new(); 3];
-        m[0].step(0.5);
-        m[1].step(0.25);
-        m[2].step(0.1);
-        let v: Vec<f32> = m.iter().map(|m| m.frame().value).collect();
-        let snap = strength_snapshot(&m, |pair| pair == 0);
-        assert_eq!(snap[0], [Some(v[0]), Some(v[1])]);
-        assert_eq!(snap[1], [Some(v[1]), None]);
-        assert_eq!(snap[2], [Some(v[2]), None]);
-        let split = strength_snapshot(&m, |_| false);
-        assert_eq!(split[0], [Some(v[0]), None]);
+    fn strength_from_levels_links_pairs_and_leaves_split_empty() {
+        let levels = [0.5, 0.25, 0.1];
+        let snap = strength_from_levels(&levels, |pair| pair == 0);
+        assert_eq!(snap[0], [Some(0.5), Some(0.25)]);
+        assert_eq!(snap[1], [Some(0.25), None]);
+        assert_eq!(snap[2], [Some(0.1), None]);
+        let split = strength_from_levels(&levels, |_| false);
+        assert_eq!(split[0], [Some(0.5), None]);
     }
 
     #[test]

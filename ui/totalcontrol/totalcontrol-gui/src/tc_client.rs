@@ -798,7 +798,7 @@ fn session_loop(
         // newest map once.  A timeout flushes the tail so the
         // final value of a drag lands within one recv window.
         if publish_dirty
-            && (timed_out || last_publish.elapsed() >= Duration::from_millis(10))
+            && (timed_out || last_publish.elapsed() >= Duration::from_millis(4))
         {
             publish(&shared, &model, &records);
             publish_dirty = false;

@@ -40,10 +40,12 @@ fn hash_of(f: impl FnOnce(&mut std::collections::hash_map::DefaultHasher)) -> u6
 const INTERPOLATE_METERS: bool = true;
 
 /// How long a meter keyframe transition takes to visually settle.  It is
-/// deliberately a little longer than the idle tick (`TICK_IDLE`, 100 ms) so
-/// consecutive keyframes overlap and the canvas redraws continuously while
-/// a signal is live.
-const METER_INTERP_MS: f32 = 120.0;
+/// a little longer than the meter frame interval (`METER_FRAME_MS`,
+/// 67 ms) so consecutive keyframes overlap and the canvas redraws
+/// continuously while a signal is live.  The cap shares this easing;
+/// 80 ms keeps its trail behind a remote drag small without making
+/// meter motion steppy.
+const METER_INTERP_MS: f32 = 80.0;
 
 /// How often a moving bus-driven meter schedules its next canvas frame.
 /// Every frame is a whole-window present: the wgpu backend has no damage

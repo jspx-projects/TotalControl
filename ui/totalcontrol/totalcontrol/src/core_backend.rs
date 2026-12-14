@@ -14047,6 +14047,30 @@ mod tests {
     }
 
     #[test]
+    fn a_tc_client_solo_batch_reaches_the_device_and_the_blob() {
+        // The exact records the TC GUI sends for S on input 3
+        // while its Phones submix (internal pair 0, display
+        // destination blocks 6 and 7, wire dest bytes 8 and 9)
+        // is shown.  The pair is linked, so the served blob
+        // carries the flag on the base block only; that single
+        // record is what a TotalMix client receives and shows
+        // in its Phones view.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let base = cell_key(2, 8, 2, 0);
+        let right = cell_key(2, 9, 2, 0);
+        assert_eq!(base, [0x02, 0x08, 0x02, 0xc0]);
+        assert_eq!(right, [0x02, 0x09, 0x02, 0x40]);
+        let changed = backend.apply(&[(base, f32_value(64.0)), (right, f32_value(64.0))]);
+        assert_eq!(changed, vec![(base, f32_value(64.0))]);
+        assert!(backend.device_mut().solo_at(ChannelId::Input(2), 0).unwrap());
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(blob[&base], f32_value(64.0));
+    }
+
+    #[test]
     fn a_playback_cell_reaches_the_device() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;

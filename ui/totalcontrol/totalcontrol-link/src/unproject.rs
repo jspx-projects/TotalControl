@@ -187,10 +187,9 @@ fn cell_records(out: &mut Vec<Record>, scene: &Scene) {
             let vol = s.volumes.get(dest_pair).copied().unwrap_or(0.0);
             let pan = s.pans.get(dest_pair).copied().unwrap_or(0) as f32 / 100.0;
             // The model stores the send per internal pair; the wire
-            // addresses the display pair.
-            let wire_pair = order.display_pair(dest_pair);
+            // addresses the display destination block.
             for side in 0..2 {
-                let block = wire_pair * 2 + side;
+                let block = order.dest_block(dest_pair, side);
                 let srcs: &[usize] = if s.linked { &[s.base] } else { &[s.base, s.base + 1] };
                 for &src in srcs {
                     if has_override(src, block) {
