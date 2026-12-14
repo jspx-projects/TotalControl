@@ -695,7 +695,9 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                             canvas::Action::publish(on_select()).and_capture()
                         });
                     }
-                    state.pending_shift = Some((pos.y, locate(pos.y)));
+                    // A press grabs the cap where it is (see the plain
+                    // press below): the pending value is the current one.
+                    state.pending_shift = Some((pos.y, self.value));
                     return Some(canvas::Action::capture());
                 }
                 let pos = cursor.position_over(bounds)?;
@@ -719,10 +721,14 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 state.dragging = true;
                 state.last_drag_move = Some(now);
 
-                let value = locate(pos.y);
+                // Every press grabs the cap where it is: the drag is
+                // relative to the press point from the current value.
+                // A click on the track never jumps the fader to the
+                // clicked position. Nothing is published until the
+                // pointer actually moves.
                 state.drag_pos = Some(pos.y);
-                state.drag_t = Some(vol_to_t(value));
-                Some(canvas::Action::publish((self.on_press)(value, None)).and_capture())
+                state.drag_t = Some(vol_to_t(self.value));
+                Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if let Some((press_y, press_value)) = state.pending_shift {
