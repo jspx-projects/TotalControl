@@ -10,8 +10,8 @@
 //!
 //! The service is the running path: the device handle is moved onto the
 //! service thread and the UI keeps a mirror.  `TOTALCONTROL_DEVICE_SERVICE=0`
-//! selects the direct path (the UI owns the device and is the meter
-//! consumer); the test suite defaults to the direct path so it can exercise
+//! selects the in-process fixture (the UI owns the device and is
+//! the meter consumer); the test suite defaults to the fixture so it can exercise
 //! the backend without a service thread.
 
 #![allow(dead_code)]
@@ -853,6 +853,14 @@ impl RmeDevice for Mirror {
         Ok(())
     }
 
+    fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
+        // Forward the destination pair with the write.  The trait
+        // default would drop it and call set_solo, which has no
+        // per-destination wire form.
+        self.run_checked(move |d| d.set_solo_at(channel, pair, solo));
+        Ok(())
+    }
+
     fn solo(&self, channel: ChannelId) -> Result<bool, Error> {
         match channel {
             ChannelId::Input(i) => self.scene.inputs.get(i).map(|c| c.solo),
@@ -1438,8 +1446,8 @@ pub struct DeviceService {
 }
 
 /// Whether the device service owns the device.  The running application
-/// defaults to it; `TOTALCONTROL_DEVICE_SERVICE=0` selects the old direct path.
-/// Unit tests stay on the direct path unless they call
+/// defaults to it; `TOTALCONTROL_DEVICE_SERVICE=0` selects the in-process fixture.
+/// Unit tests stay on the fixture unless they call
 /// `attach_device_service` themselves, so the suite does not spawn a
 /// service thread per case.
 pub fn requested() -> bool {

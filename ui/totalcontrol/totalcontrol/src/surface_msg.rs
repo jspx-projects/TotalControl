@@ -7,7 +7,7 @@
 use totalcontrol_core::channel::{EqBandType, InputEq, InputLevel};
 use totalcontrol_core::{ChannelId, Dynamics, Echo, Reverb, Scene, Sensitivity};
 use totalcontrol_link::Recorder;
-use totalcontrol_link::payload::{block3_record, cell_record, channel_record};
+use totalcontrol_link::payload::{block3_record, channel_record};
 use totalcontrol_link::record::Record;
 
 use crate::mackie::MackieAction;
@@ -147,15 +147,6 @@ fn soloed(scene: &Scene, cid: ChannelId) -> bool {
     }
 }
 
-fn cell_flags_record(cid: ChannelId, dest_block: u8, flags: f32) -> Option<Record> {
-    let (src, pb) = match cid {
-        ChannelId::Input(i) => (i, false),
-        ChannelId::Playback(i) => (i, true),
-        ChannelId::Output(_) => return None,
-    };
-    Some(cell_record(dest_block, src as u8, pb, 2, flags))
-}
-
 /// Translate one surface message.  Sensor reads come from `scene`;
 /// records accumulate in `rec`; returned actions are (name, params)
 /// for the link action dispatch.
@@ -187,11 +178,9 @@ pub fn translate(
             if matches!(cid, ChannelId::Output(_)) {
                 let _ = rec.set_solo(*cid, *on);
             } else {
-                for side in 0..2u8 {
-                    if let Some(r) = cell_flags_record(*cid, (submix * 2) as u8 + side, if *on { 64.0 } else { 0.0 }) {
-                        rec.records.push(r);
-                    }
-                }
+                // The surface submix is a display pair; the
+                // Recorder converts it and flags both blocks.
+                let _ = rec.set_solo_at_display(*cid, submix, *on);
             }
         }
         Message::Gain(idx, v) => {
@@ -581,12 +570,7 @@ fn translate_toggle(
             if matches!(cid, ChannelId::Output(_)) {
                 let _ = rec.set_solo(cid, on);
             } else {
-                let _ = rec.set_solo_at(cid, submix, on);
-                for side in 0..2u8 {
-                    if let Some(r) = cell_flags_record(cid, (submix * 2) as u8 + side, if on { 64.0 } else { 0.0 }) {
-                        rec.records.push(r);
-                    }
-                }
+                let _ = rec.set_solo_at_display(cid, submix, on);
             }
         }
         RmeToggle::Phase(cid) => {

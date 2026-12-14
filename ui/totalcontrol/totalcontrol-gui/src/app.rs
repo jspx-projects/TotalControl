@@ -348,7 +348,7 @@ pub enum DeviceHandle {
     Mirror(crate::device_service::Mirror),
     /// A recording device for the link client: Mirror setter closures
     /// run against it and become link records/actions (slice 3).
-    LinkRecorder(crate::link_client::Recorder),
+    Recorder(crate::tc_client::Recorder),
 }
 
 impl DeviceHandle {
@@ -407,7 +407,7 @@ macro_rules! delegate {
     ($self:expr, $method:ident($($arg:expr),*)) => { match $self {
         DeviceHandle::Mock(d) => d.$method($($arg),*),
         DeviceHandle::Mirror(d) => d.$method($($arg),*),
-        DeviceHandle::LinkRecorder(d) => d.$method($($arg),*),
+        DeviceHandle::Recorder(d) => d.$method($($arg),*),
         DeviceHandle::ControlOnly(d) => d.backend.$method($($arg),*),
         #[cfg(feature = "alsa")]
         DeviceHandle::Fireface(d) => d.$method($($arg),*),
@@ -417,7 +417,7 @@ macro_rules! delegate {
     ($self:expr, $method:ident) => { match $self {
         DeviceHandle::Mock(d) => d.$method(),
         DeviceHandle::Mirror(d) => d.$method(),
-        DeviceHandle::LinkRecorder(d) => d.$method(),
+        DeviceHandle::Recorder(d) => d.$method(),
         DeviceHandle::ControlOnly(d) => d.backend.$method(),
         #[cfg(feature = "alsa")]
         DeviceHandle::Fireface(d) => d.$method(),
@@ -976,7 +976,7 @@ impl DeviceHandle {
                 }
             }
             DeviceHandle::Mirror(d) => d.info().kind,
-            DeviceHandle::LinkRecorder(_) => DeviceKind::MockUcx,
+            DeviceHandle::Recorder(_) => DeviceKind::MockUcx,
             DeviceHandle::ControlOnly(d) => d.kind,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => match d.model() {
@@ -1002,7 +1002,7 @@ impl DeviceHandle {
                 }
             }
             DeviceHandle::Mirror(d) => d.info().card_id.clone(),
-            DeviceHandle::LinkRecorder(_) => String::new(),
+            DeviceHandle::Recorder(_) => String::new(),
             DeviceHandle::ControlOnly(d) => d.audio_card_id(),
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.card_id(),
@@ -1113,7 +1113,7 @@ impl DeviceHandle {
                 DeviceKind::MockUcx
             }),
             DeviceHandle::Mirror(d) => d.info().target.clone(),
-            DeviceHandle::LinkRecorder(_) => DeviceTarget::kind_only(DeviceKind::MockUcx),
+            DeviceHandle::Recorder(_) => DeviceTarget::kind_only(DeviceKind::MockUcx),
             DeviceHandle::ControlOnly(d) => d.target(),
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => DeviceTarget::from_identity(d.identity()),
@@ -1152,7 +1152,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(d) => (0..n).map(|i| d.input_meter(i)).collect(),
             DeviceHandle::Mirror(d) => d.meters().inputs.to_vec(),
-            DeviceHandle::LinkRecorder(_) => vec![0.0; n],
+            DeviceHandle::Recorder(_) => vec![0.0; n],
             DeviceHandle::ControlOnly(_) => vec![0.0; n],
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.meters().unwrap_or_else(|| vec![0.0; n]),
@@ -1165,7 +1165,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(d) => (0..n).map(|i| d.playback_meter(i)).collect(),
             DeviceHandle::Mirror(d) => d.meters().playbacks.to_vec(),
-            DeviceHandle::LinkRecorder(_) => vec![0.0; n],
+            DeviceHandle::Recorder(_) => vec![0.0; n],
             DeviceHandle::ControlOnly(_) => vec![0.0; n],
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.playback_meters().unwrap_or_else(|| vec![0.0; n]),
@@ -1398,7 +1398,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(_) => true,
             DeviceHandle::Mirror(d) => d.info().input_meters.get(idx).copied().unwrap_or(false),
-            DeviceHandle::LinkRecorder(_) => false,
+            DeviceHandle::Recorder(_) => false,
             DeviceHandle::ControlOnly(_) => false,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => idx < d.inputs().len(),
@@ -1799,7 +1799,7 @@ impl DeviceHandle {
     pub fn set_sample_rate_idle(&mut self, rate: u32) -> Result<(), totalcontrol_core::Error> {
         match self {
             DeviceHandle::Mirror(d) => d.set_sample_rate_idle(rate),
-            DeviceHandle::LinkRecorder(d) => d.set_sample_rate_idle(rate).map(|_| ()),
+            DeviceHandle::Recorder(d) => d.set_sample_rate_idle(rate).map(|_| ()),
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(d) => d.set_sample_rate_idle(rate).map(|_| ()),
             #[cfg(feature = "alsa")]
@@ -1813,7 +1813,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(_) => true,
             DeviceHandle::Mirror(d) => d.info().has_sensitivity,
-            DeviceHandle::LinkRecorder(_) => true,
+            DeviceHandle::Recorder(_) => true,
             DeviceHandle::ControlOnly(_) => false,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(_) => false,
@@ -1835,7 +1835,7 @@ impl DeviceHandle {
         match self {
             DeviceHandle::Mock(_) => None,
             DeviceHandle::Mirror(d) => d.panel_selection(),
-            DeviceHandle::LinkRecorder(_) => None,
+            DeviceHandle::Recorder(_) => None,
             DeviceHandle::ControlOnly(_) => None,
             #[cfg(feature = "alsa")]
             DeviceHandle::Fireface(_) => None,
@@ -3281,30 +3281,29 @@ pub struct TotalControl {
     pub device_service: Option<crate::device_service::DeviceService>,
     pub device_updates: Option<std::sync::mpsc::Receiver<crate::device_service::Snapshot>>,
     /// Dialog instance this GUI presents as a TC client, if any.
-    pub link_dialog: Option<u64>,
+    pub tc_dialog: Option<u64>,
     /// Server-computed latency readouts as a TC client: (summary, breakdown).
-    pub link_latency_out: Option<(String, String)>,
-    pub link_latency_in: Option<(String, String)>,
+    pub tc_latency_out: Option<(String, String)>,
+    pub tc_latency_in: Option<(String, String)>,
     /// Settings-page revisions already applied from the link cache.
-    pub link_applied_revs: std::collections::HashMap<String, u64>,
-    /// The TCS link session in `--connect` mode.  Its thread publishes
-    /// scene generations the Tick handler pulls into the Mirror.
-    pub link: Option<crate::link_client::LinkHandle>,
+    pub tc_applied_revs: std::collections::HashMap<String, u64>,
+    /// The TC client session.  Its thread publishes scene
+    /// generations the Tick handler pulls into the Mirror.
+    pub tc_client: Option<crate::tc_client::TcClientHandle>,
     /// Present units plus the mock entry, as last reported by TCS.
-    /// Empty in direct operation.
-    pub link_present: Vec<totalcontrol_link::payload::DeviceIdentity>,
+    pub tc_present: Vec<totalcontrol_link::payload::DeviceIdentity>,
     /// Whether the served scene carries Main-bus sends. Gates the
     /// Main entry in the submix selector.
-    pub link_has_main: bool,
+    pub tc_has_main: bool,
     /// Device sample rate from TCS engine status, for the title.
     pub device_rate_hz: Option<u32>,
     /// TCS endpoint this GUI client connects to, for the title:
     /// `host:port` over TCP, `localhost` over the Unix socket.
-    pub link_endpoint_label: Option<String>,
+    pub tc_endpoint_label: Option<String>,
     /// The submix selector shows the Main bus instead of a hardware pair.
     pub show_main: bool,
     /// The unit TCS currently serves, as last reported by TCS.
-    pub link_served: Option<totalcontrol_link::payload::DeviceIdentity>,
+    pub tc_served: Option<totalcontrol_link::payload::DeviceIdentity>,
     /// Shared meter values for the canvases (stage 3).
     pub meter_bus: Option<std::sync::Arc<std::sync::Mutex<crate::device_service::MeterSnapshot>>>,
     /// The kernel driver's period floor (`urb_frames` for the UC), read at
@@ -3625,14 +3624,14 @@ pub fn new_with_device(
 /// The GUI opens no device. The bootstrap thread retries the
 /// handshake until TCS answers; until then the mirror shows the
 /// placeholder profile, disconnected.
-pub fn new_with_link(target: String) -> TotalControl {
+pub fn new_tc_client(target: String) -> TotalControl {
     let label = match target.strip_prefix("tcp://") {
         Some(rest) => rest.to_string(),
         None => "localhost".to_string(),
     };
-    let init = crate::link_client::client(&target);
+    let init = crate::tc_client::client(&target);
     let mut state = new_with_device_handle(init.device, false, None, Some(init.handle));
-    state.link_endpoint_label = Some(label);
+    state.tc_endpoint_label = Some(label);
     state
 }
 
@@ -3674,7 +3673,7 @@ fn new_with_device_handle(
     device: DeviceHandle,
     mock: bool,
     osc_config: Option<OscConfig>,
-    link: Option<crate::link_client::LinkHandle>,
+    tc_client: Option<crate::tc_client::TcClientHandle>,
 ) -> TotalControl {
     // The saved scene is loaded in `apply_startup_sync`, after the
     // preferences are known, so the UC mismatch prompt and the
@@ -3707,7 +3706,7 @@ fn new_with_device_handle(
     // Mock generates its own playback levels; the UCX has the driver's
     // IF5 OUT peaks.  The other real backends still need the PipeWire
     // sink monitor (see `pw_meter`).
-    let playback_tap = if link.is_some() || device.is_mock() || device.has_device_playback_meters() {
+    let playback_tap = if tc_client.is_some() || device.is_mock() || device.has_device_playback_meters() {
         pw_meter::PlaybackTap::disabled()
     } else {
         pw_meter::PlaybackTap::start()
@@ -3948,17 +3947,17 @@ fn new_with_device_handle(
         host_volume: None,
         device_service: None,
         device_updates: None,
-        link,
-        link_present: Vec::new(),
-        link_has_main: false,
+        tc_client,
+        tc_present: Vec::new(),
+        tc_has_main: false,
         device_rate_hz: None,
-        link_endpoint_label: None,
+        tc_endpoint_label: None,
         show_main: false,
-        link_served: None,
-        link_dialog: None,
-        link_latency_out: None,
-        link_latency_in: None,
-        link_applied_revs: std::collections::HashMap::new(),
+        tc_served: None,
+        tc_dialog: None,
+        tc_latency_out: None,
+        tc_latency_in: None,
+        tc_applied_revs: std::collections::HashMap::new(),
         meter_bus: None,
         // The mock stands for the stock driver.
         driver_floor: simulated.then_some(32),
@@ -3973,7 +3972,7 @@ fn new_with_device_handle(
     // TC client: the meter bus is the session's bus. Attach it
     // here; the device service attach that normally sets it never
     // runs against TCS.
-    if state.link.is_some() {
+    if state.tc_client.is_some() {
         if let DeviceHandle::Mirror(m) = &state.device {
             state.meter_bus = Some(m.meter_bus());
         }
@@ -3984,13 +3983,13 @@ fn new_with_device_handle(
 
 /// Attach the service for the running application.  Kept separate from
 /// `new_with_device` because startup sync (scene readback, mismatch check,
-/// meter tap) must run on the direct handle first.
+/// meter tap) must run on the fixture handle first.
 pub(crate) fn maybe_attach_device_service(state: &mut TotalControl) {
-    // A link session owns the write path: its own thread drains the
-    // command inbox and sends records to TCS.  Attaching the direct-path
-    // service would replace the link mirror with one whose commands
-    // nobody forwards.
-    if state.link.is_some() {
+    // A TC client session owns the write path: its own thread drains
+    // the command inbox and sends records to TCS.  Attaching the
+    // device service would replace the client mirror with one whose
+    // commands nobody forwards.
+    if state.tc_client.is_some() {
         return;
     }
     if crate::device_service::requested() {
@@ -3999,12 +3998,12 @@ pub(crate) fn maybe_attach_device_service(state: &mut TotalControl) {
 }
 
 /// Attach the audio-path service for a real kernel-driven device. The mock
-/// simulates its clock and needs no server calls, so it keeps the direct path.
+/// simulates its clock and needs no server calls, so it keeps the fixture path.
 /// Once attached, every sound-server call runs on the service's worker, never
 /// on the UI thread.
 pub(crate) fn maybe_attach_audio_path_service(state: &mut TotalControl) {
     // TC client: TCS owns the audio path. The GUI holds no local copy.
-    if state.link.is_some() {
+    if state.tc_client.is_some() {
         return;
     }
     if state.audio_path_service.is_some() {
@@ -4021,7 +4020,7 @@ pub(crate) fn maybe_attach_audio_path_service(state: &mut TotalControl) {
 /// false only when there is no service (the mock, or before attach), so the
 /// caller can fall back. With a service present the UI never waits.
 fn engine_intent(state: &TotalControl, intent: crate::audio_path_service::Intent) -> bool {
-    if let Some(link) = &state.link {
+    if let Some(link) = &state.tc_client {
         use crate::audio_path_service::Intent;
         match intent {
             Intent::DefaultRate(rate) => {
@@ -6541,7 +6540,7 @@ pub fn title(state: &TotalControl, _window: window::Id) -> String {
                 format!("{khz:.1}k")
             }
         });
-    let endpoint = match &state.link_endpoint_label {
+    let endpoint = match &state.tc_endpoint_label {
         Some(label) => format!(" @{label}"),
         None => String::new(),
     };
@@ -7037,6 +7036,40 @@ fn set_channel_solo(state: &mut TotalControl, cid: ChannelId, s: bool) {
             ChannelId::Output(_) => {}
         }
     }
+    if state.tc_client.is_some() {
+        // Solo rides the cell flags of the destination this strip
+        // shows (the selected submix, or Main).  A linked pair
+        // flags both members, like Mute flags both.
+        let dest = effective_output(state);
+        let _ = match cid {
+            ChannelId::Input(ch) => {
+                let pair = ch / 2;
+                let targets: &[ChannelId] = if state.device.input_pair_linked(pair) {
+                    &[ChannelId::Input(pair * 2), ChannelId::Input(pair * 2 + 1)]
+                } else {
+                    &[cid]
+                };
+                for target in targets {
+                    let _ = state.device.set_solo_at(*target, dest, s);
+                }
+                Ok(())
+            }
+            ChannelId::Playback(ch) => {
+                let pair = ch / 2;
+                let targets: &[ChannelId] = if state.device.playback_linked(pair) {
+                    &[ChannelId::Playback(pair * 2), ChannelId::Playback(pair * 2 + 1)]
+                } else {
+                    &[cid]
+                };
+                for target in targets {
+                    let _ = state.device.set_solo_at(*target, dest, s);
+                }
+                Ok(())
+            }
+            ChannelId::Output(ch) => state.device.set_output_solo(ch / 2, ch % 2, s),
+        };
+        return;
+    }
     let _ = match cid {
         ChannelId::Input(ch) => state.device.set_input_solo(ch / 2, ch % 2, s),
         ChannelId::Playback(ch) => state.device.set_playback_solo(ch / 2, ch % 2, s),
@@ -7223,7 +7256,7 @@ fn propagation_set(
     // GUI renders members from the individual records.  The temporary
     // fader group's membership is GUI-local until its sync lands, so
     // its fan-out stays as well.
-    if state.link.is_some() && link == sidebar::GroupLink::Solo {
+    if state.tc_client.is_some() && link == sidebar::GroupLink::Solo {
         return HashSet::new();
     }
     let mut set = HashSet::new();
@@ -7233,7 +7266,7 @@ fn propagation_set(
     if link == sidebar::GroupLink::Fader {
         set.extend(temporary_group_peers(state, cid));
     }
-    if state.link.is_some() && link == sidebar::GroupLink::Fader {
+    if state.tc_client.is_some() && link == sidebar::GroupLink::Fader {
         return set;
     }
     for g in &state.groups {
@@ -7251,16 +7284,16 @@ fn propagation_set(
 }
 
 /// Send one action to TCS as a TC client.  No-op without a session.
-fn link_action(state: &TotalControl, name: &str, params: serde_json::Value) {
-    if let Some(link) = &state.link {
+fn tc_action(state: &TotalControl, name: &str, params: serde_json::Value) {
+    if let Some(link) = &state.tc_client {
         link.action(name, params);
     }
 }
 
 /// Reset Mix as a TC client: the server runs the reset transition.
-fn link_reset_mix(state: &mut TotalControl, kind: ResetMix) {
+fn tc_reset_mix(state: &mut TotalControl, kind: ResetMix) {
     match kind {
-        ResetMix::ResetNames => link_action(state, "reset_names", serde_json::json!({})),
+        ResetMix::ResetNames => tc_action(state, "reset_names", serde_json::json!({})),
         code => {
             let code = match code {
                 ResetMix::StraightToMain => 3000,
@@ -7274,7 +7307,7 @@ fn link_reset_mix(state: &mut TotalControl, kind: ResetMix) {
                 ResetMix::TotalReset => 5002,
                 ResetMix::ResetNames => unreachable!(),
             };
-            link_action(state, "reset_mix", serde_json::json!({ "code": code }));
+            tc_action(state, "reset_mix", serde_json::json!({ "code": code }));
         }
     }
 }
@@ -7285,7 +7318,7 @@ fn apply_group_edit(
     link: sidebar::GroupLink,
     members: Vec<ChannelId>,
 ) {
-    if state.link.is_some() {
+    if state.tc_client.is_some() {
         let kind = match link {
             sidebar::GroupLink::Mute => "mute",
             sidebar::GroupLink::Solo => "solo",
@@ -7299,7 +7332,7 @@ fn apply_group_edit(
                 ChannelId::Output(i) => serde_json::json!([2, i]),
             })
             .collect();
-        link_action(
+        tc_action(
             state,
             "group_set_members",
             serde_json::json!({ "kind": kind, "slot": group, "members": members }),
@@ -10230,7 +10263,7 @@ fn selected_output_channel(state: &TotalControl) -> usize {
 /// shows the same one. One write path for every selection source:
 /// picker, strip click, free-target routing, Main entry.
 fn note_submix_selected(state: &mut TotalControl) {
-    if state.link.is_none() {
+    if state.tc_client.is_none() {
         return;
     }
     let dest = if state.show_main {
@@ -10367,13 +10400,13 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
             ))
         })
     };
-    state.link_latency_out = lat("latency_out");
-    state.link_latency_in = lat("latency_in");
+    state.tc_latency_out = lat("latency_out");
+    state.tc_latency_in = lat("latency_in");
 }
 
 /// Pull one link session publication into the application state:
 /// mirror scene, snapshot names, TCS settings cache, dialog offer.
-fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkUpdate) {
+fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::TcClientUpdate) {
     // Control Room assignments are served state. The GUI-local copy
     // follows the served unit across switches; a stale assignment
     // from the previous unit mislabels Main and the phones slots.
@@ -10385,21 +10418,21 @@ fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkU
         state.assign[3] = s.phones_2_out;
         state.assign[4] = s.phones_3_out;
         state.assign[5] = s.phones_4_out;
-        state.link_has_main = !update.scene.main_sends.is_empty();
-        if !state.link_has_main {
+        state.tc_has_main = !update.scene.main_sends.is_empty();
+        if !state.tc_has_main {
             state.show_main = false;
         }
     }
     if !update.units.is_empty() {
-        state.link_present = update.units.clone();
+        state.tc_present = update.units.clone();
     }
     if let Some(endpoint) = &update.endpoint {
         if !endpoint.is_empty() {
-            state.link_endpoint_label = Some(endpoint.clone());
+            state.tc_endpoint_label = Some(endpoint.clone());
         }
     }
-    if update.served.is_some() || state.link.is_some() {
-        state.link_served = update.served.clone();
+    if update.served.is_some() || state.tc_client.is_some() {
+        state.tc_served = update.served.clone();
     }
     if let DeviceHandle::Mirror(m) = &mut state.device {
         let info = update.info.clone().unwrap_or_else(|| m.info().clone());
@@ -10428,10 +10461,10 @@ fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkU
     }
     state.snapshot_names = update.snapshot_names;
     for (page, (revision, data)) in &update.settings {
-        if state.link_applied_revs.get(page).copied().unwrap_or(0) >= *revision {
+        if state.tc_applied_revs.get(page).copied().unwrap_or(0) >= *revision {
             continue;
         }
-        state.link_applied_revs.insert(page.clone(), *revision);
+        state.tc_applied_revs.insert(page.clone(), *revision);
         match page.as_str() {
             "startup" => {
                 match data.get("policy").and_then(|v| v.as_str()) {
@@ -10495,7 +10528,7 @@ fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkU
     }
     match &update.dialog {
         Some((id, page, payload)) if page == "mismatch" => {
-            if state.startup_mismatch.is_none() && state.link_dialog.is_none() {
+            if state.startup_mismatch.is_none() && state.tc_dialog.is_none() {
                 let mut items = Vec::new();
                 if let Some(groups) = payload.get("groups").and_then(|v| v.as_array()) {
                     for group in groups {
@@ -10518,15 +10551,15 @@ fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkU
                     ucx_dump: None,
                     device_scene: None,
                 });
-                state.link_dialog = Some(*id);
-                if let Some(link) = &state.link {
+                state.tc_dialog = Some(*id);
+                if let Some(link) = &state.tc_client {
                     link.dialog_accept(*id);
                 }
             }
         }
         _ => {
-            if state.link_dialog.is_some() {
-                state.link_dialog = None;
+            if state.tc_dialog.is_some() {
+                state.tc_dialog = None;
                 state.startup_mismatch = None;
             }
         }
@@ -10546,34 +10579,34 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         return Task::none();
     }
     // TC client: undo/redo and Reset Mix are server actions.
-    if state.link.is_some() {
+    if state.tc_client.is_some() {
         match &message {
             Message::Undo => {
                 state.undo_gesture = None;
-                link_action(state, "undo", serde_json::json!({}));
+                tc_action(state, "undo", serde_json::json!({}));
                 return Task::none();
             }
             Message::Redo => {
                 state.undo_gesture = None;
-                link_action(state, "redo", serde_json::json!({}));
+                tc_action(state, "redo", serde_json::json!({}));
                 return Task::none();
             }
             Message::ResetMix(kind) => {
                 state.options_menu = OptionsMenu::Closed;
                 let kind = *kind;
-                link_reset_mix(state, kind);
+                tc_reset_mix(state, kind);
                 return Task::none();
             }
             Message::MismatchUseTotalcontrol
             | Message::MismatchUseDevice
             | Message::MismatchAlwaysTotalcontrol => {
-                if let Some(id) = state.link_dialog.take() {
+                if let Some(id) = state.tc_dialog.take() {
                     let choice = match &message {
                         Message::MismatchUseDevice => "device",
                         Message::MismatchAlwaysTotalcontrol => "always",
                         _ => "totalcontrol",
                     };
-                    if let Some(link) = &state.link {
+                    if let Some(link) = &state.tc_client {
                         link.dialog_answer(id, choice);
                     }
                 }
@@ -10586,7 +10619,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     // Link settings sync classification, taken before the match below
     // moves fields out of the message.
     #[derive(PartialEq)]
-    enum LinkSync {
+    enum TcSync {
         None,
         GetStartup,
         GetOscMidi,
@@ -10595,21 +10628,21 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Midi,
         Arc,
     }
-    let link_sync = if state.link.is_some() {
+    let tc_sync = if state.tc_client.is_some() {
         match &message {
-            Message::OptionsSettings | Message::ToggleSettings => LinkSync::GetStartup,
-            Message::OptionsMidiOsc | Message::ToggleMidiOsc => LinkSync::GetOscMidi,
+            Message::OptionsSettings | Message::ToggleSettings => TcSync::GetStartup,
+            Message::OptionsMidiOsc | Message::ToggleMidiOsc => TcSync::GetOscMidi,
             Message::SetSyncDirection(_)
             | Message::SetAlwaysInitDevice(_)
             | Message::SetOvrSamples(_)
             | Message::SetAudioPerformance(_)
-            | Message::SetAudioPerfMaxSleep(_) => LinkSync::Startup,
+            | Message::SetAudioPerfMaxSleep(_) => TcSync::Startup,
             Message::SetOscEnabled(_)
             | Message::SetOscMode(_)
             | Message::OscRecvPortChanged(_)
             | Message::OscSendPortChanged(_)
-            | Message::OscSendHostChanged(_) => LinkSync::Osc,
-            Message::SetArcEnabled(_) | Message::SetArcDevice(_) => LinkSync::Arc,
+            | Message::OscSendHostChanged(_) => TcSync::Osc,
+            Message::SetArcEnabled(_) | Message::SetArcDevice(_) => TcSync::Arc,
             Message::SetControllersEnabled(_)
             | Message::ToggleControllerLog
             | Message::SetControllerIn(_, _)
@@ -10617,11 +10650,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             | Message::SetControllerProtocol(_, _)
             | Message::SetControllerOption { .. }
             | Message::SetControllerAssignment { .. }
-            | Message::ResetControllerKeys(_) => LinkSync::Midi,
-            _ => LinkSync::None,
+            | Message::ResetControllerKeys(_) => TcSync::Midi,
+            _ => TcSync::None,
         }
     } else {
-        LinkSync::None
+        TcSync::None
     };
     // A host change whose confirming snapshot never arrived (a rejected
     // command, or a stopped service) must not capture a later snapshot.
@@ -11014,8 +11047,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::Tick => {
             // TC client: pull the session thread's newest scene into the
             // Mirror.  The update stream carries nothing in this mode.
-            if state.link.is_some() {
-                let export = state.link.as_ref().and_then(|l| l.take_export());
+            if state.tc_client.is_some() {
+                let export = state.tc_client.as_ref().and_then(|l| l.take_export());
                 if let Some(document) = export {
                     if let Some(path) = workspace_save_dialog(state) {
                         if let Err(e) = std::fs::write(&path, document) {
@@ -11023,9 +11056,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         }
                     }
                 }
-                let update = state.link.as_ref().and_then(|l| l.take_update());
+                let update = state.tc_client.as_ref().and_then(|l| l.take_update());
                 if let Some(update) = update {
-                    apply_link_update(state, update);
+                    apply_tc_client_update(state, update);
                     // Remote-originated movement counts as activity:
                     // keep the fast tick alive while it streams.
                     state.last_activity = Instant::now();
@@ -11181,8 +11214,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // on screen even after the UC appeared.
                 let fallback_mock = state.device.is_mock() && !state.explicit_mock;
                 // A TC client never opens a device: TCS owns it. The
-                // reconnect block below is direct-path only.
-                if state.link.is_none()
+                // reconnect block below belongs to the test fixture only.
+                if state.tc_client.is_none()
                     && (!state.connected || fallback_mock)
                     && !state.explicit_mock
                 {
@@ -11606,7 +11639,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // TC client: every selection is the same switch request
             // to TCS, real device or mock. TCS arbitrates, closes
             // every session at the epoch bump, and clients resync.
-            if state.link.is_some() {
+            if state.tc_client.is_some() {
                 // Re-selecting the served unit is a no-op. It heads
                 // the picker list only so the current device is
                 // always visible there.
@@ -11616,7 +11649,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     DeviceKind::MockUcx | DeviceKind::MockUc | DeviceKind::MockBabyfaceClassic
                 );
                 if state
-                    .link_served
+                    .tc_served
                     .as_ref()
                     .is_some_and(|s| s.serial == tserial && s.mock == tmock)
                 {
@@ -11632,7 +11665,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     DeviceKind::BabyfaceClassic => ("babyface-classic", false),
                     DeviceKind::Fireface | DeviceKind::Digiface => ("auto", false),
                 };
-                link_action(
+                tc_action(
                     state,
                     "switch_unit",
                     serde_json::json!({
@@ -13427,7 +13460,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::CloseWorkspace => state.workspace_menu = WorkspaceMenu::Closed,
         Message::WorkspaceOpen => {
             state.workspace_menu = WorkspaceMenu::Closed;
-            if state.link.is_some() {
+            if state.tc_client.is_some() {
                 if let Some(path) = workspace_open_dialog(state) {
                     match std::fs::read_to_string(&path) {
                         Ok(text) => {
@@ -13436,9 +13469,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                                 .and_then(|v| v.as_object().map(|o| o.contains_key("mixer")))
                                 .unwrap_or(false);
                             if typed {
-                                link_action(state, "apply_scene", serde_json::json!({ "document": text }));
+                                tc_action(state, "apply_scene", serde_json::json!({ "document": text }));
                             } else if let Ok(scene) = Scene::from_json(&text) {
-                                link_action(
+                                tc_action(
                                     state,
                                     "apply_scene_records",
                                     serde_json::json!({ "blob_hex": totalcontrol_link::recorder::scene_blob_hex(&scene) }),
@@ -13459,8 +13492,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::WorkspaceSave => {
             state.workspace_menu = WorkspaceMenu::Closed;
-            if state.link.is_some() {
-                link_action(state, "export_scene", serde_json::json!({}));
+            if state.tc_client.is_some() {
+                tc_action(state, "export_scene", serde_json::json!({}));
                 return Task::none();
             }
             if let Some(path) = state.workspace_path.clone() {
@@ -13475,8 +13508,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::WorkspaceSaveAs => {
             state.workspace_menu = WorkspaceMenu::Closed;
-            if state.link.is_some() {
-                link_action(state, "export_scene", serde_json::json!({}));
+            if state.tc_client.is_some() {
+                tc_action(state, "export_scene", serde_json::json!({}));
                 return Task::none();
             }
             if let Some(path) = workspace_save_dialog(state) {
@@ -13518,8 +13551,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SetSurround51(on) => {
             state.surround_51 = on;
             state.host_dirty = true;
-            if state.link.is_some() {
-                link_action(state, "set_surround", serde_json::json!({ "which": 51, "on": on }));
+            if state.tc_client.is_some() {
+                tc_action(state, "set_surround", serde_json::json!({ "which": 51, "on": on }));
             } else {
                 sync_surround_bridge(state);
             }
@@ -13527,8 +13560,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SetSurround71(on) => {
             state.surround_71 = on;
             state.host_dirty = true;
-            if state.link.is_some() {
-                link_action(state, "set_surround", serde_json::json!({ "which": 71, "on": on }));
+            if state.tc_client.is_some() {
+                tc_action(state, "set_surround", serde_json::json!({ "which": 71, "on": on }));
             } else {
                 sync_surround_bridge(state);
             }
@@ -13865,7 +13898,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::EnginePoll => {
-            if state.link.is_some() {
+            if state.tc_client.is_some() {
                 return Task::none();
             }
             // Off the UI thread: the graph read and the `pactl` probes
@@ -14320,16 +14353,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     *slot = name.clone();
                     state.workspace_dirty = true;
                 }
-                if let Some(link) = &state.link {
+                if let Some(link) = &state.tc_client {
                     link.rename_snapshot(n - 1, &name);
                 }
             }
         }
         Message::SnapshotClicked(n) => {
-            if state.link.is_some() {
+            if state.tc_client.is_some() {
                 state.active_snapshot = Some(n as usize);
                 state.snapshot_dirty = false;
-                link_action(state, "snapshot_recall", serde_json::json!({ "slot": n as usize - 1 }));
+                tc_action(state, "snapshot_recall", serde_json::json!({ "slot": n as usize - 1 }));
                 return Task::none();
             }
             state.active_snapshot = Some(n as usize);
@@ -14347,9 +14380,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             notify_osc_raw(state, "/snapshot/active", vec![OscType::Int(n as i32)]);
         }
         Message::SnapshotStore => {
-            if state.link.is_some() {
+            if state.tc_client.is_some() {
                 if let Some(n) = state.active_snapshot {
-                    link_action(state, "snapshot_store", serde_json::json!({ "slot": n - 1 }));
+                    tc_action(state, "snapshot_store", serde_json::json!({ "slot": n - 1 }));
                     state.snapshot_dirty = false;
                 }
                 return Task::none();
@@ -14414,13 +14447,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         g.fader_linked
                     }
                 };
-                if state.link.is_some() {
+                if state.tc_client.is_some() {
                     let kind = match link {
                         sidebar::GroupLink::Mute => "mute",
                         sidebar::GroupLink::Solo => "solo",
                         sidebar::GroupLink::Fader => "fader",
                     };
-                    link_action(
+                    tc_action(
                         state,
                         "group_link",
                         serde_json::json!({ "kind": kind, "slot": idx, "on": on }),
@@ -14433,15 +14466,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             log::debug!("groups: clear");
             state.groups = Default::default();
             state.group_edit = None;
-            if state.link.is_some() {
+            if state.tc_client.is_some() {
                 for kind in ["mute", "solo", "fader"] {
                     for slot in 0..4 {
-                        link_action(
+                        tc_action(
                             state,
                             "group_set_members",
                             serde_json::json!({ "kind": kind, "slot": slot, "members": [] }),
                         );
-                        link_action(
+                        tc_action(
                             state,
                             "group_link",
                             serde_json::json!({ "kind": kind, "slot": slot, "on": false }),
@@ -14453,9 +14486,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::GroupFlash => state.group_flash = !state.group_flash,
         Message::LayoutClicked(n) => {
-            if state.link.is_some() {
+            if state.tc_client.is_some() {
                 state.active_layout = Some(n as usize);
-                link_action(state, "layout_recall", serde_json::json!({ "slot": n as usize - 1 }));
+                tc_action(state, "layout_recall", serde_json::json!({ "slot": n as usize - 1 }));
                 return Task::none();
             }
             state.active_layout = Some(n as usize);
@@ -14469,9 +14502,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::LayoutStore => {
-            if state.link.is_some() {
+            if state.tc_client.is_some() {
                 if let Some(n) = state.active_layout {
-                    link_action(state, "layout_store", serde_json::json!({ "slot": n - 1 }));
+                    tc_action(state, "layout_store", serde_json::json!({ "slot": n - 1 }));
                 }
                 return Task::none();
             }
@@ -14495,21 +14528,21 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
     notify_controllers(state);
     // TC client: settings rows write the TCS settings plane.  The local
     // handlers above already updated the display state.
-    if state.link.is_some() {
-        match &link_sync {
-            LinkSync::GetStartup => {
-                if let Some(link) = &state.link {
+    if state.tc_client.is_some() {
+        match &tc_sync {
+            TcSync::GetStartup => {
+                if let Some(link) = &state.tc_client {
                     link.settings_get("startup");
                     link.settings_get("audio_engine");
                 }
             }
-            LinkSync::GetOscMidi => {
-                if let Some(link) = &state.link {
+            TcSync::GetOscMidi => {
+                if let Some(link) = &state.tc_client {
                     link.settings_get("osc");
                     link.settings_get("midi");
                 }
             }
-            LinkSync::Startup => {
+            TcSync::Startup => {
                 let policy = if state.always_init_device {
                     "totalcontrol"
                 } else {
@@ -14518,7 +14551,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         SyncDirection::DeviceToGui => "device",
                     }
                 };
-                if let Some(link) = &state.link {
+                if let Some(link) = &state.tc_client {
                     link.settings_set(
                         "startup",
                         serde_json::json!({
@@ -14530,8 +14563,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     );
                 }
             }
-            LinkSync::Osc => {
-                if let Some(link) = &state.link {
+            TcSync::Osc => {
+                if let Some(link) = &state.tc_client {
                     link.settings_set(
                         "osc",
                         serde_json::json!({
@@ -14544,8 +14577,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     );
                 }
             }
-            LinkSync::Arc => {
-                if let Some(link) = &state.link {
+            TcSync::Arc => {
+                if let Some(link) = &state.tc_client {
                     link.settings_set(
                         "arc",
                         serde_json::json!({
@@ -14555,16 +14588,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     );
                 }
             }
-            LinkSync::Midi => {
+            TcSync::Midi => {
                 if let Ok(change) =
                     serde_json::to_value(&state.controller_settings)
                 {
-                    if let Some(link) = &state.link {
+                    if let Some(link) = &state.tc_client {
                         link.settings_set("midi", change);
                     }
                 }
             }
-            LinkSync::None => {}
+            TcSync::None => {}
         }
     }
     Task::none()
@@ -14860,9 +14893,9 @@ pub fn tick_interval(state: &TotalControl) -> Duration {
     if state.window_hidden {
         TICK_HIDDEN
     } else if state
-        .link
+        .tc_client
         .as_ref()
-        .is_some_and(|link| link.has_pending_update())
+        .is_some_and(|client| client.has_pending_update())
     {
         // A TCS-originated change is waiting. Pull it now, not at
         // readout pace; remote drags must track like local ones.
@@ -14899,6 +14932,18 @@ pub fn subscription(state: &TotalControl) -> Subscription<Message> {
         // this edge is what starts them again on the next transient.
         subs.push(
             Subscription::run(crate::device_service::meter_stream).map(|_| Message::MeterWake),
+        );
+    }
+    // The TC client session publishes scenes and meter activity the
+    // same way.  A published scene wakes a Tick at once (a TM drag
+    // reaches the faders on the next frame, not at the idle readout
+    // pace); new meter activity wakes the canvases.
+    if state.tc_client.is_some() {
+        subs.push(
+            Subscription::run(crate::tc_client::update_stream).map(|_| Message::Tick),
+        );
+        subs.push(
+            Subscription::run(crate::tc_client::meter_stream).map(|_| Message::MeterWake),
         );
     }
     // Another app (or `pw-metadata` by hand) can change the graph clock;
@@ -14941,7 +14986,7 @@ pub fn subscription(state: &TotalControl) -> Subscription<Message> {
     subs.push(crate::tray::subscription().map(Message::Tray));
     // Only running when `--osc` was passed — see `osc.rs`. TC client
     // hosts OSC and MIDI in TCS; no local engines run here.
-    if state.link.is_none() {
+    if state.tc_client.is_none() {
         if let Some(config) = &state.osc_config {
             subs.push(Subscription::run_with(*config, osc::worker));
         }
@@ -18243,8 +18288,8 @@ fn rtl_block_lines(
 /// and UC, the symmetric unit half on UCX IF5. Every buffer is counted once.
 fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Message> {
     let scale = state.ui_scale;
-    if state.link.is_some() {
-        if let Some((summary, breakdown)) = &state.link_latency_out {
+    if state.tc_client.is_some() {
+        if let Some((summary, breakdown)) = &state.tc_latency_out {
             return rtl_block(summary.clone(), breakdown.clone(), theme::text_sec(), scale);
         }
     }
@@ -18319,8 +18364,8 @@ fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Mess
 /// `snd_pcm_delay` is added on top. Unmeasured rates show no value.
 fn latency_in_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Message> {
     let scale = state.ui_scale;
-    if state.link.is_some() {
-        return match &state.link_latency_in {
+    if state.tc_client.is_some() {
+        return match &state.tc_latency_in {
             Some((summary, breakdown)) => {
                 rtl_block_lines(summary.clone(), breakdown.clone(), 2.0, theme::text_sec(), scale)
             }
@@ -18617,7 +18662,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     // Flat fields, like everything else in the bar: this was the bar's
     // only boxed element (a `chip`), and read as dropped into the corner.
     let mut out_labels = state.display_pair_labels();
-    if state.link_has_main {
+    if state.tc_has_main {
         out_labels.push("Main".to_string());
     }
     let out_labels_pick = out_labels.clone();
@@ -18635,12 +18680,16 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         .device_target
         .clone()
         .unwrap_or_else(|| state.device.target());
-    // The picker lists the active device first, marked by being the
-    // current value, then every alternative. As a TC client the list
-    // comes from TCS: the served unit first, then every other
-    // present unit plus the mock unit. In direct operation it lists
-    // the open device first, then present devices other than it,
-    // plus the simulations, which are always selectable there.
+    // The picker lists the active device first, then every
+    // alternative.  The list comes from TCS: the served unit
+    // first, then every other present unit plus the mock unit.
+    // In the test fixture path it lists the open device first,
+    // then present devices other than it, plus the simulations.
+    // The collapsed box shows the first entry, so the first entry
+    // is also the selected value passed to the widget below:
+    // passing a separately computed current label (the persisted
+    // target) could name a string that is not in the list at all,
+    // and the collapsed box then showed nothing recognisable.
     let identity_target = |u: &totalcontrol_link::payload::DeviceIdentity| DeviceTarget {
         kind: if u.mock {
             DeviceKind::MockUcx
@@ -18650,18 +18699,19 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
         serial: (!u.serial.is_empty()).then(|| u.serial.clone()),
         incompatible: false,
     };
-    let mut targets: Vec<DeviceTarget> = if state.link.is_some() {
+    let mut targets: Vec<DeviceTarget> = if state.tc_client.is_some() {
         let mut t: Vec<DeviceTarget> = state
-            .link_served
+            .tc_served
             .as_ref()
             .map(|u| vec![identity_target(u)])
             .unwrap_or_default();
+        let served_label = t.first().map(DeviceTarget::menu_label);
         t.extend(
             state
-                .link_present
+                .tc_present
                 .iter()
-                .filter(|u| Some(*u) != state.link_served.as_ref())
-                .map(|u| identity_target(u)),
+                .map(|u| identity_target(u))
+                .filter(|target| Some(&target.menu_label()) != served_label.as_ref()),
         );
         t
     } else {
@@ -18686,7 +18736,14 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     let device_labels: Vec<String> = targets.iter().map(DeviceTarget::menu_label).collect();
     let targets_for_pick = targets.clone();
     let current_incompatible = current_target.incompatible;
-    let picker = pick_list(device_labels, Some(current_target.menu_label()), move |label| {
+    // The served (or open) unit heads the list, and it is the
+    // selected value: the collapsed box shows it, and the opened
+    // list shows it first.
+    let selected_label = device_labels
+        .first()
+        .cloned()
+        .unwrap_or_else(|| current_target.menu_label());
+    let picker = pick_list(device_labels, Some(selected_label), move |label| {
         let target = targets_for_pick
             .iter()
             .find(|target| target.menu_label() == label)
@@ -24292,7 +24349,7 @@ fn quick_view(state: &TotalControl) -> Element<'_, Message> {
 mod tests {
     use super::{
         any_channel_muted, any_channel_soloed,
-        apply_control_room_assignments, apply_host_settings, apply_link_update,
+        apply_control_room_assignments, apply_host_settings, apply_tc_client_update,
         apply_pending_resize, apply_startup_sync, apply_workspace, apply_workspace_gui,
         attach_device_service, capture_workspace, channel_is_muted, channel_is_pfl,
         channel_is_soloed,
@@ -25315,7 +25372,7 @@ mod tests {
         scene.settings.main_out = Some(0);
         scene.settings.main_b_out = Some(3);
         scene.settings.phones_out = Some(2);
-        let update = crate::link_client::LinkUpdate {
+        let update = crate::tc_client::TcClientUpdate {
             scene,
             connected: true,
             notice: None,
@@ -25329,7 +25386,7 @@ mod tests {
             info: None,
             endpoint: None,
         };
-        apply_link_update(&mut state, update);
+        apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
         assert_eq!(state.assign[1], Some(3));
         assert_eq!(state.assign[2], Some(2));

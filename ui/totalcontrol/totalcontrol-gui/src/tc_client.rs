@@ -1,11 +1,9 @@
-//! GUI link client (CLIENT-SPEC): a TCS connection in place of the
-//! in-process device service.
-//!
-//! Slice 1 is read-only.  The session thread maintains the served
-//! record set, projects it to the typed model, and publishes scene
-//! generations the Tick handler pulls into the Mirror.  Meter frames
-//! write the shared meter bus directly.  Writes are discarded:
-//! the Mirror command inbox has no consumer in this mode.
+//! The GUI's TC client (CLIENT-SPEC): one TCS connection.  The
+//! session thread maintains the served record set, projects it to
+//! the typed model, and publishes scene generations the Tick
+//! handler pulls into the Mirror.  Meter frames write the shared
+//! meter bus.  Mirror writes drain from the command inbox and go
+//! to TCS as record batches.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,7 +54,7 @@ pub enum Outbound {
     RenameSnapshot { slot: usize, name: String },
 }
 
-pub struct LinkUpdate {
+pub struct TcClientUpdate {
     pub scene: Scene,
     pub connected: bool,
     pub notice: Option<String>,
@@ -71,17 +69,17 @@ pub struct LinkUpdate {
     pub endpoint: Option<String>,
 }
 
-pub struct LinkHandle {
+pub struct TcClientHandle {
     shared: Arc<Mutex<Shared>>,
     action_tx: std::sync::mpsc::Sender<Outbound>,
 }
 
-pub struct LinkInit {
+pub struct TcClientInit {
     pub device: DeviceHandle,
-    pub handle: LinkHandle,
+    pub handle: TcClientHandle,
 }
 
-impl LinkHandle {
+impl TcClientHandle {
     /// Queue one named action for the session thread.
     pub fn action(&self, name: &str, params: serde_json::Value) {
         let _ = self.action_tx.send(Outbound::Action { name: name.to_string(), params });
@@ -127,13 +125,13 @@ impl LinkHandle {
 
     /// The next published state, if the session thread moved since the
     /// last pull.
-    pub fn take_update(&self) -> Option<LinkUpdate> {
+    pub fn take_update(&self) -> Option<TcClientUpdate> {
         let mut shared = self.shared.lock().unwrap();
         if shared.generation == shared.seen && shared.notice.is_none() {
             return None;
         }
         shared.seen = shared.generation;
-        Some(LinkUpdate {
+        Some(TcClientUpdate {
             scene: shared.scene.clone(),
             connected: shared.connected,
             notice: shared.notice.take(),
@@ -317,6 +315,7 @@ fn adopt_hello(
         Some(ack.device.clone())
     };
     shared.generation += 1;
+    update_notify().notify_one();
 }
 
 /// Start the TC client against TCS at `target` (a Unix socket path
@@ -324,7 +323,7 @@ fn adopt_hello(
 /// the bootstrap thread retries the handshake until TCS answers,
 /// then the session thread owns the connection. Until then the
 /// mirror shows the placeholder profile, disconnected.
-pub fn client(target: &str) -> LinkInit {
+pub fn client(target: &str) -> TcClientInit {
     let meters = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
     let scene = totalcontrol_link::project::records_to_scene("Fireface UCX", &[]);
     let shared = Arc::new(Mutex::new(Shared {
@@ -367,7 +366,7 @@ pub fn client(target: &str) -> LinkInit {
         Arc::clone(&meters),
     ));
     let (action_tx, action_rx) = std::sync::mpsc::channel::<Outbound>();
-    let handle = LinkHandle { shared: Arc::clone(&shared), action_tx };
+    let handle = TcClientHandle { shared: Arc::clone(&shared), action_tx };
     let owned_path = target.to_string();
     std::thread::spawn(move || {
         let mut action_rx = Some(action_rx);
@@ -399,7 +398,7 @@ pub fn client(target: &str) -> LinkInit {
             }
         }
     });
-    LinkInit { device, handle }
+    TcClientInit { device, handle }
 }
 
 fn is_link_record(key: &totalcontrol_link::record::Key) -> bool {
@@ -431,7 +430,12 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     shared.scene = scene;
     shared.snapshot_names = names;
     shared.generation += 1;
+    update_notify().notify_one();
     shared.connected = true;
+    drop(shared);
+    // Wake the GUI at once: a TM-originated drag must not wait for
+    // the next idle tick to reach the faders.
+    update_notify().notify_one();
 }
 
 /// The eight snapshot slot names from the served block-5 name buffers.
@@ -486,11 +490,53 @@ fn rename_snapshot_records(
     let _ = session.send_set_batch(&chunk_records, writes.next_request, 0, false);
 }
 
+/// Wake edges for the GUI subscriptions: a published scene wakes
+/// the Tick handler at once, and the first active meter frame
+/// after silence wakes the meter canvases.
+static UPDATE_NOTIFY: std::sync::OnceLock<Arc<tokio::sync::Notify>> = std::sync::OnceLock::new();
+static METER_NOTIFY: std::sync::OnceLock<Arc<tokio::sync::Notify>> = std::sync::OnceLock::new();
+
+fn update_notify() -> Arc<tokio::sync::Notify> {
+    Arc::clone(UPDATE_NOTIFY.get_or_init(|| Arc::new(tokio::sync::Notify::new())))
+}
+
+fn meter_notify() -> Arc<tokio::sync::Notify> {
+    Arc::clone(METER_NOTIFY.get_or_init(|| Arc::new(tokio::sync::Notify::new())))
+}
+
+/// Yields whenever the session thread publishes a new scene.
+pub fn update_stream() -> impl iced::futures::Stream<Item = ()> {
+    iced::futures::stream::unfold(update_notify(), |notify| async move {
+        notify.notified().await;
+        Some(((), notify))
+    })
+}
+
+/// Yields when meter activity starts after silence.
+pub fn meter_stream() -> impl iced::futures::Stream<Item = ()> {
+    iced::futures::stream::unfold(meter_notify(), |notify| async move {
+        notify.notified().await;
+        Some(((), notify))
+    })
+}
+
+/// Linear amplitude for a frame level in dB.  The meter bus carries
+/// linear amplitudes (the device service writes the same scale);
+/// storing dB here drew every meter at the floor.
+fn db_to_linear(db: f32) -> f32 {
+    if !db.is_finite() || db <= -200.0 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
+}
+
 fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &totalcontrol_link::payload::MeterFrame) {
     let mut snap = bus.lock().unwrap();
-    let peak = |i: usize| frame.channels.get(i).map(|c| c.peak_db).unwrap_or(f32::NEG_INFINITY);
-    let rms = |i: usize| frame.channels.get(i).map(|c| c.rms_db).unwrap_or(f32::NEG_INFINITY);
+    let peak = |i: usize| frame.channels.get(i).map(|c| db_to_linear(c.peak_db)).unwrap_or(0.0);
+    let rms = |i: usize| frame.channels.get(i).map(|c| db_to_linear(c.rms_db)).unwrap_or(0.0);
     let over = |i: usize| frame.channels.get(i).map(|c| c.over).unwrap_or(false);
+    let was_active = snap.active;
     for i in 0..18 {
         snap.inputs[i] = rms(i);
         snap.input_peaks[i] = peak(i);
@@ -500,17 +546,25 @@ fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &
         snap.output_peaks[i] = peak(36 + i);
     }
     if let Some(fx) = frame.channels.get(54) {
-        snap.fx[0] = fx.rms_db;
+        snap.fx[0] = db_to_linear(fx.rms_db);
     }
     if let Some(fx) = frame.channels.get(55) {
-        snap.fx[1] = fx.rms_db;
+        snap.fx[1] = db_to_linear(fx.rms_db);
     }
     snap.input_ovr = Some(std::array::from_fn(|i| over(i)));
     snap.playback_ovr = Some(std::array::from_fn(|i| over(18 + i)));
     snap.output_ovr = Some(std::array::from_fn(|i| over(36 + i)));
     snap.connected = true;
-    snap.active = frame.channels.iter().any(|c| c.rms_db > -60.0);
+    // -60 dB in linear amplitude is 0.001.  The FX slots ride at
+    // channels 54 and 55 and carry silence when TCS has no FX
+    // readings, so they never hold the bus active on their own.
+    snap.active = snap.inputs.iter().chain(&snap.playbacks).chain(&snap.outputs).any(|v| *v > 0.001);
     snap.at = Some(Instant::now());
+    let now_active = snap.active;
+    drop(snap);
+    if now_active && !was_active {
+        meter_notify().notify_one();
+    }
     if trace() {
         use std::sync::atomic::{AtomicU64, Ordering};
         static METERS: AtomicU64 = AtomicU64::new(0);
@@ -524,7 +578,7 @@ fn write_meters(bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>, frame: &
                 .map(|(i, c)| (i, c.rms_db));
             eprintln!(
                 "link METERS seq={} active={} loudest={loudest:?}",
-                frame.seq, snap.active
+                frame.seq, now_active
             );
         }
     }
@@ -626,6 +680,7 @@ fn session_loop(
                             .settings
                             .insert(result.page.clone(), (result.revision, data));
                         shared.generation += 1;
+                        update_notify().notify_one();
                     }
                 }
             }
@@ -647,6 +702,7 @@ fn session_loop(
                 }
                 shared.served = served;
                 shared.generation += 1;
+                update_notify().notify_one();
             }
             Ok(ClientEvent::Event(event)) if event.kind == "settings_changed" => {
                 if let Some(page) = event.detail.get("page").and_then(|v| v.as_str()) {
@@ -658,6 +714,7 @@ fn session_loop(
                 let mut shared = shared.lock().unwrap();
                 shared.dialog = Some((show.id, show.page, show.payload));
                 shared.generation += 1;
+                update_notify().notify_one();
             }
             Ok(ClientEvent::DialogClosed(closed)) => {
                 let mut shared = shared.lock().unwrap();
@@ -665,6 +722,7 @@ fn session_loop(
                     shared.dialog = None;
                 }
                 shared.generation += 1;
+                update_notify().notify_one();
             }
             Ok(ClientEvent::EngineStatus(status)) => {
                 if let Some(diag) = status.get("diagnostics") {
@@ -679,6 +737,7 @@ fn session_loop(
                 let mut shared = shared.lock().unwrap();
                 shared.engine = Some(status);
                 shared.generation += 1;
+                update_notify().notify_one();
             }
             Ok(ClientEvent::Log { source, line }) => {
                 let mut shared = shared.lock().unwrap();
@@ -687,6 +746,7 @@ fn session_loop(
                 }
                 shared.logs.push((source, line));
                 shared.generation += 1;
+                update_notify().notify_one();
             }
             Ok(ClientEvent::ActionResult(result)) => {
                 if let Some(data) = result.data {
@@ -724,6 +784,7 @@ fn mark_disconnected(shared: &Arc<Mutex<Shared>>) {
     let mut s = shared.lock().unwrap();
     s.connected = false;
     s.generation += 1;
+    update_notify().notify_one();
 }
 
 /// Reconnect until the server answers.
@@ -935,9 +996,9 @@ fn drain_writes(
                 note_once(shared, state, "Scene apply arrives in slice 3.");
             }
             Command::Run(f) => {
-                let mut handle = DeviceHandle::LinkRecorder(Recorder::new(model));
+                let mut handle = DeviceHandle::Recorder(Recorder::new(model));
                 f(&mut handle);
-                if let DeviceHandle::LinkRecorder(rec) = handle {
+                if let DeviceHandle::Recorder(rec) = handle {
                     records.extend(rec.records);
                     for action in rec.actions {
                         pending_actions.push(action);
@@ -1032,6 +1093,37 @@ mod tests {
     use totalcontrol_core::RmeDevice;
 
     #[test]
+    fn meter_frames_write_linear_levels_to_the_bus() {
+        // The bus carries linear amplitudes, like the device
+        // service writes.  A -6 dB frame level must land as ~0.5,
+        // not as -6.0 (which every canvas draws at the floor).
+        assert!((db_to_linear(-6.0) - 0.5012).abs() < 0.001);
+        assert_eq!(db_to_linear(0.0), 1.0);
+        assert_eq!(db_to_linear(f32::NEG_INFINITY), 0.0);
+        assert_eq!(db_to_linear(-200.0), 0.0);
+
+        let bus = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
+        let mut channels: Vec<totalcontrol_link::payload::MeterChannel> =
+            (0..56).map(|_| totalcontrol_link::payload::MeterChannel::default()).collect();
+        for c in &mut channels {
+            c.rms_db = -200.0;
+            c.peak_db = -200.0;
+        }
+        channels[0].rms_db = -6.0;
+        channels[0].peak_db = 0.0;
+        channels[18].rms_db = -20.0;
+        channels[36].rms_db = -12.0;
+        let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels };
+        write_meters(&bus, &frame);
+        let snap = bus.lock().unwrap();
+        assert!((snap.inputs[0] - 0.5012).abs() < 0.001, "input 0 linear");
+        assert_eq!(snap.input_peaks[0], 1.0);
+        assert!((snap.playbacks[0] - 0.1).abs() < 0.001, "playback 0 linear");
+        assert!((snap.outputs[0] - 0.2512).abs() < 0.001, "output 0 linear");
+        assert!(snap.active, "a live level holds the bus active");
+    }
+
+    #[test]
     fn gui_output_writes_use_display_channels() {
         // Internal pair 0 (Phones) is display pair 3 on the UCX.
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
@@ -1067,7 +1159,7 @@ mod tests {
         let mut rec = Recorder::new("Fireface UCX");
         rec.set_output_volume(0, 0, 1.0).unwrap();
         rec.set_output_mute(0, 1, true).unwrap();
-        let DeviceHandle::LinkRecorder(rec) = DeviceHandle::LinkRecorder(rec) else {
+        let DeviceHandle::Recorder(rec) = DeviceHandle::Recorder(rec) else {
             panic!("recorder");
         };
         assert!(rec
@@ -1083,10 +1175,10 @@ mod tests {
         let mut rec = Recorder::new("Fireface UCX");
         rec.set_phantom(0, true).unwrap();
         rec.set_input_pair_linked(1, false).unwrap();
-        let mut handle = DeviceHandle::LinkRecorder(rec);
+        let mut handle = DeviceHandle::Recorder(rec);
         // A closure through the recorder device handle records too.
         handle.set_autoset(1, true).unwrap();
-        let DeviceHandle::LinkRecorder(rec) = handle else { panic!("recorder") };
+        let DeviceHandle::Recorder(rec) = handle else { panic!("recorder") };
         assert_eq!(rec.records.len(), 3);
         assert_eq!(rec.records[0], totalcontrol_link::payload::channel_record(0, 0, 0x000d, 1.0));
         assert_eq!(rec.records[1], totalcontrol_link::payload::channel_record(0, 2, 0x0000, 0.0));

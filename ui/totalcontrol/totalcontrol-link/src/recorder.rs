@@ -109,6 +109,19 @@ impl Recorder {
         self.order().display_channel(internal)
     }
 
+    /// Solo at a display pair, for surface translators whose
+    /// submix state is in display numbering.  Converts to the
+    /// internal pair the trait setter takes.
+    pub fn set_solo_at_display(
+        &mut self,
+        channel: ChannelId,
+        display_pair: usize,
+        solo: bool,
+    ) -> Result<(), Error> {
+        let internal = self.order().internal_pair(display_pair);
+        self.set_solo_at(channel, internal, solo)
+    }
+
     fn chan(&mut self, block: u8, idx: usize, prop: u16, v: f32) {
         // Output records are display-addressed on the wire.
         // Recorder setters receive internal indices.
@@ -322,10 +335,39 @@ impl RmeDevice for Recorder {
         self.inner.set_mute(channel, mute)
     }
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
+        // Only an output strip has a channel-global solo leaf
+        // (property 0x0003 on its output block).  Input and
+        // playback solo is per destination cell: it goes through
+        // set_solo_at, since a cell flag names its destination.
+        if let ChannelId::Output(_) = channel {
+            let (block, idx) = kind_block(channel);
+            self.chan_on(block, idx, 0x0003, solo);
+        }
         self.inner.set_solo(channel, solo)
     }
     fn set_solo_at(&mut self, channel: ChannelId, pair: usize, solo: bool) -> Result<(), Error> {
-        { if let Some(r) = cell_flags(channel, pair * 2, if solo { 64.0 } else { 0.0 }) { self.records.push(r); } }
+        // `pair` is the internal output pair (the trait contract).
+        // Solo rides the cell flags word, bit 64 set, on both
+        // destination blocks of the pair, addressed by display
+        // destination block.  The Main pseudo-pair writes the
+        // Main row's flags cells.
+        let flags = if solo { 64.0 } else { 0.0 };
+        if pair == crate::addressing::MAIN_PAIR {
+            use totalcontrol_core::ChannelId;
+            let (src, pb) = match channel {
+                ChannelId::Input(i) => (i, false),
+                ChannelId::Playback(i) => (i, true),
+                ChannelId::Output(_) => return self.inner.set_solo_at(channel, 0, solo),
+            };
+            self.records.push(crate::payload::main_cell_record(src as u8, pb, 2, flags));
+            return self.inner.set_solo_at(channel, 0, solo);
+        }
+        let base = self.cell_dest(pair) as usize;
+        for side in 0..2usize {
+            if let Some(r) = cell_flags(channel, base + side, flags) {
+                self.records.push(r);
+            }
+        }
         self.inner.set_solo_at(channel, pair, solo)
     }
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -539,9 +581,6 @@ impl RmeDevice for Recorder {
         self.chan_on(2, pair * 2 + which, 0x0002, mute);
         self.inner.set_output_mute(pair, which, mute)
     }
-    fn set_output_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
-        self.inner.set_output_solo(pair, which, solo)
-    }
     fn apply_input_eq(&mut self, idx: usize, eq: &InputEq) -> Result<(), Error> {
         self.emit_eq(0, idx, eq);
         self.inner.apply_input_eq(idx, eq)
@@ -570,9 +609,6 @@ impl RmeDevice for Recorder {
         self.chan_on(0, pair * 2 + which, 0x0002, mute);
         self.inner.set_input_mute(pair, which, mute)
     }
-    fn set_input_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
-        self.inner.set_input_solo(pair, which, solo)
-    }
     fn set_playback_linked(&mut self, pair: usize, linked: bool) -> Result<(), Error> {
         self.chan_on(1, pair * 2, 0x0000, linked);
         self.inner.set_playback_linked(pair, linked)
@@ -596,9 +632,6 @@ impl RmeDevice for Recorder {
     fn set_playback_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
         self.chan_on(1, pair * 2 + which, 0x0002, mute);
         self.inner.set_playback_mute(pair, which, mute)
-    }
-    fn set_playback_solo(&mut self, pair: usize, which: usize, solo: bool) -> Result<(), Error> {
-        self.inner.set_playback_solo(pair, which, solo)
     }
     fn set_trim(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
         { let (b, i) = kind_block(channel); self.actions.push(RecorderAction::Trim { block: b, index: i, db }); }
@@ -710,5 +743,56 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 pub fn scene_blob_hex(scene: &Scene) -> String {
     let records = crate::unproject::scene_to_records(scene);
     hex_encode(&crate::record::encode_records(&records))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn solo_at_records_cell_flags_on_both_destination_blocks() {
+        let mut rec = Recorder::new("Fireface UCX");
+        // Internal pair 0 is Phones, display pair 3: destination
+        // blocks 6 and 7 on the wire.
+        rec.set_solo_at(ChannelId::Input(0), 0, true).unwrap();
+        assert_eq!(rec.records.len(), 2);
+        assert_eq!(
+            rec.records[0],
+            crate::payload::cell_record(6, 0, false, 2, 64.0)
+        );
+        assert_eq!(
+            rec.records[1],
+            crate::payload::cell_record(7, 0, false, 2, 64.0)
+        );
+        rec.records.clear();
+        rec.set_solo_at(ChannelId::Playback(0), 0, false).unwrap();
+        assert_eq!(
+            rec.records[0],
+            crate::payload::cell_record(6, 0, true, 2, 0.0)
+        );
+        // The display-pair entry point lands on the same cells.
+        rec.records.clear();
+        rec.set_solo_at_display(ChannelId::Input(0), 3, true).unwrap();
+        assert_eq!(rec.records.len(), 2);
+        assert_eq!(
+            rec.records[0],
+            crate::payload::cell_record(6, 0, false, 2, 64.0)
+        );
+    }
+
+    #[test]
+    fn output_solo_records_its_channel_leaf() {
+        let mut rec = Recorder::new("Fireface UCX");
+        rec.set_output_solo(0, 1, true).unwrap();
+        // Pair 0 is linked, so both members solo.  Internal
+        // outputs 0 and 1 are display channels 6 and 7.
+        assert_eq!(
+            rec.records,
+            vec![
+                crate::payload::channel_record(2, 6, 0x0003, 1.0),
+                crate::payload::channel_record(2, 7, 0x0003, 1.0),
+            ]
+        );
+    }
 }
 

@@ -1002,17 +1002,28 @@ fn run_session(
         if last_meter.elapsed() >= meter_period {
             last_meter = std::time::Instant::now();
             let words = backend.lock().unwrap().meters();
+            // The frame carries 18 channels per bank (CLIENT-SPEC
+            // section 7).  The meter words keep the device banks of
+            // 20 slots, so take the first 18 slots of each bank;
+            // flattening all 60 words shifted every playback by
+            // two slots and every output by four at the client.
             let mut channels = Vec::with_capacity(56);
-            for word in words.iter() {
-                channels.push(MeterChannel {
-                    rms_db: meter::rms_db(*word),
-                    peak_db: meter::peak_db(*word),
-                    over: meter::over(*word),
-                });
+            for bank in 0..meter::BANKS {
+                let base = bank * meter::BANK_SLOTS;
+                for word in &words[base..base + 18] {
+                    channels.push(MeterChannel {
+                        rms_db: meter::rms_db(*word),
+                        peak_db: meter::peak_db(*word),
+                        over: meter::over(*word),
+                    });
+                }
             }
-            channels.truncate(54);
-            channels.push(MeterChannel::default());
-            channels.push(MeterChannel::default());
+            // FX send and return ride as silence until TCS carries
+            // FX readings.  Silence is the meter floor, never the
+            // 0.0 dB a defaulted channel would report.
+            let silent = MeterChannel { rms_db: meter::FLOOR_DB, peak_db: meter::FLOOR_DB, over: false };
+            channels.push(silent);
+            channels.push(silent);
             meter_seq += 1;
             let frame = MeterFrame { epoch: my_epoch, seq: meter_seq, channels };
             send(out, Frame { kind: KIND_METERS, flags: 0, seq: 0, payload: frame.encode() })?;

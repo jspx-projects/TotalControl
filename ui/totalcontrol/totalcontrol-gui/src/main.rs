@@ -19,7 +19,7 @@ mod device_service;
 mod host_settings;
 mod icon;
 mod layouts;
-mod link_client;
+mod tc_client;
 mod mackie;
 mod matrix;
 mod midi;
@@ -159,34 +159,7 @@ fn main() -> iced::Result {
     let start_flyouts = arg_value(&args, "--flyouts");
     // Open the device sheet before the first frame, for screenshots.
     let start_device_panel = args.iter().any(|a| a == "--device-panel");
-    let host_settings_path = host_settings::HostSettings::path();
-    let saved_host = host_settings_path
-        .as_ref()
-        .map(|path| host_settings::HostSettings::load(path));
-    // `gui.json` is a migration input only.  It still supplies the device
-    // choice until the first host settings file exists.
-    let legacy_prefs = prefs::path().map(|path| prefs::load(&path));
     let saved_size = Size::new(1280.0, 800.0);
-    let (preferred_device, preferred_serial) = saved_host
-        .as_ref()
-        .and_then(|host| host.active())
-        .map(|(_, unit)| {
-            (
-                app::DeviceKind::from_canonical_model(&unit.model),
-                unit.serial.clone(),
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                legacy_prefs
-                    .as_ref()
-                    .and_then(|prefs| prefs.device.as_deref())
-                    .and_then(app::DeviceKind::from_label),
-                legacy_prefs
-                    .as_ref()
-                    .and_then(|prefs| prefs.device_serial.clone()),
-            )
-        });
     let start_fullscreen = args.iter().any(|a| a == "--fullscreen");
 
     // `--hide` asks a running instance to hide its window and leaves.
@@ -220,40 +193,12 @@ fn main() -> iced::Result {
     // exits with its last window).
     iced::daemon(
         move || {
-            let mut state = app::new_with_link(
+            let mut state = app::new_tc_client(
                 link_path.clone().unwrap_or_else(|| "link.sock".to_string()),
             );
-            // Restore the operational settings and the active unit's current
-            // workspace (view, sidebar, rows, zoom, channel names, scene)
-            // before the command line overrides any of it.
-            // TC client operation skips this whole block: every step
-            // writes the device or the host settings file.
-            if state.link.is_none() {
-            let settings = saved_host.clone().unwrap_or_else(|| {
-                legacy_prefs
-                    .as_ref()
-                    .map(host_settings::from_legacy)
-                    .unwrap_or_default()
-            });
-            app::apply_host_settings(&mut state, settings);
-            state.host_settings_path = host_settings_path.clone();
-            app::restore_startup_workspace(&mut state);
-            app::save_host_settings_now(&mut state);
-            app::apply_startup_sync(&mut state);
-            app::adopt_active_master_members(&mut state);
-            if !state.startup_compare_pending {
-                if let Err(e) = app::apply_control_room_assignments(&mut state) {
-                    log::debug!("Control Room assignments not restored: {e}");
-                }
-                app::sync_surround_bridge(&mut state);
-                app::maybe_attach_audio_path_service(&mut state);
-                app::restore_engine(&mut state);
-                // Startup sync needs the direct handle: it drains the UCX
-                // state stream and reads the unit before the mirror exists.
-                // Move the handle to the service only once that is done.
-                app::maybe_attach_device_service(&mut state);
-            }
-            }
+            // The GUI is a TC client on every host.  TCS owns the
+            // device and the host settings; nothing here opens a
+            // device or writes them locally.
             if let Some(view) = start_view {
                 state.view = view;
             }
