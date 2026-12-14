@@ -47,19 +47,6 @@ const INTERPOLATE_METERS: bool = true;
 /// meter motion steppy.
 const METER_INTERP_MS: f32 = 80.0;
 
-/// The fader cap eases faster than the meter bar.  A remote drag
-/// reaches this GUI through the full update path; easing the cap
-/// over the meter's window made it trail elastically behind the
-/// value while the end position stayed correct. 20 ms with redraws
-/// scheduled at display rate while easing (see the redraw handler)
-/// keeps the trail near one frame without lingering smoothing.
-const CAP_INTERP_MS: f32 = 20.0;
-
-/// Redraw interval while the cap itself is easing, in ms. Only runs
-/// for the duration of an ease (tens of ms per external change), so
-/// the whole-window present cost stays negligible.
-const CAP_FRAME_MS: u64 = 16;
-
 /// How often a moving bus-driven meter schedules its next canvas frame.
 /// Every frame is a whole-window present: the wgpu backend has no damage
 /// tracking, so the compositor recomposites the whole screen for each one.
@@ -632,19 +619,6 @@ pub struct State {
     /// an idle gap instead (`SCROLL_IDLE`).
     scroll_t: Option<f32>,
     last_scroll: Option<Instant>,
-    /// Displayed (possibly still-easing) cap position, kept separate from
-    /// `self.value` (the authoritative target) so a value change that
-    /// *didn't* come from this fader's own drag — another channel moving
-    /// together in a group selection, a scene load — eases into place
-    /// instead of snapping, the same way the VU meter does. Not consulted
-    /// while `dragging` is true: the user's own drag already updates on
-    /// every mouse event, so layering interpolation on top of that would
-    /// only add latency, not smoothness. Interior mutable because the
-    /// transition to a new external value is created in `draw`, which
-    /// runs on every frame; creating it only in the redraw-request
-    /// handler froze the cap forever once the meter bus went idle and
-    /// stopped scheduling redraws.
-    display: std::cell::RefCell<Option<MeterFrame>>,
     /// Latest meter frames read from the shared bus, updated on the canvas's
     /// own redraws and never through a view rebuild.
     bus: Option<BusState>,
@@ -794,7 +768,6 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     state.drag_pos = None;
                     state.drag_t = None;
                     state.last_drag_move = None;
-                    *state.display.borrow_mut() = Some(MeterFrame::still(self.value));
                     return self.on_select.as_ref().map(|on_select| {
                         canvas::Action::publish(on_select()).and_capture()
                     });
@@ -807,13 +780,6 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 state.drag_pos = None;
                 state.drag_t = None;
                 state.last_drag_move = None;
-                // While dragging, draw() reads the local drag target and
-                // never touches `display` — resync it to the just-released
-                // position now, so the next external change eases in from
-                // here rather than from whatever `display` was cached at
-                // before the drag started (which would show as a snap-back
-                // glitch the instant dragging ends).
-                *state.display.borrow_mut() = Some(MeterFrame::still(released));
                 Some(canvas::Action::publish((self.on_release)()).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
@@ -954,33 +920,11 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     && self.show_meter
                     && self.bus.is_none()
                     && self.meter.is_settling(*now);
-                let mut cap_settling = false;
-
-                if !state.dragging {
-                    // Kept for the settling check; the transition itself
-                    // is (re)created in draw, which runs every frame even
-                    // when no redraw was scheduled from here.
-                    let mut display = state.display.borrow_mut();
-                    let display = display.get_or_insert_with(|| MeterFrame::still(self.value));
-                    if paint_moved(display.value, self.value) {
-                        *display = MeterFrame {
-                            prev: display.at(*now),
-                            value: self.value,
-                            peak: display.peak,
-                            peak_since: display.peak_since,
-                            since: *now,
-                        };
-                    }
-                    cap_settling = display.is_settling_with(*now, CAP_INTERP_MS);
-                    still_animating |= cap_settling;
-                }
-
+                let still_animating = still_animating;
                 if bus_live {
                     // While the cap eases, frame at display rate so the
                     // glide is smooth and short; meters keep their rate.
-                    let ms = if cap_settling {
-                        CAP_FRAME_MS
-                    } else if bus_moving {
+                    let ms = if bus_moving {
                         METER_FRAME_MS
                     } else {
                         METER_STILL_POLL_MS
@@ -989,11 +933,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                         *now + Duration::from_millis(ms),
                     ))
                 } else if still_animating {
-                    let ms = if cap_settling {
-                        CAP_FRAME_MS
-                    } else {
-                        METER_FRAME_MS
-                    };
+                    let ms = METER_FRAME_MS;
                     Some(canvas::Action::request_redraw_at(
                         *now + Duration::from_millis(ms),
                     ))
@@ -1108,28 +1048,14 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
         // Static layer 1: the rail and its cap, which only move with the
         // value.
         if self.show_track {
+            // The cap is drawn at the current value directly, like the
+            // reference client's fader: external absolute values take
+            // effect on the next frame, with no easing trail. While
+            // dragging, the local drag target stands in for the value.
             let display_value = if state.dragging {
                 state.drag_t.map(t_to_vol).unwrap_or(self.value)
             } else {
-                // Create the ease transition here, in draw: this runs on
-                // every frame the window redraws (Tick, bus, input), so
-                // an external value change always starts moving the cap
-                // even when no redraw was scheduled from the widget.
-                // Creating it only in the redraw-request handler froze
-                // the cap forever once the meter bus went idle.
-                let now = Instant::now();
-                let mut display = state.display.borrow_mut();
-                let display = display.get_or_insert_with(|| MeterFrame::still(self.value));
-                if paint_moved(display.value, self.value) {
-                    *display = MeterFrame {
-                        prev: display.at(now),
-                        value: self.value,
-                        peak: display.peak,
-                        peak_since: display.peak_since,
-                        since: now,
-                    };
-                }
-                display.at_with(now, CAP_INTERP_MS)
+                self.value
             };
             let marks_left = meter_x + METER_W * self.scale;
             let key = hash_of(|h| {
