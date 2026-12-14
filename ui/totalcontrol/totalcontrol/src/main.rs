@@ -908,27 +908,12 @@ fn apply_ucx_choice(
             }
         };
         match answer {
-            Answer::Device | Answer::AlwaysDevice => {
+            Answer::Device => {
                 match group {
                     MismatchGroup::ChannelFx => comparison.apply_channel_device(),
                     MismatchGroup::Mixer => comparison.apply_mixer_device(),
                 }
                 adopted = true;
-                if answer == Answer::AlwaysDevice {
-                    if let Ok(mut settings) = settings.lock() {
-                        match group {
-                            MismatchGroup::ChannelFx => {
-                                settings.set_policy(unit_key, StartupSync::Device)
-                            }
-                            MismatchGroup::Mixer => {
-                                settings.set_policy_mixer(unit_key, StartupSync::Device)
-                            }
-                        }
-                        if let Err(error) = settings.save() {
-                            log::warn!("tcs settings write failed: {error}");
-                        }
-                    }
-                }
             }
             Answer::AlwaysTotalControl => {
                 if let Ok(mut settings) = settings.lock() {

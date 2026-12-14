@@ -103,26 +103,14 @@ pub fn mismatch_modal(state: &TotalControl) -> Element<'_, Message> {
                 ]
                 .spacing(theme::SPACE_LG * scale)
                 .align_y(Alignment::Center),
-                row![
-                    button(centered_label_colored_auto(
-                        "Always use TotalControl settings",
-                        text_size,
-                        theme::text_sec(),
-                    ))
-                    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                    .style(theme::plain_button)
-                    .on_press(Message::MismatchAlwaysTotalcontrol),
-                    button(centered_label_colored_auto(
-                        "Always use device settings",
-                        text_size,
-                        theme::text_sec(),
-                    ))
-                    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                    .style(theme::plain_button)
-                    .on_press(Message::MismatchAlwaysDevice),
-                ]
-                .spacing(theme::SPACE_LG * scale)
-                .align_y(Alignment::Center),
+                button(centered_label_colored_auto(
+                    "Always use TotalControl settings and do not ask again",
+                    text_size,
+                    theme::text_sec(),
+                ))
+                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
+                .style(theme::plain_button)
+                .on_press(Message::MismatchAlwaysTotalcontrol),
             ]
             .spacing(theme::SPACE_XL * scale)
             .width(Length::Fill),

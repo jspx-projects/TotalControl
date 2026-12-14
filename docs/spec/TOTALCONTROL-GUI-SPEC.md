@@ -2470,8 +2470,7 @@ The dialog choices use TotalControl wording:
 |---|---|
 | Use TotalControl settings (default) | Write TCS-state to the unit. |
 | Use device settings | Adopt the unit's values in TCS-state and keep them on the unit. |
-| Always use TotalControl settings | Write TCS-state and suppress this group's dialog for this unit. |
-| Always use device settings | Adopt the unit's values and suppress this group's dialog for this unit. |
+| Always use TotalControl settings and do not ask again | Write TCS-state and suppress this group's dialog for this unit. |
 
 The channel and FX dialog comes first. Its choice fixes the input link state
 before the mixer dialog compares the sends. An “Always” choice stores the

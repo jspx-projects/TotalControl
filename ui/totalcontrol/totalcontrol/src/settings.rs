@@ -692,7 +692,6 @@ fn respond(
             Some(answer) => {
                 let always_policy = match answer {
                     Answer::AlwaysTotalControl => Some(StartupSync::TotalControl),
-                    Answer::AlwaysDevice => Some(StartupSync::Device),
                     _ => None,
                 };
                 if let Some(policy) = always_policy {
@@ -719,7 +718,7 @@ fn respond(
             }
             None => json!({
                 "ok": false,
-                "error": "choice must be totalcontrol, device, always or always_device",
+                "error": "choice must be totalcontrol, device or always",
             }),
         }
     } else if let Some(pending) = &pending {

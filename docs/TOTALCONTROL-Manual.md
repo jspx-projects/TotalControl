@@ -2313,10 +2313,8 @@ and offer:
 - **Use TotalControl settings (default)** — write TCS-state to the unit.
 - **Use device settings** — adopt the unit's values in TCS-state and keep
   them on the unit.
-- **Always use TotalControl settings** — write TCS-state and stop asking for
-  this group of settings on this unit.
-- **Always use device settings** — adopt the unit's values and stop asking
-  for this group of settings on this unit.
+- **Always use TotalControl settings and do not ask again** — write TCS-state
+  and stop asking for this group of settings on this unit.
 
 An always choice is stored per group and per unit in TCS settings, so that
 group's dialog does not appear again. Change it back any time in the startup

@@ -134,8 +134,6 @@ pub enum Answer {
     Device,
     /// Write TCS-state and store the per-unit policy.
     AlwaysTotalControl,
-    /// Adopt the unit's decoded values and store the per-unit policy.
-    AlwaysDevice,
 }
 
 impl Answer {
@@ -144,7 +142,6 @@ impl Answer {
             "totalcontrol" => Some(Self::TotalControl),
             "device" => Some(Self::Device),
             "always" | "always_totalcontrol" => Some(Self::AlwaysTotalControl),
-            "always_device" => Some(Self::AlwaysDevice),
             _ => None,
         }
     }

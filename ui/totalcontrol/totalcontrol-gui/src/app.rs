@@ -2254,8 +2254,6 @@ pub enum Message {
     MismatchUseDevice,
     /// Startup mismatch: use TotalControl now and suppress future prompts.
     MismatchAlwaysTotalcontrol,
-    /// Startup mismatch: use the device now and suppress future prompts.
-    MismatchAlwaysDevice,
     /// Settings toggle for RME's "Always init DSP devices with TotalMix FX
     /// settings".
     SetAlwaysInitDevice(bool),
@@ -10707,13 +10705,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             Message::MismatchUseTotalcontrol
             | Message::MismatchUseDevice
-            | Message::MismatchAlwaysTotalcontrol
-            | Message::MismatchAlwaysDevice => {
+            | Message::MismatchAlwaysTotalcontrol => {
                 if let Some(id) = state.tc_dialog.take() {
                     let choice = match &message {
                         Message::MismatchUseDevice => "device",
                         Message::MismatchAlwaysTotalcontrol => "always",
-                        Message::MismatchAlwaysDevice => "always_device",
                         _ => "totalcontrol",
                     };
                     if let Some(link) = &state.tc_client {
@@ -11744,20 +11740,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.always_init_device = true;
             state.host_dirty = true;
             state.sync_direction = SyncDirection::GuiToDevice;
-        }
-        Message::MismatchAlwaysDevice => {
-            if let Some(mismatch) = state.startup_mismatch.take() {
-                if let Some(scene) = mismatch.device_scene.as_ref() {
-                    apply_startup_scene(state, scene);
-                } else {
-                    if let Err(e) = state.device.restore_readable(&mismatch.device_state) {
-                        fail(state, "restore device settings", &e);
-                    }
-                    state.host_scene = Some(state.device.capture_scene());
-                }
-            }
-            state.sync_direction = SyncDirection::DeviceToGui;
-            state.host_dirty = true;
         }
         Message::SetAlwaysInitDevice(on) => {
             state.always_init_device = on;
