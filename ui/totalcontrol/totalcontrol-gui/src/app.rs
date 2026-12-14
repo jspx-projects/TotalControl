@@ -10253,6 +10253,18 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
 /// Pull one link session publication into the application state:
 /// mirror scene, snapshot names, TCS settings cache, dialog offer.
 fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkUpdate) {
+    // Control Room assignments are served state. The GUI-local copy
+    // follows the served unit across switches; a stale assignment
+    // from the previous unit mislabels Main and the phones slots.
+    {
+        let s = &update.scene.settings;
+        state.assign[0] = s.main_out;
+        state.assign[1] = s.main_b_out;
+        state.assign[2] = s.phones_out;
+        state.assign[3] = s.phones_2_out;
+        state.assign[4] = s.phones_3_out;
+        state.assign[5] = s.phones_4_out;
+    }
     if !update.units.is_empty() {
         state.link_present = update.units.clone();
     }
@@ -24106,7 +24118,7 @@ fn quick_view(state: &TotalControl) -> Element<'_, Message> {
 mod tests {
     use super::{
         any_channel_muted, any_channel_soloed,
-        apply_control_room_assignments, apply_host_settings,
+        apply_control_room_assignments, apply_host_settings, apply_link_update,
         apply_pending_resize, apply_startup_sync, apply_workspace, apply_workspace_gui,
         attach_device_service, capture_workspace, channel_is_muted, channel_is_pfl,
         channel_is_soloed,
@@ -25119,6 +25131,34 @@ mod tests {
             !state.assigned_pairs().any(|p| p == 3),
             "the pair must return to the Hardware Outputs row"
         );
+    }
+
+    #[test]
+    fn a_link_update_syncs_control_room_assignments_from_the_served_scene() {
+        let mut state = new(true, None, None);
+        state.assign[0] = Some(1);
+        let mut scene = totalcontrol_core::Scene::new("Fireface UCX");
+        scene.settings.main_out = Some(0);
+        scene.settings.main_b_out = Some(3);
+        scene.settings.phones_out = Some(2);
+        let update = crate::link_client::LinkUpdate {
+            scene,
+            connected: true,
+            notice: None,
+            settings: std::collections::HashMap::new(),
+            engine: None,
+            logs: Vec::new(),
+            dialog: None,
+            snapshot_names: Default::default(),
+            units: Vec::new(),
+            served: None,
+            info: None,
+        };
+        apply_link_update(&mut state, update);
+        assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
+        assert_eq!(state.assign[1], Some(3));
+        assert_eq!(state.assign[2], Some(2));
+        assert_eq!(state.assign[3], None);
     }
 
     #[test]
