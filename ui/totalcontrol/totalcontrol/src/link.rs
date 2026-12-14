@@ -1155,23 +1155,26 @@ fn handle_dialog_accept(out: &Arc<OutQueue>, frame: &Frame, link_id: u64, shared
 fn handle_dialog_answer(
     out: &Arc<OutQueue>,
     frame: &Frame,
-    link_id: u64,
+    _link_id: u64,
     mismatch: &Arc<MismatchSlot>,
     shared: &Shared,
 ) {
     let Ok(answer) = serde_json::from_slice::<DialogAnswerMsg>(&frame.payload) else { return };
-    let is_presenter = {
+    // Every presented GUI may answer; the first valid answer wins and
+    // closes the dialog on every other GUI. The slot's applying flag is
+    // the single-winner rule; the presenter claim only directs offers.
+    let is_current = {
         let dialog = shared.dialog.lock().unwrap();
-        dialog.gen == answer.id && dialog.presenter == Some(link_id)
+        dialog.gen == answer.id
     };
-    if !is_presenter {
+    if !is_current {
         let _ = send(
             out,
             Frame {
                 kind: KIND_ERROR,
                 flags: 0,
                 seq: 0,
-                payload: b"not the presenter for this dialog".as_slice().to_vec(),
+                payload: b"unknown dialog instance".as_slice().to_vec(),
             },
         );
         return;
@@ -1209,10 +1212,21 @@ fn handle_dialog_answer(
                 None,
             );
         }
-        Err(e) => {
+        Err(_) => {
+            // Another GUI answered first: close this dialog too instead
+            // of leaving it presented over a settled question.
             let _ = send(
                 out,
-                Frame { kind: KIND_ERROR, flags: 0, seq: 0, payload: e.into_bytes() },
+                Frame {
+                    kind: KIND_DIALOG_CLOSED,
+                    flags: 0,
+                    seq: 0,
+                    payload: serde_json::to_vec(&DialogClosedMsg {
+                        id: answer.id,
+                        reason: "answered".into(),
+                    })
+                    .unwrap_or_default(),
+                },
             );
         }
     }
@@ -1847,6 +1861,7 @@ fn settings_page_data(
             let key = served_unit_key(backend);
             serde_json::json!({
                 "policy": s.policy(&key).as_str(),
+                "policy_mixer": s.policy_mixer(&key).as_str(),
                 "ovr_samples": s.ovr_samples(),
                 "audio_performance": s.extra.get("audio_performance").cloned().unwrap_or(serde_json::json!(false)),
                 "audio_perf_max_sleep_us": s.extra.get("audio_perf_max_sleep_us").cloned().unwrap_or(serde_json::json!(10)),
@@ -1931,14 +1946,19 @@ fn apply_settings_page(
         "startup" => {
             let mut state = settings.lock().unwrap();
             let key = served_unit_key(backend);
+            let parse_policy = |value: &serde_json::Value| match value.as_str() {
+                Some("ask") => Ok(crate::tcs_settings::StartupSync::Ask),
+                Some("device") => Ok(crate::tcs_settings::StartupSync::Device),
+                Some("totalcontrol") => Ok(crate::tcs_settings::StartupSync::TotalControl),
+                _ => Err("policy must be ask, device, or totalcontrol".to_string()),
+            };
             if let Some(policy) = obj.get("policy") {
-                let policy = match policy.as_str() {
-                    Some("ask") => crate::tcs_settings::StartupSync::Ask,
-                    Some("device") => crate::tcs_settings::StartupSync::Device,
-                    Some("totalcontrol") => crate::tcs_settings::StartupSync::TotalControl,
-                    _ => return Err("policy must be ask, device, or totalcontrol".into()),
-                };
+                let policy = parse_policy(policy)?;
                 state.set_policy(&key, policy);
+            }
+            if let Some(policy) = obj.get("policy_mixer") {
+                let policy = parse_policy(policy)?;
+                state.set_policy_mixer(&key, policy);
             }
             if let Some(ovr) = obj.get("ovr_samples") {
                 let ovr = ovr.as_u64().ok_or("ovr_samples must be a number")?;

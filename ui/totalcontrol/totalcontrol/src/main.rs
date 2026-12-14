@@ -71,6 +71,8 @@ Client mode (drive a running TotalMix FX):
     --probe-pause-ms <n>  pause between probe steps (default: 300)
     --probe-hold-ms <n>  pause after a probe write, before its restore
     --no-session-wait  development: do not wait for the first state delta
+    --no-gui           do not launch the same-host GUI child
+    --no-tray          serve without the TotalControl tray (headless)
     --reset-bal-pan    serve with the ResetBalPan host preference on
     --dump-after <path>  write the state after the probe
 ";
@@ -99,6 +101,8 @@ struct Config {
     probe_pause_ms: u64,
     probe_hold_ms: u64,
     no_session_wait: bool,
+    no_gui: bool,
+    no_tray: bool,
     dump_after: Option<PathBuf>,
     reset_balance_pan: bool,
 }
@@ -129,6 +133,8 @@ impl Config {
             probe_pause_ms: 300,
             probe_hold_ms: 0,
             no_session_wait: false,
+            no_gui: false,
+            no_tray: false,
             dump_after: None,
             reset_balance_pan: false,
         };
@@ -176,6 +182,8 @@ impl Config {
                     config.probe_hold_ms = value()?.parse().map_err(|_| "bad --probe-hold-ms")?
                 }
                 "--no-session-wait" => config.no_session_wait = true,
+                "--no-gui" => config.no_gui = true,
+                "--no-tray" => config.no_tray = true,
                 "--reset-bal-pan" => config.reset_balance_pan = true,
                 "--dump-after" => config.dump_after = Some(PathBuf::from(value()?)),
                 other => return Err(format!("unknown argument {other}")),
@@ -411,6 +419,240 @@ fn install_signal_handlers() {
     }
 }
 
+/// The same-host GUI binary: `$TOTALCONTROL_GUI`, then a sibling of this
+/// executable (`TotalControl-GUI` first, the pre-rename name second), then
+/// `PATH`. `None` when no candidate file exists.
+fn gui_exe() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TOTALCONTROL_GUI") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in ["TotalControl-GUI", "totalcontrol-gui"] {
+                let sibling = dir.join(name);
+                if sibling.is_file() {
+                    return Some(sibling);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether the same-host GUI launch is opted out (`--no-gui` or
+/// `TOTALCONTROL_NO_GUI`).
+fn gui_disabled(config: &Config) -> bool {
+    config.no_gui
+        || std::env::var_os("TOTALCONTROL_NO_GUI").is_some_and(|v| v != "0")
+}
+
+/// A launched GUI child: its pid, the thread that reaps it, and whether
+/// that thread has collected it.
+struct GuiChild {
+    pid: u32,
+    reaper: std::thread::JoinHandle<()>,
+    exited: Arc<AtomicBool>,
+}
+
+/// Launch the same-host GUI as a child of this server process.
+///
+/// The child carries `--served-by <server pid>`: the GUI exits when this
+/// process is gone, however it dies. `PR_SET_PDEATHSIG` covers the window
+/// before the GUI's own watchdog starts, and the reaper thread owns the
+/// `Child` so the GUI is waited for on every path (no zombies).
+fn spawn_gui_child(simulated: bool) -> Option<GuiChild> {
+    let exe = gui_exe()?;
+    let link = totalcontrol::link::socket_path(simulated)?;
+    let mut command = std::process::Command::new(&exe);
+    command
+        .arg("--connect")
+        .arg(link.as_os_str())
+        .arg("--served-by")
+        .arg(std::process::id().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The parent may already have died between fork and here.
+            if libc::getppid() == 1 {
+                return Err(std::io::Error::from_raw_os_error(libc::EPIPE));
+            }
+            Ok(())
+        });
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("cannot start the GUI: {error}");
+            return None;
+        }
+    };
+    let pid = child.id();
+    let exited = Arc::new(AtomicBool::new(false));
+    let exited_flag = Arc::clone(&exited);
+    let reaper = std::thread::spawn(move || {
+        match child.wait() {
+            Ok(status) => info!("GUI child exited: {status}"),
+            Err(error) => eprintln!("GUI child wait failed: {error}"),
+        }
+        exited_flag.store(true, Ordering::SeqCst);
+    });
+    info!("launched GUI child {pid}");
+    Some(GuiChild {
+        pid,
+        reaper,
+        exited,
+    })
+}
+
+/// The tray's single-instance socket: `$XDG_RUNTIME_DIR/totalcontrol-server.sock`,
+/// or the temp directory when no runtime dir is set (the same fallback the
+/// tray uses to claim it).
+fn tray_socket_path() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    dir.join("totalcontrol-server.sock")
+}
+
+/// Whether the tray requirement is opted out (`--no-tray` or
+/// `TOTALCONTROL_NO_TRAY`).
+fn tray_disabled(config: &Config) -> bool {
+    config.no_tray
+        || std::env::var_os("TOTALCONTROL_NO_TRAY").is_some_and(|v| v != "0")
+}
+
+/// The tray is part of the product: a normally started server refuses to
+/// run without it. The tray is started by the desktop/autostart entry and
+/// starts this server itself; headless serving passes `--no-tray`.
+fn require_tray_at(path: &Path) -> Result<(), String> {
+    std::os::unix::net::UnixStream::connect(path).map_err(|error| {
+        format!(
+            "the TotalControl tray is not running ({}: {error}); \
+             start TotalControl from the desktop entry or autostart, \
+             or pass --no-tray for headless serving",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn require_tray() -> Result<(), String> {
+    require_tray_at(&tray_socket_path())
+}
+
+/// No tray, no server: while the tray requirement applies, watch its
+/// socket and start shutdown once it stops answering (three failed
+/// one-second probes). This is the same flag the signal handler sets.
+fn spawn_tray_watchdog(path: PathBuf) {
+    std::thread::spawn(move || {
+        let mut failures = 0u32;
+        loop {
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            match std::os::unix::net::UnixStream::connect(&path) {
+                Ok(_) => failures = 0,
+                Err(_) => {
+                    failures += 1;
+                    if failures >= 3 {
+                        eprintln!("the TotalControl tray is gone; shutting down");
+                        SHUTDOWN.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
+
+/// Stop the GUI child with SIGTERM and wait for the reaper to collect it.
+fn stop_gui_child(gui: GuiChild) {
+    unsafe {
+        libc::kill(gui.pid as libc::pid_t, libc::SIGTERM);
+    }
+    let _ = gui.reaper.join();
+}
+
+/// Whether the served unit is a new adoption since the last automatic
+/// GUI launch: a name is served and it differs from the name last
+/// launched for. Closing the GUI does not retrigger on the same adoption;
+/// the next adoption (release, switch, replug) does.
+fn adoption_is_new(current: &str, last_launched_for: &str) -> bool {
+    !current.is_empty() && current != last_launched_for
+}
+
+/// Own the same-host GUI's automatic lifetime. Launches it on every new
+/// device adoption and while a startup mismatch question pends (never
+/// while waiting with no device), notices when the user closes it, and
+/// stops it on server shutdown. A manually launched
+/// GUI (tray checkbox, another terminal, another host) is untouched: if
+/// one is already running, the automatic spawn is a show request to it
+/// via its single-instance socket and exits immediately.
+fn spawn_gui_supervisor(
+    served: Arc<RwLock<Device>>,
+    mismatch: Arc<MismatchSlot>,
+    simulated: bool,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut gui: Option<GuiChild> = None;
+        let mut last_launched_for = String::new();
+        loop {
+            if SHUTDOWN.load(Ordering::SeqCst) {
+                if let Some(gui) = gui.take() {
+                    stop_gui_child(gui);
+                }
+                return;
+            }
+            if let Some(child) = &gui {
+                if child.exited.load(Ordering::SeqCst) {
+                    // The reaper has collected it; drop the handle. The
+                    // same adoption does not relaunch it.
+                    gui = None;
+                }
+            }
+            // The launch key is the served unit, or the pending mismatch
+            // unit while a startup question blocks serving: the GUI
+            // presents that dialog, so it must appear before adoption
+            // completes. An automatic answer clears the question and the
+            // served key takes over without a second launch for the
+            // same unit.
+            let mut current = served
+                .read()
+                .map(|device| device.name.clone())
+                .unwrap_or_default();
+            if current.is_empty() {
+                if let Some(pending) = mismatch.current() {
+                    current = format!("mismatch:{}", pending.unit_key);
+                }
+            }
+            if adoption_is_new(&current, &last_launched_for) {
+                // One attempt per adoption, even if the binary is
+                // missing: the tray launch remains available either way.
+                last_launched_for = current;
+                if let Some(child) = spawn_gui_child(simulated) {
+                    if gui.is_none() {
+                        gui = Some(child);
+                    }
+                    // A GUI is already running: this spawn was a show
+                    // request and exits at once; its detached reaper
+                    // thread still waits for it.
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    })
+}
+
 /// Save TCS-state at most once a minute, immediately on a client
 /// disconnect, and one last time on shutdown.
 /// One open unit: its backend, the name the Remote client sees, and the
@@ -587,11 +829,21 @@ fn apply_ucx_choice(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> Result<bool, String> {
     let mut adopted = false;
-    let mut policy = policy;
+    // Each group carries its own persisted policy. The mixer snapshot is
+    // taken before any dialog answer, so an always-answer in the channel
+    // dialog never suppresses the mixer question in this same start.
+    let mixer_policy = settings
+        .lock()
+        .map(|state| state.policy_mixer(unit_key))
+        .unwrap_or(policy);
     // The channel/FX group settles the input link state, which decides how
     // the device stores each mixer send.  The mixer group then compares the
     // stored input records with the typed cell store.
     for group in [MismatchGroup::ChannelFx, MismatchGroup::Mixer] {
+        let policy = match group {
+            MismatchGroup::ChannelFx => policy,
+            MismatchGroup::Mixer => mixer_policy,
+        };
         let items = match group {
             MismatchGroup::ChannelFx => comparison.channel_differences(),
             MismatchGroup::Mixer => comparison.mixer_differences(),
@@ -664,9 +916,15 @@ fn apply_ucx_choice(
                 adopted = true;
             }
             Answer::AlwaysTotalControl => {
-                policy = StartupSync::TotalControl;
                 if let Ok(mut settings) = settings.lock() {
-                    settings.set_policy(unit_key, StartupSync::TotalControl);
+                    match group {
+                        MismatchGroup::ChannelFx => {
+                            settings.set_policy(unit_key, StartupSync::TotalControl)
+                        }
+                        MismatchGroup::Mixer => {
+                            settings.set_policy_mixer(unit_key, StartupSync::TotalControl)
+                        }
+                    }
                     if let Err(error) = settings.save() {
                         log::warn!("tcs settings write failed: {error}");
                     }
@@ -2273,6 +2531,14 @@ fn main() {
         return;
     }
 
+    if !tray_disabled(&config) {
+        if let Err(error) = require_tray() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        spawn_tray_watchdog(tray_socket_path());
+    }
+
     let is_fireface = config.core.as_deref() == Some("fireface");
     let requested = requested_identity(&config);
     let mismatch = Arc::new(MismatchSlot::new());
@@ -2569,6 +2835,20 @@ fn main() {
         }
     });
 
+    // The same-host GUI is this server's child, launched automatically
+    // when the first unit is served and never relaunched automatically
+    // after the user closes it. A manually started GUI (another host, or
+    // a second terminal) is a pure client and is never spawned from here.
+    let gui_supervisor = if gui_disabled(&config) {
+        None
+    } else {
+        Some(spawn_gui_supervisor(
+            Arc::clone(&served),
+            Arc::clone(&mismatch),
+            config.core.as_deref() == Some("mock"),
+        ))
+    };
+
     http::serve(
         listener,
         backend,
@@ -2581,6 +2861,12 @@ fn main() {
         Arc::clone(&tcs_settings),
     );
     let _ = udp_thread.join();
+    // The GUI supervisor stops the GUI child on the shutdown flag and
+    // exits; join it so no GUI outlives this server process.
+    SHUTDOWN.store(true, Ordering::SeqCst);
+    if let Some(supervisor) = gui_supervisor {
+        let _ = supervisor.join();
+    }
 }
 
 #[cfg(test)]
@@ -2815,6 +3101,39 @@ mod presence_tests {
             "cannot open fireface: No RME device found matching: Fireface UCX"
         ));
         assert!(!is_config_error("cannot load state /state: typed mixer has an unknown field key x"));
+    }
+
+    #[test]
+    fn a_server_without_the_tray_is_refused() {
+        use super::require_tray_at;
+        let dir = std::env::temp_dir().join(format!("tc-tray-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("totalcontrol-server.sock");
+        // Nothing listening: refused with the tray instruction.
+        let _ = std::fs::remove_file(&path);
+        let error = require_tray_at(&path).expect_err("no tray, no server");
+        assert!(error.contains("tray is not running"), "{error}");
+        assert!(error.contains("--no-tray"), "{error}");
+        // A listening tray socket satisfies the requirement.
+        let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind tray socket");
+        require_tray_at(&path).expect("answering tray socket");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn the_gui_auto_launches_on_every_new_adoption() {
+        use super::adoption_is_new;
+        // No device served: never automatic.
+        assert!(!adoption_is_new("", ""));
+        assert!(!adoption_is_new("", "Fireface UCX (1)"));
+        // First adoption launches; the same adoption never relaunches,
+        // even after the user closes the GUI.
+        assert!(adoption_is_new("Fireface UCX (1)", ""));
+        assert!(!adoption_is_new("Fireface UCX (1)", "Fireface UCX (1)"));
+        // A switch or replug is a new adoption and launches again.
+        assert!(adoption_is_new("Fireface UC (1)", "Fireface UCX (1)"));
+        assert!(adoption_is_new("Fireface UCX (1)", "Fireface UC (1)"));
     }
 
     #[test]

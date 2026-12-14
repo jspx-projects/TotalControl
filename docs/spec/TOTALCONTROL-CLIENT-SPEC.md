@@ -514,13 +514,14 @@ A client presents dialogs. TCS decides.
 
 Rules:
 
-- A dialog instance has one presenter.
-  TCS offers one dialog instance to one capable full session at a time.
-  The offered session is the presenter.
+- Every capable full session may present a dialog instance.
+  TCS offers one dialog instance to every capable full session.
   A presenting client raises its window on the offer.
-  Other clients receive `DialogClosed` with the superseded reason.
+  The first valid answer wins; TCS then sends `DialogClosed` (reason
+  `answered`) to every session, closing the dialog on the others.
 - An answer names its dialog instance id.
-  TCS refuses an answer for a closed or unknown instance.
+  TCS refuses an answer for a closed or unknown instance, and closes the
+  dialog on a session whose answer arrives after another session's.
 - If the presenter disconnects with a dialog outstanding,
   TCS offers the same dialog instance to the next capable client.
   The question itself survives the presenter.

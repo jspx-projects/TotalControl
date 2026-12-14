@@ -510,38 +510,6 @@ pub fn switch(model: &str, serial: Option<&str>) -> Result<Running, String> {
     })
 }
 
-/// Answer the pending startup question.  The daemon applies the choice in
-/// the blocked open transition; this call returns once the choice is
-/// accepted.
-pub fn answer(choice: &str) -> Result<(), String> {
-    let path = socket_path().ok_or_else(|| "no runtime directory".to_string())?;
-    let mut stream = UnixStream::connect(path)
-        .map_err(|_| "TotalControl is not running".to_string())?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .map_err(|error| error.to_string())?;
-    let line = serde_json::json!({
-        "op": "mismatch",
-        "choice": choice,
-    })
-    .to_string();
-    stream
-        .write_all(line.as_bytes())
-        .and_then(|_| stream.write_all(b"\n"))
-        .map_err(|error| error.to_string())?;
-    let mut response = String::new();
-    BufReader::new(&stream)
-        .read_line(&mut response)
-        .map_err(|error| error.to_string())?;
-    let response: Response =
-        serde_json::from_str(&response).map_err(|error| error.to_string())?;
-    if !response.ok {
-        return Err(response
-            .error
-            .unwrap_or_else(|| "the server refused the answer".into()));
-    }
-    Ok(())
-}
 
 /// The daemon binary: this build directory first, then `PATH`.
 pub fn binary() -> PathBuf {
@@ -711,6 +679,13 @@ fn start_server() -> Result<(), String> {
             }
         }
         if !matches!(probe(), Probe::Stopped) {
+            // Hand a directly spawned child to a reaper thread so it is
+            // waited for when it exits instead of lingering as a zombie.
+            if let Some(mut child) = child.take() {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(150));

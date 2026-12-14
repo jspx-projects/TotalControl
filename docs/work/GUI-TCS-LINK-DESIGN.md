@@ -374,7 +374,7 @@ Inventory basis: `totalcontrol-gui/src/app.rs` Message enum (~185 variants),
 | SCENE menu (Open/Save/SaveAs/Factory) | rfd dialogs + apply | No | GUI-local dialogs + Scene actions (§7) | Wire scene actions |
 | Startup mismatch modal | GUI-local flow (legacy) | Tray card via settings.sock | `DialogShow{Mismatch}` → any presenter | — (server done, H3) |
 | TCS settings windows (tray, 5 tabs) | Separate binary, settings.sock | settings.sock ops | Settings plane; tray keeps fallback | — |
-| Tray (legacy GUI tray: Show/Hide, Dim, snapshot recall, Settings, Quit) | In GUI process | TCS tray exists (totaldaemon) | TCS tray is the one tray; GUI tray role deleted. `Show GUI` launches/connects GUI | Launch path host→GUI address config |
+| Tray (legacy GUI tray: Show/Hide, Dim, snapshot recall, Settings, Quit) | In GUI process | TCS tray exists (TotalControl-tray) | TCS tray is the one tray; GUI tray role deleted. `Show GUI` launches/connects GUI | Launch path host→GUI address config |
 | Unit picker (top bar) | `available_targets()` in GUI | `switch` op needs model+serial from caller | `HelloAck` unit list + `Action SwitchUnit` | Server enumeration already internal; expose list |
 | Device switch teardown/reapply | GUI full sequence | Supervisor transition + epoch close | Server transition; GUI receives EpochClose → resync | — |
 | OSC 1.96 + Global engines + feedback | GUI workers | None in server | Engines move to TCS (H19); feedback generated there | H19 |

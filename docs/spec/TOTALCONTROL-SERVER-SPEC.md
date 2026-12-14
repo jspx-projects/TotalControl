@@ -18,6 +18,8 @@ is defined in [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md).
 | Term | Meaning |
 |---|---|
 | TotalControl | The server product: the `totalcontrol` process and its tray surface. The abbreviation TCS survives only in compatibility identifiers (TCS-state, TCS settings, file names). |
+| Tray app | The `TotalControl-tray` process: the StatusNotifierItem surface the user sees and clicks. It is an interactive applet, not a daemon. |
+| Tray socket | `$XDG_RUNTIME_DIR/totalcontrol-server.sock`, the tray's single-instance socket. Its presence is the tray requirement the server checks. |
 | Unit | A Fireface present in the operating system, identified by model and serial. |
 | Identity | The model and serial pair of one unit. |
 | Unit key | The file-safe model and serial pair that names one unit's TCS-state. |
@@ -59,11 +61,27 @@ assumes that an open, a switch or a release took effect.
 TotalControl works with no GUI process attached. The tray is a TotalControl surface, not a
 separate GUI client.
 
-The tray owns the server lifecycle. Starting the tray starts one TotalControl process
-with `--model auto`; TotalControl then selects the unit. Quit sends the stop request,
-waits for TotalControl to release the unit and close its listeners, then exits. TotalControl
-always runs while the tray runs, and waits in `Waiting` when no unit is
-present.
+The tray starts the server lifecycle. Starting the tray starts one TotalControl process
+with `--model auto` once; TotalControl then selects the unit and waits in `Waiting` when
+no unit is present. A normally started TotalControl process refuses to run without the
+tray: it requires the tray's single-instance socket to answer, and fails with that
+instruction otherwise. While running it watches that socket and shuts down when the
+tray stops answering. No tray means no server. `--no-tray` (or `TOTALCONTROL_NO_TRAY`)
+opts out for headless serving. A unit selection starts a stopped server. The tray never restarts an
+exited server on its own: a killed or crashed TotalControl stays stopped until the user
+acts. Quit sends the stop request, waits for TotalControl to release the unit and close
+its listeners, then exits.
+
+The server process owns the same-host GUI. On every new device adoption, TotalControl
+launches `TotalControl-GUI` as its child with the local link endpoint (a switch or a
+replug is a new adoption). While a startup mismatch question pends it launches the GUI
+as well, because the GUI presents that dialog. While no unit is served and no question
+pends it launches nothing automatically.
+Closing the GUI does not relaunch it for the same adoption; the next adoption does. The
+GUI exits when the server process exits, however it dies. A manually started GUI is a
+pure client on any host: it neither starts nor stops the server, and it survives server
+restarts. `--no-gui` (or `TOTALCONTROL_NO_GUI`) suppresses the same-host launch for
+headless serving.
 
 ## 3. States
 

@@ -48,6 +48,7 @@ fi
 
 echo "serving $DEVICE on $HOST_IP:$PORT (TCP and UDP)" >&2
 exec "$BIN" \
+    --no-tray \
     --core fireface --model "$MODEL" \
     --device "$DEVICE" --id "$ID" \
     --http "$HOST_IP:$PORT" \

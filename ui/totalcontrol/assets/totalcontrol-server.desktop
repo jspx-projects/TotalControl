@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=TotalControl Server
-GenericName=TotalControl Server and Tray
+Name=TotalControl
+GenericName=TotalControl tray
 Comment=Serve the RME mixer model to TotalMix Remote and open the TotalControl front-ends
-Exec=totaldaemon
+Exec=TotalControl-tray
 Icon=totalcontrol-server
 Terminal=false
 StartupNotify=false

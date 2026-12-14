@@ -53,15 +53,16 @@ pub struct Model {
     selection: Selection,
     state: RunState,
     pinned: bool,
+    /// A StatusNotifier host answered at startup. Without one the popup
+    /// window replaces the tray icon and stays pinned and reopening.
+    tray_host: bool,
     menu_open: bool,
     about_open: bool,
     mixer_running: bool,
-    show_gui: bool,
     autostart: bool,
     window: Option<window::Id>,
     focused: bool,
     pending_position: Option<Point>,
-    mismatch_error: Option<String>,
     published: Snapshot,
 }
 
@@ -76,21 +77,22 @@ pub enum Message {
     CloseAbout,
     CopyEndpoint(String),
     Copy(String),
-    MismatchChoice(&'static str),
     /// Open the repository page in the session browser.
     OpenRepoUrl,
     Noop,
 }
 
-/// Run the popup daemon.  It opens no window until the tray asks for one.
-pub fn run(snapshot: Snapshot) -> iced::Result {
+/// Run the popup daemon.  With a tray host it opens no window until the
+/// tray asks for one. Without one it starts pinned: the popup window is
+/// the tray's only visible surface, so it must never close itself away.
+pub fn run(snapshot: Snapshot, tray_active: bool) -> iced::Result {
     force_x11_positioning();
     iced::daemon(
         move || {
             // The event loop has been created; child processes get the
             // session backends again.
             restore_session_backend();
-            (Model::new(snapshot.clone()), Task::none())
+            (Model::new(snapshot.clone(), tray_active), Task::none())
         },
         update,
         view,
@@ -150,21 +152,20 @@ fn restore_session_backend() {
 }
 
 impl Model {
-    fn new(snapshot: Snapshot) -> Self {
+    fn new(snapshot: Snapshot, tray_active: bool) -> Self {
         Self {
             units: snapshot.units.clone(),
             selection: snapshot.selection.clone(),
             state: snapshot.state.clone(),
-            pinned: false,
+            pinned: !tray_active,
+            tray_host: tray_active,
             menu_open: false,
             about_open: false,
             mixer_running: snapshot.mixer_running,
-            show_gui: totalcontrol_core::tray_config::load().show_gui,
             autostart: snapshot.autostart,
             window: None,
             focused: false,
             pending_position: None,
-            mismatch_error: None,
             published: snapshot,
         }
     }
@@ -242,7 +243,6 @@ impl Model {
             model: Some(model.clone()),
             serial: Some(serial.clone()),
             port: self.selection.port,
-            show_gui: self.selection.show_gui,
         };
         self.state = RunState::Starting(model.clone());
         std::thread::spawn(move || {
@@ -279,6 +279,13 @@ pub fn update(state: &mut Model, message: Message) -> Task<Message> {
             if state.window == Some(id) {
                 state.window = None;
                 state.focused = false;
+                // Without a tray host the window is the tray: closing it
+                // (Escape past the last layer) reopens it. Only Quit,
+                // which sets the daemon's quitting flag first, ends it.
+                if !state.tray_host && !daemon::quitting() {
+                    state.pinned = true;
+                    return open_window(state);
+                }
             }
             Task::none()
         }
@@ -318,16 +325,6 @@ pub fn update(state: &mut Model, message: Message) -> Task<Message> {
         Message::Copy(value) => iced::clipboard::write(value),
         Message::OpenRepoUrl => {
             launcher::open_url(REPO_URL);
-            Task::none()
-        }
-        Message::MismatchChoice(choice) => {
-            state.mismatch_error = None;
-            std::thread::spawn(move || {
-                if let Err(error) = daemon::answer(choice) {
-                    events::send(Event::MismatchFailed(error));
-                }
-                events::send(Event::Refresh);
-            });
             Task::none()
         }
         Message::Noop => Task::none(),
@@ -394,10 +391,6 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             refresh();
             Task::none()
         }
-        Event::MismatchFailed(error) => {
-            state.mismatch_error = Some(error);
-            Task::none()
-        }
         Event::OpenSettings(page) => {
             state.menu_open = false;
             launcher::open_settings(page.as_deref());
@@ -409,24 +402,27 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
             Task::none()
         }
         Event::OpenMixer => {
-            launcher::open_mixer();
+            launcher::open_mixer(served_by_pid());
             state.mixer_running = true;
             Task::none()
         }
-        Event::SetShowGui(show) => {
-            state.show_gui = show;
-            if let Err(error) = totalcontrol_core::tray_config::save_show_gui(show) {
-                eprintln!("cannot save the show-GUI preference: {error}");
-            }
-            if show {
-                launcher::open_mixer();
+        Event::SetMixerVisible(visible) => {
+            if visible {
+                launcher::open_mixer(served_by_pid());
                 state.mixer_running = true;
             } else {
                 launcher::hide_mixer();
+                state.mixer_running = false;
             }
             Task::none()
         }
         Event::TogglePin => {
+            // Without a tray host the popup stays pinned: it is the only
+            // visible surface, so unpinning would strand the tray.
+            if !state.tray_host {
+                state.pinned = true;
+                return Task::none();
+            }
             state.pinned = !state.pinned;
             Task::none()
         }
@@ -540,7 +536,7 @@ fn global_event(
 pub fn view(state: &Model, _window: window::Id) -> Element<'_, Message> {
     let mut body = column![header(state), Space::new().height(12)].spacing(0);
     if let Some(pending) = state.state.mismatch() {
-        body = body.push(mismatch(pending, state.mismatch_error.as_deref()));
+        body = body.push(mismatch(pending));
         body = body.push(Space::new().height(12));
     }
     body = body.push(
@@ -595,18 +591,8 @@ fn header(state: &Model) -> Element<'_, Message> {
             labels = labels.push(text(detail).size(16).color(TEXT_SEC));
         }
     }
-    if let Some(warning) = state.state.sync_warning() {
-        labels = labels.push(
-            row![
-                error_box(warning.to_string(), AMBER),
-                copy_button("Copy", warning.to_string()),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
-    }
     let labels = labels.spacing(2);
-    row![
+    let top = row![
         dot,
         labels,
         Space::new().width(Length::Fill),
@@ -630,81 +616,43 @@ fn header(state: &Model) -> Element<'_, Message> {
         ),
     ]
     .spacing(4)
-    .align_y(Alignment::Center)
-    .into()
+    .align_y(Alignment::Center);
+    // The sync warning sits below the header row at full width: inside
+    // the labels column it was squeezed to a narrow unreadable strip.
+    let mut outer = column![top].spacing(6);
+    if let Some(warning) = state.state.sync_warning() {
+        outer = outer
+            .push(error_box(warning.to_string(), AMBER))
+            .push(row![
+                Space::new().width(Length::Fill),
+                copy_button("Copy", warning.to_string()),
+            ]);
+    }
+    outer.into()
 }
 
-/// The startup question: the decoded differences and the three choices.
-fn mismatch<'a>(
-    pending: &'a daemon::Mismatch,
-    error: Option<&'a str>,
-) -> Element<'a, Message> {
-    let mut list = column![].spacing(6);
-    for group in &pending.groups {
-        list = list.push(text(group.label.clone()).size(15).color(TEXT_SEC));
-        for item in &group.items {
-            list = list.push(
-                row![
-                    text("•").size(15).color(TEXT_SEC),
-                    text(item.clone()).size(15).color(TEXT).width(Length::Fill),
-                ]
-                .spacing(6),
-            );
-        }
-        list = list.push(Space::new().height(4));
-    }
-    let items: Element<'_, Message> = if pending.items().len() > 6 {
-        scrollable(list).height(Length::Fixed(280.0)).into()
-    } else {
-        list.into()
-    };
-    let report = mismatch_report(pending, error);
+/// The startup question as tray status only; the GUI presents it.
+fn mismatch<'a>(pending: &'a daemon::Mismatch) -> Element<'a, Message> {
+    // Status only: the GUI presents the questions (per group, with the
+    // detailed list) and answers them. The tray never answers.
     let mut card = column![
-        row![
-            text(format!("Startup mismatch — {}", pending.model))
-                .size(18)
-                .color(TEXT)
-                .width(Length::Fill),
-            copy_button("Copy details", report),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-        text("The device and TCS-state differ. Choose which state to keep.")
+        text(format!("Startup mismatch — {}", pending.model))
+            .size(18)
+            .color(TEXT),
+        text("Answer in the TotalControl GUI.")
             .size(14)
             .color(TEXT_SEC),
-        items,
     ]
     .spacing(8);
-    if let Some(error) = pending.error.as_deref().or(error) {
-        card = card.push(
-            row![
-                error_box(error.to_string(), RED),
-                copy_button("Copy", error.to_string()),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
+    if let Some(error) = pending.error.as_deref() {
+        // The report takes the full card width (less the scrollbar
+        // reserve inside error_box); the copy action sits below it.
+        card = card
+            .push(error_box(error.to_string(), RED))
+            .push(row![Space::new().width(Length::Fill), copy_button("Copy", error.to_string())]);
     }
     if pending.applying {
         card = card.push(text("Applying the chosen state…").size(14).color(AMBER));
-    }
-    let enabled = !pending.applying;
-    for (label, choice) in [
-        ("Use TotalControl settings", "totalcontrol"),
-        ("Use device settings", "device"),
-        (
-            "Always use TotalControl settings and do not ask again",
-            "always",
-        ),
-    ] {
-        let mut face = button(text(label).size(15).width(Length::Fill))
-            .style(menu_button)
-            .width(Length::Fill)
-            .padding([6, 10]);
-        if enabled {
-            face = face.on_press(Message::MismatchChoice(choice));
-        }
-        card = card.push(face);
     }
     container(card)
         .style(card_style)
@@ -714,9 +662,15 @@ fn mismatch<'a>(
 }
 
 /// A bounded error box with a scrollbar, so a long diagnostic cannot grow
-/// the popup or the mismatch card.
+/// the popup or the mismatch card. The text width reserves the scrollbar
+/// strip at the right: full width would wrap under it and turn unreadable.
 fn error_box(value: String, color: Color) -> Element<'static, Message> {
-    let body = text(value).size(13).color(color).width(Length::Fill);
+    // Window width minus card padding (10 x2), box padding (6 x2) and the
+    // scrollbar reserve.
+    let body = text(value)
+        .size(13)
+        .color(color)
+        .width(Length::Fixed(WIDTH - 44.0));
     container(scrollable(body).height(Length::Fixed(72.0)))
         .style(list_style)
         .padding([4, 6])
@@ -731,21 +685,6 @@ fn copy_button(label: &str, value: String) -> Element<'static, Message> {
         .padding([3, 7])
         .on_press(Message::Copy(value))
         .into()
-}
-
-/// The pending mismatch as plain text, for the clipboard.
-fn mismatch_report(pending: &daemon::Mismatch, error: Option<&str>) -> String {
-    let mut out = format!("Startup mismatch — {}\n", pending.model);
-    for group in &pending.groups {
-        out.push_str(&format!("{}:\n", group.label));
-        for item in &group.items {
-            out.push_str(&format!("  • {item}\n"));
-        }
-    }
-    if let Some(error) = pending.error.as_deref().or(error) {
-        out.push_str(&format!("Error: {error}\n"));
-    }
-    out
 }
 
 fn devices(state: &Model) -> Element<'_, Message> {
@@ -831,10 +770,26 @@ fn remote(state: &Model) -> Element<'_, Message> {
     .into()
 }
 
+/// The running server's pid, when one answers. A GUI launched from the
+/// tray carries it as `--served-by` so it dies with that server; with no
+/// server the GUI is a pure client and reconnects when one appears.
+fn served_by_pid() -> Option<u32> {
+    match daemon::probe() {
+        crate::daemon::Probe::Running(running) => Some(running.pid),
+        crate::daemon::Probe::NoDevice { pid, .. }
+        | crate::daemon::Probe::Mismatch { pid, .. } => Some(pid),
+        crate::daemon::Probe::Stopped => None,
+    }
+}
+
 fn mixer(state: &Model) -> Element<'_, Message> {
-    checkbox(state.show_gui)
-        .label("Show TotalControl GUI")
-        .on_toggle(|show| Message::Event(Event::SetShowGui(show)))
+    // The checkbox is live state, not a preference: checked while a GUI
+    // process runs (visible or minimized), empty when none runs. Checking
+    // launches or shows it; unchecking hides it, which closes the GUI in
+    // link mode. The server-launched GUI needs no tray action.
+    checkbox(state.mixer_running)
+        .label("Run TotalControl GUI")
+        .on_toggle(|visible| Message::Event(Event::SetMixerVisible(visible)))
         .style(checkbox_style)
         .size(20)
         .text_size(15)
@@ -1086,27 +1041,6 @@ fn menu_button(_theme: &Theme, status: button::Status) -> button::Style {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_mismatch_report_carries_the_items_and_the_error() {
-        let pending = crate::daemon::Mismatch {
-            model: "Fireface UCX".into(),
-            serial: None,
-            unit: "unit".into(),
-            groups: vec![crate::daemon::MismatchGroup {
-                id: "channel_fx".into(),
-                label: "Channel and FX settings".into(),
-                items: vec!["AN1 gain: device 12, TotalControl 0".into()],
-            }],
-            error: Some("write timed out".into()),
-            applying: false,
-        };
-        let report = super::mismatch_report(&pending, None);
-        assert!(report.contains("Fireface UCX"));
-        assert!(report.contains("Channel and FX settings"));
-        assert!(report.contains("AN1 gain"));
-        assert!(report.contains("write timed out"));
-    }
-
     #[test]
     fn the_about_revision_trims_a_trailing_zero() {
         assert_eq!(super::version(), "0.1");

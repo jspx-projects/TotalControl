@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build the current TotalControl sources and start the TotalControl Server tray.
+# Build the current TotalControl sources and start the TotalControl tray.
 #
-# The tray owns TotalControl Server: starting it starts TCS, which serves the
-# selected unit and waits while none is present.  TotalControl GUI keeps its
-# own mixer icon.  Opening a settings dialog starts totaldaemon-settings,
-# never the mixer.
+# The tray is the visible app: starting it starts TCS once, which serves the
+# selected unit, waits while none is present, and opens the mixer GUI as its
+# own child.  Quitting the tray stops TCS and the GUI with it.  Opening a
+# settings dialog starts totaldaemon-settings, never the mixer.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,7 +15,7 @@ case "$PROFILE" in
     *) OUT_DIR="$PROFILE" ;;
 esac
 SETTINGS="$WORKSPACE/target/$OUT_DIR/totaldaemon-settings"
-TRAY="$WORKSPACE/target/$OUT_DIR/totaldaemon"
+TRAY="$WORKSPACE/target/$OUT_DIR/TotalControl-tray"
 
 CARGO="${CARGO:-}"
 if [ -z "$CARGO" ]; then

@@ -411,7 +411,7 @@ repository link and the shortcut table.
 
 The build identifier is `<git hash>[-dirty]-<UTC build time>`, stamped at
 compile time. `dirty` marks a build from a working tree with uncommitted
-changes. The same string is printed by `totalcontrol-gui --build-id`, which
+changes. The same string is printed by `TotalControl-GUI --build-id`, which
 exits without opening a window or taking the single-instance lock.
 
 ### 2.0 FX fader
@@ -2434,9 +2434,9 @@ scenes; the GUI config is automatic.
 
 TCS owns the startup mismatch. It holds the device, captures the pre-connect
 read-back and stores the chosen direction. The TotalControl GUI presents the
-dialogs on TCS's behalf. The tray shows the pending state and does not answer.
+dialogs on TCS's behalf, on any host. The tray shows the pending state and does not answer.
 The comparison, the applied choice and the stored policy stay
-in TCS. The decision is stored per unit in TCS settings.
+in TCS. The decision is stored per group and per unit in TCS settings.
 
 The startup mismatch dialog lists the decoded differences as a bullet list. On
 the UCX it appears after the pre-connect read-back has been compared. The
@@ -2451,13 +2451,13 @@ The Main Out and Speaker B assignments, the
 External Input and Talkback/Listenback sources, and the Mute FX flag are
 TCS-side and are not device differences. More than six differences are shown
 in a fixed-height scrollable list box instead of letting the dialog grow
-beyond the window. The card carries a **Copy details** action for the full
-report; a long error is shown in a bounded scrollable box with its own copy
-action.
+beyond the window. A long error is shown in a bounded scrollable box with its
+own copy action.
 
-The tray shows the pending question as a card with the unit name and the
-decoded bullet list. The card carries no choices.
-The GUI presents the two dialogs in sequence.
+The tray shows the pending question only as a status card: the unit name, an
+"answer in the GUI" line, and any error. It carries neither the decoded list
+nor choices.
+The GUI presents the two dialogs in sequence, each with its group's list.
 The chosen answer is applied before
 the unit is advertised; the GUI choices are disabled and both surfaces read
 `Applying the chosen state` while it is written. A decoded difference that
@@ -2470,11 +2470,12 @@ The dialog choices use TotalControl wording:
 |---|---|
 | Use TotalControl settings (default) | Write TCS-state to the unit. |
 | Use device settings | Adopt the unit's values in TCS-state and keep them on the unit. |
-| Always use TotalControl settings and do not ask again | Write TCS-state and suppress both dialogs for this unit. |
+| Always use TotalControl settings and do not ask again | Write TCS-state and suppress this group's dialog for this unit. |
 
 The channel and FX dialog comes first. Its choice fixes the input link state
-before the mixer dialog compares the sends. “Always” suppresses both dialogs
-and is stored per unit.
+before the mixer dialog compares the sends. An “Always” choice stores the
+policy for that group and unit; the other group still asks unless its stored
+policy also covers it. The startup settings set both groups' policies.
 
 ## 15. Control invariants
 
@@ -2525,18 +2526,26 @@ and is stored per unit.
 
 ## 16. TCS tray surface
 
-The TCS tray is a StatusNotifierItem with an iced popup. Starting the tray
-starts TotalControl (TCS). TCS always runs and waits while no unit is
-present; the tray has no user-visible stopped state. Quit stops TCS cleanly,
-disconnects the GUI and Remote clients, then exits.
+The TCS tray is the `TotalControl-tray` process: a StatusNotifierItem with an
+iced popup. It is an interactive tray applet, not a daemon. Starting the tray
+starts TotalControl (TCS) once; the tray starts it again only on an explicit
+unit selection and never restarts an exited server on its own. TCS requires
+the tray (see [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md)
+section 2) and waits while no unit is present. Quit stops TCS cleanly,
+disconnects the GUI and Remote clients, then exits. The server launches the
+same-host GUI as its child on every new device adoption; the tray checkbox
+only launches, shows or hides it. Without a StatusNotifier host the popup window replaces the icon: it
+starts pinned, it reopens when closed, and only Quit removes it. The tray
+surface is otherwise identical in both forms.
 
 The popup presents one TCS state: `Stopped` while the server is starting,
 `Starting <model>` during a switch, `Running`, `Mismatch`, `NoDevice` or
 `Failed`. The server state machine behind this model is defined in
 [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
 
-In `Mismatch` the popup shows the pending startup card with the decoded
-differences and no choices. The comparison and the stored choice stay
+In `Mismatch` the popup shows the pending startup card as status only: the
+unit name and an answer-in-the-GUI line, with neither the decoded differences
+nor choices. The comparison and the stored choice stay
 in TCS; the tray only reports the pending state. The GUI presents the dialogs.
 A foreign
 GUI such as RME Remote never displays this card.
@@ -2586,11 +2595,13 @@ The DEVICES section lists every present supported unit.
 ### 16.4 Remote and mixer
 
 Remote shows the listening endpoint and the connected client addresses, with a
-copy action. Mixer GUI is a `Show TotalControl GUI` checkbox, checked by
-default. The preference is remembered in the tray config: at tray startup a
-checked preference opens the GUI, checking it opens the GUI, and unchecking
-it hides the GUI window (the GUI process stays). A checkbox draws its box
-before its label.
+copy action. Mixer GUI is a `Run TotalControl GUI` checkbox. The checkbox is
+live state, not a preference: checked while a GUI process runs (visible or
+minimized), empty when none runs. Checking it launches the GUI or shows the
+running one's window; unchecking hides the window, which closes the GUI in
+link mode. A launched GUI is a pure client: it neither starts nor stops the
+server. The same-host GUI the server launches needs no tray action. A checkbox
+draws its box before its label.
 
 ### 16.5 Top-right controls
 
@@ -2611,9 +2622,9 @@ minimized`, `About` and `Quit`. `Autostart minimized` starts the tray minimized
 at login. The menu has no inert rows: every row is an action, a checkable
 choice, a submenu or the state line.
 
-The menu does not carry Start, Stop, Rescan or an Open TotalControl entry. TCS
-runs whenever the tray runs, and the `Show TotalControl GUI` checkbox opens the
-GUI.
+The menu does not carry Start, Stop or Rescan. The tray starts TCS once at
+startup and on a unit selection; a TCS that exited stays stopped until the
+user acts. The popup body's mixer checkbox launches, shows or hides the GUI.
 
 ### 16.7 About
 

@@ -31,15 +31,14 @@ pub enum Event {
     Choose { model: String, serial: String },
     /// A blocking server operation finished.
     Finished(RunState),
-    /// A startup-mismatch answer was refused.
-    MismatchFailed(String),
     /// Open the settings application, optionally on one page.
     OpenSettings(Option<String>),
     /// Close the settings windows when they are open, otherwise open them.
     ToggleSettings,
     OpenMixer,
-    /// Set the show-GUI preference (persisted; opens or hides the GUI).
-    SetShowGui(bool),
+    /// Set the mixer GUI's visibility from the tray checkbox: checked
+    /// launches or shows it, unchecked hides (closes) it.
+    SetMixerVisible(bool),
     /// Show the About dialog, opening the popup when it is hidden.
     About,
     TogglePin,
