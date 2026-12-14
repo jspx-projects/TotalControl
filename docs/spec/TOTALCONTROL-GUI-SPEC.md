@@ -2434,9 +2434,9 @@ scenes; the GUI config is automatic.
 
 TCS owns the startup mismatch. It holds the device, captures the pre-connect
 read-back and stores the chosen direction. The TotalControl GUI presents the
-dialogs on TCS's behalf. The tray shows the pending state and does not answer.
+dialogs on TCS's behalf, on any host. The tray shows the pending state and does not answer.
 The comparison, the applied choice and the stored policy stay
-in TCS. The decision is stored per unit in TCS settings.
+in TCS. The decision is stored per group and per unit in TCS settings.
 
 The startup mismatch dialog lists the decoded differences as a bullet list. On
 the UCX it appears after the pre-connect read-back has been compared. The
@@ -2451,13 +2451,13 @@ The Main Out and Speaker B assignments, the
 External Input and Talkback/Listenback sources, and the Mute FX flag are
 TCS-side and are not device differences. More than six differences are shown
 in a fixed-height scrollable list box instead of letting the dialog grow
-beyond the window. The card carries a **Copy details** action for the full
-report; a long error is shown in a bounded scrollable box with its own copy
-action.
+beyond the window. A long error is shown in a bounded scrollable box with its
+own copy action.
 
-The tray shows the pending question as a card with the unit name and the
-decoded bullet list. The card carries no choices.
-The GUI presents the two dialogs in sequence.
+The tray shows the pending question only as a status card: the unit name, an
+"answer in the GUI" line, and any error. It carries neither the decoded list
+nor choices.
+The GUI presents the two dialogs in sequence, each with its group's list.
 The chosen answer is applied before
 the unit is advertised; the GUI choices are disabled and both surfaces read
 `Applying the chosen state` while it is written. A decoded difference that
@@ -2470,11 +2470,13 @@ The dialog choices use TotalControl wording:
 |---|---|
 | Use TotalControl settings (default) | Write TCS-state to the unit. |
 | Use device settings | Adopt the unit's values in TCS-state and keep them on the unit. |
-| Always use TotalControl settings and do not ask again | Write TCS-state and suppress both dialogs for this unit. |
+| Always use TotalControl settings | Write TCS-state and suppress this group's dialog for this unit. |
+| Always use device settings | Adopt the unit's values and suppress this group's dialog for this unit. |
 
 The channel and FX dialog comes first. Its choice fixes the input link state
-before the mixer dialog compares the sends. “Always” suppresses both dialogs
-and is stored per unit.
+before the mixer dialog compares the sends. An “Always” choice stores the
+policy for that group and unit; the other group still asks unless its stored
+policy also covers it. The startup settings set both groups' policies.
 
 ## 15. Control invariants
 
@@ -2542,8 +2544,9 @@ The popup presents one TCS state: `Stopped` while the server is starting,
 `Failed`. The server state machine behind this model is defined in
 [`TOTALCONTROL-SERVER-SPEC.md`](TOTALCONTROL-SERVER-SPEC.md).
 
-In `Mismatch` the popup shows the pending startup card with the decoded
-differences and no choices. The comparison and the stored choice stay
+In `Mismatch` the popup shows the pending startup card as status only: the
+unit name and an answer-in-the-GUI line, with neither the decoded differences
+nor choices. The comparison and the stored choice stay
 in TCS; the tray only reports the pending state. The GUI presents the dialogs.
 A foreign
 GUI such as RME Remote never displays this card.

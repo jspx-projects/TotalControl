@@ -60,6 +60,10 @@ pub struct Pending {
     pub model: String,
     pub serial: String,
     pub unit_key: String,
+    /// The group this question covers (all items share it; `None` only
+    /// for an empty synthetic question). Always-answers persist the
+    /// policy for this group.
+    pub group: Option<Group>,
     pub items: Vec<Item>,
     /// A post-write difference or a failed answer, shown with the question.
     pub error: Option<String>,
@@ -75,10 +79,12 @@ impl Pending {
         unit_key: String,
         items: Vec<Item>,
     ) -> Self {
+        let group = items.first().map(|item| item.group);
         Self {
             model,
             serial,
             unit_key,
+            group,
             items,
             error: None,
             applying: false,
@@ -128,6 +134,8 @@ pub enum Answer {
     Device,
     /// Write TCS-state and store the per-unit policy.
     AlwaysTotalControl,
+    /// Adopt the unit's decoded values and store the per-unit policy.
+    AlwaysDevice,
 }
 
 impl Answer {
@@ -136,6 +144,7 @@ impl Answer {
             "totalcontrol" => Some(Self::TotalControl),
             "device" => Some(Self::Device),
             "always" | "always_totalcontrol" => Some(Self::AlwaysTotalControl),
+            "always_device" => Some(Self::AlwaysDevice),
             _ => None,
         }
     }

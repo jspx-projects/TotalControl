@@ -31,8 +31,6 @@ pub enum Event {
     Choose { model: String, serial: String },
     /// A blocking server operation finished.
     Finished(RunState),
-    /// A startup-mismatch answer was refused.
-    MismatchFailed(String),
     /// Open the settings application, optionally on one page.
     OpenSettings(Option<String>),
     /// Close the settings windows when they are open, otherwise open them.

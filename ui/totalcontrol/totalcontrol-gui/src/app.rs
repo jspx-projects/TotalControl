@@ -2254,6 +2254,8 @@ pub enum Message {
     MismatchUseDevice,
     /// Startup mismatch: use TotalControl now and suppress future prompts.
     MismatchAlwaysTotalcontrol,
+    /// Startup mismatch: use the device now and suppress future prompts.
+    MismatchAlwaysDevice,
     /// Settings toggle for RME's "Always init DSP devices with TotalMix FX
     /// settings".
     SetAlwaysInitDevice(bool),
@@ -2746,6 +2748,9 @@ pub(crate) const DB_INPUT_ID: &str = "strip-db";
 #[derive(Clone)]
 pub struct StartupMismatch {
     pub items: Vec<String>,
+    /// The mismatch group this question covers (link dialog plane);
+    /// `None` for the direct-path comparison.
+    pub group_label: Option<String>,
     pub device_state: totalcontrol_core::fireface::ReadableState,
     /// The saved scene, for "Use TotalControl settings": the connect write keeps
     /// the unit's readable values, so choosing TotalControl has to write them.
@@ -5825,6 +5830,7 @@ pub fn apply_startup_sync(state: &mut TotalControl) {
                     let totalcontrol_gain = scene_gain_pairs(&scene, state.device.is_ucx_model());
                     state.startup_mismatch = Some(StartupMismatch {
                         items,
+                        group_label: None,
                         device_state,
                         totalcontrol_scene: scene.clone(),
                         totalcontrol_gain,
@@ -5850,6 +5856,7 @@ pub fn apply_startup_sync(state: &mut TotalControl) {
                         state,
                         &StartupMismatch {
                             items: Vec::new(),
+                            group_label: None,
                             device_state: Default::default(),
                             totalcontrol_scene: scene.clone(),
                             totalcontrol_gain,
@@ -6007,6 +6014,7 @@ fn poll_startup_compare(state: &mut TotalControl) {
     let totalcontrol_gain = scene_gain_pairs(&scene, true);
     state.startup_mismatch = Some(StartupMismatch {
         items,
+        group_label: None,
         device_state: Default::default(),
         totalcontrol_scene: scene,
         totalcontrol_gain,
@@ -10624,8 +10632,13 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
         Some((id, page, payload)) if page == "mismatch" => {
             if state.startup_mismatch.is_none() && state.tc_dialog.is_none() {
                 let mut items = Vec::new();
+                let mut group_label: Option<String> = None;
                 if let Some(groups) = payload.get("groups").and_then(|v| v.as_array()) {
                     for group in groups {
+                        if group_label.is_none() {
+                            group_label =
+                                group.get("label").and_then(|v| v.as_str()).map(str::to_string);
+                        }
                         if let Some(group_items) =
                             group.get("items").and_then(|v| v.as_array())
                         {
@@ -10639,6 +10652,7 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
                 }
                 state.startup_mismatch = Some(StartupMismatch {
                     items,
+                    group_label,
                     device_state: totalcontrol_core::fireface::device::ReadableState::default(),
                     totalcontrol_scene: Scene::new(""),
                     totalcontrol_gain: Vec::new(),
@@ -10693,11 +10707,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             Message::MismatchUseTotalcontrol
             | Message::MismatchUseDevice
-            | Message::MismatchAlwaysTotalcontrol => {
+            | Message::MismatchAlwaysTotalcontrol
+            | Message::MismatchAlwaysDevice => {
                 if let Some(id) = state.tc_dialog.take() {
                     let choice = match &message {
                         Message::MismatchUseDevice => "device",
                         Message::MismatchAlwaysTotalcontrol => "always",
+                        Message::MismatchAlwaysDevice => "always_device",
                         _ => "totalcontrol",
                     };
                     if let Some(link) = &state.tc_client {
@@ -11728,6 +11744,20 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.always_init_device = true;
             state.host_dirty = true;
             state.sync_direction = SyncDirection::GuiToDevice;
+        }
+        Message::MismatchAlwaysDevice => {
+            if let Some(mismatch) = state.startup_mismatch.take() {
+                if let Some(scene) = mismatch.device_scene.as_ref() {
+                    apply_startup_scene(state, scene);
+                } else {
+                    if let Err(e) = state.device.restore_readable(&mismatch.device_state) {
+                        fail(state, "restore device settings", &e);
+                    }
+                    state.host_scene = Some(state.device.capture_scene());
+                }
+            }
+            state.sync_direction = SyncDirection::DeviceToGui;
+            state.host_dirty = true;
         }
         Message::SetAlwaysInitDevice(on) => {
             state.always_init_device = on;
@@ -14686,6 +14716,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         "startup",
                         serde_json::json!({
                             "policy": policy,
+                            "policy_mixer": policy,
                             "ovr_samples": state.host_settings.ovr_sample_count(),
                             "audio_performance": state.audio_performance,
                             "audio_perf_max_sleep_us": state.audio_perf_us,
@@ -29335,6 +29366,7 @@ mod tests {
         device.outputs[0].volume = 0.5;
         state.startup_mismatch = Some(StartupMismatch {
             items: vec!["output 0 volume".into()],
+            group_label: None,
             device_state: Default::default(),
             totalcontrol_scene: saved,
             totalcontrol_gain: Vec::new(),
@@ -30635,6 +30667,7 @@ mod tests {
         device.outputs[0].volume = 0.5;
         state.startup_mismatch = Some(StartupMismatch {
             items: vec!["output 0 volume".into()],
+            group_label: None,
             device_state: Default::default(),
             totalcontrol_scene: saved,
             totalcontrol_gain: Vec::new(),

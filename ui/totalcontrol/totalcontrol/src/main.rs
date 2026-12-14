@@ -592,13 +592,15 @@ fn adoption_is_new(current: &str, last_launched_for: &str) -> bool {
 }
 
 /// Own the same-host GUI's automatic lifetime. Launches it on every new
-/// device adoption (never while waiting with no device), notices when the
-/// user closes it, and stops it on server shutdown. A manually launched
+/// device adoption and while a startup mismatch question pends (never
+/// while waiting with no device), notices when the user closes it, and
+/// stops it on server shutdown. A manually launched
 /// GUI (tray checkbox, another terminal, another host) is untouched: if
 /// one is already running, the automatic spawn is a show request to it
 /// via its single-instance socket and exits immediately.
 fn spawn_gui_supervisor(
     served: Arc<RwLock<Device>>,
+    mismatch: Arc<MismatchSlot>,
     simulated: bool,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -618,10 +620,21 @@ fn spawn_gui_supervisor(
                     gui = None;
                 }
             }
-            let current = served
+            // The launch key is the served unit, or the pending mismatch
+            // unit while a startup question blocks serving: the GUI
+            // presents that dialog, so it must appear before adoption
+            // completes. An automatic answer clears the question and the
+            // served key takes over without a second launch for the
+            // same unit.
+            let mut current = served
                 .read()
                 .map(|device| device.name.clone())
                 .unwrap_or_default();
+            if current.is_empty() {
+                if let Some(pending) = mismatch.current() {
+                    current = format!("mismatch:{}", pending.unit_key);
+                }
+            }
             if adoption_is_new(&current, &last_launched_for) {
                 // One attempt per adoption, even if the binary is
                 // missing: the tray launch remains available either way.
@@ -816,11 +829,21 @@ fn apply_ucx_choice(
     settings: &Arc<Mutex<TcsSettings>>,
 ) -> Result<bool, String> {
     let mut adopted = false;
-    let mut policy = policy;
+    // Each group carries its own persisted policy. The mixer snapshot is
+    // taken before any dialog answer, so an always-answer in the channel
+    // dialog never suppresses the mixer question in this same start.
+    let mixer_policy = settings
+        .lock()
+        .map(|state| state.policy_mixer(unit_key))
+        .unwrap_or(policy);
     // The channel/FX group settles the input link state, which decides how
     // the device stores each mixer send.  The mixer group then compares the
     // stored input records with the typed cell store.
     for group in [MismatchGroup::ChannelFx, MismatchGroup::Mixer] {
+        let policy = match group {
+            MismatchGroup::ChannelFx => policy,
+            MismatchGroup::Mixer => mixer_policy,
+        };
         let items = match group {
             MismatchGroup::ChannelFx => comparison.channel_differences(),
             MismatchGroup::Mixer => comparison.mixer_differences(),
@@ -885,17 +908,38 @@ fn apply_ucx_choice(
             }
         };
         match answer {
-            Answer::Device => {
+            Answer::Device | Answer::AlwaysDevice => {
                 match group {
                     MismatchGroup::ChannelFx => comparison.apply_channel_device(),
                     MismatchGroup::Mixer => comparison.apply_mixer_device(),
                 }
                 adopted = true;
+                if answer == Answer::AlwaysDevice {
+                    if let Ok(mut settings) = settings.lock() {
+                        match group {
+                            MismatchGroup::ChannelFx => {
+                                settings.set_policy(unit_key, StartupSync::Device)
+                            }
+                            MismatchGroup::Mixer => {
+                                settings.set_policy_mixer(unit_key, StartupSync::Device)
+                            }
+                        }
+                        if let Err(error) = settings.save() {
+                            log::warn!("tcs settings write failed: {error}");
+                        }
+                    }
+                }
             }
             Answer::AlwaysTotalControl => {
-                policy = StartupSync::TotalControl;
                 if let Ok(mut settings) = settings.lock() {
-                    settings.set_policy(unit_key, StartupSync::TotalControl);
+                    match group {
+                        MismatchGroup::ChannelFx => {
+                            settings.set_policy(unit_key, StartupSync::TotalControl)
+                        }
+                        MismatchGroup::Mixer => {
+                            settings.set_policy_mixer(unit_key, StartupSync::TotalControl)
+                        }
+                    }
                     if let Err(error) = settings.save() {
                         log::warn!("tcs settings write failed: {error}");
                     }
@@ -2815,6 +2859,7 @@ fn main() {
     } else {
         Some(spawn_gui_supervisor(
             Arc::clone(&served),
+            Arc::clone(&mismatch),
             config.core.as_deref() == Some("mock"),
         ))
     };

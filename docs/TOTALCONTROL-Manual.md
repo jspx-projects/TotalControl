@@ -2313,13 +2313,17 @@ and offer:
 - **Use TotalControl settings (default)** — write TCS-state to the unit.
 - **Use device settings** — adopt the unit's values in TCS-state and keep
   them on the unit.
-- **Always use TotalControl settings and do not ask again** — write TCS-state
-  and stop asking for this unit.
+- **Always use TotalControl settings** — write TCS-state and stop asking for
+  this group of settings on this unit.
+- **Always use device settings** — adopt the unit's values and stop asking
+  for this group of settings on this unit.
 
-The choice is stored per unit in TCS settings. The tray shows a **Startup mismatch**
-status card with a **Copy details** action for the full report.
-The card carries no choices. TotalMix Remote never displays this card.
-While the chosen state is written the dialogs are disabled.
+An always choice is stored per group and per unit in TCS settings, so that
+group's dialog does not appear again. Change it back any time in the startup
+settings. The choice is answered in the mixer window, on this computer or
+another one; the tray only shows the **Startup mismatch** status. TotalMix
+Remote never displays this card. While the chosen state is written the
+dialogs are disabled.
 
 On the UCX TCS captures the pre-connect state before any write and compares
 it with TCS-state. It establishes the unit's pair-link state first, then

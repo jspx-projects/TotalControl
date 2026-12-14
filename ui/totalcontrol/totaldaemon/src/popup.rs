@@ -63,7 +63,6 @@ pub struct Model {
     window: Option<window::Id>,
     focused: bool,
     pending_position: Option<Point>,
-    mismatch_error: Option<String>,
     published: Snapshot,
 }
 
@@ -78,7 +77,6 @@ pub enum Message {
     CloseAbout,
     CopyEndpoint(String),
     Copy(String),
-    MismatchChoice(&'static str),
     /// Open the repository page in the session browser.
     OpenRepoUrl,
     Noop,
@@ -168,7 +166,6 @@ impl Model {
             window: None,
             focused: false,
             pending_position: None,
-            mismatch_error: None,
             published: snapshot,
         }
     }
@@ -330,16 +327,6 @@ pub fn update(state: &mut Model, message: Message) -> Task<Message> {
             launcher::open_url(REPO_URL);
             Task::none()
         }
-        Message::MismatchChoice(choice) => {
-            state.mismatch_error = None;
-            std::thread::spawn(move || {
-                if let Err(error) = daemon::answer(choice) {
-                    events::send(Event::MismatchFailed(error));
-                }
-                events::send(Event::Refresh);
-            });
-            Task::none()
-        }
         Message::Noop => Task::none(),
     };
     let snapshot = state.snapshot();
@@ -402,10 +389,6 @@ fn handle_event(state: &mut Model, event: Event) -> Task<Message> {
         Event::Finished(next) => {
             state.state = next;
             refresh();
-            Task::none()
-        }
-        Event::MismatchFailed(error) => {
-            state.mismatch_error = Some(error);
             Task::none()
         }
         Event::OpenSettings(page) => {
@@ -553,7 +536,7 @@ fn global_event(
 pub fn view(state: &Model, _window: window::Id) -> Element<'_, Message> {
     let mut body = column![header(state), Space::new().height(12)].spacing(0);
     if let Some(pending) = state.state.mismatch() {
-        body = body.push(mismatch(pending, state.mismatch_error.as_deref()));
+        body = body.push(mismatch(pending));
         body = body.push(Space::new().height(12));
     }
     body = body.push(
@@ -648,47 +631,19 @@ fn header(state: &Model) -> Element<'_, Message> {
 }
 
 /// The startup question: the decoded differences and the three choices.
-fn mismatch<'a>(
-    pending: &'a daemon::Mismatch,
-    error: Option<&'a str>,
-) -> Element<'a, Message> {
-    let mut list = column![].spacing(6);
-    for group in &pending.groups {
-        list = list.push(text(group.label.clone()).size(15).color(TEXT_SEC));
-        for item in &group.items {
-            list = list.push(
-                row![
-                    text("•").size(15).color(TEXT_SEC),
-                    text(item.clone()).size(15).color(TEXT).width(Length::Fill),
-                ]
-                .spacing(6),
-            );
-        }
-        list = list.push(Space::new().height(4));
-    }
-    let items: Element<'_, Message> = if pending.items().len() > 6 {
-        scrollable(list).height(Length::Fixed(280.0)).into()
-    } else {
-        list.into()
-    };
-    let report = mismatch_report(pending, error);
+fn mismatch<'a>(pending: &'a daemon::Mismatch) -> Element<'a, Message> {
+    // Status only: the GUI presents the questions (per group, with the
+    // detailed list) and answers them. The tray never answers.
     let mut card = column![
-        row![
-            text(format!("Startup mismatch — {}", pending.model))
-                .size(18)
-                .color(TEXT)
-                .width(Length::Fill),
-            copy_button("Copy details", report),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-        text("The device and TCS-state differ. Choose which state to keep.")
+        text(format!("Startup mismatch — {}", pending.model))
+            .size(18)
+            .color(TEXT),
+        text("Answer in the TotalControl GUI.")
             .size(14)
             .color(TEXT_SEC),
-        items,
     ]
     .spacing(8);
-    if let Some(error) = pending.error.as_deref().or(error) {
+    if let Some(error) = pending.error.as_deref() {
         card = card.push(
             row![
                 error_box(error.to_string(), RED),
@@ -700,24 +655,6 @@ fn mismatch<'a>(
     }
     if pending.applying {
         card = card.push(text("Applying the chosen state…").size(14).color(AMBER));
-    }
-    let enabled = !pending.applying;
-    for (label, choice) in [
-        ("Use TotalControl settings", "totalcontrol"),
-        ("Use device settings", "device"),
-        (
-            "Always use TotalControl settings and do not ask again",
-            "always",
-        ),
-    ] {
-        let mut face = button(text(label).size(15).width(Length::Fill))
-            .style(menu_button)
-            .width(Length::Fill)
-            .padding([6, 10]);
-        if enabled {
-            face = face.on_press(Message::MismatchChoice(choice));
-        }
-        card = card.push(face);
     }
     container(card)
         .style(card_style)
@@ -744,21 +681,6 @@ fn copy_button(label: &str, value: String) -> Element<'static, Message> {
         .padding([3, 7])
         .on_press(Message::Copy(value))
         .into()
-}
-
-/// The pending mismatch as plain text, for the clipboard.
-fn mismatch_report(pending: &daemon::Mismatch, error: Option<&str>) -> String {
-    let mut out = format!("Startup mismatch — {}\n", pending.model);
-    for group in &pending.groups {
-        out.push_str(&format!("{}:\n", group.label));
-        for item in &group.items {
-            out.push_str(&format!("  • {item}\n"));
-        }
-    }
-    if let Some(error) = pending.error.as_deref().or(error) {
-        out.push_str(&format!("Error: {error}\n"));
-    }
-    out
 }
 
 fn devices(state: &Model) -> Element<'_, Message> {
@@ -1115,27 +1037,6 @@ fn menu_button(_theme: &Theme, status: button::Status) -> button::Style {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_mismatch_report_carries_the_items_and_the_error() {
-        let pending = crate::daemon::Mismatch {
-            model: "Fireface UCX".into(),
-            serial: None,
-            unit: "unit".into(),
-            groups: vec![crate::daemon::MismatchGroup {
-                id: "channel_fx".into(),
-                label: "Channel and FX settings".into(),
-                items: vec!["AN1 gain: device 12, TotalControl 0".into()],
-            }],
-            error: Some("write timed out".into()),
-            applying: false,
-        };
-        let report = super::mismatch_report(&pending, None);
-        assert!(report.contains("Fireface UCX"));
-        assert!(report.contains("Channel and FX settings"));
-        assert!(report.contains("AN1 gain"));
-        assert!(report.contains("write timed out"));
-    }
-
     #[test]
     fn the_about_revision_trims_a_trailing_zero() {
         assert_eq!(super::version(), "0.1");
