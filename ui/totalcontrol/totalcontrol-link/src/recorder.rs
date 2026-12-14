@@ -94,6 +94,11 @@ impl Recorder {
     }
 
 
+    /// Internal submix pair to its wire destination block.
+    fn cell_dest(&self, internal_pair: usize) -> u8 {
+        (crate::project::to_display_pair(&self.inner.output_display_order(), internal_pair) * 2) as u8
+    }
+
     /// Internal output channel to its display wire channel.
     fn out_display(&self, internal: usize) -> usize {
         crate::project::to_display_channel(&self.inner.output_display_order(), internal)
@@ -237,10 +242,10 @@ impl RmeDevice for Recorder {
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
         match channel {
             ChannelId::Input(i) => {
-                self.records.push(cell_level_record((output * 2) as u8, i as u8, false, db_of(volume)));
+                self.records.push(cell_level_record(self.cell_dest(output), i as u8, false, db_of(volume)));
             }
             ChannelId::Playback(i) => {
-                self.records.push(cell_level_record((output * 2) as u8, i as u8, true, db_of(volume)));
+                self.records.push(cell_level_record(self.cell_dest(output), i as u8, true, db_of(volume)));
             }
             ChannelId::Output(i) => {
                 self.records.push(fader_record(self.out_display(i) as u8, 0, db_of(volume)));
@@ -501,11 +506,11 @@ impl RmeDevice for Recorder {
         self.inner.set_input_pair_linked(pair, linked)
     }
     fn set_input_volume(&mut self, pair: usize, which: usize, output: usize, volume: f32) -> Result<(), Error> {
-        self.records.push(cell_level_record((output * 2 + which) as u8, (pair * 2 + which) as u8, false, db_of(volume)));
+        self.records.push(cell_level_record((self.cell_dest(output) + which as u8) as u8, (pair * 2 + which) as u8, false, db_of(volume)));
         self.inner.set_input_volume(pair, which, output, volume)
     }
     fn set_input_balance(&mut self, pair: usize, output: usize, balance: i8) -> Result<(), Error> {
-        self.records.push(cell_record((output * 2) as u8, (pair * 2) as u8, false, 1, balance as f32 / 100.0));
+        self.records.push(cell_record(self.cell_dest(output), (pair * 2) as u8, false, 1, balance as f32 / 100.0));
         self.inner.set_input_balance(pair, output, balance)
     }
     fn set_input_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {
@@ -520,11 +525,11 @@ impl RmeDevice for Recorder {
         self.inner.set_playback_linked(pair, linked)
     }
     fn set_playback_volume(&mut self, pair: usize, which: usize, output: usize, volume: f32) -> Result<(), Error> {
-        self.records.push(cell_level_record((output * 2 + which) as u8, (pair * 2 + which) as u8, true, db_of(volume)));
+        self.records.push(cell_level_record((self.cell_dest(output) + which as u8) as u8, (pair * 2 + which) as u8, true, db_of(volume)));
         self.inner.set_playback_volume(pair, which, output, volume)
     }
     fn set_playback_balance(&mut self, pair: usize, output: usize, balance: i8) -> Result<(), Error> {
-        self.records.push(cell_record((output * 2) as u8, (pair * 2) as u8, true, 1, balance as f32 / 100.0));
+        self.records.push(cell_record(self.cell_dest(output), (pair * 2) as u8, true, 1, balance as f32 / 100.0));
         self.inner.set_playback_balance(pair, output, balance)
     }
     fn set_playback_mute(&mut self, pair: usize, which: usize, mute: bool) -> Result<(), Error> {

@@ -181,12 +181,16 @@ fn cell_records(out: &mut Vec<Record>, scene: &Scene) {
     let has_override = |src: usize, block: usize| {
         scene.matrix_overrides.iter().any(|o| o.source == src && o.block == block)
     };
+    let order = crate::project::display_order(&scene.model);
     for s in &sources {
         for dest_pair in 0..dest_pairs {
             let vol = s.volumes.get(dest_pair).copied().unwrap_or(0.0);
             let pan = s.pans.get(dest_pair).copied().unwrap_or(0) as f32 / 100.0;
+            // The model stores the send per internal pair; the wire
+            // addresses the display pair.
+            let wire_pair = crate::project::to_display_pair(&order, dest_pair);
             for side in 0..2 {
-                let block = dest_pair * 2 + side;
+                let block = wire_pair * 2 + side;
                 let srcs: &[usize] = if s.linked { &[s.base] } else { &[s.base, s.base + 1] };
                 for &src in srcs {
                     if has_override(src, block) {
@@ -204,6 +208,7 @@ fn cell_records(out: &mut Vec<Record>, scene: &Scene) {
         }
     }
     for o in &scene.matrix_overrides {
+        // `o.block` is a display destination block in a projected scene.
         let playback = o.source >= 18;
         let src = if playback { o.source - 18 } else { o.source };
         out.push(cell_record(o.block as u8, src as u8, playback, 0, db_of(o.gain)));

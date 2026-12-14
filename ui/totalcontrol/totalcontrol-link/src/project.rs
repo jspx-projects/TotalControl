@@ -112,6 +112,7 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
     let (mut scene, order) = base_scene_and_order(model);
     scene.model = model.to_string();
 
+    let mut faders: BTreeMap<(usize, u8), f32> = BTreeMap::new();
     let mut names: BTreeMap<(u16, usize), [u8; 16]> = BTreeMap::new();
     let mut cells = Cells {
         level: BTreeMap::new(),
@@ -161,15 +162,12 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
             3 => apply_block3(&mut scene, &order, property, v),
             4 => {
                 // Output fader: block 4, bit 9 set, channel in the low byte.
+                // Collected and applied after the link leaves are known: a
+                // linked pair is served on its even channel and stands for
+                // both sides.
                 if element & 0x0200 != 0 {
                     let ch = to_internal_channel(&order, (element & 0xff) as usize);
-                    if let Some(out) = scene.outputs.get_mut(ch) {
-                        match property {
-                            0 => out.volume = amp(v),
-                            1 => out.balance = (v * 100.0).round() as i8,
-                            _ => {}
-                        }
-                    }
+                    faders.insert((ch, property as u8), v);
                 }
             }
             _ => {}
@@ -204,7 +202,25 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
         }
     }
 
-    apply_cells(&mut scene, &cells);
+    for ((ch, field), v) in faders {
+        let pair = ch / 2;
+        let linked = scene.settings.output_link.get(pair).copied().unwrap_or(false);
+        let targets: Vec<usize> = if linked && ch % 2 == 0 {
+            vec![ch, ch + 1]
+        } else {
+            vec![ch]
+        };
+        for target in targets {
+            if let Some(out) = scene.outputs.get_mut(target) {
+                match field {
+                    0 => out.volume = amp(v),
+                    1 => out.balance = (v * 100.0).round() as i8,
+                    _ => {}
+                }
+            }
+        }
+    }
+    apply_cells(&mut scene, &order, &cells);
     scene
 }
 
@@ -374,7 +390,7 @@ fn apply_dynamics(dyn_: &mut Option<Dynamics>, property: u16, v: f32) {
     }
 }
 
-fn apply_cells(scene: &mut Scene, cells: &Cells) {
+fn apply_cells(scene: &mut Scene, order: &[usize], cells: &Cells) {
     scene.matrix_overrides.clear();
     let dest_pairs = scene.outputs.len().div_ceil(2).max(1);
     let level = |src: usize, block: usize| cells.level.get(&(src, block)).copied();
@@ -391,6 +407,15 @@ fn apply_cells(scene: &mut Scene, cells: &Cells) {
 
     for dest_pair in 0..dest_pairs {
         let (b0, b1) = (dest_pair * 2, dest_pair * 2 + 1);
+        // The model keeps the destination pair in internal order; a split
+        // destination is read through the per-side matrix cells.
+        let internal_dest = to_internal_pair(order, dest_pair);
+        let dest_split = !scene
+            .settings
+            .output_link
+            .get(internal_dest)
+            .copied()
+            .unwrap_or(false);
         for &(base, is_playback) in &sources {
             let src_pair = if is_playback { (base - 18) / 2 } else { base / 2 };
             let linked = if is_playback {
@@ -401,6 +426,11 @@ fn apply_cells(scene: &mut Scene, cells: &Cells) {
             let mono_sources: &[usize] = if linked { &[base] } else { &[base, base + 1] };
             let mut pair_volume: Option<f32> = None;
             let mut pair_pan: Option<f32> = None;
+            // A split source keeps one send per channel.  The per-pair
+            // slot the strip reads for a linked destination is filled
+            // from the channel's own cell.
+            let mut mono_level: [Option<f32>; 2] = [None, None];
+            let mut mono_pan: [Option<f32>; 2] = [None, None];
             for &src in mono_sources {
                 for block in [b0, b1] {
                     let Some(db) = level(src, block) else { continue };
@@ -426,27 +456,53 @@ fn apply_cells(scene: &mut Scene, cells: &Cells) {
                         scene.matrix_overrides.push(
                             totalcontrol_core::scene::MatrixOverride { source: src, block, gain },
                         );
+                        let slot = src - base;
+                        if slot < 2 && mono_level[slot].is_none() {
+                            mono_level[slot] = Some(gain);
+                            mono_pan[slot] = Some(p);
+                        }
                     }
                 }
             }
             let volume = pair_volume.unwrap_or(0.0);
             let pan100 = (pair_pan.unwrap_or(0.0) * 100.0).round() as i8;
             let chan_index = if is_playback { base - 18 } else { base };
-            if is_playback {
-                if let Some(c) = scene.playbacks.get_mut(chan_index) {
+            // Per-channel slot for a linked destination.  A split source
+            // writes its own cell level per channel; a linked source
+            // writes the pair level on the base channel, as served.
+            let slots: Vec<(usize, f32, i8)> = if linked {
+                vec![(chan_index, volume, pan100)]
+            } else {
+                (0..2)
+                    .map(|slot| {
+                        (
+                            chan_index + slot,
+                            mono_level[slot].unwrap_or(0.0),
+                            (mono_pan[slot].unwrap_or(0.0) * 100.0).round() as i8,
+                        )
+                    })
+                    .collect()
+            };
+            // The wire addresses destinations by display pair; the model
+            // stores them per internal pair.
+            let dest_pair = internal_dest;
+            for (index, level, pan) in slots {
+                if is_playback {
+                    if let Some(c) = scene.playbacks.get_mut(index) {
+                        if c.volumes.len() > dest_pair {
+                            c.volumes[dest_pair] = level;
+                        }
+                        if c.pans.len() > dest_pair {
+                            c.pans[dest_pair] = pan;
+                        }
+                    }
+                } else if let Some(c) = scene.inputs.get_mut(index) {
                     if c.volumes.len() > dest_pair {
-                        c.volumes[dest_pair] = volume;
+                        c.volumes[dest_pair] = level;
                     }
                     if c.pans.len() > dest_pair {
-                        c.pans[dest_pair] = pan100;
+                        c.pans[dest_pair] = pan;
                     }
-                }
-            } else if let Some(c) = scene.inputs.get_mut(chan_index) {
-                if c.volumes.len() > dest_pair {
-                    c.volumes[dest_pair] = volume;
-                }
-                if c.pans.len() > dest_pair {
-                    c.pans[dest_pair] = pan100;
                 }
             }
             // Channel solo from any cell solo flag of the source pair.
@@ -589,7 +645,8 @@ mod tests {
         ];
         let scene = records_to_scene("Fireface UCX", &records);
         let pb = &scene.playbacks[0];
-        assert!((pb.volumes[0] - 1.0).abs() < 1e-6, "pair volume {:?}", pb.volumes);
+        // Display pair 0 is internal pair 1 on the UCX.
+        assert!((pb.volumes[1] - 1.0).abs() < 1e-6, "pair volume {:?}", pb.volumes);
         assert!(scene.inputs[0].mute);
         assert_eq!(scene.inputs[0].name, "VOX");
         records.clear();
@@ -624,6 +681,47 @@ mod tests {
         ];
         let scene = records_to_scene("Fireface UCX", &records);
         assert_eq!(scene.settings.output_link.get(0), Some(&true));
+    }
+
+    #[test]
+    fn a_split_source_fills_the_slot_the_strip_reads() {
+        // AN1/2 split, AN1 send into PH 7/8 (display pair 3) at -20 dB.
+        // The strip reads volumes[3] for a linked destination, so the
+        // per-channel send must land there, not only in matrix_overrides.
+        let cell = crate::payload::cell_level_record(6, 0, false, -20.0);
+        let split = (key(0x0000, 0, 0), f32_value(0.0));
+        // Display pair 3 is internal pair 0 on the UCX.
+        let scene = records_to_scene("Fireface UCX", &[cell, split]);
+        assert!(
+            (scene.inputs[0].volumes[0] - 0.1).abs() < 1e-3,
+            "AN1 -> PH must reach the internal slot, got {:?}",
+            scene.inputs[0].volumes
+        );
+        // The partner channel keeps its own send; it is not mirrored.
+        assert_eq!(scene.inputs[1].volumes[0], 0.0);
+        // A linked pair keeps the pair-level slot exactly as before.
+        let linkedscene = records_to_scene(
+            "Fireface UCX",
+            &[cell, (key(0x0000, 0, 0), f32_value(1.0))],
+        );
+        assert!((linkedscene.inputs[0].volumes[0] - 0.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_linked_output_fader_stands_for_both_sides() {
+        // PH 7/8 is display pair 3 = internal pair 0. The served fader
+        // record exists on the even display channel only; the strip shows
+        // max(left, right), so both sides must carry the served value.
+        let link = (crate::payload::channel_record(2, 6, 0x0000, 1.0).0, f32_value(1.0));
+        let fader = (crate::payload::fader_record(6, 0, -30.0).0, f32_value(-30.0));
+        let scene = records_to_scene("Fireface UCX", &[link, fader]);
+        let want = 10f32.powf(-30.0 / 20.0);
+        assert!((scene.outputs[0].volume - want).abs() < 1e-4, "{:?}", scene.outputs[0].volume);
+        assert!((scene.outputs[1].volume - want).abs() < 1e-4, "{:?}", scene.outputs[1].volume);
+        // A split pair keeps the served side only.
+        let split = (crate::payload::channel_record(2, 6, 0x0000, 0.0).0, f32_value(0.0));
+        let split_scene = records_to_scene("Fireface UCX", &[split, fader]);
+        assert!((split_scene.outputs[0].volume - want).abs() < 1e-4);
     }
 
     #[test]
