@@ -329,8 +329,10 @@ Examples:
 All control adapters enter through `Message`, so they share the same clamps,
 undo handling, host-scene merge and autosave. The update loop captures the
 scene before an undoable change and merges the confirmed device state after the
-command, either immediately on the direct path or after the next snapshot with
-the service.
+command, either immediately on the direct path (tests and offline
+reconstructions) or after the next snapshot with the service. The
+production GUI is a TC client: the confirming snapshot arrives from
+TCS over the link.
 
 ### Server write path
 

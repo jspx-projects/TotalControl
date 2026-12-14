@@ -1039,6 +1039,13 @@ and §6. This specification only describes the visible result: a control shows
 its local drag position immediately, and the next confirmed model snapshot
 settles it.
 
+The device picker lists alternatives to the served unit.
+In TC client operation the list comes from TCS: every present unit plus the mock unit, minus the served unit.
+The served unit shows as the picker's current value.
+Selecting an entry requests a unit switch from TCS.
+Every session closes at the switch. Every client reconnects on the new served unit.
+The tray list shows present units only. It never shows the mock unit.
+
 ## 4. Settings panel
 
 The panel follows the channel type.

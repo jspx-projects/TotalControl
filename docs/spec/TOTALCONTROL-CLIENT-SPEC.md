@@ -15,6 +15,11 @@ The visible behaviour of the GUI is defined in
 |---|---|
 | Link | The native client protocol of TCS. |
 | Client | A TotalControl GUI process connected to TCS over the link. |
+| TC client | The Client. The short name used in prose. |
+| TM client | A TotalMix Remote process on the Remote protocol. |
+| Present device | A real Fireface the TCS host enumerates. |
+| Served unit | The one unit TCS currently serves: a present device, or the mock device. |
+| Mock device | The synthetic unit TCS can serve in place of hardware. Its state is discarded on every switch away from it. |
 | Full client | A client whose credential carries full rights. |
 | Scoped client | A client whose credential carries submix rights. |
 | User | One entry in the TCS user list: a name, a password token, and rights. |
@@ -115,7 +120,8 @@ A major mismatch refuses the handshake with the reason.
 A refused client shows the reason and does not retry unchanged.
 `HelloAck` carries the protocol version, the session id, the epoch,
 the current revision, the served unit identity,
-the list of present units, and the device profile capabilities.
+the list of present units plus the mock device, and the device profile capabilities.
+Each list entry names its model and serial. The mock entry is marked mock.
 The capabilities name the channel topology and the supported controls.
 A client renders only controls the capabilities support.
 
@@ -162,6 +168,9 @@ A client never applies a delta across a revision gap.
 - Every changed record reaches every session, including the origin.
   The originator receives its direct records and the derived records alike.
 - Records from the device reach every session.
+- A change to the present-unit list reaches every session as one
+  `units_changed` event. The event carries the full present list and
+  the served identity. No session closes for a list-only change.
 
 A session that falls behind the change journal receives a full-state
 resync delta, or a closing event if the resync does not fit one frame.
@@ -544,6 +553,7 @@ Rules:
 | Settings socket (`get`, `set`, `switch`, `engine`, `mismatch`) | implemented |
 | Link transport (Unix), handshake, snapshot and delta | implemented: server listener, GUI `--connect` client. TCP follows in slice 7. |
 | Link sets and Acks | implemented: atomic batches, journal deltas broadcast to every session including the originator, superseded and deduplicated requests. Cross-reconnect dedupe by (instance id, request id). |
+| Served-unit selection | implemented: HelloAck and `units_changed` events carry the present list plus the mock device; the `switch_unit` action serves any listed unit, mock included. Mock state is discarded on switch away. |
 | Link actions | implemented: reset, snapshots, layouts, presets, group membership/link, trim, audio settings, scene apply/export, undo/redo. |
 | Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains undecoded (§13). |
 | Meter frames on the link | specified, not implemented |

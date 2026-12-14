@@ -97,7 +97,7 @@ line, or a fatal listener setup failure.
 | `Mismatch` | use device | a choice is received | adopt the device groups into TCS-state; confirm; save | `Serving` |
 | `Mismatch` | unit absent | two consecutive presence checks fail | run the release transition | `Waiting` |
 | `Serving` | unit absent | two consecutive presence checks fail | save TCS-state; run the release transition | `Waiting` |
-| `Serving` | switch request | the old unit is present; the new unit is present | stop advertising; close sessions; open the new unit | `Switching` |
+| `Serving` | switch request | the old unit is present; the new unit is present or is the mock unit | stop advertising; close sessions; open the new unit | `Switching` |
 | `Switching` | new unit ready | the new unit is present; the load, comparison and write are confirmed | swap the backend, name and id; advertise the new unit | `Serving` |
 | `Switching` | open failed | the old unit is present | keep the old backend and resume advertising it | `Serving { last error }` |
 | `Switching` | old unit absent | the old unit is absent | continue the incoming open; the new unit becomes the served unit on success | `Serving` or `Waiting { last error }` |
@@ -117,8 +117,11 @@ In `Waiting`, TotalControl selects one candidate in this order:
 3. The unit selected in the tray config, when that unit is present.
 4. The only compatible unit present.
 
-TotalControl waits when no candidate matches. A unit with an incompatible driver is
-never opened. A unit that fails to open or fails state validation is not
+TotalControl waits when no candidate matches. The mock unit is never autoselected.
+A mock unit is served only after an explicit switch request selects it.
+A served mock unit stays served until an explicit switch selects a present unit.
+Mock state is discarded on every switch away from the mock unit.
+Mock state is never persisted to a state file. A unit that fails to open or fails state validation is not
 retried in a tight loop. TotalControl records `last error` and retries after a presence
 change, after a user switch, or after a retry interval.
 

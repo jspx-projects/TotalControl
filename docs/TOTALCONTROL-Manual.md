@@ -214,9 +214,11 @@ totalcontrol
 The window opens on the Mixer view. Quick and Matrix are in the top bar.
 
 TCS runs the device and the saved state. Start it from its tray entry, or let
-the session autostart start it. The TotalControl window is a GUI client: TCS
-pushes the current mix to it when it connects, and the GUI never opens the
-device itself.
+the session autostart start it. The TotalControl window is a TC client: TCS
+pushes the current mix to it when it connects, and the TC client never opens
+the device itself. Its device picker lists the devices TCS reports as
+present, plus a mock device. Selecting an entry asks TCS to serve that unit
+instead. Every client reconnects on the new unit.
 
 ### Desktop menu entry
 
@@ -395,11 +397,11 @@ startup policy. TotalMix Remote is a GUI binding to that state. A change in
 the Remote is applied by TCS to the device; the Remote does not keep a second
 mixer.
 
-The same client runs in two places:
+The TM client runs in two places:
 
-- **Local GUI.** TotalMix Remote runs on the same Linux machine as TCS. It
+- **On this machine.** TotalMix Remote runs on the same Linux machine as TCS. It
   uses the loopback path and gives the vendor Remote UI on the desktop.
-- **Remote GUI.** TotalMix Remote runs on another machine on the network. TCS
+- **On another machine.** TotalMix Remote runs on another machine on the network. TCS
   serves the mixer over the network and the Remote shows it there.
 
 Use TotalMix Remote 2.0 with TCS.
@@ -2664,12 +2666,9 @@ the send port. Both address spaces are defined in
 | `--minimized` | Start hidden in the tray |
 | `--scale <n>` | Initial UI scale |
 | `--select-out <n>` | Initial submix |
-| `--mock` | Simulate a Fireface UCX |
-| `--mock-ucx` | Simulate a Fireface UCX |
-| `--mock-uc` | Simulate a Fireface UC |
-| `--mock-classic` | Simulate a Babyface-classic |
 | `--control-only` | Do not open the capture PCM |
 
-The mock modes are for demonstration and development. Capture tools are
+Simulation is the mock unit served by TCS. Select it in the device picker.
+TCS serves it until you select a present device instead. Capture tools are
 documented in `DEVELOPMENT-TOOLS.md` and are not supported installation
 options.
