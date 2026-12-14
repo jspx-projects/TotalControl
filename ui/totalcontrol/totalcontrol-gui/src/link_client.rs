@@ -43,6 +43,8 @@ struct Shared {
     /// Served-unit identity from the latest handshake. Replaces the
     /// placeholder mock-profile info once TCS answers.
     info: Option<crate::device_service::DeviceInfo>,
+    /// TCS endpoint from the latest handshake, for the title.
+    endpoint: Option<String>,
 }
 
 pub enum Outbound {
@@ -66,6 +68,7 @@ pub struct LinkUpdate {
     pub units: Vec<totalcontrol_link::payload::DeviceIdentity>,
     pub served: Option<totalcontrol_link::payload::DeviceIdentity>,
     pub info: Option<crate::device_service::DeviceInfo>,
+    pub endpoint: Option<String>,
 }
 
 pub struct LinkHandle {
@@ -142,6 +145,7 @@ impl LinkHandle {
             units: shared.units.clone(),
             served: shared.served.clone(),
             info: shared.info.clone(),
+            endpoint: shared.endpoint.clone(),
         })
     }
 }
@@ -303,6 +307,9 @@ fn adopt_hello(
 ) {
     let mut shared = shared.lock().unwrap();
     shared.info = Some(served_info(ack, model));
+    if !ack.endpoint.is_empty() {
+        shared.endpoint = Some(ack.endpoint.clone());
+    }
     shared.units = ack.present_units.clone();
     shared.served = if ack.device.model.is_empty() {
         None
@@ -339,6 +346,7 @@ pub fn client(target: &str) -> LinkInit {
         }],
         served: None,
         info: None,
+        endpoint: None,
     }));
     let (commands, inbox) = crate::device_service::CommandSender::pair();
     let info = {

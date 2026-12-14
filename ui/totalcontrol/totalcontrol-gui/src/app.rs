@@ -10393,6 +10393,11 @@ fn apply_link_update(state: &mut TotalControl, update: crate::link_client::LinkU
     if !update.units.is_empty() {
         state.link_present = update.units.clone();
     }
+    if let Some(endpoint) = &update.endpoint {
+        if !endpoint.is_empty() {
+            state.link_endpoint_label = Some(endpoint.clone());
+        }
+    }
     if update.served.is_some() || state.link.is_some() {
         state.link_served = update.served.clone();
     }
@@ -25322,6 +25327,7 @@ mod tests {
             units: Vec::new(),
             served: None,
             info: None,
+            endpoint: None,
         };
         apply_link_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");

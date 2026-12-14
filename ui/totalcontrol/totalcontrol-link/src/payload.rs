@@ -74,6 +74,10 @@ pub struct HelloAck {
     pub revision: u64,
     pub device: DeviceIdentity,
     pub present_units: Vec<DeviceIdentity>,
+    /// The endpoint TCS serves on this host, for display. Empty
+    /// when the peer predates it.
+    #[serde(default)]
+    pub endpoint: String,
     /// Device profile capabilities (channel topology, supported controls).
     pub capabilities: serde_json::Value,
     pub user_name: String,

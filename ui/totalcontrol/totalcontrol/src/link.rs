@@ -740,6 +740,7 @@ fn run_session(
         revision: cursor,
         device,
         present_units,
+        endpoint: endpoint.to_string(),
         capabilities,
         user_name: user_name.to_string(),
         rights: match rights {
