@@ -273,6 +273,8 @@ fn served_info(
         // and labels the window simulated. Identity comes from the
         // HelloAck instead.
         info.is_mock = false;
+        // TCS meters ride the link meter frames, playback included.
+        info.device_playback_meters = true;
         if !hello_ack.device.model.is_empty() {
             info.model_name = hello_ack.device.model.clone();
         }

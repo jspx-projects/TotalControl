@@ -3957,6 +3957,15 @@ fn new_with_device_handle(
         external_owner_active: false,
     };
 
+    // Link mode: the meter bus is the link session's bus. Attach it
+    // here; the device service attach that normally sets it never
+    // runs against TCS.
+    if state.link.is_some() {
+        if let DeviceHandle::Mirror(m) = &state.device {
+            state.meter_bus = Some(m.meter_bus());
+        }
+    }
+
     state
 }
 
@@ -10184,6 +10193,24 @@ fn selected_output_channel(state: &TotalControl) -> usize {
 /// a click anywhere on a channel focuses it; on a hardware output it also
 /// shows that output's submix.  The global fader group is not touched: only
 /// Shift+click adds or removes its members.
+/// Tell TCS which submix this GUI shows, so a following TM client
+/// shows the same one. One write path for every selection source:
+/// picker, strip click, free-target routing, Main entry.
+fn note_submix_selected(state: &mut TotalControl) {
+    if state.link.is_none() {
+        return;
+    }
+    let dest = if state.show_main {
+        0u8
+    } else {
+        let order = totalcontrol_link::addressing::DisplayOrder::from_pairs(
+            state.device.output_display_order(),
+        );
+        (order.display_pair(state.sel_out) * 2 + 2) as u8
+    };
+    let _ = state.device.set_current_submix(dest);
+}
+
 fn select_strip(state: &mut TotalControl, cid: ChannelId) {
     state.focus_channel = Some(cid);
     state.select_anchor = Some(cid);
@@ -10199,6 +10226,8 @@ fn select_strip(state: &mut TotalControl, cid: ChannelId) {
                 i % 2
             };
         }
+        state.show_main = false;
+        note_submix_selected(state);
     }
 }
 
@@ -11607,10 +11636,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::SelectMainSubmix(on) => {
             close_top_menus(state);
             state.show_main = on;
-            // A following TM client shows the same submix. Main is
-            // destination 0.
-            if on && state.link.is_some() {
-                let _ = state.device.set_current_submix(0);
+            if on {
+                note_submix_selected(state);
             }
             close_route_flyout(state);
         }
@@ -11624,14 +11651,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             let sel_out = i.min(state.device.output_pair_count().saturating_sub(1));
             state.sel_out = sel_out;
             state.sel_out_side = 0;
-            // A following TM client shows the same submix.
-            if state.link.is_some() {
-                let order = totalcontrol_link::addressing::DisplayOrder::from_pairs(
-                    state.device.output_display_order(),
-                );
-                let dest = (order.display_pair(sel_out) * 2 + 2) as u8;
-                let _ = state.device.set_current_submix(dest);
-            }
+            note_submix_selected(state);
             // "Submix linked to MIDI / OSC control": the instances follow
             // the submix selected in the GUI.
             for inst in 0..state.controller_instances.len() {
@@ -12703,6 +12723,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             } else {
                 state.sel_out = pair.min(state.device.output_pair_count().saturating_sub(1));
                 state.sel_out_side = 0;
+                state.show_main = false;
+                note_submix_selected(state);
                 state.last_activity = Instant::now();
             }
         }
