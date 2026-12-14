@@ -50,6 +50,27 @@ postcondition.
   it with the fresh-start case that works and find the precondition the
   transition fails to re-establish.
 
+### Fix the pattern, not the point
+
+When an error is found, enumerate every instance of its class before fixing
+any of them. An error is rarely alone: a missing delegate, a seed taken
+before ground truth arrived, an index translation done by hand — each such
+defect usually has siblings in neighbouring paths that share the pattern
+but not the symptom.
+
+- **Enumerate the class exhaustively.** Search for every instance of the
+  pattern (every caller, every seed, every translation, every derived
+  value), not only the reported symptom. "I found no other" is not "there
+  is no other" until the search is exhaustive.
+- **Fix at the shared layer.** The correction belongs in the one place
+  every instance goes through — the module, transition or law that owns
+  the pattern — so the class cannot recur at a new call site. A point fix
+  at one call site while siblings keep the old pattern is incomplete,
+  even when the reported symptom disappears.
+- **State the pattern in the report.** Name the class, list its instances
+  found, and say which shared layer now owns it. If an instance must stay
+  divergent, state why at the branch.
+
 ## Required reading before changes
 
 Before changing code, tests, tooling or documentation, read the documents

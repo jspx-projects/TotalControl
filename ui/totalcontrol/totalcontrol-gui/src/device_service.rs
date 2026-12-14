@@ -490,8 +490,9 @@ impl Mirror {
         self.run_checked(move |d| d.set_talkback_with(on, &config));
     }
 
-    pub fn set_talkback_receive(&self, output: usize, on: bool) {
+    pub fn set_talkback_receive(&self, output: usize, on: bool) -> Result<(), Error> {
         self.run_checked(move |d| d.set_talkback_receive(output, on));
+        Ok(())
     }
 
     /// Push the local settings block to the service.  Link groupings and
@@ -858,6 +859,26 @@ impl RmeDevice for Mirror {
         // default would drop it and call set_solo, which has no
         // per-destination wire form.
         self.run_checked(move |d| d.set_solo_at(channel, pair, solo));
+        Ok(())
+    }
+
+    fn set_input_phase_right(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_phase_right(idx, invert));
+        Ok(())
+    }
+
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_input_record(idx, on));
+        Ok(())
+    }
+
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_matrix_coefficient(channel, block, gain));
         Ok(())
     }
 

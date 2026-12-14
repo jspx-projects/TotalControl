@@ -389,8 +389,7 @@ impl DeviceHandle {
         on: bool,
     ) -> Result<(), totalcontrol_core::Error> {
         if let DeviceHandle::Mirror(d) = self {
-            d.set_talkback_receive(output, on);
-            return Ok(());
+            return d.set_talkback_receive(output, on);
         }
         #[cfg(feature = "alsa")]
         if let DeviceHandle::Fireface(d) = self {
@@ -636,6 +635,38 @@ impl RmeDevice for DeviceHandle {
     }
     fn solo_at(&self, ch: ChannelId, pair: usize) -> Result<bool, totalcontrol_core::Error> {
         delegate!(self, solo_at(ch, pair))
+    }
+    fn set_input_phase_right(
+        &mut self,
+        idx: usize,
+        invert: bool,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_input_phase_right(idx, invert))
+    }
+    fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_input_record(idx, on))
+    }
+    fn set_talkback_receive(
+        &mut self,
+        output: usize,
+        on: bool,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_talkback_receive(output, on))
+    }
+    fn set_loopback_channel(
+        &mut self,
+        channel: usize,
+        on: bool,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_loopback_channel(channel, on))
+    }
+    fn set_matrix_coefficient(
+        &mut self,
+        channel: ChannelId,
+        block: usize,
+        gain: f32,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_matrix_coefficient(channel, block, gain))
     }
     fn set_phantom(&mut self, idx: usize, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_phantom(idx, on))
@@ -11520,12 +11551,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.strength_at = Instant::now();
                 if std::env::var_os("TOTALCONTROL_LOG_WRITES").is_some() {
                     eprintln!(
-                        "strength connected={} in0rms={:?} in0pk={:?} pb0rms={:?} pb0pk={:?}",
+                        "strength connected={} in0rms={:?} in0pk={:?} pb0rms={:?} pb0pk={:?} out0pk={:?} out_readout0={:?}",
                         state.connected,
                         in_levels.get(0),
                         in_peaks.get(0),
                         pb_levels.get(0),
-                        pb_peaks.get(0)
+                        pb_peaks.get(0),
+                        out_peaks.get(0),
+                        state.strength_outputs.first()
                     );
                 }
                 state.strength_inputs = strength_from_levels(&in_peaks, |pair| {

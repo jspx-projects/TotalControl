@@ -529,6 +529,13 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     /// is not written until this is true, so a reconnect or an unread device
     /// never authorizes a hazard write.
     device_state_known: bool,
+    /// Whether cell seeding may import levels from the device model.
+    /// Real hardware models carry default cell levels until the
+    /// dump/stream fills them; importing those defaults at
+    /// construction poisons the working cells (and the persisted
+    /// document on the next save).  Mock devices are complete at
+    /// construction and keep the import.
+    seed_import_cells: bool,
     /// The committed 32-byte buffer of every block 5 slot, keyed by
     /// `(base, slot)`.
     block5: std::collections::BTreeMap<(u16, u16), [u8; 32]>,
@@ -737,7 +744,9 @@ impl Device {
         match self {
             Device::Mock(device) => Box::new(CoreBackend::new(device).with_extra(extra)),
             #[cfg(feature = "alsa")]
-            Device::Fireface(device) => Box::new(CoreBackend::new(device).with_extra(extra)),
+            Device::Fireface(device) => {
+                Box::new(CoreBackend::new_with_seed_import(device, false).with_extra(extra))
+            }
         }
     }
 
@@ -940,6 +949,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Wrap an open device.
     pub fn new(device: D) -> Self {
+        Self::new_with_seed_import(device, true)
+    }
+
+    pub fn new_with_seed_import(device: D, seed_import_cells: bool) -> Self {
         let block5 = serialize::default_block5_slots(&device).into_iter().collect();
         let mut backend = Self {
             device: DeviceGate::new(device),
@@ -967,6 +980,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             suppress_delta: std::collections::BTreeSet::new(),
             last_state: None,
             device_state_known: false,
+            seed_import_cells,
             block5,
             block5_pending: [0u8; 32],
             snapshots: vec![None; 8],
@@ -6359,7 +6373,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 );
             }
         }
-        let records = decode_records(&serialize::serialize(self.device.as_device()));
+        let records = if self.seed_import_cells {
+            decode_records(&serialize::serialize(self.device.as_device()))
+        } else {
+            Vec::new()
+        };
         for (key, value) in records {
             let Some(block) = crate::state_map::cell_source_block(&key) else {
                 continue;

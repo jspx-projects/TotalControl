@@ -1170,6 +1170,18 @@ fn switch_unit(
         device.id = new_device_id();
         info!("switched to {} as id {}", device.name, device.id);
     }
+    // A session that attached while the unit was being prepared
+    // carries the epoch from switch entry but was served by the
+    // placeholder backend.  Bump again at swap completion so it
+    // closes by epoch mismatch and reconnects to the real unit,
+    // instead of holding the placeholder snapshot forever.
+    let epoch = session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Ok(mut remote) = remote.lock() {
+        remote.reset_for(epoch);
+    }
+    if let Ok(mut control) = control.lock() {
+        control.close_all();
+    }
     if let Ok(mut slot) = sync_error.lock() {
         *slot = opened.sync_error;
     }
