@@ -4447,6 +4447,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // current hide state, which covers legacy payloads).
         let bytes = strip_snapshot_hide(&bytes).unwrap_or(bytes);
         self.snapshots[slot as usize] = Some(bytes);
+        // Store marks the slot current, as recall does (decoded store
+        // tail writes block-3 leaf 0 = slot+1; capture-verified).
+        self.snapshot_current = slot as u32 + 1;
         true
     }
 
@@ -4513,6 +4516,48 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         .map(|v| (*id, v.clone()))
                 })
                 .collect();
+        // LoadRecPlaywSnap defaults off in the RME host: a recall does
+        // not change RecordEnable/PlayChannel on input and output
+        // channels (playback channels apply unconditionally).  TCS
+        // behavior matches the default: preserve the current values.
+        let rec_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter(|(id, _)| id.family != crate::mixer_model::Family::Playback)
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::Record)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        let play_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter(|(id, _)| id.family != crate::mixer_model::Family::Playback)
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::AutoSet)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        // Names are excluded from snapshot content (capture-verified):
+        // preserve the current served names across the load.
+        let label_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::Label)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        let names_now = self.name_buffers.clone();
         let bytes = match serde_json::to_vec(&document) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -4542,6 +4587,34 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         .fields
                         .insert(FieldId::Reserved1, value);
                 }
+                for channel in self.state.channels.values_mut() {
+                    channel.fields.remove(&FieldId::Label);
+                }
+                for (id, value) in label_now {
+                    self.state
+                        .channels
+                        .entry(id)
+                        .or_default()
+                        .fields
+                        .insert(FieldId::Label, value);
+                }
+                for (id, channel) in self.state.channels.iter_mut() {
+                    if id.family != crate::mixer_model::Family::Playback {
+                        channel.fields.remove(&FieldId::Record);
+                        channel.fields.remove(&FieldId::AutoSet);
+                    }
+                }
+                for (id, value) in rec_now {
+                    if let Some(channel) = self.state.channels.get_mut(&id) {
+                        channel.fields.insert(FieldId::Record, value);
+                    }
+                }
+                for (id, value) in play_now {
+                    if let Some(channel) = self.state.channels.get_mut(&id) {
+                        channel.fields.insert(FieldId::AutoSet, value);
+                    }
+                }
+                self.name_buffers = names_now;
                 self.snapshot_current = slot as u32 + 1;
                 true
             }
@@ -23321,6 +23394,31 @@ mod tests {
             value_f32(&served[&block3_key(0x0000)]),
             1.0,
             "block-3 0x0000 carries the one-based slot"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_store_marks_current_and_recall_keeps_names() {
+        use crate::record::{f32_value, value_f32};
+        use crate::serialize::{block3_key, block5_key};
+        use crate::state_map::channel_key;
+        let name0 = channel_key(0, 0, 0x0001, 0);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.apply(&[(name0, f32_value(f32::from_le_bytes(*b"TEST")))]);
+        let _ = backend.apply(&[(block5_key(0x0007), f32_value(1.0))]);
+        let served = served_records(&backend.blob());
+        assert_eq!(
+            value_f32(&served[&block3_key(0x0000)]),
+            2.0,
+            "store marks the one-based slot current"
+        );
+        let _ = backend.apply(&[(name0, f32_value(0.0))]);
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(1.0))]);
+        let served = served_records(&backend.blob());
+        assert_eq!(
+            value_f32(&served[&name0]),
+            0.0,
+            "recall does not restore strip names"
         );
     }
 

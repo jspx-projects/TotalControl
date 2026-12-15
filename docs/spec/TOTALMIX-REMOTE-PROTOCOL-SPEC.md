@@ -1085,7 +1085,8 @@ The redo command is not captured.
 The actions are consumed. A snapshot recall sets block 3 property `0x0000`
 to the one-based slot and changes TCS-state; the `0x0008` record itself
 stays at its previous value. The store action captures the current state into
-the slot without changing the mixer.
+the slot and also sets block 3 property `0x0000` to the one-based slot.
+A snapshot recall leaves strip name records unchanged.
 
 Properties `0x0001`..`0x0003`, `0x0009`, `0x000d`, `0x0010`..`0x0014`
 and the remaining scalars are not yet classified. They are not the DUREC
@@ -1111,6 +1112,12 @@ and block-3 settings. It excludes hide state (`0x0030`), layout masks
 (`0x0033`), layout presets, group memberships and flags, presets, snapshot
 names, and the current submix selection. A snapshot recall leaves hide state
 and layout masks unchanged.
+
+A snapshot recall applies strip fields `0x0f` (RecordEnable) and `0x10`
+(PlayChannel) on input and output channels only when the host preference
+LoadRecPlaywSnap ("Load Record/Play with Snapshot") is set.  It defaults to
+0, so a default recall leaves those two fields unchanged.  Playback
+channels apply unconditionally.
 
 A Channel Layout store (`0x000e`) captures the current `0x0030` hide state into
 the layout slot and sets the slot's bit in `0x0033` on every member channel.  A
@@ -1519,9 +1526,9 @@ This section states what the host synchronizes with a Remote client and what it 
 
 | Item | Condition |
 |---|---|
-| Snapshot store marking the current preset | One capture of the served block-3 `0x0000` delta after a snapshot store through a Remote client. The binary store path writes the one-based slot. |
 | Channel wide/narrow in snapshots | One capture: hide nothing, collapse one channel, store a snapshot, expand it, recall the snapshot, and read the served strip field set. The manual registers wide/narrow in snapshots; the field range evidence is open. |
 | External-controller hide client writes | One capture of a TM Remote Channel Layout dialog edit per controller column, with the resulting record set. |
+| Wire property `0x0010` naming | The TMFX descriptor names leaf 16 PlayChannel; captures to date label wire property `0x10` AutoSet. One TMFX GUI toggle observation (AutoSet button vs PlayChannel state) decides which name the wire property carries. |
 
 ## 5. Set frames
 
