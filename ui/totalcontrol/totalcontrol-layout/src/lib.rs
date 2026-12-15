@@ -435,7 +435,7 @@ pub const TEMPLATES: &[TemplateSpec] = &[
         ChannelKind::Playback,
         Features {
             fx: true,
-            trim: false,
+            trim: true,
             eq: false,
             dynamics: false,
         },
@@ -444,7 +444,12 @@ pub const TEMPLATES: &[TemplateSpec] = &[
     TemplateSpec::new(
         TemplateId::PlaybackStereoNoFx,
         ChannelKind::Playback,
-        Features::none(),
+        Features {
+            fx: false,
+            trim: true,
+            eq: false,
+            dynamics: false,
+        },
         true,
     ),
     TemplateSpec::new(
@@ -1519,11 +1524,11 @@ mod tests {
 
     #[test]
     fn every_tab_row_reaches_the_right_edge_without_an_element() {
-        // A playback has no Trim tab; the reserved row still has geometry.
+        // The playback template carries its Trim tab in MR2.
         let l = standard(TemplateId::PlaybackStereo);
         assert!(
-            l.rect(ElementPlacement::Stack(Panel::Trim)).is_none(),
-            "the playback template has no Trim tab"
+            l.rect(ElementPlacement::Stack(Panel::Trim)).is_some(),
+            "the playback template has a Trim tab"
         );
         for (glyph, face) in l.stack_tabs {
             approx(face.right(), STRIP_W);

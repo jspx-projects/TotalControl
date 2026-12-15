@@ -1950,6 +1950,14 @@ impl DeviceHandle {
         }
     }
 
+    /// True when output balance is derived from the two channel volumes
+    /// instead of read from a balance register: Fireface UC and
+    /// Babyface-classic (TMFX decode folds the BF pan leaf into the
+    /// per-channel masters, like the UC).
+    pub fn is_derived_balance_model(&self) -> bool {
+        self.is_uc_model() || self.canonical_model() == "Babyface-classic"
+    }
+
     /// True for a Fireface UC model regardless of which backend drives it.
     pub fn is_uc_model(&self) -> bool {
         match self {
@@ -8784,11 +8792,9 @@ fn rme_db_string(gain: f32) -> String {
 }
 
 fn rme_pan_string(pan: i8) -> String {
-    match pan {
-        0 => "C".into(),
-        p if p < 0 => format!("L{}", -p),
-        p => format!("R{p}"),
-    }
+    // One formatter for the knob face and the OSC string (TMFX decode:
+    // L%02.0f / R%02.0f, C at centre).
+    crate::widgets::strip::pan_text(pan)
 }
 
 fn rme_gain_db(_state: &TotalControl, idx: usize, raw: u32) -> f32 {
@@ -19643,9 +19649,10 @@ fn strip_params<'a>(
                 ch.volume
             };
             // The UCX stores balance in its own register (`NN01`), so the
-            // knob must read that; the UC derives it from the two volumes.
-            let balance_register =
-                state.device.output_balance_supported() && !state.device.is_uc_model();
+            // knob must read that; the UC and the Babyface-classic derive
+            // it from the two volumes.
+            let balance_register = state.device.output_balance_supported()
+                && !state.device.is_derived_balance_model();
             let pan: i8 = if balance_register {
                 ch.balance
             } else if linked && state.device.output_balance_supported() {
@@ -21025,7 +21032,10 @@ fn settings_popover(
     } else {
         state.device.outputs().get(out).is_some_and(|o| o.talkback)
     };
-    let talkback = caps.talkback.then(|| {
+    // The Talkback receive row stays empty on Control Room channels.
+    let is_control_room =
+        state.assign.iter().flatten().any(|pair| *pair == out / 2);
+    let talkback = (caps.talkback && !is_control_room).then(|| {
         hint(
             button(strip::centered_label("talkback", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])

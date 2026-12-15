@@ -751,12 +751,17 @@ fn configure_layout(
         fader_linked: true,
     };
 
-    for slot in workspace.assign[..OUTPUT_DESTS].iter_mut() {
-        if slot.is_some_and(|pair| internal_pairs.contains(&pair)) {
+    // Main always holds a pair: the surround clearing exempts the Main
+    // slot, and a missing Main assignment takes the first surround pair.
+    for (idx, slot) in workspace.assign[..OUTPUT_DESTS].iter_mut().enumerate() {
+        if idx != 0 && slot.is_some_and(|pair| internal_pairs.contains(&pair)) {
             *slot = None;
         }
     }
-    workspace.scene.settings.main_out = None;
+    if workspace.assign[0].is_none() {
+        workspace.assign[0] = Some(internal_pairs[0]);
+    }
+    workspace.scene.settings.main_out = workspace.assign[0];
     workspace.scene.settings.main_b_out = None;
     workspace.scene.settings.dim = false;
     workspace.scene.settings.speaker_b = false;
@@ -978,7 +983,8 @@ mod tests {
         assert!(!workspace.scene.settings.mono);
         assert!(!workspace.scene.settings.mute_fx);
         assert_eq!(workspace.scene.settings.pitch_percent, 0.0);
-        assert_eq!(workspace.scene.settings.main_out, None);
+        // Main always holds a pair; the factory clearing spares slot 0.
+        assert_eq!(workspace.scene.settings.main_out, Some(1));
         assert!(workspace.labels.iter().all(|(id, _)| *id != ChannelId::Input(0)));
         assert!(workspace.groups[1].members.is_empty());
         assert!(workspace.snapshots.iter().all(|slot| slot.scene.is_none()));

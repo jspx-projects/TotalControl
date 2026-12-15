@@ -26,8 +26,8 @@ the executable form of the geometry and the template list.
 | Input mono | input | no | yes | yes | yes | yes |
 | Input stereo | input | yes | yes | yes | yes | yes |
 | Input mono, no FX | input | no | no | yes | no | no |
-| Playback stereo | playback | yes | yes | no | no | no |
-| Playback stereo, no FX | playback | yes | no | no | no | no |
+| Playback stereo | playback | yes | yes | yes | no | no |
+| Playback stereo, no FX | playback | yes | no | yes | no | no |
 | Output stereo | output | yes | yes | no | yes | yes |
 | Output stereo, no FX | output | yes | no | no | no | no |
 | Output mono | output | no | yes | no | yes | yes |

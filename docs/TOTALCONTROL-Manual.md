@@ -1217,13 +1217,15 @@ When the input and the selected submix are both mono, there is no left/right
 position to set: the pan/balance knob disappears and `MONO` is shown in the
 same place, so the strip layout does not move. A mono input into a stereo
 submix keeps a pan knob, and a linked stereo pair into a mono submix keeps a
-balance knob.
+balance knob.  The knob reads `C` at centre and `L01`…`L100` or
+`R01`…`R100` elsewhere.
 
 Output pairs carry a balance knob that exists only while linked. On the
 UCX, splitting keeps both mono faders at the linked level and copies the
 linked balance to both mono channels; the balance is not converted into
-unequal channel levels. On the UC, the balance is the difference between the
-two channel levels, so the split reveals the two levels that carry it.
+unequal channel levels. On the UC and the Babyface-classic, the balance is
+the difference between the two channel levels, so the split reveals the two
+levels that carry it.
 Linking the pair again takes the left mono channel's volume and balance as
 the pair values and discards the right channel's split values. A split
 output's own strip shows `MONO` instead of the balance knob, whatever the
