@@ -175,6 +175,34 @@ impl Recorder {
         self.inner.set_cue_target(pair)
     }
 
+    /// Set one Phones assignment (slot 1..4) by internal pair.  The wire
+    /// carries the pair's base display channel on block-3 records
+    /// 0x0013..=0x0016, as the server stores them.
+    pub fn set_phones_assignment(
+        &mut self,
+        slot: usize,
+        pair: Option<usize>,
+    ) -> Result<(), Error> {
+        let stored = pair.map(|p| self.out_display(p * 2));
+        self.chan3(
+            0x0012 + slot as u16,
+            stored.map(|c| c as f32).unwrap_or(-1.0),
+        );
+        let settings = self.inner.settings_mut();
+        match slot {
+            1 => settings.phones_out = stored,
+            2 => settings.phones_2_out = stored,
+            3 => settings.phones_3_out = stored,
+            4 => settings.phones_4_out = stored,
+            _ => {
+                return Err(Error::InvalidChannel(format!(
+                    "phones slot {slot}"
+                )))
+            }
+        }
+        Ok(())
+    }
+
     fn chan(&mut self, block: u8, idx: usize, prop: u16, v: f32) {
         // Output records are display-addressed on the wire.
         // Recorder setters receive internal indices.

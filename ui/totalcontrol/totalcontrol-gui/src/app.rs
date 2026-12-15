@@ -5016,7 +5016,7 @@ fn apply_workspace_quantum(state: &mut TotalControl, workspace: &Workspace) {
 /// second pass is what makes Dim and Speaker B follow the assignments saved
 /// in the workspace.
 fn apply_workspace_monitor_state(state: &mut TotalControl, scene: &Scene) -> Result<(), String> {
-    if !state.device.is_uc_family() {
+    if !state.device.capabilities().control_room {
         return Ok(());
     }
     // The device service applies commands in order but its mirror snapshot
@@ -5519,6 +5519,16 @@ pub fn apply_control_room_assignments(
     let main_b = state.assign.get(1).copied().flatten();
     if state.device.settings().main_b_out != main_b {
         state.device.set_main_out_b(main_b)?;
+    }
+    // Phones assignments ride the link as block-3 records when this GUI
+    // is a TC client; direct backends keep them GUI-workspace-local.
+    let phones: Vec<Option<usize>> = (1..=4)
+        .map(|slot| state.assign.get(1 + slot).copied().flatten())
+        .collect();
+    if let DeviceHandle::Recorder(rec) = &mut state.device {
+        for (i, pair) in phones.into_iter().enumerate() {
+            rec.set_phones_assignment(i + 1, pair)?;
+        }
     }
     state
         .device
@@ -16119,11 +16129,11 @@ fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 }
 
 /// Whether the Control Room menu and settings are meaningful for the active
-/// backend. The UC and Babyface-classic Control Room paths are not mapped yet;
-/// keep them out of the UI until the host-side monitoring and Talkback writes
-/// are implemented. The mixer section uses the same capability gate.
+/// backend, gated on the dedicated Control Room capability.  A backend
+/// with no Control Room surface (Babyface-classic in TotalMix) keeps the
+/// menu and section out of the UI.
 fn control_room_available(state: &TotalControl) -> bool {
-    state.device.capabilities().talkback
+    state.device.capabilities().control_room
 }
 
 /// The top-bar Options menu.  Root groups the device audio configuration,
@@ -19388,6 +19398,7 @@ fn strip_params<'a>(
         solo_armed: false,
 
         cue: false,
+        cue_supported: false,
         speaker_b_link: None,
         default_vol: 1.0,
         editing: state.editing == Some(cid),
@@ -19709,6 +19720,7 @@ fn strip_params<'a>(
                 solo: ch.solo,
 
                 cue: ch.cue,
+                cue_supported: state.device.capabilities().cue,
                 // The assigned Speaker B monitor (Assign slot 1) shows LINK
                 // ganged to Main instead of CUE.
                 speaker_b_link: (state.assign.get(1).copied().flatten() == Some(i / 2))
@@ -23287,6 +23299,7 @@ fn control_room_panel(
     scale: f32,
     anim_now: std::time::Instant,
 ) -> Element<'_, Message> {
+    let caps = state.device.capabilities();
     let settings = state.device.settings();
     // Monitoring outputs that are assigned live here rather than in the
     // hardware-output row, renamed for their destination (manual 25.4:
@@ -23509,7 +23522,7 @@ fn control_room_panel(
                 // Speaker B switches between the assigned Main and Speaker B
                 // pairs, so it needs both, as in TotalMix. Without them the
                 // button stays visible but inert.
-                (state.device.is_uc_family()
+                (caps.speaker_b
                     && state.assign.get(MAIN_DEST).copied().flatten().is_some()
                     && state.assign.get(SPEAKER_B_DEST).copied().flatten().is_some())
                 .then_some(Message::SpeakerB(!settings.speaker_b)),

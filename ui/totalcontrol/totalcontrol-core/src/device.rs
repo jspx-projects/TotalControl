@@ -280,6 +280,13 @@ pub struct DeviceSettings {
     /// Control-room Cue/PFL target pair, in internal pair order.
     #[serde(default)]
     pub cue_target_pair: Option<usize>,
+    /// PFL replaces Solo on input/playback strips (host presentation
+    /// mode, synced from the device PFL mode state).
+    #[serde(default)]
+    pub pfl_mode: bool,
+    /// Exclusive PFL listening (one input at a time).
+    #[serde(default)]
+    pub pfl_exclusive: bool,
     /// Control-room talk channel, as the Remote channel value.
     #[serde(default)]
     pub talk_channel: Option<usize>,
@@ -625,8 +632,10 @@ pub trait RmeDevice {
             no_trim: false,
             record_arm: false,
             talkback: false,
-            dim: true,
-            speaker_b: true,
+            dim: false,
+            speaker_b: false,
+            cue: false,
+            control_room: false,
             phase: self.phase_supported(),
             phase_without_eq: false,
             output_phase: false,

@@ -1149,6 +1149,8 @@ pub(crate) fn project_monitor<D: RmeDevice>(
     if let Some(on) = device.talkback_active() {
         insert(FieldId::TalkbackEnabled, Value::Bool(on));
     }
+    insert(FieldId::PflMode, Value::Bool(settings.pfl_mode));
+    insert(FieldId::PflExclusive, Value::Bool(settings.pfl_exclusive));
     // The unit effects are block-3 monitor globals.  A model without FX has
     // no effect block and projects no fields.
     let mut insert_effect = |property: u16, value: f32| {

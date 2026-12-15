@@ -291,6 +291,8 @@ impl MockDevice {
                 speaker_b_linked: false,
                 cue_target: None,
                 cue_target_pair: None,
+                pfl_mode: false,
+                pfl_exclusive: false,
                 talk_channel: None,
                 listen_channel: None,
                 talkback_dim_db: -20.0,
@@ -486,12 +488,8 @@ impl RmeDevice for MockDevice {
     }
 
     fn main_display_pairs(&self) -> usize {
-        // The profile carries the characterised presence row for the
-        // device-reported layout (`model+0xc`).  The UCX row for layout 5
-        // scans pairs 0..6 (`cell_helper_a`, table 0x14019c940 row 55).
         self.profile
-            .main_display_pairs
-            .unwrap_or_else(|| self.output_pair_count())
+            .main_display_pairs_at(self.settings.sample_rate)
     }
 
     fn meters(&self) -> Option<Vec<f32>> {
@@ -1118,6 +1116,12 @@ impl RmeDevice for MockDevice {
                 channel.name = spec.right.to_string();
             }
         }
+        Ok(())
+    }
+
+    fn set_pfl_mode(&mut self, pfl: bool, exclusive: bool) -> Result<(), Error> {
+        self.settings.pfl_mode = pfl;
+        self.settings.pfl_exclusive = exclusive;
         Ok(())
     }
 

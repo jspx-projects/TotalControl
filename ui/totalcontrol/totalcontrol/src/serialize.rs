@@ -177,6 +177,8 @@ const MONITOR_FIELDS: &[(u16, FieldId)] = &[
     (0x002b, FieldId::ListenbackDim),
     (0x0020, FieldId::MuteFx),
     (0x0022, FieldId::Mono),
+    (0x0023, FieldId::PflMode),
+    (0x0041, FieldId::PflExclusive),
     (0x2c, FieldId::ReverbEnabled),
     (0x2d, FieldId::ReverbType),
     (0x2e, FieldId::ReverbPreDelay),

@@ -324,6 +324,9 @@ pub struct StripParams<'a> {
     pub mute_armed: bool,
     pub solo_armed: bool,
     pub cue: bool,
+    /// Whether this backend can cue outputs at all.  False leaves the
+    /// right button slot empty instead of drawing a dead CUE button.
+    pub cue_supported: bool,
     /// `Some(linked)` when this output is the assigned Speaker B monitor:
     /// the strip shows a LINK button (ganged to Main) instead of CUE. `None`
     /// for every other channel, which keeps CUE.
@@ -976,6 +979,11 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 scale,
             )
             .into(),
+            // No cue capability on this backend: the slot stays empty.
+            None if !p.cue_supported => container(iced::widget::Space::new())
+                .width(Length::Fill)
+                .height(btn_h)
+                .into(),
             None => cue_btn.into(),
         }
     } else {
@@ -1200,6 +1208,11 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
                 "LINK — gang this Speaker B fader to Main, keeping the relative offset",
                 scale,
             ),
+            // No cue capability on this backend: the slot stays empty.
+            None if !p.cue_supported => container(iced::widget::Space::new())
+                .width(Length::Fill)
+                .height(btn_h)
+                .into(),
             None => cue_btn,
         }
     } else {

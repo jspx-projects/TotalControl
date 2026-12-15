@@ -51,6 +51,8 @@ pub enum Operation {
     Instrument,
     Level,
     Autoset,
+    Cue,
+    RefLevel,
 }
 
 impl Operation {
@@ -485,6 +487,24 @@ impl DeviceProfile {
         self.channels.output_pair_count()
     }
 
+    /// Output pairs the Main display scans at one sample rate.  A
+    /// characterised profile (`main_display_pairs` set) follows the
+    /// ADAT presence rule: four ADAT channels absent at 2x, six at 4x
+    /// (UCX: 9/7/6).  Uncharacterised profiles scan every pair.
+    pub fn main_display_pairs_at(&self, sample_rate: u32) -> usize {
+        if self.main_display_pairs.is_none() {
+            return self.output_pair_count();
+        }
+        let absent_channels: usize = if sample_rate >= 176_400 {
+            6
+        } else if sample_rate >= 88_200 {
+            4
+        } else {
+            0
+        };
+        (self.output_pair_count() - absent_channels / 2).max(1)
+    }
+
     pub fn build_inputs(&self) -> Vec<InputChannel> {
         self.channels.build_inputs()
     }
@@ -530,6 +550,10 @@ impl DeviceProfile {
             talkback: has_global(GlobalControl::Talkback),
             dim: has_global(GlobalControl::Dim),
             speaker_b: has_global(GlobalControl::SpeakerB),
+            cue: has_output(Operation::Cue),
+            control_room: has_global(GlobalControl::Dim)
+                || has_global(GlobalControl::Talkback)
+                || has_global(GlobalControl::SpeakerB),
             phase: has_input(Operation::Phase),
             phase_without_eq: self.phase_without_eq,
             output_phase: has_output(Operation::Phase),

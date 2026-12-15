@@ -547,7 +547,7 @@ pub static REGISTRY: &[FieldSpec] = &[
         unit: Unit::Db,
         domain: Domain::Level,
         scopes: &[Scope::Channel],
-        families: ALL_FAMILIES,
+        families: INPUT_PLAYBACK,
         coupling: Coupling::Identity,
         role: SemanticRole::Config,
         hazard: Hazard::None,

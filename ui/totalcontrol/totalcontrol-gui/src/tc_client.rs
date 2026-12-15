@@ -284,9 +284,18 @@ fn served_info(
         info.device_playback_meters = true;
         if !hello_ack.device.model.is_empty() {
             info.model_name = hello_ack.device.model.clone();
-        }
-        if let Some(kind) = crate::app::DeviceKind::from_canonical_model(&info.canonical_model) {
-            info.kind = kind;
+            // Identity is the served unit, not the mock topology source:
+            // keep the canonical name in step so workspace compatibility
+            // and kind selection see the real model.
+            let canonical = hello_ack
+                .device
+                .model
+                .strip_suffix(" (mock)")
+                .unwrap_or(&hello_ack.device.model);
+            if let Some(kind) = crate::app::DeviceKind::from_canonical_model(canonical) {
+                info.canonical_model = canonical.to_string();
+                info.kind = kind;
+            }
         }
         let serial = (!hello_ack.device.serial.is_empty())
             .then(|| hello_ack.device.serial.clone());
