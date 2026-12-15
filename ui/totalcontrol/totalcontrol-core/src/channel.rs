@@ -263,8 +263,8 @@ pub struct Reverb {
     pub smoothness: u8,
     /// Signed dB, 0.1 dB units on the wire.
     pub volume_db: f32,
-    /// Signed percent: −100 inverted mono, 0 mono, +100 full stereo;
-    /// 0.01 units on the wire (signed register).
+    /// 0..100: 0 mono, 100 full stereo; 0.01 units on the wire
+    /// (block-3 property 0..1, device register `0x3c0d`).
     pub width: f32,
     /// Envelope only: attack, 5..400 ms (`0x3c05`).
     #[serde(default = "default_attack_ms")]
@@ -355,8 +355,8 @@ pub struct Echo {
     pub high_cut: u8,
     /// Signed dB, 0.1 dB units on the wire.
     pub volume_db: f32,
-    /// Signed percent: −100 inverted mono, 0 mono, +100 full stereo;
-    /// 0.01 units on the wire (signed register).
+    /// 0..100: 0 mono, 100 full stereo; 0.01 units on the wire
+    /// (block-3 property 0..1, device register `0x3c26`).
     pub width: f32,
 }
 

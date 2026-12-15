@@ -709,7 +709,7 @@ fn apply_block3(scene: &mut Scene, order: &crate::addressing::DisplayOrder, prop
                 0x0036 => rev.high_damp_hz = v.round().max(0.0) as u16,
                 0x0037 => rev.smoothness = v.round().clamp(0.0, 100.0) as u8,
                 0x0038 => rev.volume_db = v,
-                0x0039 => rev.width = v * 100.0,
+                0x0039 => rev.width = v.clamp(0.0, 1.0) * 100.0,
                 _ => {}
             }
         }
@@ -722,7 +722,7 @@ fn apply_block3(scene: &mut Scene, order: &crate::addressing::DisplayOrder, prop
                 0x003d => echo.feedback = v.round().clamp(0.0, 100.0) as u8,
                 0x003e => echo.high_cut = v.round().clamp(0.0, 5.0) as u8,
                 0x003f => echo.volume_db = v,
-                0x0040 => echo.width = v * 100.0,
+                0x0040 => echo.width = v.clamp(0.0, 1.0) * 100.0,
                 _ => {}
             }
         }

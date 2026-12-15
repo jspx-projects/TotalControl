@@ -1685,18 +1685,26 @@ the FX bus.  The knob lights while the column is out.
 Reverb sits above Echo in one 180 px column.
 
 The column opens and closes with the same constant-speed width tween as the
-strip panels. It first reduces the mixer area until the widest row reaches its
-natural width. If that still leaves no room for the column, it slides over
-the rightmost part of the rows instead of forcing them to scroll further.
-The column's height is the sources area height: the hardware-input and
-software-playback rows with their headers and gaps.
-In three-row mode the column therefore ends above the hardware-outputs
-row.
-It never covers or pushes the Control Room in that row.
+strip panels.
+It always reserves its width in the layout.
+It never slides over the strips.
+A window narrower than the mixer body scrolls instead.
+The column is exactly two strip rows high in every row mode, with
+their section headers and gaps.
+In three-row mode it sits beside the hardware-input and
+software-playback rows.
+The hardware-outputs row runs the full width beneath it.
+In two-row mode it sits beside the sources and outputs rows together.
+The column adjoins the right sidebar.
+The Control Room sits at the right edge beneath the column in
+three-row mode.
+The column and the Control Room move with the sidebar.
+Without the sidebar they sit at the window's right edge.
+It never covers or pushes the Control Room.
+No area below the column is left empty.
 Its content scrolls inside that height when the panels are taller.
-The overlap grows continuously as the window narrows; an open slideout keeps
-its position and is covered from the right. Widening the window moves the
-column back into the layout; closing FX removes it.
+An open slideout keeps its position and is covered from the right.
+Closing FX removes the column.
 
 | Band | Height |
 |---|---:|
@@ -1707,8 +1715,10 @@ column back into the layout; closing FX removes it.
 | Echo controls | 300 |
 
 Knob rows are 68 px apart and knobs are 49.5 px across. The compressed
-pitch is deliberate: both panels together fit the two-row sources
-height with no scrolling.
+pitch is deliberate: both panels together fit the two-strip height
+with no scrolling.
+The echo band extends to fill the column exactly.
+No slack shows below the echo panel.
 Reverb's volume fader occupies the right-hand column across the first
 two knob rows.
 Echo's volume fader sits beside its first two knob rows.
@@ -1728,7 +1738,7 @@ pair, fed by the UCX FX bus power channels.
 | Low cutoff | 20..500 Hz |
 | High cutoff | 2..20 kHz |
 | Smooth | 0..100 |
-| Width | −1.00..+1.00 |
+| Width | 0.00..1.00 |
 
 The lower band holds the type-specific parameters, in the same knobs:
 
@@ -1757,15 +1767,15 @@ overload segment at the top when the peak reaches full scale.
 | Delay BPM | 30..300 BPM |
 | Feedback | 0..100 % |
 | High cutoff | Off, 16k, 12k, 8k, 4k, 2k |
-| Width | −1.00..+1.00 |
+| Width | 0.00..1.00 |
 | Volume | −30..+6 dB, vertical fader |
 
 BPM is a knob below the delay-time knob, coupled to it in the GUI:
 it reads `60000 / delay` and writes the delay register,
 `60000 / bpm`.
 Only the delay time is sent to the device.
-The width knob matches the channel width knob: −1.00..+1.00 with
-the centre at 0.00, mapped onto the device's 0..100 width.
+The width knobs are 0.00..1.00: 0.00 is mono and 1.00 is full stereo.
+Double-click resets a width knob to 0.60.
 
 ### 6.3 FX Return
 

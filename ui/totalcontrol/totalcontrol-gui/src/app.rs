@@ -15343,10 +15343,10 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     let top = top_bar(state);
     let now = Instant::now();
     let fx_width = fx_slot(state, now);
-    let (content, fx_overlay) = match state.view {
-        View::Quick => (quick_view(state), false),
+    let (content, fx_placement) = match state.view {
+        View::Quick => (quick_view(state), FxPlacement::Sibling),
         View::Mixer => mixer_view(state, fx_width),
-        View::Matrix => (matrix_view(state), false),
+        View::Matrix => (matrix_view(state), FxPlacement::Sibling),
     };
 
     // Explicit Fill — a Shrink parent doesn't actually grant a Fill-sized
@@ -15364,25 +15364,7 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     if !state.connected {
         main = main.push(disconnected_banner(state));
     }
-    if fx_overlay {
-        let width = fx_width.unwrap_or(0.0);
-        let panel = container(
-            container(fx_column(state, width, theme::SPACE_LG))
-                .width(Length::Fixed(width))
-                .style(theme::root),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::Alignment::End)
-        .align_y(iced::Alignment::Start);
-        main = main.push(
-            stack(vec![content, panel.into()])
-                .width(Length::Fill)
-                .height(Length::Fill),
-        );
-    } else {
-        main = main.push(content);
-    }
+    main = main.push(content);
     if state.show_osc_log {
         main = main.push(osc_log_panel(state));
     }
@@ -15391,11 +15373,11 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     let main = main.width(Length::Fill).height(Length::Fill);
     // TotalMix's own order across the window: mixer, FX column, control
-    // strip. When the mixer cannot shrink far enough, the FX column is
-    // drawn over the rightmost part of the mixer instead of squeezing it.
+    // strip. The mixer view embeds the column in its body; the sibling
+    // here serves the quick and matrix views.
     let mut parts = row![main];
     if let Some(width) = fx_width {
-        if !fx_overlay {
+        if fx_placement == FxPlacement::Sibling {
             let top_offset = theme::TOP_BAR_H * state.ui_scale + theme::SPACE_LG;
             parts = parts.push(fx_column(state, width, top_offset));
         }
@@ -20033,14 +20015,6 @@ fn fx_slot(state: &TotalControl, now: Instant) -> Option<f32> {
     }
 }
 
-/// How much of the main area the FX column reserves. It grows to the
-/// column's full extent while the mixer has slack, stays pinned at the
-/// mixer's natural width while the column slides over it, and reaches zero
-/// once the mixer itself has to scroll.
-fn fx_reserve(main_space: f32, natural_width: f32, fx_extent: f32) -> f32 {
-    (main_space - natural_width).clamp(0.0, fx_extent)
-}
-
 /// Route is rendered as a Stack overlay, so its row needs the strip's
 /// right edge while it is open *or* still sliding out.
 fn route_visible(state: &TotalControl, cid: ChannelId, now: Instant) -> bool {
@@ -21825,27 +21799,38 @@ const FX_KNOB: f32 = 1.0;
 const FX_KNOBS_W: f32 = 120.0;
 const FX_FADER_W: f32 = 56.0;
 
-/// The height of the sources area (input and playback rows with their
-/// headers and gaps) at `scale`. The FX panel takes exactly this
-/// height, so in three-row mode it ends above the hardware-outputs
-/// row and never covers or pushes the Control Room.
-fn fx_sources_height(scale: f32, row_mode: RowMode) -> f32 {
-    match row_mode {
-        RowMode::Two => SECTION_HEADER_H * scale + theme::SPACE_LG + strip::STRIP_H * scale,
-        RowMode::Three | RowMode::Auto => {
-            2.0 * SECTION_HEADER_H * scale + 2.0 * strip::STRIP_H * scale + 3.0 * theme::SPACE_LG
-        }
-    }
+/// The FX column's height at `scale`: exactly two strip rows with
+/// their section headers and gaps, in every row mode. In three-row
+/// mode that is the sources area (hardware inputs over software
+/// playback), so the column ends above the hardware-outputs row. In
+/// two-row mode it is the whole mixer height (sources over outputs),
+/// so the column always spans two strips and nothing below it shows.
+fn fx_panel_height(scale: f32) -> f32 {
+    2.0 * SECTION_HEADER_H * scale + 2.0 * strip::STRIP_H * scale + 3.0 * theme::SPACE_LG
+}
+
+/// The empty height left inside the FX column at `scale` once both
+/// panels take their measured bands. The echo band absorbs it, so the
+/// echo panel's bottom edge lands exactly on the column's bottom:
+/// no slack, and no grey area below the panel.
+fn fx_echo_fill(scale: f32) -> f32 {
+    let content = (2.0 * (FX_HEADER_H + FX_TYPE_H)
+        + FX_REV_CONTROLS_H
+        + FX_REV_TAIL_H
+        + FX_ECHO_CONTROLS_H
+        + theme::SPACE_SM)
+        * scale;
+    (fx_panel_height(scale) - content).max(0.0)
 }
 
 fn fx_column(state: &TotalControl, width: f32, top_offset: f32) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let full = FX_W * scale;
-    let panel_h = fx_sources_height(scale, state.row_mode) + theme::SPACE_MD * scale;
+    let panel_h = fx_panel_height(scale) + theme::SPACE_MD * scale;
     let body = column![reverb_panel(state, scale), echo_panel(state, scale)]
         .spacing(theme::SPACE_SM * scale);
-    // The two panels together are 840 px tall at scale 1, taller than
-    // the sources area; the scrollable is the safety net.
+    // The two panels together fill the two-strip height (the echo
+    // band absorbs the remainder); the scrollable is the safety net.
     let column = container(
         scrollable(body)
             .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
@@ -21999,6 +21984,16 @@ fn fx_hz_label(hz: f32) -> String {
         }
     } else {
         format!("{}", hz.round() as i32)
+    }
+}
+
+/// FX width readout, TotalMix's own format: two decimals, an explicit
+/// `+` above zero, no sign at zero (`+0.60`, `0.00`).
+fn fx_width_label(v: f32) -> String {
+    if v > 0.0 {
+        format!("+{v:.2}")
+    } else {
+        format!("{v:.2}")
     }
 }
 
@@ -22387,14 +22382,14 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         fx_knob_cell(
             "width",
             r.width / 100.0,
-            (-1.0, 1.0),
-            format!("{:.2}", r.width / 100.0),
+            (0.0, 1.0),
+            fx_width_label(r.width / 100.0),
             colour,
             false,
-            0.0,
+            0.6,
             r,
             Message::ReverbChanged,
-            |r, v| r.width = (v * 100.0).clamp(-100.0, 100.0),
+            |r, v| r.width = (v * 100.0).clamp(0.0, 100.0),
             modifiers,
             scale,
         ),
@@ -22650,14 +22645,14 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         fx_knob_cell(
             "width",
             e.width / 100.0,
-            (-1.0, 1.0),
-            format!("{:.2}", e.width / 100.0),
+            (0.0, 1.0),
+            fx_width_label(e.width / 100.0),
             colour,
             false,
-            0.0,
+            0.6,
             e,
             Message::EchoChanged,
-            |e, v| e.width = (v * 100.0).clamp(-100.0, 100.0),
+            |e, v| e.width = (v * 100.0).clamp(0.0, 100.0),
             modifiers,
             scale,
         ),
@@ -22724,7 +22719,7 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 bottom: 0.0,
             }),
     )
-    .height(Length::Fixed(FX_ECHO_CONTROLS_H * scale))
+    .height(Length::Fixed(FX_ECHO_CONTROLS_H * scale + fx_echo_fill(scale)))
     .width(Length::Fill)
     .style(theme::fx_controls);
 
@@ -23759,7 +23754,17 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
     )
 }
 
-fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Message>, bool) {
+/// Where the FX column sits for this frame. `Embedded` is built into
+/// the mixer body beside the sources (three-row) or the whole column
+/// (two-row); `Sibling` keeps the standalone column beside the view
+/// (quick and matrix views).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FxPlacement {
+    Sibling,
+    Embedded,
+}
+
+fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Message>, FxPlacement) {
     // Snapshot once for all three inline-panel width tweens.
     let anim_now = Instant::now();
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
@@ -24146,32 +24151,51 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     } else {
         out_width
     };
-    let natural_width = input_width.max(pb_width).max(natural_out);
     let side = sidebar_px(state);
     let main_space = state.window_width - side - 2.0 * theme::SPACE_XL * scale;
     let fx_panel = fx_width.unwrap_or(0.0);
     let fx_open = fx_width.is_some() && state.device.capabilities().fx && fx_panel > 0.5;
     let fx_extent = fx_panel + theme::SPACE_MD * scale;
-    // The reserve shrinks continuously once the mixer reaches its natural
-    // width. The Control Room therefore keeps its position while the FX
-    // column starts covering it, instead of jumping to the right when the
-    // layout switches from a sibling column to an overlay.
-    let reserve = if fx_open {
-        fx_reserve(main_space, natural_width, fx_extent)
+    // The FX column always reserves its place in the mixer body. It
+    // never slides over the strips: a window narrower than the body
+    // scrolls instead. Beside the sources in three-row mode, the
+    // outputs row runs underneath it and the Control Room stays at
+    // the body's right edge, attached to the column's bottom. Beside
+    // the whole column in two-row mode, it spans both strip rows.
+    // Nothing below the column is left as dead background.
+    let fx_embedded = fx_open;
+    let fx_two_rows = matches!(state.row_mode, RowMode::Two);
+    let side_gap = theme::SPACE_XXL * scale;
+    let fx_sources_width = if fx_two_rows {
+        input_width + side_gap + pb_width
     } else {
-        0.0
+        input_width.max(pb_width)
     };
-    let available = main_space - reserve;
-    let fx_overlay = fx_open && reserve < fx_extent;
+    let fx_body_width: Option<f32> = fx_embedded.then(|| {
+        if fx_two_rows {
+            (fx_sources_width.max(natural_out) + fx_extent).max(main_space)
+        } else {
+            (fx_sources_width + fx_extent)
+                .max(natural_out)
+                .max(main_space)
+        }
+    });
     // The Hardware Outputs indicator marks only the channel strips themselves.
-    // The row below is widened to `available.max(cr_w)` so the Control Room can
-    // overlap it, but the indicator must not stretch into that overlap.
+    // The row below is widened so the Control Room can overlap it, but the
+    // indicator must not stretch into that overlap.
     let hw_out_width = out_width;
     let out_row: Element<'_, Message> = if control_room_available(state) {
         // The Control Room keeps the right edge.  When the row cannot hold
         // both, it covers the right-hand output strips instead of widening
         // the page and pushing itself out of view.
-        out_width = available.max(cr_w);
+        out_width = (if fx_embedded && !fx_two_rows {
+            fx_body_width.unwrap_or(main_space)
+        } else if fx_embedded {
+            fx_body_width.unwrap_or(main_space) - fx_extent
+        } else {
+            main_space
+        })
+        .max(cr_w);
         // The strips are the row; the Control Room rides above them, pinned
         // to the right edge, so a slideout widening the panel eats into the
         // channel row instead of pushing it.
@@ -24208,7 +24232,6 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     // any other over-wide strip row. (It used to fall back to the stacked
     // layout instead, so on a narrower window the switch lit up and
     // nothing changed.)
-    let side_gap = theme::SPACE_XXL * scale;
     let two_rows = match state.row_mode {
         RowMode::Two => true,
         RowMode::Three => false,
@@ -24281,13 +24304,46 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     } else {
         section_header("HARDWARE OUTPUTS", scale)
     };
-    let body_width = input_width.max(pb_width).max(out_width);
-    let body = column![sources, outputs_header, out_row]
+    let mut body_width = input_width.max(pb_width).max(out_width);
+    // Give the page's bidirectional scrollable the real row width, so a
+    // row wider than the window scrolls instead of clipping its right-hand
+    // strips or making the last visible strip look narrower.
+    // The embedded FX column adjoins the right sidebar, not the last
+    // strip: a Fill spacer takes the slack between the sources and
+    // the column, so the column's right edge lands on the body edge
+    // in both row modes.
+    let body: Element<'_, Message> = if fx_embedded && two_rows {
+        body_width = fx_body_width.unwrap_or(body_width);
+        row![
+            column![sources, outputs_header, out_row].spacing(theme::SPACE_LG),
+            iced::widget::Space::new().width(Length::Fill),
+            fx_column(state, fx_panel, 0.0)
+        ]
+        .spacing(theme::SPACE_MD * scale)
+        .width(Length::Fixed(body_width))
+        .into()
+    } else if fx_embedded {
+        body_width = fx_body_width.unwrap_or(body_width);
+        column![
+            row![
+                sources,
+                iced::widget::Space::new().width(Length::Fill),
+                fx_column(state, fx_panel, 0.0)
+            ]
+            .spacing(theme::SPACE_MD * scale)
+            .width(Length::Fixed(body_width)),
+            outputs_header,
+            out_row
+        ]
         .spacing(theme::SPACE_LG)
-        // Give the page's bidirectional scrollable the real row width, so a
-        // row wider than the window scrolls instead of clipping its right-hand
-        // strips or making the last visible strip look narrower.
-        .width(Length::Fixed(body_width));
+        .width(Length::Fixed(body_width))
+        .into()
+    } else {
+        column![sources, outputs_header, out_row]
+            .spacing(theme::SPACE_LG)
+            .width(Length::Fixed(body_width))
+            .into()
+    };
 
     // The Control Room settings ride over the whole mixer body, not the
     // output row: a Stack layer is capped at the base layer's height, and the
@@ -24320,7 +24376,12 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
 
     let show_h_scroll = body_width
         > state.window_width - sidebar_px(state) - 2.0 * theme::SPACE_XL;
-    (page(page_body, show_h_scroll), fx_overlay)
+    let placement = if fx_embedded {
+        FxPlacement::Embedded
+    } else {
+        FxPlacement::Sibling
+    };
+    (page(page_body, show_h_scroll), placement)
 }
 
 /// Submix / Free radio buttons, mirroring TotalMix's Routing Mode option
@@ -24814,7 +24875,7 @@ mod tests {
         channel_with_parity, choose_startup_kind,
         choose_startup_target, control_room_available, control_room_visual_width,
         control_room_width, converter_frames,
-        engine_sched_policy, frames_ms, fx_reserve, fx_slot, global_feedback,
+        engine_sched_policy, frames_ms, fx_slot, global_feedback,
         engine_poll_fast, global_feedback_is_typed, global_messages, global_state_commands,
         host_settings_of,
         input_gain_knob_label, is_control_room_cid, is_undoable, mute_armed, new, new_with_device,
@@ -28188,23 +28249,21 @@ mod tests {
     }
 
     #[test]
-    fn the_fx_column_pushes_until_the_mixer_reaches_its_natural_width() {
-        let natural = 900.0;
-        let fx = FX_W + theme::SPACE_MD;
-        assert_eq!(fx_reserve(natural + fx + 100.0, natural, fx), fx);
-        assert_eq!(fx_reserve(natural + fx, natural, fx), fx);
-        assert_eq!(fx_reserve(natural + fx - 50.0, natural, fx), fx - 50.0);
-        assert_eq!(fx_reserve(natural, natural, fx), 0.0);
-        assert_eq!(fx_reserve(natural - 50.0, natural, fx), 0.0);
-    }
-
     #[test]
-    fn the_fx_panel_height_is_the_sources_area() {
-        // Three rows: two headers, two strips, three gaps at scale 1.
-        assert!((super::fx_sources_height(1.0, RowMode::Three) - 758.0).abs() < 1e-6);
-        // Two rows: one header, one gap, one strip.
-        assert!((super::fx_sources_height(1.0, RowMode::Two) - 375.0).abs() < 1e-6);
-        assert!((super::fx_sources_height(2.0, RowMode::Three) - 1492.0).abs() < 1e-6);
+    fn the_fx_panel_height_is_two_strip_rows() {
+        // Two headers, two strips, three gaps at scale 1, in every
+        // row mode: beside the sources in three-row mode, spanning
+        // sources and outputs in two-row mode.
+        assert!((super::fx_panel_height(1.0) - 758.0).abs() < 1e-6);
+        assert!((super::fx_panel_height(2.0) - 1492.0).abs() < 1e-6);
+        // The echo band absorbs the remainder, so the panels fill
+        // the height exactly and no slack shows below the echo panel.
+        let content = 2.0 * (FX_HEADER_H + FX_TYPE_H)
+            + FX_REV_CONTROLS_H
+            + FX_REV_TAIL_H
+            + FX_ECHO_CONTROLS_H
+            + theme::SPACE_SM;
+        assert!((content + super::fx_echo_fill(1.0) - super::fx_panel_height(1.0)).abs() < 1e-6);
     }
 
     #[test]
@@ -28241,14 +28300,14 @@ mod tests {
         assert!((FX_TYPE_H - 28.0 * 1.125).abs() < 0.01);
         assert!((FX_REV_TAIL_H - 87.0 * 1.125).abs() < 0.2);
         // Deliberately compressed below the measured heights so both
-        // panels fit the two-row sources height with no scrolling:
+        // panels fit the two-strip height with no scrolling:
         // knob pitch 68 (was 78.75), reverb band 208, echo band 300
         // (the echo band grew by the coupled BPM knob row).
         assert!((FX_REV_CONTROLS_H - 208.0).abs() < 0.01);
         assert!((FX_ECHO_CONTROLS_H - 300.0).abs() < 0.01);
         assert!((FX_ROW_H - 68.0).abs() < 0.01);
         // Both panels plus the gap and the column's top pad fit the
-        // three-row sources height at scale 1.
+        // two-strip height at scale 1.
         let total = 2.0 * (FX_HEADER_H + FX_TYPE_H)
             + FX_REV_CONTROLS_H
             + FX_REV_TAIL_H
@@ -28256,8 +28315,8 @@ mod tests {
             + theme::SPACE_SM
             + theme::SPACE_MD;
         assert!(
-            total <= super::fx_sources_height(1.0, RowMode::Three) + theme::SPACE_MD,
-            "FX content {total} exceeds the sources height"
+            total <= super::fx_panel_height(1.0) + theme::SPACE_MD,
+            "FX content {total} exceeds the two-strip height"
         );
     }
 

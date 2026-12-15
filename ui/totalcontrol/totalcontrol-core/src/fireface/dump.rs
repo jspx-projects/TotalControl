@@ -1010,7 +1010,7 @@ fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb, out: &mut Vec<St
         }
     }
     if let Some(w) = get(0x3c0d) {
-        let width = (w as i16) as f32;
+        let width = w as f32;
         if (reverb.width - width).abs() > 0.05 {
             out.push(format!("Reverb width: device {width:.2}, TotalControl {:.2}", reverb.width));
             reverb.width = width;
@@ -1064,7 +1064,7 @@ fn apply_echo(words: &HashMap<u16, u16>, echo: &mut Echo, out: &mut Vec<String>)
         }
     }
     if let Some(w) = get(0x3c26) {
-        let width = (w as i16) as f32;
+        let width = w as f32;
         if (echo.width - width).abs() > 0.05 {
             out.push(format!("Echo width: device {width:.2}, TotalControl {:.2}", echo.width));
             echo.width = width;

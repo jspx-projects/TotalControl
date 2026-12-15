@@ -247,7 +247,7 @@ pub fn set_reverb_property(reverb: &mut Reverb, property: u16, value: f32) -> bo
         0x36 => reverb.high_damp_hz = value.round().clamp(2000.0, 20000.0) as u16,
         0x37 => reverb.smoothness = value.round().clamp(0.0, 100.0) as u8,
         0x38 => reverb.volume_db = value.clamp(-65.0, 6.0),
-        0x39 => reverb.width = value.clamp(-1.0, 1.0) * 100.0,
+        0x39 => reverb.width = value.clamp(0.0, 1.0) * 100.0,
         _ => return false,
     }
     true
@@ -276,8 +276,37 @@ pub fn set_echo_property(echo: &mut Echo, property: u16, value: f32) -> bool {
         0x3d => echo.feedback = value.round().clamp(0.0, 100.0) as u8,
         0x3e => echo.high_cut = value.round().clamp(0.0, 5.0) as u8,
         0x3f => echo.volume_db = value.clamp(-65.0, 6.0),
-        0x40 => echo.width = value.clamp(-1.0, 1.0) * 100.0,
+        0x40 => echo.width = value.clamp(0.0, 1.0) * 100.0,
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fx_widths_clamp_to_the_0_to_1_scale() {
+        // The block-3 width scale is 0..1 (0 mono, 1 full stereo) in
+        // both directions, matching the descriptor template, the
+        // device register (0..100) and the TotalMix Remote knob.
+        let mut reverb = Reverb::default();
+        assert!(set_reverb_property(&mut reverb, 0x39, 0.6));
+        assert!((reverb.width - 60.0).abs() < 1e-4);
+        assert!(reverb_property(&reverb, 0x39).unwrap() - 0.6 < 1e-6);
+        assert!(set_reverb_property(&mut reverb, 0x39, -0.5));
+        assert_eq!(reverb.width, 0.0);
+        assert!(set_reverb_property(&mut reverb, 0x39, 1.5));
+        assert_eq!(reverb.width, 100.0);
+
+        let mut echo = Echo::default();
+        assert!(set_echo_property(&mut echo, 0x40, 0.25));
+        assert!((echo.width - 25.0).abs() < 1e-4);
+        assert!(echo_property(&echo, 0x40).unwrap() - 0.25 < 1e-6);
+        assert!(set_echo_property(&mut echo, 0x40, -1.0));
+        assert_eq!(echo.width, 0.0);
+        assert!(set_echo_property(&mut echo, 0x40, 2.0));
+        assert_eq!(echo.width, 100.0);
+    }
 }
