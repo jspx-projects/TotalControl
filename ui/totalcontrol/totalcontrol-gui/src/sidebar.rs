@@ -72,7 +72,7 @@ const fn indent(left: f32) -> iced::Padding {
 
 /// Width of the Options panel's caption column. Sized for the longest
 /// caption the reference uses there ("solo/pfl mode") at `TEXT_XS`.
-const OPTIONS_LABEL_W: f32 = 76.0;
+const OPTIONS_LABEL_W: f32 = 56.0;
 
 /// Which sidebar panel a `Message::ToggleSidebarPanel` collapses/expands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -949,7 +949,7 @@ fn store_row(
 }
 
 /// TotalMix's Options panel, cut to what this app can actually do:
-/// rows (TotalMix's "2 Row", `Message::SetRowMode`), names cust./orig.
+/// rows (TotalMix's "2 Row", `Message::SetRowMode`), names user/orig.
 /// (TotalMix's "Show Names", `Message::SetShowOriginalNames`) and
 /// routing submix/free (`Message::SetRoutingMode`) are all real. The
 /// rest of TotalMix's panel was dropped rather than shown as dead
@@ -990,12 +990,12 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     ));
 
-    // TotalMix's "Show Names": cust. shows the custom labels, orig.
+    // TotalMix's "Show Names": user shows the custom labels, orig.
     // shows the factory profile names. Always enabled: the choice is
     // remembered even before the first rename, and a label added later
-    // while orig. is selected stays hidden until cust. is chosen.
+    // while orig. is selected stays hidden until user is chosen.
     let names = segmented_row(
-        "cust.",
+        "user",
         "orig.",
         !state.show_original_names,
         Some(Message::SetShowOriginalNames(false)),
