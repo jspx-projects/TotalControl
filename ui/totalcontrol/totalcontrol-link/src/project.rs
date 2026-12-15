@@ -270,9 +270,25 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                 0x0000 => ensure_link_vec(&mut scene.settings.input_pair_link, pair),
                 0x0002 => c.mute = on(v),
                 0x0003 => c.rev_return_db = v,
-                0x0004 => c.ref_level = v.round().max(0.0) as u16,
-                0x0005 => c.gain = Some(v.round().max(0.0) as u32),
-                0x0007 => c.phase = on(v),
+                0x0004 => {
+                    c.ref_level = v.round().max(0.0) as u16;
+                    if c.level.is_some() {
+                        c.level = totalcontrol_core::InputLevel::from_code(c.ref_level);
+                    }
+                }
+                0x0005 => {
+                    c.gain_value = v;
+                    if c.gain.is_some() {
+                        c.gain = Some(v.max(0.0).round() as u32);
+                    }
+                }
+                0x0007 => {
+                    if ch % 2 == 1 {
+                        c.phase_r = on(v);
+                    } else {
+                        c.phase = on(v);
+                    }
+                }
                 0x0008 => c.ms_proc = on(v),
                 0x0009 => c.width = v,
                 0x000a => c.pfl = on(v),
@@ -317,9 +333,18 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                 0x0000 => ensure_link_vec(&mut scene.settings.output_link, pair),
                 0x0002 => c.mute = on(v),
                 0x0003 => c.fx_return_db = v,
-                0x0004 => c.ref_level = v.round().max(0.0) as u8,
+                0x0004 => {
+                    c.strip_level = v;
+                    c.ref_level = v.round().clamp(0.0, 4.0) as u8;
+                }
                 0x0005 => c.gain_value = v,
-                0x0007 => c.phase_l = on(v),
+                0x0007 => {
+                    if ch % 2 == 1 {
+                        c.phase_r = on(v);
+                    } else {
+                        c.phase_l = on(v);
+                    }
+                }
                 0x0008 => c.ms_proc = on(v),
                 0x0009 => c.width = v,
                 0x000a => {
@@ -411,8 +436,8 @@ fn apply_dynamics(dyn_: &mut Option<Dynamics>, property: u16, v: f32) {
         0x0027 => d.auto_headroom_db = v,
         0x0028 => d.auto_rise_s = v,
         0x0029 => d.gain_db = v,
-        0x002a => d.attack_ms = (v.round() as i32 - 1).max(0) as u16,
-        0x002b => d.release_ms = (v.round() as i32 - 1).max(0) as u16,
+        0x002a => d.attack_ms = v.round().max(0.0) as u16,
+        0x002b => d.release_ms = v.round().max(0.0) as u16,
         0x002c => d.comp_threshold_db = v,
         0x002d => d.comp_ratio = v,
         0x002e => d.exp_threshold_db = v,

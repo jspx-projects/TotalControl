@@ -941,6 +941,25 @@ impl RmeDevice for DeviceHandle {
 }
 
 impl DeviceHandle {
+    /// Set the cue target by its wire slot code (0 = Main Out,
+    /// 1..4 = Phones slots). The Recorder path emits the code
+    /// directly; other backends resolve it to a pair from their own
+    /// assignments.
+    pub fn set_cue_target_code(
+        &mut self,
+        code: Option<usize>,
+        pair: Option<usize>,
+    ) -> Result<(), totalcontrol_core::Error> {
+        match self {
+            DeviceHandle::Mirror(m) => {
+                m.set_cue_target_code(code, pair);
+                Ok(())
+            }
+            DeviceHandle::Recorder(rec) => rec.set_cue_target_code(code),
+            other => other.set_cue_target(pair),
+        }
+    }
+
     /// Opens the first real hwdep device: a Fireface UC/UCX or a
     /// Babyface-classic.
     pub fn open_real() -> Option<Self> {
@@ -5425,7 +5444,19 @@ fn sync_control_room_runtime(state: &mut TotalControl) {
         .outputs()
         .iter()
         .position(|output| output.cue);
-    if let Err(e) = state.device.set_cue_target(control_room_cue_pair(state)) {
+    // The wire carries the slot code (0 = Main Out, 1..4 = Phones
+    // slots), not the pair index: derive it from the assignments.
+    let cue_pair = control_room_cue_pair(state);
+    let cue_code = cue_pair.and_then(|p| {
+        if state.assign.first() == Some(&Some(p)) {
+            Some(0)
+        } else {
+            (2..=5)
+                .find(|&i| state.assign.get(i) == Some(&Some(p)))
+                .map(|i| i - 1)
+        }
+    });
+    if let Err(e) = state.device.set_cue_target_code(cue_code, cue_pair) {
         log::warn!("Could not set the Cue/PFL target: {e}");
     }
     if let Err(e) = state.device.set_pfl_mode(

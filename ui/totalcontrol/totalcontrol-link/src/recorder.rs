@@ -22,6 +22,11 @@ pub struct Recorder {
     inner: MockDevice,
     pub records: Vec<crate::record::Record>,
     pub actions: Vec<RecorderAction>,
+    /// Current cell flag words by (wire dest byte, source, playback),
+    /// seeded from the served records so a solo toggle merges bit 6
+    /// into the stored word instead of clobbering group bits with a
+    /// literal 64/0.
+    cell_flags: std::collections::HashMap<(u8, u8, bool), i32>,
 }
 
 fn kind_block(channel: totalcontrol_core::ChannelId) -> (u8, usize) {
@@ -90,7 +95,38 @@ impl Recorder {
             MockDevice::open_uc()
         }
         .unwrap_or_else(|_| MockDevice::open_ucx().expect("mock UCX opens"));
-        Recorder { inner, records: Vec::new(), actions: Vec::new() }
+        Recorder {
+            inner,
+            records: Vec::new(),
+            actions: Vec::new(),
+            cell_flags: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Seed the cell flag words from served records (field 2 cell
+    /// records). The link client calls this before running a setter
+    /// closure so flag writes merge instead of replacing.
+    pub fn seed_cell_flags(&mut self, records: &[crate::record::Record]) {
+        for (key, value) in records {
+            if key[0] == 2 && key[3] & 0x40 != 0 {
+                let pb = key[3] & 1 != 0;
+                self.cell_flags
+                    .insert((key[1], key[2], pb), crate::record::value_f32(value) as i32);
+            }
+        }
+    }
+
+    /// The flag word for one cell with the solo bit set or cleared,
+    /// all other stored bits preserved, and remembered for the next
+    /// write in this batch.
+    fn merged_flags(&mut self, dest: u8, src: u8, pb: bool, solo: bool) -> f32 {
+        let entry = self.cell_flags.entry((dest, src, pb)).or_insert(0);
+        if solo {
+            *entry |= 64;
+        } else {
+            *entry &= !64;
+        }
+        *entry as f32
     }
 
 
@@ -120,6 +156,23 @@ impl Recorder {
     ) -> Result<(), Error> {
         let internal = self.order().internal_pair(display_pair);
         self.set_solo_at(channel, internal, solo)
+    }
+
+    /// Set the cue target by its wire slot code (0 = Main Out,
+    /// 1..4 = Phones slots), for callers that know the assignment
+    /// slots instead of a pair index.
+    pub fn set_cue_target_code(&mut self, code: Option<usize>) -> Result<(), Error> {
+        self.chan3(0x0019, code.map(|c| c as f32).unwrap_or(0.0));
+        let settings = self.inner.settings();
+        let pair = code.and_then(|c| match c {
+            0 => settings.main_out,
+            1 => settings.phones_out,
+            2 => settings.phones_2_out,
+            3 => settings.phones_3_out,
+            4 => settings.phones_4_out,
+            _ => None,
+        });
+        self.inner.set_cue_target(pair)
     }
 
     fn chan(&mut self, block: u8, idx: usize, prop: u16, v: f32) {
@@ -165,8 +218,8 @@ impl Recorder {
         self.chan_on(block, idx, 0x0025, d.on);
         self.chan_on(block, idx, 0x0024, d.auto_level);
         self.chan(block, idx, 0x0029, d.gain_db);
-        self.chan(block, idx, 0x002a, d.attack_ms as f32 + 1.0);
-        self.chan(block, idx, 0x002b, d.release_ms as f32 + 1.0);
+        self.chan(block, idx, 0x002a, d.attack_ms as f32);
+        self.chan(block, idx, 0x002b, d.release_ms as f32);
         self.chan(block, idx, 0x002c, d.comp_threshold_db);
         self.chan(block, idx, 0x002d, d.comp_ratio);
         self.chan(block, idx, 0x002e, d.exp_threshold_db);
@@ -343,13 +396,29 @@ impl RmeDevice for Recorder {
         self.inner.set_mute(channel, mute)
     }
     fn set_solo(&mut self, channel: ChannelId, solo: bool) -> Result<(), Error> {
-        // Only an output strip has a channel-global solo leaf
-        // (property 0x0003 on its output block).  Input and
-        // playback solo is per destination cell: it goes through
-        // set_solo_at, since a cell flag names its destination.
-        if let ChannelId::Output(_) = channel {
-            let (block, idx) = kind_block(channel);
-            self.chan_on(block, idx, 0x0003, solo);
+        // Output solo has no channel leaf: property 0x0003 on an
+        // output is its FX return. Output solo is the solo flag on
+        // every source cell into that side's destination block,
+        // fanned out here with each cell's other flag bits preserved.
+        // Input and playback solo goes through set_solo_at.
+        if let ChannelId::Output(idx) = channel {
+            // One side only: a linked pair reaches both sides through
+            // the trait's set_output_solo, which solos both members;
+            // a split pair solos only the pressed side.
+            let pair = idx / 2;
+            let dest = self.cell_dest(pair) as usize + idx % 2;
+            for i in 0..self.inner.inputs().len() {
+                let flags = self.merged_flags((dest + 2) as u8, i as u8, false, solo);
+                if let Some(r) = cell_flags(ChannelId::Input(i), dest, flags) {
+                    self.records.push(r);
+                }
+            }
+            for i in 0..self.inner.playbacks().len() {
+                let flags = self.merged_flags((dest + 2) as u8, i as u8, true, solo);
+                if let Some(r) = cell_flags(ChannelId::Playback(i), dest, flags) {
+                    self.records.push(r);
+                }
+            }
         }
         self.inner.set_solo(channel, solo)
     }
@@ -359,7 +428,6 @@ impl RmeDevice for Recorder {
         // destination blocks of the pair, addressed by display
         // destination block.  The Main pseudo-pair writes the
         // Main row's flags cells.
-        let flags = if solo { 64.0 } else { 0.0 };
         if pair == crate::addressing::MAIN_PAIR {
             use totalcontrol_core::ChannelId;
             let (src, pb) = match channel {
@@ -367,12 +435,20 @@ impl RmeDevice for Recorder {
                 ChannelId::Playback(i) => (i, true),
                 ChannelId::Output(_) => return self.inner.set_solo_at(channel, 0, solo),
             };
+            let flags = self.merged_flags(0, src as u8, pb, solo);
             self.records.push(crate::payload::main_cell_record(src as u8, pb, 2, flags));
             return self.inner.set_solo_at(channel, 0, solo);
         }
         let base = self.cell_dest(pair) as usize;
         for side in 0..2usize {
-            if let Some(r) = cell_flags(channel, base + side, flags) {
+            let dest = base + side;
+            let (src, pb) = match channel {
+                ChannelId::Input(i) => (i, false),
+                ChannelId::Playback(i) => (i, true),
+                ChannelId::Output(_) => break,
+            };
+            let flags = self.merged_flags((dest + 2) as u8, src as u8, pb, solo);
+            if let Some(r) = cell_flags(channel, dest, flags) {
                 self.records.push(r);
             }
         }
@@ -513,14 +589,41 @@ impl RmeDevice for Recorder {
         self.inner.set_mute_fx(on)
     }
     fn set_external_input(&mut self, on: bool, source: Option<usize>, gain_db: f32) -> Result<(), Error> {
-        self.chan3(0x0024, if on { 1.0 } else { 0.0 });
-        self.chan3(0x0025, source.map(|s| s as f32).unwrap_or(-1.0));
-        self.chan3(0x0026, gain_db);
+        // Source and gain land before enable: the server forces the
+        // enable off while no source is assigned, so enable-first
+        // would drop an engage that carries its first source.
+        if on {
+            self.chan3(0x0025, source.map(|s| s as f32).unwrap_or(-1.0));
+            self.chan3(0x0026, gain_db);
+            self.chan3(0x0024, 1.0);
+        } else {
+            self.chan3(0x0024, 0.0);
+            self.chan3(0x0025, source.map(|s| s as f32).unwrap_or(-1.0));
+            self.chan3(0x0026, gain_db);
+        }
         self.inner.set_external_input(on, source, gain_db)
     }
     fn set_cue_target(&mut self, pair: Option<usize>) -> Result<(), Error> {
-        self.chan3(0x0019, pair.map(|p| (p + 1) as f32).unwrap_or(0.0));
-        self.inner.set_cue_target(pair)
+        // The wire carries the slot code (0 = Main Out, 1..4 = Phones
+        // slots), not a pair index. Derive it from the assignments
+        // this recorder's settings carry.
+        let settings = self.inner.settings();
+        let code = pair.and_then(|p| {
+            if settings.main_out == Some(p) {
+                Some(0)
+            } else if settings.phones_out == Some(p) {
+                Some(1)
+            } else if settings.phones_2_out == Some(p) {
+                Some(2)
+            } else if settings.phones_3_out == Some(p) {
+                Some(3)
+            } else if settings.phones_4_out == Some(p) {
+                Some(4)
+            } else {
+                None
+            }
+        });
+        self.set_cue_target_code(code)
     }
     fn set_pfl(&mut self, channel: ChannelId, on: bool) -> Result<(), Error> {
         { let (b, i) = kind_block(channel); self.chan_on(b, i, 0x000a, on); }
@@ -541,9 +644,16 @@ impl RmeDevice for Recorder {
         self.inner.set_talkback(on)
     }
     fn set_talkback_with(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
-        self.chan3(0x0027, if on { 1.0 } else { 0.0 });
-        self.chan3(0x0028, config.source.map(|s| s as f32).unwrap_or(-1.0));
-        self.chan3(0x002a, config.dim_db);
+        // Source and dim land before enable, as for External Input.
+        if on {
+            self.chan3(0x0028, config.source.map(|s| s as f32).unwrap_or(-1.0));
+            self.chan3(0x002a, config.dim_db);
+            self.chan3(0x0027, 1.0);
+        } else {
+            self.chan3(0x0027, 0.0);
+            self.chan3(0x0028, config.source.map(|s| s as f32).unwrap_or(-1.0));
+            self.chan3(0x002a, config.dim_db);
+        }
         self.inner.set_talkback_with(on, config)
     }
     fn set_speaker_b(&mut self, on: bool) -> Result<(), Error> {
@@ -707,10 +817,13 @@ impl RmeDevice for Recorder {
         self.inner.set_eq_enabled(idx, on)
     }
     fn set_eq_band_type(&mut self, idx: usize, band: usize, band_type: EqBandType) -> Result<(), Error> {
-        { match band.min(2) {
+        // The middle band has no type record on the wire; writing the
+        // band-3 type property for it would corrupt band 3's type.
+        match band.min(2) {
             0 => self.chan(0, idx, 0x0022, if matches!(band_type, EqBandType::LowShelf) { 1.0 } else { 0.0 }),
-            _ => self.chan(0, idx, 0x0023, match band_type { EqBandType::HighShelf => 1.0, EqBandType::LowPass => 2.0, _ => 0.0 }),
-        } }
+            2 => self.chan(0, idx, 0x0023, match band_type { EqBandType::HighShelf => 1.0, EqBandType::LowPass => 2.0, _ => 0.0 }),
+            _ => {}
+        }
         self.inner.set_eq_band_type(idx, band, band_type)
     }
     fn set_eq_band_freq(&mut self, idx: usize, band: usize, freq_hz: u16) -> Result<(), Error> {
@@ -862,18 +975,20 @@ mod tests {
     }
 
     #[test]
-    fn output_solo_records_its_channel_leaf() {
+    fn output_solo_records_cell_flags_not_the_fx_return_leaf() {
         let mut rec = Recorder::new("Fireface UCX");
+        let sources = rec.inner.inputs().len() + rec.inner.playbacks().len();
         rec.set_output_solo(0, 1, true).unwrap();
-        // Pair 0 is linked, so both members solo.  Internal
-        // outputs 0 and 1 are display channels 6 and 7.
-        assert_eq!(
-            rec.records,
-            vec![
-                crate::payload::channel_record(2, 6, 0x0003, 1.0),
-                crate::payload::channel_record(2, 7, 0x0003, 1.0),
-            ]
-        );
+        // Pair 0 is linked, so both members solo: every source cell
+        // into both destination blocks carries the solo flag, and no
+        // record touches the output FX-return leaf (block 2, 0x0003).
+        assert_eq!(rec.records.len(), sources * 2);
+        assert!(rec.records.iter().all(|(key, value)| {
+            key[0] == 2
+                && (key[1] == 8 || key[1] == 9)
+                && key[3] & 0x40 != 0
+                && crate::record::value_f32(value) == 64.0
+        }));
     }
 }
 

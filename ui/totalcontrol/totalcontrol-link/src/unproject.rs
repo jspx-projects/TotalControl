@@ -16,7 +16,7 @@ fn db_of(value: f32) -> f32 {
     if value <= 0.0 {
         -300.0
     } else {
-        20.0 * value.log10()
+        (20.0 * value.log10()).clamp(-65.0, 6.0)
     }
 }
 
@@ -61,8 +61,8 @@ fn dynamics_records(out: &mut Vec<Record>, block: u8, idx: usize, d: &Dynamics) 
     out.push(channel_record(block, idx as u8, 0x0025, on(d.on)));
     out.push(channel_record(block, idx as u8, 0x0024, on(d.auto_level)));
     out.push(channel_record(block, idx as u8, 0x0029, d.gain_db));
-    out.push(channel_record(block, idx as u8, 0x002a, d.attack_ms as f32 + 1.0));
-    out.push(channel_record(block, idx as u8, 0x002b, d.release_ms as f32 + 1.0));
+    out.push(channel_record(block, idx as u8, 0x002a, d.attack_ms as f32));
+    out.push(channel_record(block, idx as u8, 0x002b, d.release_ms as f32));
     out.push(channel_record(block, idx as u8, 0x002c, d.comp_threshold_db));
     out.push(channel_record(block, idx as u8, 0x002d, d.comp_ratio));
     out.push(channel_record(block, idx as u8, 0x002e, d.exp_threshold_db));
@@ -83,7 +83,7 @@ fn input_records(out: &mut Vec<Record>, c: &InputChannel) {
     if let Some(gain) = c.gain {
         out.push(channel_record(0, i as u8, 0x0005, gain as f32));
     }
-    out.push(channel_record(0, i as u8, 0x0007, on(c.phase)));
+    out.push(channel_record(0, i as u8, 0x0007, on(if i % 2 == 1 { c.phase_r } else { c.phase })));
     out.push(channel_record(0, i as u8, 0x0008, on(c.ms_proc)));
     out.push(channel_record(0, i as u8, 0x0009, c.width));
     out.push(channel_record(0, i as u8, 0x000a, on(c.pfl)));
@@ -124,9 +124,9 @@ fn output_records(out: &mut Vec<Record>, order: &crate::addressing::DisplayOrder
     name_records(out, 2, i, &c.name);
     out.push(channel_record(2, i as u8, 0x0002, on(c.mute)));
     out.push(channel_record(2, i as u8, 0x0003, c.fx_return_db));
-    out.push(channel_record(2, i as u8, 0x0004, c.ref_level as f32));
+    out.push(channel_record(2, i as u8, 0x0004, c.strip_level));
     out.push(channel_record(2, i as u8, 0x0005, c.gain_value));
-    out.push(channel_record(2, i as u8, 0x0007, on(c.phase_l)));
+    out.push(channel_record(2, i as u8, 0x0007, on(if c.id % 2 == 1 { c.phase_r } else { c.phase_l })));
     out.push(channel_record(2, i as u8, 0x0008, on(c.ms_proc)));
     out.push(channel_record(2, i as u8, 0x0009, c.width));
     out.push(channel_record(2, i as u8, 0x000a, on(c.cue)));
@@ -247,18 +247,44 @@ fn block3_records(out: &mut Vec<Record>, order: &crate::addressing::DisplayOrder
         .map(|o| order.display_channel(o.id) as f32)
         .unwrap_or(-1.0);
     out.push(block3_record(0x0018, cued));
-    out.push(block3_record(0x0019, s.cue_target_pair.map(|p| (p + 1) as f32).unwrap_or(0.0)));
+    // The wire carries the slot code (0 = Main Out, 1..4 = Phones
+    // slots), derived from the assignments, not the pair index.
+    let cue_code = s.cue_target_pair.and_then(|p| {
+        if s.main_out == Some(p) {
+            Some(0)
+        } else if s.phones_out == Some(p) {
+            Some(1)
+        } else if s.phones_2_out == Some(p) {
+            Some(2)
+        } else if s.phones_3_out == Some(p) {
+            Some(3)
+        } else if s.phones_4_out == Some(p) {
+            Some(4)
+        } else {
+            None
+        }
+    });
+    out.push(block3_record(0x0019, cue_code.map(|c| c as f32).unwrap_or(0.0)));
     out.push(block3_record(0x001a, on(s.dim)));
     out.push(block3_record(0x001b, s.dim_amount_db));
     out.push(block3_record(0x001f, s.recall_db));
     out.push(block3_record(0x0020, on(s.mute_fx)));
     out.push(block3_record(0x0022, on(s.mono)));
-    out.push(block3_record(0x0024, on(s.external_input)));
-    out.push(block3_record(0x0025, opt(s.external_input_channel)));
+    out.push(block3_record(
+        0x0025,
+        s.external_input_channel.map(|c| c as f32).unwrap_or(-1.0),
+    ));
     out.push(block3_record(0x0026, s.external_input_gain_db));
+    out.push(block3_record(0x0024, on(s.external_input)));
+    out.push(block3_record(
+        0x0028,
+        s.talk_channel.map(|c| c as f32).unwrap_or(-1.0),
+    ));
     out.push(block3_record(0x0027, 0.0)); // talkback engage is transient
-    out.push(block3_record(0x0028, opt(s.talk_channel)));
-    out.push(block3_record(0x0029, opt(s.listen_channel)));
+    out.push(block3_record(
+        0x0029,
+        s.listen_channel.map(|c| c as f32).unwrap_or(-1.0),
+    ));
     out.push(block3_record(0x002a, s.talkback_dim_db));
     out.push(block3_record(0x002b, s.listenback_dim_db));
     if let Some(rev) = &s.reverb {

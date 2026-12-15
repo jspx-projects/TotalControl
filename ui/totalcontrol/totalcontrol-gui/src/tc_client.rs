@@ -1052,7 +1052,14 @@ fn drain_writes(
                 note_once(shared, state, "Scene apply arrives in slice 3.");
             }
             Command::Run(f) => {
-                let mut handle = DeviceHandle::Recorder(Recorder::new(model));
+                let mut rec = Recorder::new(model);
+                rec.seed_cell_flags(
+                    &confirmed
+                        .iter()
+                        .map(|(k, v)| (*k, *v))
+                        .collect::<Vec<_>>(),
+                );
+                let mut handle = DeviceHandle::Recorder(rec);
                 f(&mut handle);
                 if let DeviceHandle::Recorder(rec) = handle {
                     records.extend(rec.records);
