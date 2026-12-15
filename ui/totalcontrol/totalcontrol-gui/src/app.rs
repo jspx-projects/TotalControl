@@ -18769,23 +18769,30 @@ const WORKSPACE_SCROLL_ID: &str = "workspace-page";
 /// Wraps a view's body in the root background, filling the window, with a
 /// vertical scrollbar for when the stacked sections (or the matrix grid)
 /// don't fit the window height.
-fn page<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn page<'a>(body: impl Into<Element<'a, Message>>, show_h_scroll: bool) -> Element<'a, Message> {
+    // One scroll area for the whole view.  A narrow window must not
+    // squeeze any row out of the layout: the three mixer rows scroll
+    // horizontally together, with the scrollbar at the bottom, and
+    // vertically when the content is taller than the window. The
+    // horizontal bar exists only when the body is wider than the
+    // viewport; the extra bottom padding keeps it off the strips.
+    let direction = if show_h_scroll {
+        scrollable::Direction::Both {
+            vertical: theme::thin_scrollbar(),
+            horizontal: theme::thin_scrollbar(),
+        }
+    } else {
+        scrollable::Direction::Vertical(theme::thin_scrollbar())
+    };
     mouse_area(
         container(
-            // One scroll area for the whole view.  A narrow window must not
-            // squeeze any row out of the layout: the three mixer rows scroll
-            // horizontally together, with the scrollbar at the bottom, and
-            // vertically when the content is taller than the window.
             scrollable(body)
                 .id(WORKSPACE_SCROLL_ID)
                 .on_scroll(|viewport| {
                     let offset = viewport.absolute_offset();
                     Message::WorkspaceScrolled(offset.x, offset.y)
                 })
-                .direction(scrollable::Direction::Both {
-                    vertical: theme::thin_scrollbar(),
-                    horizontal: theme::thin_scrollbar(),
-                })
+                .direction(direction)
                 .width(Length::Fill)
                 // Fill the window, not the content height: this keeps the
                 // horizontal scrollbar pinned to the bottom of the window
@@ -18794,7 +18801,12 @@ fn page<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
                 .style(theme::scrollable),
         )
         .style(theme::root)
-        .padding([theme::SPACE_LG, theme::SPACE_XL])
+        .padding(iced::Padding {
+            top: theme::SPACE_LG,
+            bottom: theme::SPACE_LG * 2.0,
+            left: theme::SPACE_XL,
+            right: theme::SPACE_XL,
+        })
         .width(Length::Fill)
         .height(Length::Fill),
     )
@@ -19667,11 +19679,11 @@ pub(crate) fn mixer_fit_scale(window_h: f32, row_mode: RowMode) -> f32 {
     let (scaled_at_one, fixed) = match row_mode {
         RowMode::Two => (
             theme::TOP_BAR_H + 2.0 * SECTION_HEADER_H + 2.0 * strip::STRIP_H,
-            5.0 * theme::SPACE_LG,
+            6.0 * theme::SPACE_LG,
         ),
         RowMode::Three | RowMode::Auto => (
             theme::TOP_BAR_H + 3.0 * SECTION_HEADER_H + 3.0 * strip::STRIP_H,
-            7.0 * theme::SPACE_LG,
+            8.0 * theme::SPACE_LG,
         ),
     };
     ((window_h - fixed) / scaled_at_one).clamp(theme::SCALE_MIN, theme::SCALE_MAX)
@@ -24136,6 +24148,12 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
                     container(section_header("CONTROL ROOM", scale))
                         .width(Length::Fixed(cr_w)),
                 )
+                // Opaque: when the row is too narrow this title rides
+                // over the HARDWARE OUTPUTS title behind it.
+                .style(|_theme: &iced::Theme| container::Style {
+                    background: Some(Background::Color(theme::bg_deep())),
+                    ..container::Style::default()
+                })
                 .width(Length::Fill)
                 .align_x(iced::Alignment::End),
             )
@@ -24181,7 +24199,9 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
         body.into()
     };
 
-    (page(page_body), fx_overlay)
+    let show_h_scroll = body_width
+        > state.window_width - sidebar_px(state) - 2.0 * theme::SPACE_XL;
+    (page(page_body, show_h_scroll), fx_overlay)
 }
 
 /// Submix / Free radio buttons, mirroring TotalMix's Routing Mode option
@@ -26226,11 +26246,11 @@ mod tests {
     #[test]
     fn mixer_fit_scale_fills_the_window_height() {
         // Three rows at scale 1: top bar 48 + 3 headers 51 + 3 strips
-        // 1050 = 1149 scaled units, plus 56 fixed gap/padding units.
-        assert!((mixer_fit_scale(1205.0, RowMode::Three) - 1.0).abs() < 1e-6);
-        assert!((mixer_fit_scale(2354.0, RowMode::Three) - 2.0).abs() < 1e-6);
-        // Two rows at scale 1: 48 + 34 + 700 = 782 scaled, 40 fixed.
-        assert!((mixer_fit_scale(822.0, RowMode::Two) - 1.0).abs() < 1e-6);
+        // 1050 = 1149 scaled units, plus 64 fixed gap/padding units.
+        assert!((mixer_fit_scale(1213.0, RowMode::Three) - 1.0).abs() < 1e-6);
+        assert!((mixer_fit_scale(2362.0, RowMode::Three) - 2.0).abs() < 1e-6);
+        // Two rows at scale 1: 48 + 34 + 700 = 782 scaled, 48 fixed.
+        assert!((mixer_fit_scale(830.0, RowMode::Two) - 1.0).abs() < 1e-6);
         assert_eq!(mixer_fit_scale(420.0, RowMode::Three), theme::SCALE_MIN);
         assert_eq!(mixer_fit_scale(9000.0, RowMode::Two), theme::SCALE_MAX);
     }
@@ -26238,10 +26258,10 @@ mod tests {
     #[test]
     fn window_resize_sets_the_fit_scale() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::WindowSize(1600.0, 1205.0));
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
         let _ = update(&mut state, Message::SetRowMode(RowMode::Two));
-        let want = (1205.0 - 40.0) / 782.0;
+        let want = (1213.0 - 48.0) / 782.0;
         assert!((state.ui_scale - want).abs() < 1e-6, "{}", state.ui_scale);
         assert_eq!(state.window_width, 1600.0);
     }
@@ -26249,7 +26269,7 @@ mod tests {
     #[test]
     fn ctrl_wheel_zooms_in_from_fit_and_stops_at_fit() {
         let mut state = new(true, None, None);
-        let _ = update(&mut state, Message::WindowSize(1600.0, 1205.0));
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6);
         // Plain wheel does not zoom. The Ctrl state is passed in
         // explicitly: the live handler also reads the X keymap, which
@@ -26265,7 +26285,7 @@ mod tests {
         assert_eq!(state.zoom_factor, 1.0);
         // A resize resets the factor.
         super::apply_wheel_zoom(&mut state, 1.0, true);
-        let _ = update(&mut state, Message::WindowSize(1600.0, 2354.0));
+        let _ = update(&mut state, Message::WindowSize(1600.0, 2362.0));
         assert_eq!(state.zoom_factor, 1.0);
         assert!((state.ui_scale - 2.0).abs() < 1e-6);
     }
@@ -28448,7 +28468,7 @@ mod tests {
         workspace.view.ui_scale = 1.0;
         apply_workspace_gui(&mut saved, &workspace);
         assert_eq!(saved.ui_scale, 1.0, "no window size known yet");
-        let _ = update(&mut saved, Message::WindowSize(1600.0, 2354.0));
+        let _ = update(&mut saved, Message::WindowSize(1600.0, 2362.0));
         assert!((saved.ui_scale - 2.0).abs() < 1e-6, "the fit takes over");
     }
 
@@ -28483,7 +28503,7 @@ mod tests {
         assert!((state.sidebar_zoom - 1.05).abs() < 1e-6, "{}", state.sidebar_zoom);
         assert_eq!(state.ui_scale, 1.75, "mixer scale untouched");
         // A window resize resets the mixer factor, never the sidebar zoom.
-        let _ = update(&mut state, Message::WindowSize(1600.0, 1205.0));
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
         assert!((state.sidebar_zoom - 1.05).abs() < 1e-6);
         assert!((state.ui_scale - 1.0).abs() < 1e-6);
     }

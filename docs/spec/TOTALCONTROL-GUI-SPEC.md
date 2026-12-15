@@ -787,6 +787,11 @@ Wheel over a fader track, a knob, the pitch slider, a matrix cell
 or an EQ handle adjusts that control.
 Wheel over the strip dB readout adjusts nothing.
 The readout is display only.
+The horizontal scrollbar appears only when the mixer body is wider
+than the viewport.
+The page keeps a bottom padding below the last row.
+The Control Room section title has an opaque face where it rides
+over the outputs title.
 
 Rows are separated by a gap.  The Centre column is the reference centre line
 for the Top rows and the Bottom readout.  Columns are centred on their own

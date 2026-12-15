@@ -790,7 +790,7 @@ fn header_row<'a>(
             .on_input(Message::RenameChanged)
             .on_submit(Message::RenameCommit)
             .style(theme::text_input)
-            .size(theme::TEXT_SM * scale)
+            .size(theme::TEXT_MD * scale)
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
             .width(Length::Fill)
             .into();
