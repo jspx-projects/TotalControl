@@ -517,7 +517,7 @@ pub(crate) fn clock_line(state: &TotalControl, clock_source: &str) -> String {
 fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     row![
         hint(
-            button(centered_label_wide("\u{2039} undo", theme::TEXT_XS * scale))
+            button(centered_label_wide("\u{2039} undo", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
                 .style(theme::ghost_button)
@@ -526,7 +526,7 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             scale,
         ),
         hint(
-            button(centered_label_wide("redo \u{203a}", theme::TEXT_XS * scale))
+            button(centered_label_wide("redo \u{203a}", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
                 .style(theme::ghost_button)
@@ -747,7 +747,7 @@ fn panel_header(label: &str, open: bool, on_toggle: Message, scale: f32) -> Elem
 /// panel's width above its row.
 fn sub_label(label: &str, scale: f32) -> Element<'_, Message> {
     text(label)
-        .size(theme::TEXT_XS * scale)
+        .size(theme::TEXT_SM * scale)
         .color(theme::text_sec())
         .width(Length::Fixed(OPTIONS_LABEL_W * scale))
         .into()
@@ -937,7 +937,7 @@ fn store_row(
         None => "select a slot to store".to_string(),
     };
     container(
-        button(centered_label_auto(label, theme::TEXT_XS * scale))
+        button(centered_label_auto(label, theme::TEXT_SM * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
             .height(SLOT_BTN_H * scale)
             .style(theme::ghost_button)

@@ -326,6 +326,14 @@ impl RmeDevice for Recorder {
             ));
             return self.inner.set_pan(channel, 0, pan);
         }
+        // An output's pan is its fader balance (block 4, field 1), not
+        // a matrix cell pan: cell_pan has no output record, so without
+        // this branch the write never leaves the GUI.
+        if let ChannelId::Output(i) = channel {
+            self.records
+                .push(fader_record(self.out_display(i) as u8, 1, pan as f32 / 100.0));
+            return self.inner.set_pan(channel, output, pan);
+        }
         { if let Some(r) = cell_pan(channel, self.cell_dest(output) as usize, pan as f32 / 100.0) { self.records.push(r); } }
         self.inner.set_pan(channel, output, pan)
     }
@@ -777,6 +785,18 @@ mod tests {
         assert_eq!(
             rec.records[0],
             crate::payload::cell_record(6, 0, false, 2, 64.0)
+        );
+    }
+
+    #[test]
+    fn output_balance_records_the_fader_balance_field() {
+        let mut rec = Recorder::new("Fireface UCX");
+        rec.set_pan(ChannelId::Output(2), 0, 25).unwrap();
+        // Internal output 2 is display channel 0 (UCX display order
+        // [1, 2, 3, 0, ...]); balance is fader field 1 at pan/100.
+        assert_eq!(
+            rec.records,
+            vec![crate::payload::fader_record(0, 1, 0.25)]
         );
     }
 

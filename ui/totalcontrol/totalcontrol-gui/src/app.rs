@@ -11937,34 +11937,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     state.sidebar_hovered
                 );
             }
-            if tracked_ctrl || x11_ctrl {
-                // Over the sidebar, Ctrl+wheel zooms the sidebar only;
-                // elsewhere it zooms the mixer from its fit size. The
-                // mixer factor floors at 1, so zooming out stops at the
-                // fit size and the vertical fill holds.
-                if state.sidebar_hovered {
-                    let zoom = if y > 0.0 {
-                        state.sidebar_zoom * 1.05
-                    } else {
-                        state.sidebar_zoom / 1.05
-                    };
-                    state.sidebar_zoom = zoom.clamp(theme::SCALE_MIN, theme::SCALE_MAX);
-                } else {
-                    let factor = if y > 0.0 {
-                        state.zoom_factor * 1.05
-                    } else {
-                        state.zoom_factor / 1.05
-                    };
-                    state.zoom_factor = factor.clamp(1.0, 3.0);
-                    if let Some((_, h)) = state.window_size {
-                        if h > 0.0 {
-                            let fit = mixer_fit_scale(h, state.row_mode);
-                            state.ui_scale = (fit * state.zoom_factor)
-                                .clamp(theme::SCALE_MIN, theme::SCALE_MAX);
-                        }
-                    }
-                }
-            }
+            apply_wheel_zoom(state, y, tracked_ctrl || x11_ctrl);
         }
         Message::WindowSize(w, h) => {
             // The right-hand control strip is never folded by the window
@@ -19778,6 +19751,39 @@ fn x11_ctrl_down() -> bool {
     false
 }
 
+/// One Ctrl+wheel step, with the Ctrl state passed in explicitly so
+/// tests do not depend on the physical keyboard. Over the sidebar it
+/// zooms the sidebar only; elsewhere it zooms the mixer from its fit
+/// size. The mixer factor floors at 1, so zooming out stops at the
+/// fit size and the vertical fill holds.
+fn apply_wheel_zoom(state: &mut TotalControl, y: f32, ctrl: bool) {
+    if !ctrl {
+        return;
+    }
+    if state.sidebar_hovered {
+        let zoom = if y > 0.0 {
+            state.sidebar_zoom * 1.05
+        } else {
+            state.sidebar_zoom / 1.05
+        };
+        state.sidebar_zoom = zoom.clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+    } else {
+        let factor = if y > 0.0 {
+            state.zoom_factor * 1.05
+        } else {
+            state.zoom_factor / 1.05
+        };
+        state.zoom_factor = factor.clamp(1.0, 3.0);
+        if let Some((_, h)) = state.window_size {
+            if h > 0.0 {
+                let fit = mixer_fit_scale(h, state.row_mode);
+                state.ui_scale =
+                    (fit * state.zoom_factor).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+            }
+        }
+    }
+}
+
 /// Unfocused-wheel diagnostics, on with `TOTALCONTROL_LOG_WHEEL=1`.
 fn log_wheel() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -26245,22 +26251,20 @@ mod tests {
         let mut state = new(true, None, None);
         let _ = update(&mut state, Message::WindowSize(1600.0, 1205.0));
         assert!((state.ui_scale - 1.0).abs() < 1e-6);
-        // Plain wheel does not zoom.
-        let _ = update(&mut state, Message::WheelZoom(1.0));
+        // Plain wheel does not zoom. The Ctrl state is passed in
+        // explicitly: the live handler also reads the X keymap, which
+        // depends on the physical keyboard during the test run.
+        super::apply_wheel_zoom(&mut state, 1.0, false);
         assert!((state.ui_scale - 1.0).abs() < 1e-6);
-        let _ = update(
-            &mut state,
-            Message::ModifiersChanged(iced::keyboard::Modifiers::CTRL),
-        );
-        let _ = update(&mut state, Message::WheelZoom(1.0));
+        super::apply_wheel_zoom(&mut state, 1.0, true);
         assert!((state.ui_scale - 1.05).abs() < 1e-6, "{}", state.ui_scale);
         for _ in 0..5 {
-            let _ = update(&mut state, Message::WheelZoom(-1.0));
+            super::apply_wheel_zoom(&mut state, -1.0, true);
         }
         assert!((state.ui_scale - 1.0).abs() < 1e-6, "out stops at fit");
         assert_eq!(state.zoom_factor, 1.0);
         // A resize resets the factor.
-        let _ = update(&mut state, Message::WheelZoom(1.0));
+        super::apply_wheel_zoom(&mut state, 1.0, true);
         let _ = update(&mut state, Message::WindowSize(1600.0, 2354.0));
         assert_eq!(state.zoom_factor, 1.0);
         assert!((state.ui_scale - 2.0).abs() < 1e-6);
@@ -28474,9 +28478,8 @@ mod tests {
         state.ui_scale = 1.75;
         assert_eq!(super::sidebar_scale(&state), 1.0, "window zoom leaves it alone");
         // Ctrl+wheel over the sidebar zooms only the sidebar.
-        let _ = update(&mut state, Message::ModifiersChanged(iced::keyboard::Modifiers::CTRL));
         let _ = update(&mut state, Message::SidebarHover(true));
-        let _ = update(&mut state, Message::WheelZoom(1.0));
+        super::apply_wheel_zoom(&mut state, 1.0, true);
         assert!((state.sidebar_zoom - 1.05).abs() < 1e-6, "{}", state.sidebar_zoom);
         assert_eq!(state.ui_scale, 1.75, "mixer scale untouched");
         // A window resize resets the mixer factor, never the sidebar zoom.
