@@ -306,13 +306,14 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     if state.device.capabilities().fx && !in_matrix {
         col = col.push(fx_row(state, scale));
     }
+    if !in_matrix {
+        col = col.push(panel(options_panel(state, scale), scale));
+    }
     let mut col = col
         .push(panel(snapshots_panel(state, scale), scale))
         .push(panel(groups_panel(state, scale), scale));
     if !in_matrix {
-        col = col
-            .push(panel(options_panel(state, scale), scale))
-            .push(panel(layout_panel(state, scale), scale));
+        col = col.push(panel(layout_panel(state, scale), scale));
     }
     let col = col
         .spacing(theme::SPACE_MD * scale)
