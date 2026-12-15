@@ -772,6 +772,8 @@ Below the clamped minimum the mixer page scrolls vertically.
 There is no manual zoom control.
 Ctrl+wheel multiplies the derived scale by a factor of at least 1.
 Zooming out by Ctrl+wheel stops at the derived scale.
+The Ctrl state is read from the X server keymap when one answers.
+Wheel zoom therefore also works while the window is unfocused.
 The vertical fill therefore holds at every window size, and a
 zoomed-in mixer scrolls instead of overflowing silently.
 The right sidebar draws at its own scale.
@@ -1673,6 +1675,12 @@ The column opens and closes with the same constant-speed width tween as the
 strip panels. It first reduces the mixer area until the widest row reaches its
 natural width. If that still leaves no room for the column, it slides over
 the rightmost part of the rows instead of forcing them to scroll further.
+The column's height is the sources area height: the hardware-input and
+software-playback rows with their headers and gaps.
+In three-row mode the column therefore ends above the hardware-outputs
+row.
+It never covers or pushes the Control Room in that row.
+Its content scrolls inside that height when the panels are taller.
 The overlap grows continuously as the window narrows; an open slideout keeps
 its position and is covered from the right. Widening the window moves the
 column back into the layout; closing FX removes it.

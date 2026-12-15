@@ -11865,7 +11865,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // factor floors at 1, so zooming out stops at the fit size
             // and the vertical fill holds; zooming in grows the content
             // past the window and the page scrolls.
-            if state.modifiers.contains(keyboard::Modifiers::CTRL) {
+            let ctrl = state.modifiers.contains(keyboard::Modifiers::CTRL) || x11_ctrl_down();
+            if ctrl {
                 // Over the sidebar, Ctrl+wheel zooms the sidebar only;
                 // elsewhere it zooms the mixer from its fit size. The
                 // mixer factor floors at 1, so zooming out stops at the
@@ -15291,7 +15292,7 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     if fx_overlay {
         let width = fx_width.unwrap_or(0.0);
         let panel = container(
-            container(fx_column(state, width))
+            container(fx_column(state, width, theme::SPACE_LG))
                 .width(Length::Fixed(width))
                 .height(Length::Fill)
                 .style(theme::root),
@@ -15321,7 +15322,8 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     let mut parts = row![main];
     if let Some(width) = fx_width {
         if !fx_overlay {
-            parts = parts.push(fx_column(state, width));
+            let top_offset = theme::TOP_BAR_H * state.ui_scale + theme::SPACE_LG;
+            parts = parts.push(fx_column(state, width, top_offset));
         }
     }
     let mut base: Element<'_, Message> = parts
@@ -19648,6 +19650,61 @@ pub(crate) fn menu_scale(state: &TotalControl) -> f32 {
     }
 }
 
+/// Whether the Control key is physically down right now, asked from
+/// the X server. Wheel events reach an unfocused window, but modifier
+/// events only reach the focused one, so the tracked modifier state
+/// cannot observe a Ctrl press made while another app is focused.
+/// XWayland's keymap reflects the physical keys. `false` when no X
+/// server answers; the tracked state remains the fallback.
+#[cfg(target_os = "linux")]
+fn x11_ctrl_down() -> bool {
+    use x11rb::protocol::xproto::ConnectionExt;
+    struct X11Keys {
+        conn: x11rb::rust_connection::RustConnection,
+        control: Vec<u8>,
+    }
+    static CELL: std::sync::OnceLock<std::sync::Mutex<Option<X11Keys>>> =
+        std::sync::OnceLock::new();
+    let cell = CELL.get_or_init(|| {
+        let init = (|| {
+            let (conn, _) = x11rb::rust_connection::RustConnection::connect(None).ok()?;
+            let mapping = conn.get_modifier_mapping().ok()?.reply().ok()?;
+            let per = mapping.keycodes_per_modifier() as usize;
+            if per == 0 || mapping.keycodes.len() < 3 * per {
+                return None;
+            }
+            // Modifier index 2 is Control (Shift, Lock, Control, ...).
+            let control = mapping.keycodes[2 * per..3 * per]
+                .iter()
+                .copied()
+                .filter(|kc| *kc != 0)
+                .collect();
+            Some(X11Keys { conn, control })
+        })();
+        std::sync::Mutex::new(init)
+    });
+    let Ok(mut guard) = cell.lock() else {
+        return false;
+    };
+    let Some(keys) = guard.as_mut() else {
+        return false;
+    };
+    let Ok(cookie) = x11rb::protocol::xproto::ConnectionExt::query_keymap(&keys.conn) else {
+        return false;
+    };
+    let Ok(reply) = cookie.reply() else {
+        return false;
+    };
+    keys.control
+        .iter()
+        .any(|kc| reply.keys[(kc / 8) as usize] >> (kc % 8) & 1 == 1)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_ctrl_down() -> bool {
+    false
+}
+
 /// A strip's on-screen width at the current zoom, matching whatever
 /// `strip::strip()` actually renders (collapsed vs. full) — used to
 /// decide if a row fits without scrolling, see `responsive_row`.
@@ -21625,13 +21682,27 @@ const FX_KNOB: f32 = 1.0;
 const FX_KNOBS_W: f32 = 120.0;
 const FX_FADER_W: f32 = 56.0;
 
-fn fx_column(state: &TotalControl, width: f32) -> Element<'_, Message> {
+/// The height of the sources area (input and playback rows with their
+/// headers and gaps) at `scale`. The FX panel takes exactly this
+/// height, so in three-row mode it ends above the hardware-outputs
+/// row and never covers or pushes the Control Room.
+fn fx_sources_height(scale: f32, row_mode: RowMode) -> f32 {
+    match row_mode {
+        RowMode::Two => SECTION_HEADER_H * scale + theme::SPACE_LG + strip::STRIP_H * scale,
+        RowMode::Three | RowMode::Auto => {
+            2.0 * SECTION_HEADER_H * scale + 2.0 * strip::STRIP_H * scale + 3.0 * theme::SPACE_LG
+        }
+    }
+}
+
+fn fx_column(state: &TotalControl, width: f32, top_offset: f32) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let full = FX_W * scale;
+    let panel_h = fx_sources_height(scale, state.row_mode) + theme::SPACE_MD * scale;
     let body = column![reverb_panel(state, scale), echo_panel(state, scale)]
         .spacing(theme::SPACE_SM * scale);
-    // The two panels together are 840 px tall, short enough for the default
-    // window; the scrollable is the safety net for a squeezed one.
+    // The two panels together are 840 px tall at scale 1, taller than
+    // the sources area; the scrollable is the safety net.
     let column = container(
         scrollable(body)
             .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
@@ -21640,7 +21711,7 @@ fn fx_column(state: &TotalControl, width: f32) -> Element<'_, Message> {
             .height(Length::Fill),
     )
     .width(Length::Fixed(full))
-    .height(Length::Fill)
+    .height(Length::Fixed(panel_h))
     .padding(iced::Padding {
         top: theme::SPACE_MD * scale,
         ..iced::Padding::ZERO
@@ -21648,6 +21719,10 @@ fn fx_column(state: &TotalControl, width: f32) -> Element<'_, Message> {
     container(column)
         .width(Length::Fixed(width.max(0.0)))
         .height(Length::Fill)
+        .padding(iced::Padding {
+            top: top_offset,
+            ..iced::Padding::ZERO
+        })
         .clip(true)
         .into()
 }
@@ -27859,6 +27934,15 @@ mod tests {
         assert_eq!(fx_reserve(natural + fx - 50.0, natural, fx), fx - 50.0);
         assert_eq!(fx_reserve(natural, natural, fx), 0.0);
         assert_eq!(fx_reserve(natural - 50.0, natural, fx), 0.0);
+    }
+
+    #[test]
+    fn the_fx_panel_height_is_the_sources_area() {
+        // Three rows: two headers, two strips, three gaps at scale 1.
+        assert!((super::fx_sources_height(1.0, RowMode::Three) - 758.0).abs() < 1e-6);
+        // Two rows: one header, one gap, one strip.
+        assert!((super::fx_sources_height(1.0, RowMode::Two) - 375.0).abs() < 1e-6);
+        assert!((super::fx_sources_height(2.0, RowMode::Three) - 1492.0).abs() < 1e-6);
     }
 
     #[test]
