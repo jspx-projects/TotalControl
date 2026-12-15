@@ -138,7 +138,7 @@ The GUI config contains:
 | Field group | Contents |
 |---|---|
 | Temporary group | The `F` membership and its ganged flag |
-| View | View, row mode, sidebar, panels, FX panel, zoom, quick channel, matrix mode |
+| View | View, row mode, sidebar, panels, FX panel, UI scale, quick channel, matrix mode |
 | Window | Size, position, fullscreen/maximised state and scroll positions |
 | Panels | Open channel panels/flyouts and collapsed strips |
 | Selection | Selected output and split side, focused strip and temporary selection |
@@ -296,7 +296,9 @@ The GUI config restores the durable presentation state:
 - view, row mode, sidebar state and width;
 - open sidebar panels, FX panel and channel panels/flyouts;
 - collapsed strips;
-- zoom/UI scale;
+- UI scale, as the value for frames before the first window-size
+  event; the scale is derived from window height and row mode after
+  that event (GUI spec §2.8.2);
 - selected output and split side, quick channel and matrix mono mode;
 - active snapshot and active layout references;
 - whether original channel names are shown;

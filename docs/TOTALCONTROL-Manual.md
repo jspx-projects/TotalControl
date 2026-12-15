@@ -935,6 +935,13 @@ TotalControl is open, make the window smaller first; closing it to the tray
 stops the drawing entirely (see
 [16. Running in the background](#16-running-in-the-background)).
 
+The mixer always fills the window height.
+Dragging the window taller or shorter rescales the strips to match, in
+both the two-row and three-row layouts.
+There is no separate zoom control.
+At very small window heights the lowest rows scroll instead of
+shrinking further.
+
 ## 2. Views
 
 TotalControl offers three views:
@@ -2690,7 +2697,6 @@ the send port. Both address spaces are defined in
 | `--view quick|mixer|matrix` | Start on a view |
 | `--fullscreen` | Start fullscreen |
 | `--minimized` | Start hidden in the tray |
-| `--scale <n>` | Initial UI scale |
 | `--select-out <n>` | Initial submix |
 | `--control-only` | Do not open the capture PCM |
 

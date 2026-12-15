@@ -273,20 +273,18 @@ pub const TEXT_DIALOG: f32 = 16.0;
 /// The "TotalControl" wordmark.
 pub const TEXT_XL: f32 = 22.0;
 
-/// Adaptive UI scale — recomputed on every window resize (see
-/// `recompute_ui_scale`) so the widest strip row always fits the window
-/// without horizontal scrolling, TotalMix-2.0-style; not a manual zoom
-/// control. Multiplied into every text size and widget dimension in the
-/// mixer/matrix views — see `TotalControl::ui_scale`. `SCALE_DEFAULT` is the
-/// fallback when there's nothing to size against yet (no channels); `MIN`/
-/// `MAX` bound how far the auto-fit math is allowed to shrink/grow it.
+/// Adaptive UI scale — derived from the window height and the mixer
+/// row mode (see `mixer_fit_scale`) so the mixer always fills the
+/// available vertical space. There is no manual zoom. Multiplied into
+/// every text size and widget dimension — see `TotalControl::ui_scale`.
+/// `SCALE_DEFAULT` is the fallback before the first window-size event;
+/// `MIN`/`MAX` bound how far the fit math is allowed to shrink/grow it.
 pub const SCALE_DEFAULT: f32 = 1.0;
-/// Bounds for the *manual* UI zoom (Ctrl+molette / Ctrl+= / Ctrl+-). The
-/// scale is no longer tied to window size at all — window resizing just
-/// shows more or less via scroll, so these only constrain how far the user
-/// can zoom by hand (a readability floor and a sane ceiling).
+/// Bounds for the derived UI scale: a readability floor (below it the
+/// mixer rows scroll vertically) and a ceiling at the layout preview's
+/// maximum, where the strips are already very large.
 pub const SCALE_MIN: f32 = 0.75;
-pub const SCALE_MAX: f32 = 1.75;
+pub const SCALE_MAX: f32 = 3.0;
 
 // ── Corner radius scale ─────────────────────────────────────────────
 // Same idea as the type scale: before this, `panel` used 7 and `chip`

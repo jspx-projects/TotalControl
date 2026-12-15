@@ -347,7 +347,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         container(
             row![
                 resize_strip(scale),
-                column![content, zoom_bar(state, scale)].width(Length::Fill)
+                content.width(Length::Fill)
             ]
             .height(Length::Fill),
         )
@@ -356,51 +356,6 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         .style(theme::top_bar),
     )
     .on_double_click(Message::ToggleSidebar)
-    .into()
-}
-
-/// The zoom control, fixed at the foot of the column: `-  100%  +`.
-/// The zoom was Ctrl+wheel / Ctrl+= only, which nothing on screen
-/// mentioned. The percentage resets to 100 %. (A fit-to-window mode lived
-/// next to it for a day and was removed.)
-fn zoom_bar(state: &TotalControl, scale: f32) -> Element<'_, Message> {
-    let pct = format!("{:.0}%", state.ui_scale * 100.0);
-    let cell = |label: &'static str| {
-        button(centered_label_wide(label, theme::TEXT_SM * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-            .width(Length::Fixed(26.0 * scale))
-    };
-    container(
-        row![
-            hint(
-                cell("\u{2212}")
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomOut),
-                "Zoom out (Ctrl -)",
-                scale,
-            ),
-            hint(
-                button(centered_label_wide(pct, theme::TEXT_XS * scale))
-                    .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
-                    .width(Length::Fill)
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomReset),
-                "Reset to 100% (Ctrl 0)",
-                scale,
-            ),
-            hint(
-                cell("+")
-                    .style(theme::ghost_button)
-                    .on_press(Message::ZoomIn),
-                "Zoom in (Ctrl +)",
-                scale,
-            ),
-        ]
-        .spacing(theme::SPACE_TIGHT * scale)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-    .width(Length::Fill)
     .into()
 }
 

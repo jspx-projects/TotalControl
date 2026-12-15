@@ -2206,9 +2206,8 @@ pub enum Message {
     /// The OS window was resized (or just opened) — tracks the current
     /// width in `TotalControl::window_width` (coalesced, `RESIZE_THROTTLE`) so
     /// `responsive_row` can decide whether a strip row fits or scrolls.
-    /// This no longer rescales anything: strips keep their current
-    /// `ui_scale` (changed only by the manual `Zoom*` / `WheelZoom`
-    /// messages), so a window drag is pure scroll/clip.
+    /// The height half rescaled the UI through `WindowSize`; this
+    /// message carries the width half only.
     WindowResized(f32),
     /// The window's full size, kept for the workspace (`window_size`).
     WindowSize(f32, f32),
@@ -2222,16 +2221,6 @@ pub enum Message {
     /// Apply the offset restored from the workspace after the window opens.
     RestoreWorkspaceScroll,
 
-    /// Ctrl+wheel — zooms the UI in/out (see `zoom`). Ignored unless Ctrl
-    /// is held (`TotalControl::modifiers`); plain wheel scrolls as normal.
-    WheelZoom(f32),
-    /// Discrete manual zoom (Ctrl+= / Ctrl+- / Ctrl+0).
-    ZoomIn,
-    ZoomOut,
-    ZoomReset,
-    /// The monitor's logical size, asked once at the first launch to pick
-    /// a sensible starting zoom (`initial_zoom_for`).
-    MonitorSize(Option<iced::Size>),
     /// The window's close button (or a close request from the system):
     /// hides the window when the app runs in the tray, quits otherwise.
     CloseRequested,
@@ -2911,11 +2900,11 @@ pub struct TotalControl {
     /// closing.  Collapsing a strip with a panel first slides the panel
     /// away, then starts the width tween.
     pending_collapse: Option<Vec<ChannelId>>,
-    /// Manual UI zoom for the mixer/matrix views — every text size and
-    /// widget dimension there is multiplied by this. Changed only by
-    /// `ZoomIn`/`ZoomOut`/`ZoomReset`/Ctrl+molette (`zoom`); it is NOT tied
-    /// to window size, so resizing never rescales anything — strips keep
-    /// fixed geometry and rows/pages scroll. `SCALE_DEFAULT` is the default.
+    /// UI scale for every view — every text size and widget dimension
+    /// is multiplied by this. Derived from the window height and the
+    /// mixer row mode (`mixer_fit_scale`) so the mixer fills the
+    /// available vertical space; there is no manual zoom.
+    /// `SCALE_DEFAULT` is the value before the first window-size event.
     pub ui_scale: f32,
     /// F11 state: the window is currently fullscreen. Kept in sync with
     /// `Message::ToggleFullscreen`; the WM can still change the mode on
@@ -3004,8 +2993,6 @@ pub struct TotalControl {
     pub window_id: Option<window::Id>,
     /// An autostart entry exists (`tray::autostart_enabled`).
     pub autostart: bool,
-    /// The first launch has no saved zoom: pick one from the monitor.
-    pub initial_zoom_pending: bool,
     /// When the last resize was actually applied to `window_width`/
     /// `ui_scale` (`None` = never) — the resize coalescing throttle (see
     /// `RESIZE_THROTTLE`) compares against this so a stream of `Resized`
@@ -3879,7 +3866,6 @@ fn new_with_device_handle(
         notice: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
-        initial_zoom_pending: false,
         window_width: 1280.0,
         last_resize_applied: None,
         pending_resize_width: None,
@@ -4803,6 +4789,13 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .view
         .ui_scale
         .clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+    // The scale is derived from the window; a stored value only
+    // covers the frames before the first window-size event.
+    if let Some((_, h)) = state.window_size {
+        if h > 0.0 {
+            state.ui_scale = mixer_fit_scale(h, state.row_mode);
+        }
+    }
     state.sel_out = workspace
         .view
         .sel_out
@@ -5178,7 +5171,6 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
                     state.current_workspace_path = None;
                     state.workspace_path = None;
                     state.workspace_dirty = false;
-                    state.initial_zoom_pending = false;
                     return;
                 }
             }
@@ -5204,33 +5196,32 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
     // A mock resolves to a temporary path, so reading it cannot touch a
     // real unit's workspace.
     let loaded = workspaces::load(&path).ok();
-    let (workspace, write_now, fresh) = match loaded {
+    let (workspace, write_now) = match loaded {
         Some(workspace)
             if workspace
                 .scene
                 .check_compatible(state.device.canonical_model())
                 .is_ok() =>
         {
-            (workspace, false, false)
+            (workspace, false)
         }
         Some(_) => {
             log::warn!(
                 "current workspace {} belongs to another model; starting a new one",
                 path.display()
             );
-            (new_workspace_for_device(state), true, false)
+            (new_workspace_for_device(state), true)
         }
-        None if state.device.is_mock() => (new_workspace_for_device(state), true, true),
+        None if state.device.is_mock() => (new_workspace_for_device(state), true),
         None => match migrate_workspace(state) {
-            Some(workspace) => (workspace, true, false),
-            None => (new_workspace_for_device(state), true, true),
+            Some(workspace) => (workspace, true),
+            None => (new_workspace_for_device(state), true),
         },
     };
     apply_workspace_gui(state, &workspace);
     state.startup_workspace_scene = Some(workspace.scene.clone());
     state.workspace_path = None;
     state.workspace_dirty = false;
-    state.initial_zoom_pending = fresh;
     state.last_workspace_save = Instant::now();
     state.snapshot_dirty = false;
     if write_now && !state.device.is_mock() {
@@ -6450,11 +6441,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleFlyout(..)
             | Message::StripClicked(_)
             | Message::StereoLinkChanged(..)
-            | Message::WheelZoom(_)
-            | Message::ZoomIn
-            | Message::ZoomOut
-            | Message::ZoomReset
-            | Message::MonitorSize(_)
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
             | Message::SetSurround51(_)
@@ -9934,11 +9920,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::EscapePressed
             | Message::WindowResized(_)
             | Message::WindowSize(..)
-            | Message::WheelZoom(_)
-            | Message::ZoomIn
-            | Message::ZoomOut
-            | Message::ZoomReset
-            | Message::MonitorSize(_)
             | Message::CloseRequested
             | Message::WindowClosed(_)
             | Message::Tray(_)
@@ -11822,24 +11803,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 fail(state, "switch device", &e);
             }
         }
-        Message::WheelZoom(y) => {
-            // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
-            // hovered scrollable (which iced handles on its own).
-            if state.modifiers.contains(keyboard::Modifiers::CTRL) {
-                zoom(state, if y > 0.0 { ZOOM_STEP } else { -ZOOM_STEP });
-            }
-        }
-        Message::ZoomIn => zoom(state, ZOOM_STEP),
-        Message::ZoomOut => zoom(state, -ZOOM_STEP),
-        Message::ZoomReset => state.ui_scale = theme::SCALE_DEFAULT,
-        Message::MonitorSize(size) => {
-            if std::mem::take(&mut state.initial_zoom_pending) {
-                if let Some(size) = size {
-                    state.ui_scale = initial_zoom_for(size.height);
-                    state.host_dirty = true;
-                }
-            }
-        }
         Message::QuickChannelSelected(cid) => state.quick_channel = cid,
         Message::QuickDestination(cid) => {
             close_top_menus(state);
@@ -11911,6 +11874,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // immediately to the left of the panel.  Only the user's own
             // ToggleSidebar may collapse it.
             state.window_size = Some((w, h));
+            if h > 0.0 {
+                state.ui_scale = mixer_fit_scale(h, state.row_mode);
+            }
             return update(state, Message::WindowResized(w));
         }
         Message::WindowMoved(x, y) => state.window_position = Some((x, y)),
@@ -13847,7 +13813,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.sidebar_width =
                 (state.sidebar_width - dx).clamp(sidebar::MIN_WIDTH, sidebar::MAX_WIDTH);
         }
-        Message::SetRowMode(mode) => state.row_mode = mode,
+        Message::SetRowMode(mode) => {
+            state.row_mode = mode;
+            if let Some((_, h)) = state.window_size {
+                if h > 0.0 {
+                    state.ui_scale = mixer_fit_scale(h, mode);
+                }
+            }
+        }
         Message::SetSyncDirection(dir) => {
             state.sync_direction = if state.device.needs_scene_restore() {
                 SyncDirection::GuiToDevice
@@ -15162,19 +15135,10 @@ fn handle_global_event(
                     }
                 }
             }
-            // Ctrl+= / Ctrl+- / Ctrl+0 — manual zoom. Accept "=" and "+"
-            // (shifted/unshifted) and "0"; requires Ctrl.
             if modifiers.contains(keyboard::Modifiers::CTRL) {
                 if let Key::Character(c) = &key {
-                    let zoom = match c.as_str() {
-                        "=" | "+" => Some(Message::ZoomIn),
-                        "-" | "_" => Some(Message::ZoomOut),
-                        "0" => Some(Message::ZoomReset),
-                        "," => Some(Message::ToggleSettings),
-                        _ => None,
-                    };
-                    if zoom.is_some() {
-                        return zoom;
+                    if c.as_str() == "," {
+                        return Some(Message::ToggleSettings);
                     }
                 }
             }
@@ -15200,16 +15164,6 @@ fn handle_global_event(
         }
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
             Some(Message::PointerPressed)
-        }
-        iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta, .. }) => {
-            // Reported every wheel tick; `update` decides whether it's a
-            // zoom (Ctrl held) or leaves it alone (plain scroll handled by
-            // the widget tree).
-            let y = match delta {
-                iced::mouse::ScrollDelta::Lines { y, .. } => y,
-                iced::mouse::ScrollDelta::Pixels { y, .. } => y,
-            };
-            Some(Message::WheelZoom(y))
         }
         iced::Event::Window(window::Event::Resized(size)) => {
             Some(Message::WindowSize(size.width, size.height))
@@ -19620,36 +19574,35 @@ pub(crate) const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
 /// small controls, and at the strips' 175 % it was as wide as half a
 /// small window for no gain.
 const SIDEBAR_SCALE_MAX: f32 = 1.25;
-/// A starting zoom for a monitor of `height` logical pixels (the OS scale
-/// factor is already in it): 100 % at 1080p and below, more on bigger
-/// screens, where the 10-13 px text is small. Only used at the first
-/// launch; the user's choice is remembered after that.
-pub(crate) fn initial_zoom_for(height: f32) -> f32 {
-    if height >= 2000.0 {
-        1.5
-    } else if height >= 1300.0 {
-        1.25
-    } else if height >= 1100.0 {
-        1.1
-    } else {
-        theme::SCALE_DEFAULT
-    }
+/// The section-header line height at scale 1: the larger of its text
+/// box (`TEXT_MD` at the default 1.3 line height) and its 12 px tick
+/// block.
+const SECTION_HEADER_H: f32 = 17.0;
+
+/// The UI scale that makes the mixer fill `window_h` exactly: the
+/// scaled components (top bar, section headers, strip rows) grow with
+/// the scale, the gaps and page padding do not. Clamped to
+/// `SCALE_MIN..SCALE_MAX`; below the minimum full height the page
+/// scrolls vertically, above the maximum extra window height stays
+/// empty below the mixer.
+pub(crate) fn mixer_fit_scale(window_h: f32, row_mode: RowMode) -> f32 {
+    let (scaled_at_one, fixed) = match row_mode {
+        RowMode::Two => (
+            theme::TOP_BAR_H + 2.0 * SECTION_HEADER_H + 2.0 * strip::STRIP_H,
+            5.0 * theme::SPACE_LG,
+        ),
+        RowMode::Three | RowMode::Auto => (
+            theme::TOP_BAR_H + 3.0 * SECTION_HEADER_H + 3.0 * strip::STRIP_H,
+            7.0 * theme::SPACE_LG,
+        ),
+    };
+    ((window_h - fixed) / scaled_at_one).clamp(theme::SCALE_MIN, theme::SCALE_MAX)
 }
 
-/// The scale the sidebar draws at: the zoom, capped (`SIDEBAR_SCALE_MAX`).
+/// The scale the sidebar draws at: the UI scale, capped
+/// (`SIDEBAR_SCALE_MAX`).
 pub(crate) fn sidebar_scale(state: &TotalControl) -> f32 {
     state.ui_scale.min(SIDEBAR_SCALE_MAX)
-}
-
-/// How much one zoom step changes `ui_scale` (a Ctrl+molette notch, or one
-/// Ctrl+= / Ctrl+- press). The scale is decoupled from window size — fixed
-/// geometry, rows and pages scroll — so this is the only thing that moves it.
-const ZOOM_STEP: f32 = 0.1;
-
-/// Moves `ui_scale` by `delta`, clamped to the manual-zoom range
-/// (`SCALE_MIN`..`SCALE_MAX`). `ZoomReset` sets `SCALE_DEFAULT` directly.
-fn zoom(state: &mut TotalControl, delta: f32) {
-    state.ui_scale = (state.ui_scale + delta).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
 }
 
 /// A strip's on-screen width at the current zoom, matching whatever
@@ -24210,10 +24163,8 @@ fn quick_source_channel(state: &TotalControl, cid: ChannelId) -> ChannelId {
 /// How much bigger than a normal strip the two Quick Control blocks are:
 /// the point of this view is that the one source and one destination that
 /// matter are large, easy targets, not a dense grid. A plain multiple of
-/// `scale`, like every other dimension, so Ctrl+wheel zoom grows the strips
-/// too, and the view scrolls once they no longer fit. Sizing them to the
-/// window instead would cancel the zoom out: the fit would hand back exactly
-/// the room the zoom had just taken away.
+/// `scale`, like every other dimension, times the `quick_fit` window
+/// factor below; the view scrolls once they no longer fit.
 ///
 /// 1.8 rather than 2 so the whole group still fits, centered, in the default
 /// 1280x800 window at 100%. That is now the floor: a taller window grows
@@ -24223,11 +24174,10 @@ const QUICK_SCALE_MULT: f32 = 1.8;
 /// The largest the Quick strips grow on a tall window.
 const QUICK_SCALE_MAX: f32 = 3.0;
 
-/// The strip multiple that fills `height` (the view's height at zoom 1),
-/// between `QUICK_SCALE_MULT` and `QUICK_SCALE_MAX`. Measured at zoom 1
-/// and then multiplied by the zoom, so the zoom keeps growing the strips
-/// (and the view scrolls once they no longer fit) instead of being
-/// cancelled by a fit that hands back the room it took.
+/// The strip multiple that fills `height` (the view's height at scale
+/// 1), between `QUICK_SCALE_MULT` and `QUICK_SCALE_MAX`. Measured at
+/// scale 1 and then multiplied by the UI scale, like every other
+/// dimension; the view scrolls once the result no longer fits.
 fn quick_fit(height: f32) -> f32 {
     ((height - QUICK_CHROME) / QUICK_STRIP_UNIT).clamp(QUICK_SCALE_MULT, QUICK_SCALE_MAX)
 }
@@ -24512,13 +24462,13 @@ mod tests {
         strength_from_levels, strip_params, strip_target_pair, sync_control_room_runtime,
         temporary_group_exists, trim_factor, trim_meter_levels,
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
-        ucx_urb_frames, update, zoom, AssignMenu, ChannelId, DeviceHandle,
+        ucx_urb_frames, update, mixer_fit_scale, AssignMenu, ChannelId, DeviceHandle,
         DeviceKind, DeviceTarget, EditField, EngineRateMode, Message, MeterAnim, OptionsMenu,
         LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
         PwClock, ResetMix, RoutingMode, RowMode, StartupMismatch,
         TotalControl, View, WorkspaceMenu, CONTROL_ROOM_W, CUE_DEST, FX_ECHO_CONTROLS_H,
         FX_FADER_W, FX_HEADER_H, FX_KNOBS_W, FX_REV_CONTROLS_H, FX_REV_TAIL_H, FX_ROW_H, FX_TYPE_H,
-        FX_W, MAIN_DEST, METER_RELEASE_DB_S, ZOOM_STEP,
+        FX_W, MAIN_DEST, METER_RELEASE_DB_S,
     };
     use crate::osc::OscOutbound;
     use crate::sidebar;
@@ -26049,41 +25999,26 @@ mod tests {
     }
 
     #[test]
-    fn zoom_in_steps_up_from_default() {
-        let mut state = new(true, None, None);
-        assert_eq!(state.ui_scale, crate::theme::SCALE_DEFAULT);
-        zoom(&mut state, ZOOM_STEP);
-        assert!(
-            (state.ui_scale - (crate::theme::SCALE_DEFAULT + ZOOM_STEP)).abs() < 1e-6,
-            "one zoom-in should add exactly ZOOM_STEP: {}",
-            state.ui_scale
-        );
+    fn mixer_fit_scale_fills_the_window_height() {
+        // Three rows at scale 1: top bar 48 + 3 headers 51 + 3 strips
+        // 1050 = 1149 scaled units, plus 56 fixed gap/padding units.
+        assert!((mixer_fit_scale(1205.0, RowMode::Three) - 1.0).abs() < 1e-6);
+        assert!((mixer_fit_scale(2354.0, RowMode::Three) - 2.0).abs() < 1e-6);
+        // Two rows at scale 1: 48 + 34 + 700 = 782 scaled, 40 fixed.
+        assert!((mixer_fit_scale(822.0, RowMode::Two) - 1.0).abs() < 1e-6);
+        assert_eq!(mixer_fit_scale(420.0, RowMode::Three), theme::SCALE_MIN);
+        assert_eq!(mixer_fit_scale(9000.0, RowMode::Two), theme::SCALE_MAX);
     }
 
     #[test]
-    fn zoom_clamps_to_min_and_max() {
+    fn window_resize_sets_the_fit_scale() {
         let mut state = new(true, None, None);
-        for _ in 0..200 {
-            zoom(&mut state, -ZOOM_STEP);
-        }
-        assert_eq!(state.ui_scale, crate::theme::SCALE_MIN);
-        for _ in 0..400 {
-            zoom(&mut state, ZOOM_STEP);
-        }
-        assert_eq!(state.ui_scale, crate::theme::SCALE_MAX);
-    }
-
-    #[test]
-    fn window_resize_does_not_change_the_zoom() {
-        // The whole point of fixed geometry: a resize must NOT rescale.
-        // `zoom` is the only thing that moves `ui_scale`; a resize just
-        // updates `window_width` (see `apply_pending_resize`).
-        let mut state = new(true, None, None);
-        let before = state.ui_scale;
-        state.pending_resize_width = Some(700.0);
-        apply_pending_resize(&mut state);
-        assert_eq!(state.ui_scale, before);
-        assert_eq!(state.window_width, 700.0);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1205.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
+        let _ = update(&mut state, Message::SetRowMode(RowMode::Two));
+        let want = (1205.0 - 40.0) / 782.0;
+        assert!((state.ui_scale - want).abs() < 1e-6, "{}", state.ui_scale);
+        assert_eq!(state.window_width, 1600.0);
     }
 
     #[test]
@@ -28259,36 +28194,14 @@ mod tests {
     }
 
     #[test]
-    fn the_initial_zoom_follows_the_monitor_height() {
-        use super::initial_zoom_for;
-        assert_eq!(initial_zoom_for(1080.0), 1.0);
-        assert_eq!(initial_zoom_for(768.0), 1.0);
-        assert_eq!(initial_zoom_for(1200.0), 1.1);
-        assert_eq!(initial_zoom_for(1440.0), 1.25);
-        assert_eq!(initial_zoom_for(2160.0), 1.5);
-    }
-
-    #[test]
-    fn the_first_launch_picks_a_zoom_from_the_monitor_and_later_ones_keep_the_users() {
-        let mut state = new(true, None, None);
-        state.initial_zoom_pending = true;
-        let _ = update(
-            &mut state,
-            Message::MonitorSize(Some(iced::Size::new(2560.0, 1440.0))),
-        );
-        assert_eq!(state.ui_scale, 1.25);
-        assert!(!state.initial_zoom_pending && state.host_dirty);
-        let _ = update(
-            &mut state,
-            Message::MonitorSize(Some(iced::Size::new(3840.0, 2160.0))),
-        );
-        assert_eq!(state.ui_scale, 1.25, "asked once only");
-
+    fn a_saved_scale_covers_frames_before_the_first_window_size_event() {
         let mut saved = new(true, None, None);
         let mut workspace = crate::workspaces::Workspace::default();
         workspace.view.ui_scale = 1.0;
         apply_workspace_gui(&mut saved, &workspace);
-        assert_eq!(saved.ui_scale, 1.0, "a saved zoom is never overridden");
+        assert_eq!(saved.ui_scale, 1.0, "no window size known yet");
+        let _ = update(&mut saved, Message::WindowSize(1600.0, 2354.0));
+        assert!((saved.ui_scale - 2.0).abs() < 1e-6, "the fit takes over");
     }
 
     #[test]

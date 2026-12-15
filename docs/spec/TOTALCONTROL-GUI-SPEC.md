@@ -762,8 +762,14 @@ slideout-tab and minimize faces are the right-hand exception: their glyphs
 stay in the content box, but the face extends through the right padding to
 the card edge.  The collapsed strip is a separate narrow layout.
 
-Every dimension, font size and gap is multiplied by the UI zoom
-(`0.75..1.75`); the aspect ratio is invariant.
+Every dimension, font size and gap is multiplied by the UI scale;
+the aspect ratio is invariant.
+The UI scale is derived from the window height and the row mode.
+The derived scale makes the mixer rows fill the available vertical
+space exactly.
+The derivation is clamped to `0.75..3.0`.
+Below the clamped minimum the mixer page scrolls vertically.
+There is no manual zoom control.
 
 Rows are separated by a gap.  The Centre column is the reference centre line
 for the Top rows and the Bottom readout.  Columns are centred on their own
@@ -1028,8 +1034,9 @@ runtime, so a difference in geometry or composition is a defect.
 | each bar's meter well, colour zones and the level labels behind them | sample names, readouts and levels |
 
 The preview reads no runtime state: names, readouts and levels are samples.
-Its zoom range is `0.75..3.0`; the runtime uses `0.75..1.75`.  Approve
-structure in the preview and pixels in the window.
+Its scale range is `0.75..3.0`.
+The runtime uses the same range.
+Approve structure in the preview and pixels in the window.
 
 ## 3. Runtime reference
 
