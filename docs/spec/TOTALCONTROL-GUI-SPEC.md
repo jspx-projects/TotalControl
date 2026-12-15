@@ -100,7 +100,12 @@ editing empties the group.  A fader group spans all three rows.  Member
 mute and solo buttons keep the group number as their label (`M1`, `S1`) until
 the group is cleared.  Clearing is per place: press `clear`, then click the
 place.  Clearing a mute group unmutes its members and returns their buttons
-to `M` and `S`.  A linked place keeps its
+to `M` and `S`.  Clicking a strip's M or S button during editing toggles
+membership instead of muting or soloing.  Joining a mute group mutes the
+channel and transfers it out of any other mute group.  Joining a solo group
+solos the channel and transfers it out of any other solo group.  A channel
+that was already in the global mute or solo master set stays in that set as
+well as joining the group.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
 colour; the global fader group tints them yellow while it is ganged.
