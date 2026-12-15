@@ -1698,15 +1698,19 @@ column back into the layout; closing FX removes it.
 |---|---:|
 | Header (on switch + effect name) | 36 |
 | Type row | 31.5 |
-| Reverb controls | 247.5 |
+| Reverb controls | 220 |
 | Reverb type-specific band | 98 |
-| Echo controls | 343 |
+| Echo controls | 244 |
 
-Knob rows are 78.75 px apart and knobs are 49.5 px across. Reverb's volume
-fader occupies the right-hand column across the first two knob rows. Echo's
-volume is a knob in the second column; its high-cut picker sits below it. The
-Echo panel's right-hand column carries the `FX` `in`/`out` meter pair, fed by
-the UCX FX bus power channels.
+Knob rows are 72 px apart and knobs are 49.5 px across. The compressed
+pitch is deliberate: both panels together fit the two-row sources
+height with no scrolling.
+Reverb's volume fader occupies the right-hand column across the first
+two knob rows.
+Echo's volume fader sits beside its first two knob rows.
+Echo's high-cut picker sits above its width knob.
+The Echo panel's right-hand column carries the `FX` `in`/`out` meter
+pair, fed by the UCX FX bus power channels.
 
 ### 6.1 Reverb
 
@@ -1749,7 +1753,7 @@ overload segment at the top when the peak reaches full scale.
 | Feedback | 0..100 % |
 | High cutoff | Off, 16k, 12k, 8k, 4k, 2k |
 | Width | 0..100 |
-| Volume | −30..+6 dB knob |
+| Volume | −30..+6 dB, vertical fader |
 
 BPM is derived from the delay: it reads `60000 / delay` and writes the delay
 register, `60000 / bpm`.

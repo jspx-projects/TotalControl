@@ -21759,17 +21759,20 @@ const FX_HEADER_H: f32 = 36.0;
 const FX_TYPE_H: f32 = 31.5;
 /// Reverb controls: three rows of two knob columns plus the volume fader,
 /// which spans the first two rows.
-const FX_REV_CONTROLS_H: f32 = 247.5;
+const FX_REV_CONTROLS_H: f32 = 220.0;
 /// The Reverb panel's tail. This is the type-specific parameter band:
 /// `Envelope` puts attack, hold and release here, `Gated` hold and release,
 /// the Space types reverb time and high damp. It stays reserved and empty
 /// until those registers are known (`docs/work/UCX-OPEN-ITEMS.md`).
 const FX_REV_TAIL_H: f32 = 98.0;
-/// Echo controls: four rows plus the high-cut picker.
-const FX_ECHO_CONTROLS_H: f32 = 360.0;
-/// Row pitch: 70 px at RME scale. Each row owns a whole pitch, so the
-/// rhythm holds whatever the label's font metrics turn out to be.
-const FX_ROW_H: f32 = 78.75;
+/// Echo controls: delay, feedback, high-cut picker, width, plus the
+/// volume fader column and the meter pair.
+const FX_ECHO_CONTROLS_H: f32 = 244.0;
+/// Row pitch, compressed from the RME 78.75 so both panels together
+/// fit the two-row sources height with no scrolling. Each row owns a
+/// whole pitch, so the rhythm holds whatever the label's font metrics
+/// turn out to be.
+const FX_ROW_H: f32 = 72.0;
 /// FX knobs use the house knob size — the same 42 px face as a channel's
 /// balance knob. They are only scaled down where a row needs more of them
 /// than the width holds.
@@ -22039,7 +22042,7 @@ fn fx_delay_cell(
 }
 
 fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message> {
-    let bar_h = 230.0 * scale;
+    let bar_h = (FX_ECHO_CONTROLS_H - 44.0) * scale;
     let bar_w = 14.0 * scale;
     let bus = state.meter_bus.clone();
     let bar = move |i: usize| -> Element<'static, Message> {
@@ -22181,6 +22184,76 @@ fn fx_param_row<'a>(cells: Vec<Element<'a, Message>>, scale: f32) -> Element<'a,
         .into()
 }
 
+/// A vertical volume slider for an FX section, spanning the first
+/// two knob rows: track, then the dB value and `volume` caption below
+/// it, as in TotalMix. `db` is in -30..+6 dB; the fader runs on linear
+/// amplitude 0..2 like the strip FX fader.
+fn fx_volume_slider<'a>(
+    db: f32,
+    reset_db: f32,
+    colour: Color,
+    modifiers: iced::keyboard::Modifiers,
+    scale: f32,
+    on_change: impl Fn(f32) -> Message + 'static,
+) -> Element<'a, Message> {
+    let on_change: std::rc::Rc<dyn Fn(f32) -> Message> = std::rc::Rc::new(on_change);
+    let to_db = |v: f32| {
+        if v <= 0.0 {
+            -30.0
+        } else {
+            (20.0 * v.log10()).clamp(-30.0, 6.0)
+        }
+    };
+    let press = on_change.clone();
+    let drag = on_change.clone();
+    let reset = on_change.clone();
+    let slider = fader::fader(fader::Fader {
+        value: 10f32.powf(db / 20.0).clamp(0.0, 2.0),
+        range: (0.0, 2.0),
+        default_value: 10f32.powf(reset_db / 20.0),
+        meter: fader::MeterFrame::still(0.0),
+        meter_available: false,
+        meter2: None,
+        meter2_available: false,
+        bus: None,
+        meter_trim: 0.0,
+        height: (2.0 * FX_ROW_H - 34.0) * scale,
+        top_inset: 0.0,
+        show_meter: false,
+        fill: colour,
+        slot_w: fader::FX_SLOT_W,
+        meter_bg: theme::METER_WELL,
+        reserved_right: 0.0,
+        columns: None,
+        modifiers,
+        scale,
+        show_track: true,
+        label: None,
+        label_color: theme::text_sec(),
+        compact_width: 26.0,
+        on_press: Box::new(move |v, _| press(to_db(v))),
+        on_drag: Box::new(move |v| drag(to_db(v))),
+        on_release: Box::new(|| Message::Tick),
+        on_reset: Box::new(move || reset(reset_db)),
+        on_select: None,
+        cap_tint: None,
+        click_selects: false,
+    });
+    column![
+        slider,
+        text(format!("{db:+.1}"))
+            .size(theme::TEXT_XS * scale)
+            .color(theme::text_sec()),
+        text("volume")
+            .size(theme::TEXT_XS * scale)
+            .color(theme::text_sec()),
+    ]
+    .spacing(theme::SPACE_TIGHT * scale)
+    .align_x(iced::Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
 fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let r = state.device.settings().reverb.unwrap_or_default();
     let modifiers = state.modifiers;
@@ -22307,24 +22380,15 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     );
 
-    let volume = fx_row_one(
-        fx_knob_cell(
-            "volume",
-            r.volume_db,
-            (-30.0, 6.0),
-            format!("{:+.1}", r.volume_db),
-            colour,
-            false,
-            -15.8,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.volume_db = v,
-            modifiers,
-            scale,
-        ),
+    let volume = fx_volume_slider(
+        r.volume_db,
+        -15.8,
+        colour,
+        modifiers,
         scale,
+        move |db| Message::ReverbChanged(Reverb { volume_db: db, ..r }),
     );
-    let volume_column = column![iced::widget::Space::new().height(Length::Fill), volume]
+    let volume_column = column![volume]
         .height(Length::Fixed(FX_REV_CONTROLS_H * scale))
         .width(Length::Fill);
 
@@ -22543,23 +22607,6 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .get(e.high_cut as usize)
         .copied()
         .unwrap_or("Off");
-    let row4 = fx_row_one(
-        fx_knob_cell(
-            "vol.",
-            e.volume_db,
-            (-30.0, 6.0),
-            format!("{:+.1}", e.volume_db),
-            colour,
-            false,
-            -10.0,
-            e,
-            Message::EchoChanged,
-            |e, v| e.volume_db = v,
-            modifiers,
-            scale,
-        ),
-        scale,
-    );
     let high_cut = container(
         row![
             text("HC")
@@ -22591,12 +22638,24 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     .align_x(iced::Alignment::Center)
     .padding([0.0, theme::SPACE_SM * scale]);
 
-    let knobs = column![row1, row2, row3, row4, high_cut]
+    // RME order in the knob column: delay, feedback, HC picker, width.
+    // The volume slider sits beside the first two rows; the FX meters
+    // keep the right-hand column.
+    let knobs = column![row1, row2, high_cut, row3]
         .spacing(0.0)
-        .width(Length::Fixed(100.0 * scale));
-    let meters = container(fx_meter_column(state, scale)).width(Length::Fixed(60.0 * scale));
+        .width(Length::Fixed(78.0 * scale));
+    let slider = container(fx_volume_slider(
+        e.volume_db,
+        -10.0,
+        colour,
+        modifiers,
+        scale,
+        move |db| Message::EchoChanged(Echo { volume_db: db, ..e }),
+    ))
+    .width(Length::Fixed(32.0 * scale));
+    let meters = container(fx_meter_column(state, scale)).width(Length::Fixed(50.0 * scale));
     let controls = container(
-        row![knobs, meters]
+        row![knobs, slider, meters]
             .spacing(theme::SPACE_SM * scale)
             .padding(iced::Padding {
                 top: 4.0 * scale,
@@ -28118,22 +28177,36 @@ mod tests {
         assert!((FX_W - 160.0 * 1.125).abs() < 0.01);
         // The inset plus the knob block and the fader column fill the width.
         assert!((theme::SPACE_SM + FX_KNOBS_W + FX_FADER_W - FX_W).abs() < 0.01);
-        // Each band is the measured height at the same ratio.
         assert!((FX_HEADER_H - 32.0 * 1.125).abs() < 0.01);
         assert!((FX_TYPE_H - 28.0 * 1.125).abs() < 0.01);
-        assert!((FX_REV_CONTROLS_H - 220.0 * 1.125).abs() < 0.01);
         assert!((FX_REV_TAIL_H - 87.0 * 1.125).abs() < 0.2);
-        assert!((FX_ECHO_CONTROLS_H - 320.0 * 1.125).abs() < 0.2);
-        // 70 px knob pitch.
-        assert!((FX_ROW_H - 70.0 * 1.125).abs() < 0.01);
+        // Deliberately compressed below the measured heights so both
+        // panels fit the two-row sources height with no scrolling:
+        // knob pitch 72 (was 78.75), reverb band 220, echo band 244.
+        assert!((FX_REV_CONTROLS_H - 220.0).abs() < 0.01);
+        assert!((FX_ECHO_CONTROLS_H - 244.0).abs() < 0.01);
+        assert!((FX_ROW_H - 72.0).abs() < 0.01);
+        // Both panels plus the gap and the column's top pad fit the
+        // three-row sources height at scale 1.
+        let total = 2.0 * (FX_HEADER_H + FX_TYPE_H)
+            + FX_REV_CONTROLS_H
+            + FX_REV_TAIL_H
+            + FX_ECHO_CONTROLS_H
+            + theme::SPACE_SM
+            + theme::SPACE_MD;
+        assert!(
+            total <= super::fx_sources_height(1.0, RowMode::Three) + theme::SPACE_MD,
+            "FX content {total} exceeds the sources height"
+        );
     }
 
     #[test]
     fn fx_knob_rows_fit_their_control_bands() {
         // Reverb: 3.5 px top pad, three rows.
         assert!(3.5 + 3.0 * FX_ROW_H <= FX_REV_CONTROLS_H + 0.01);
-        // Echo: 4 px top pad, four rows and the 24 px high-cut picker row.
-        assert!(4.0 + 4.0 * FX_ROW_H + 24.0 <= FX_ECHO_CONTROLS_H + 0.01);
+        // Echo: 4 px top pad, delay/feedback/width rows and the 24 px
+        // high-cut picker row between feedback and width.
+        assert!(4.0 + 3.0 * FX_ROW_H + 24.0 <= FX_ECHO_CONTROLS_H + 0.01);
     }
 
     #[test]
