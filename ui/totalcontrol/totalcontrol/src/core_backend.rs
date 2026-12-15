@@ -843,6 +843,34 @@ fn recall_layout_slot(value: f32) -> Option<usize> {
     }
 }
 
+/// Remove hide-state and layout-mask fields from a snapshot payload
+/// (a JSON document).  Snapshots carry mixer values only; the hide
+/// fields are live host layout state (Remote spec §4.12.4).
+fn strip_snapshot_hide(bytes: &[u8]) -> Option<Vec<u8>> {
+    fn walk(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.remove("HideState");
+                map.remove("Reserved1");
+                for child in map.values_mut() {
+                    walk(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut document: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if let Some(mixer) = document.get_mut("mixer") {
+        walk(mixer);
+    }
+    serde_json::to_vec(&document).ok()
+}
+
 /// The other lane of one channel's pair.
 fn layout_pair_partner(
     id: crate::mixer_model::ChannelId,
@@ -4414,6 +4442,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let saved = std::mem::take(&mut self.snapshots);
         let bytes = self.persist_live_state();
         self.snapshots = saved;
+        // A snapshot carries mixer values only: strip the hide/mask
+        // fields from the stored payload (recall also preserves the
+        // current hide state, which covers legacy payloads).
+        let bytes = strip_snapshot_hide(&bytes).unwrap_or(bytes);
         self.snapshots[slot as usize] = Some(bytes);
         true
     }
