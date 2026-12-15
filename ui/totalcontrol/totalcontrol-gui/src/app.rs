@@ -2211,6 +2211,9 @@ pub enum Message {
     WindowResized(f32),
     /// The window's full size, kept for the workspace (`window_size`).
     WindowSize(f32, f32),
+    /// Ctrl+wheel over the window: zoom in from the fit size. Zooming
+    /// out stops at the fit size (`zoom_factor` floor 1).
+    WheelZoom(f32),
     /// The window moved to a new logical position.
     WindowMoved(i32, i32),
     /// The window gained or lost focus; background-disable remotes
@@ -2903,9 +2906,13 @@ pub struct TotalControl {
     /// UI scale for every view — every text size and widget dimension
     /// is multiplied by this. Derived from the window height and the
     /// mixer row mode (`mixer_fit_scale`) so the mixer fills the
-    /// available vertical space; there is no manual zoom.
+    /// available vertical space, times `zoom_factor`.
     /// `SCALE_DEFAULT` is the value before the first window-size event.
     pub ui_scale: f32,
+    /// Ctrl+wheel zoom-in factor over the derived scale. At least 1:
+    /// zooming out stops at the fit size, so the vertical fill holds.
+    /// Reset to 1 on every window-size event and row-mode change.
+    pub zoom_factor: f32,
     /// F11 state: the window is currently fullscreen. Kept in sync with
     /// `Message::ToggleFullscreen`; the WM can still change the mode on
     /// its own, in which case this only affects the next F11 toggle.
@@ -3840,6 +3847,7 @@ fn new_with_device_handle(
         pending_flyout: None,
         pending_collapse: None,
         ui_scale: theme::SCALE_DEFAULT,
+        zoom_factor: 1.0,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
         // as soon as the first `Opened`/`Resized` event arrives.
@@ -4793,6 +4801,7 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     // covers the frames before the first window-size event.
     if let Some((_, h)) = state.window_size {
         if h > 0.0 {
+            state.zoom_factor = 1.0;
             state.ui_scale = mixer_fit_scale(h, state.row_mode);
         }
     }
@@ -11867,6 +11876,28 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
         }
+        Message::WheelZoom(y) => {
+            // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
+            // hovered scrollable (which iced handles on its own). The
+            // factor floors at 1, so zooming out stops at the fit size
+            // and the vertical fill holds; zooming in grows the content
+            // past the window and the page scrolls.
+            if state.modifiers.contains(keyboard::Modifiers::CTRL) {
+                let factor = if y > 0.0 {
+                    state.zoom_factor * 1.1
+                } else {
+                    state.zoom_factor / 1.1
+                };
+                state.zoom_factor = factor.clamp(1.0, 3.0);
+                if let Some((_, h)) = state.window_size {
+                    if h > 0.0 {
+                        let fit = mixer_fit_scale(h, state.row_mode);
+                        state.ui_scale =
+                            (fit * state.zoom_factor).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+                    }
+                }
+            }
+        }
         Message::WindowSize(w, h) => {
             // The right-hand control strip is never folded by the window
             // width.  A narrow window keeps it visible and the mixer rows
@@ -11875,6 +11906,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // ToggleSidebar may collapse it.
             state.window_size = Some((w, h));
             if h > 0.0 {
+                state.zoom_factor = 1.0;
                 state.ui_scale = mixer_fit_scale(h, state.row_mode);
             }
             return update(state, Message::WindowResized(w));
@@ -13817,6 +13849,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.row_mode = mode;
             if let Some((_, h)) = state.window_size {
                 if h > 0.0 {
+                    state.zoom_factor = 1.0;
                     state.ui_scale = mixer_fit_scale(h, mode);
                 }
             }
@@ -15164,6 +15197,16 @@ fn handle_global_event(
         }
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
             Some(Message::PointerPressed)
+        }
+        iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta, .. }) => {
+            // Reported every wheel tick; `update` decides whether it
+            // is a Ctrl+wheel zoom-in or leaves it alone (plain scroll
+            // is handled by the widget tree).
+            let y = match delta {
+                iced::mouse::ScrollDelta::Lines { y, .. } => y,
+                iced::mouse::ScrollDelta::Pixels { y, .. } => y,
+            };
+            Some(Message::WheelZoom(y))
         }
         iced::Event::Window(window::Event::Resized(size)) => {
             Some(Message::WindowSize(size.width, size.height))
@@ -26019,6 +26062,32 @@ mod tests {
         let want = (1205.0 - 40.0) / 782.0;
         assert!((state.ui_scale - want).abs() < 1e-6, "{}", state.ui_scale);
         assert_eq!(state.window_width, 1600.0);
+    }
+
+    #[test]
+    fn ctrl_wheel_zooms_in_from_fit_and_stops_at_fit() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1205.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
+        // Plain wheel does not zoom.
+        let _ = update(&mut state, Message::WheelZoom(1.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
+        let _ = update(
+            &mut state,
+            Message::ModifiersChanged(iced::keyboard::Modifiers::CTRL),
+        );
+        let _ = update(&mut state, Message::WheelZoom(1.0));
+        assert!((state.ui_scale - 1.1).abs() < 1e-6, "{}", state.ui_scale);
+        for _ in 0..5 {
+            let _ = update(&mut state, Message::WheelZoom(-1.0));
+        }
+        assert!((state.ui_scale - 1.0).abs() < 1e-6, "out stops at fit");
+        assert_eq!(state.zoom_factor, 1.0);
+        // A resize resets the factor.
+        let _ = update(&mut state, Message::WheelZoom(1.0));
+        let _ = update(&mut state, Message::WindowSize(1600.0, 2354.0));
+        assert_eq!(state.zoom_factor, 1.0);
+        assert!((state.ui_scale - 2.0).abs() < 1e-6);
     }
 
     #[test]

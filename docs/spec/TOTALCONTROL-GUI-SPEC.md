@@ -767,9 +767,13 @@ the aspect ratio is invariant.
 The UI scale is derived from the window height and the row mode.
 The derived scale makes the mixer rows fill the available vertical
 space exactly.
-The derivation is clamped to `0.75..3.0`.
+The derivation is clamped to `0.375..3.0`.
 Below the clamped minimum the mixer page scrolls vertically.
 There is no manual zoom control.
+Ctrl+wheel multiplies the derived scale by a factor of at least 1.
+Zooming out by Ctrl+wheel stops at the derived scale.
+The vertical fill therefore holds at every window size, and a
+zoomed-in mixer scrolls instead of overflowing silently.
 
 Rows are separated by a gap.  The Centre column is the reference centre line
 for the Top rows and the Bottom readout.  Columns are centred on their own
@@ -1035,7 +1039,7 @@ runtime, so a difference in geometry or composition is a defect.
 
 The preview reads no runtime state: names, readouts and levels are samples.
 Its scale range is `0.75..3.0`.
-The runtime uses the same range.
+The runtime range is `0.375..3.0`.
 Approve structure in the preview and pixels in the window.
 
 ## 3. Runtime reference

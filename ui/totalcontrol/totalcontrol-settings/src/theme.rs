@@ -281,7 +281,7 @@ pub const SCALE_DEFAULT: f32 = 1.0;
 /// Bounds for the derived UI scale: a readability floor (below it the
 /// mixer rows scroll vertically) and a ceiling at the layout preview's
 /// maximum, where the strips are already very large.
-pub const SCALE_MIN: f32 = 0.75;
+pub const SCALE_MIN: f32 = 0.375;
 pub const SCALE_MAX: f32 = 3.0;
 
 // ── Corner radius scale ─────────────────────────────────────────────
