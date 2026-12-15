@@ -91,7 +91,12 @@ place flashes.  Choosing a place keeps only it flashing, seeds it with the
 group's current members and turns the button into `end edit`; clicks on
 strips then add or remove members.  `end edit` stores the membership and
 engages the chosen link, choosing another place stores the current one and
-starts the next, and Esc cancels the session.  A linked place keeps its
+starts the next, and Esc cancels the session.  A mute group holds hardware
+inputs and software playbacks, or hardware outputs.  It never holds both.
+Clicking a channel of the other domain during mute-group editing replaces
+the membership with that channel.  A solo group holds hardware inputs and
+software playbacks only.  Clicking a hardware output during solo-group
+editing empties the group.  A fader group spans all three rows.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
 colour; the global fader group tints them yellow while it is ganged.

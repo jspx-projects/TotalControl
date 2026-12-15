@@ -560,7 +560,7 @@ Every TotalControl GUI client holds identical mixer state. A mixer-state change 
 
 A rename in a TotalControl GUI client writes the served channel name records. The served name is the one label store for channel names. A GUI-local user label is a cache of the locally entered name. It never replaces the served name for another client.
 
-Stored groups synchronize as they are built. Each membership click during a group-edit session writes the group's served membership at once. A link toggle writes the served group flag at once. Clearing writes empty memberships and off flags for every kind and slot. Another TotalControl GUI client adopts the served membership and link state. The temporary fader group synchronizes the same way: each shift-click membership toggle and each gang toggle writes the served free-group membership and flag at once.
+Stored groups synchronize as they are built. Each membership click during a group-edit session writes the group's served membership at once. A link toggle writes the served group flag at once. Clearing writes empty memberships and off flags for every kind and slot. Another TotalControl GUI client adopts the served membership and link state. The temporary fader group synchronizes the same way: each shift-click membership toggle and each gang toggle writes the served free-group membership and flag at once. Group domains follow the host Groups card: a mute group holds inputs or outputs, never both; a solo group holds inputs only; a fader group spans all three rows.
 
 ### 12.2 TM Remote clients — compatibility with the RME host
 
@@ -570,7 +570,7 @@ The host selection is served state as block-5 property `0x0032`. A TotalControl 
 
 A channel name record is empty unless the channel carries a custom name. A custom served name replaces the client's default name. A rename in a TotalControl GUI client writes the served name records and reaches TM Remote clients. A rename from a TM Remote client writes the served name records and reaches TotalControl GUI clients as the served channel name. A TotalControl GUI user label takes display precedence over the served name in that GUI.
 
-Group membership is host-owned. TM Remote clients receive served masks and enable flags. A TM Remote client writes enable flags only. It does not write memberships.
+Stored groups are published to TM Remote clients. Fader-group membership rides the served masks. Every kind rides its block-3 enable flag. A TM Remote client writes enable flags only. It does not write memberships.
 
 Channel hide state and layout masks are served host state. TM Remote clients apply the served hide state to their view.
 

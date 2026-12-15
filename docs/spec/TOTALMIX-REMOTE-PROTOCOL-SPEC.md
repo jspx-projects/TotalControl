@@ -760,6 +760,13 @@ the host computer.  The host writes the mask; the server stores the membership,
 serves the mask and moves the members.  The Remote colours the member faders
 from the served mask and the block-3 flags.
 
+Group domains follow the host Groups card.  A mute group holds hardware
+inputs and software playbacks, or hardware outputs.  It never holds both.
+Clicking a channel of the other domain while building a mute group replaces
+the membership with that channel.  A solo group holds hardware inputs and
+software playbacks only.  Clicking a hardware output while building a solo
+group empties the group.  A fader group spans all three rows.
+
 The Remote's Groups card writes only the block-3 enable flag and sends no
 membership record.  The client writes a fader record only when the fader value
 changes; a bare touch or click writes no record.  Group membership is

@@ -13345,10 +13345,44 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let before = state.group_edit.as_ref().unwrap().pending.len();
                 {
                     let edit = state.group_edit.as_mut().unwrap();
-                    if let Some(pos) = edit.pending.iter().position(|c| *c == cid) {
-                        edit.pending.remove(pos);
-                    } else {
-                        edit.pending.push(cid);
+                    // RME group domains: a mute group holds inputs
+                    // (hardware inputs and playbacks) or outputs, never
+                    // both — clicking the other domain replaces the
+                    // membership.  A solo group holds inputs only —
+                    // clicking an output empties it.  Fader groups span
+                    // all three rows.
+                    match link {
+                        sidebar::GroupLink::Solo
+                            if matches!(cid, ChannelId::Output(_)) =>
+                        {
+                            edit.pending.clear();
+                        }
+                        sidebar::GroupLink::Mute => {
+                            let clicked_output = matches!(cid, ChannelId::Output(_));
+                            if edit
+                                .pending
+                                .iter()
+                                .any(|c| matches!(c, ChannelId::Output(_)) != clicked_output)
+                            {
+                                edit.pending.clear();
+                            }
+                            if let Some(pos) =
+                                edit.pending.iter().position(|c| *c == cid)
+                            {
+                                edit.pending.remove(pos);
+                            } else {
+                                edit.pending.push(cid);
+                            }
+                        }
+                        _ => {
+                            if let Some(pos) =
+                                edit.pending.iter().position(|c| *c == cid)
+                            {
+                                edit.pending.remove(pos);
+                            } else {
+                                edit.pending.push(cid);
+                            }
+                        }
                     }
                 }
                 let pending = state.group_edit.as_ref().unwrap().pending.clone();
