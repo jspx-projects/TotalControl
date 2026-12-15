@@ -1686,6 +1686,8 @@ Reverb sits above Echo in one 180 px column.
 
 The column opens and closes with the same constant-speed width tween as the
 strip panels.
+On open it slides out towards the left.
+On close it slides in towards the control strip.
 The FX column and the Control Room form one fixed block with the
 control strip.
 The block sits at the window's right edge.
