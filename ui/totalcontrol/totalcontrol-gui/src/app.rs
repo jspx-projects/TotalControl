@@ -15393,7 +15393,6 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
                 .height(Length::Fill)
                 .align_x(iced::Alignment::End)
                 .align_y(iced::Alignment::Start)
-                .clip(true)
                 .style(theme::root)
         ]
         .width(Length::Fill)
@@ -24480,12 +24479,15 @@ fn mixer_view(
         None
     };
 
+    // The page's right inset clears the fixed block when the window
+    // allows, but never eats the whole strips area: on a narrow
+    // window the block slides over the strips instead.
+    let min_viewport = 2.0 * (strip::STRIP_W + theme::SPACE_MD) * scale;
+    let main_w = state.window_width - side;
+    let right_pad = (fx_block_w + theme::SPACE_XL)
+        .min((main_w - theme::SPACE_XL - min_viewport).max(theme::SPACE_XL));
     (
-        page(
-            page_body,
-            show_h_scroll,
-            fx_block_w + theme::SPACE_XL,
-        ),
+        page(page_body, show_h_scroll, right_pad),
         fx_cr_block,
     )
 }
