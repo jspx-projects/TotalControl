@@ -15388,12 +15388,18 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     let content: Element<'_, Message> = match fx_cr_block {
         Some(block) => stack![
             content,
-            container(block)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_x(iced::Alignment::End)
-                .align_y(iced::Alignment::Start)
-                .style(theme::root)
+            // The opaque background sits only behind the block itself,
+            // never across the whole overlay area.
+            container(
+                container(block)
+                    .height(Length::Fill)
+                    .clip(true)
+                    .style(theme::root)
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::Alignment::End)
+            .align_y(iced::Alignment::Start)
         ]
         .width(Length::Fill)
         .height(Length::Fill)
