@@ -2233,6 +2233,8 @@ impl Fireface {
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("Cue needs a Cue/PFL target".into()))?;
         if target == idx {
+            // Cueing the target pair itself forces CueChannel to -1, as
+            // on UCX: the previous cue was released above, nothing engages.
             for output in &mut self.outputs {
                 output.cue = false;
             }
@@ -8758,7 +8760,9 @@ impl RmeDevice for Fireface {
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("Cue needs a Cue/PFL target".into()))?;
         if target == pair {
-            // TotalMix cannot cue the output that receives Cue/PFL.
+            // Cueing the target pair itself forces CueChannel to -1 in
+            // TMFX: the previous cue was released above, nothing engages
+            // (model_setter 0x0018 branch substitutes -1.0).
             for output in &mut self.outputs {
                 output.cue = false;
             }

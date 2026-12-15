@@ -125,6 +125,14 @@ impl MockDevice {
         std::ptr::eq(self.profile, &CLASSIC_PROFILE)
     }
 
+    /// Whether output balance is derived from the two channel volumes
+    /// instead of read from a balance register: the UC and the
+    /// Babyface-classic (TMFX decode: the BF flush folds the pan leaf
+    /// into per-channel masters, like the UC).
+    fn balance_derived(&self) -> bool {
+        self.is_uc() || self.is_babyface_classic()
+    }
+
     /// The Fireface UCX: same in-memory device, UCX topology and
     /// capabilities, so the FX panel, the Control Room and the UCX-only
     /// Settings rows can be used without the hardware.
@@ -668,13 +676,13 @@ impl RmeDevice for MockDevice {
         // flattened into them.
         let even_volume = self.outputs[left].volume;
         let even_balance = self.outputs[left].balance;
-        let uc = self.is_uc();
-        let pair_volume = if uc {
+        let derived = self.balance_derived();
+        let pair_volume = if derived {
             even_volume.max(self.outputs[right].volume)
         } else {
             even_volume
         };
-        let balance = if uc {
+        let balance = if derived {
             crate::device::output_balance_from_volumes(
                 even_volume,
                 self.outputs[right].volume,
@@ -724,10 +732,10 @@ impl RmeDevice for MockDevice {
             self.split_pair_sources(pair)?;
             self.reset_pair_block_balances(pair);
         }
-        if uc {
+        if derived {
             if linked {
-                // The UC has no balance register; the derived balance
-                // rebuilds both volumes from the pair level.
+                // No balance register on these models; the derived
+                // balance rebuilds both volumes from the pair level.
                 let (gl, gr) =
                     crate::device::output_balance_to_volumes(pair_volume, balance);
                 self.outputs[left].volume = gl;
@@ -754,7 +762,7 @@ impl RmeDevice for MockDevice {
                 volume,
             );
         }
-        if !self.is_uc() {
+        if !self.balance_derived() {
             // Balance is a register separate from the two channel levels.
             self.set_volume(ChannelId::Output(left), 0, volume)?;
             return self.set_volume(ChannelId::Output(right), 0, volume);
@@ -805,7 +813,7 @@ impl RmeDevice for MockDevice {
                     .get_mut(idx)
                     .ok_or_else(|| Error::InvalidChannel(format!("Output {}", idx)))?;
                 ch.volume = vol;
-                if self.is_uc() && self.output_linked(idx / 2) {
+                if self.balance_derived() && self.output_linked(idx / 2) {
                     let left = idx & !1;
                     let right = left | 1;
                     // Only a pair with both sides audible carries a
@@ -1019,9 +1027,10 @@ impl RmeDevice for MockDevice {
                 }
                 let pair = idx / 2;
                 let (left, right) = (pair * 2, pair * 2 + 1);
-                if self.is_uc() {
-                    // The UC has no balance register: a linked pair carries
-                    // the balance as the difference between its two volumes.
+                if self.balance_derived() {
+                    // No balance register on these models: a linked pair
+                    // carries the balance as the difference between its
+                    // two volumes.
                     if !self.output_linked(pair) {
                         return Ok(());
                     }
@@ -1061,7 +1070,7 @@ impl RmeDevice for MockDevice {
                 if !self.output_linked(idx / 2) {
                     return Ok(0);
                 }
-                if self.is_uc() {
+                if self.balance_derived() {
                     let left = idx & !1;
                     let right = left + 1;
                     Ok(crate::device::output_balance_from_volumes(
@@ -1938,6 +1947,20 @@ mod tests {
         assert!(!dev.capabilities().fx);
         assert!(dev.capabilities().input_phantom);
         assert_eq!(dev.inputs()[0].gain_max, Some(18));
+    }
+
+    #[test]
+    fn babyface_output_balance_is_derived_from_the_volumes() {
+        // TMFX folds the Babyface output pan leaf into the per-channel
+        // masters (no balance register), like the UC.
+        let mut dev = MockDevice::open_babyface_classic().unwrap();
+        assert!(dev.output_balance_supported());
+        dev.set_output_volume(0, 0, 1.0).unwrap();
+        dev.set_pan(ChannelId::Output(0), 0, -50).unwrap();
+        let left = dev.outputs()[0].volume;
+        let right = dev.outputs()[1].volume;
+        assert!(left > right, "left {left} must exceed right {right} at L50");
+        assert_eq!(dev.pan(ChannelId::Output(0), 0).unwrap(), -50);
     }
 
     #[test]
