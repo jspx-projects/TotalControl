@@ -70,8 +70,9 @@ const fn indent(left: f32) -> iced::Padding {
     }
 }
 
-/// Width of the Options panel's caption column. Sized for the longest
-/// caption the reference uses there ("solo/pfl mode") at `TEXT_XS`.
+/// Width of the Options panel's caption column: the longest caption
+/// ("routing") at the panel label size, leaving the rest of the
+/// column width to the segmented buttons.
 const OPTIONS_LABEL_W: f32 = 56.0;
 
 /// Which sidebar panel a `Message::ToggleSidebarPanel` collapses/expands.
@@ -190,7 +191,7 @@ fn title_row(scale: f32) -> Element<'static, Message> {
     // starts exactly where the views do.
     row![
         text("CONTROLS")
-            .size(theme::TEXT_XS * scale)
+            .size(theme::TEXT_SM * scale)
             .color(theme::text_sec()),
         iced::widget::Space::new().width(Length::Fill),
         panel_toggle(true, scale),
@@ -289,20 +290,31 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         .into();
     }
 
+    // Matrix view adapts the strip (UCX manual §26.3): device card,
+    // undo/redo, the global masters, Mono Mode, snapshots and groups.
+    // Show FX, View Options and Mixer Layout are absent there.
+    let in_matrix = matches!(state.view, crate::app::View::Matrix);
     let mut col = column![
         title_row(scale),
         device_chip(state, scale),
         undo_redo_row(state, scale),
         msf_row(state, scale),
     ];
-    if state.device.capabilities().fx {
+    if in_matrix {
+        col = col.push(mono_mode_row(state, scale));
+    }
+    if state.device.capabilities().fx && !in_matrix {
         col = col.push(fx_row(state, scale));
     }
-    let col = col
-        .push(panel(options_panel(state, scale), scale))
+    let mut col = col
         .push(panel(snapshots_panel(state, scale), scale))
-        .push(panel(groups_panel(state, scale), scale))
-        .push(panel(layout_panel(state, scale), scale))
+        .push(panel(groups_panel(state, scale), scale));
+    if !in_matrix {
+        col = col
+            .push(panel(options_panel(state, scale), scale))
+            .push(panel(layout_panel(state, scale), scale));
+    }
+    let col = col
         .spacing(theme::SPACE_MD * scale)
         .padding(iced::Padding {
             top: theme::SPACE_MD * scale,
@@ -457,10 +469,10 @@ fn device_chip(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 .spacing(theme::SPACE_SM * scale)
                 .align_y(iced::Alignment::Center),
                 text(status_label)
-                    .size(theme::TEXT_XS * scale)
+                    .size(theme::TEXT_SM * scale)
                     .color(status_color),
                 text(clock_line(state, &settings.clock_source))
-                    .size(theme::TEXT_XS * scale)
+                    .size(theme::TEXT_SM * scale)
                     .color(theme::text_sec())
                     .wrapping(iced::advanced::text::Wrapping::None),
             ]
@@ -588,9 +600,9 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         true,
     );
     let (solo_label, solo_size) = if pfl && any_pfl {
-        ("F", theme::TEXT_XS * scale)
+        ("F", theme::TEXT_SM * scale)
     } else if pfl || solo_pause {
-        ("S", theme::TEXT_XS * scale)
+        ("S", theme::TEXT_SM * scale)
     } else {
         ("S", theme::TEXT_SM * scale)
     };
@@ -661,6 +673,22 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     .spacing(theme::SPACE_TIGHT * scale)
     .width(Length::Fill);
     r.into()
+}
+
+/// Mono Mode on its own line under the masters, matrix view only:
+/// with it on, a Matrix action is valid for the one clicked channel;
+/// with it off, actions are valid for the stereo pair.
+fn mono_mode_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
+    hint(
+        button(centered_label_wide("MONO MODE", theme::TEXT_SM * scale))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            .width(Length::Fill)
+            .style(theme::toggle_button(state.matrix_mono, theme::ACCENT))
+            .on_press(Message::ToggleMatrixMono),
+        "Patch single channels in the Matrix",
+        scale,
+    )
+    .into()
 }
 
 /// The FX toggle on its own line under the masters, where TotalMix
@@ -786,14 +814,14 @@ fn segmented_row<'a>(
     scale: f32,
 ) -> Element<'a, Message> {
     segment_track(
-        button(centered_label_wide(left_label, theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+        button(centered_label_wide(left_label, theme::TEXT_SM * scale))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
             .width(Length::Fill)
             .style(theme::segment_cell(left_active))
             .on_press_maybe(on_left)
             .into(),
-        button(centered_label_wide(right_label, theme::TEXT_XS * scale))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+        button(centered_label_wide(right_label, theme::TEXT_SM * scale))
+            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
             .width(Length::Fill)
             .style(theme::segment_cell(!left_active))
             .on_press_maybe(on_right)
@@ -808,8 +836,8 @@ fn segmented<'a>(cells: &[(&'a str, bool, Option<Message>)], scale: f32) -> Elem
     let mut r = row![].spacing(theme::SPACE_HAIRLINE * scale);
     for (label, lit, msg) in cells {
         r = r.push(
-            button(centered_label_wide(*label, theme::TEXT_XS * scale))
-                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            button(centered_label_wide(*label, theme::TEXT_SM * scale))
+                .padding([theme::SPACE_TIGHT * scale, theme::SPACE_TIGHT * scale])
                 .width(Length::Fill)
                 .style(theme::segment_cell(*lit))
                 .on_press_maybe(msg.clone()),
@@ -877,7 +905,7 @@ fn slot_grid<'a>(
             let label: Element<'a, Message> = if is_active && dirty {
                 row![
                     text(slot_name.clone())
-                        .size(theme::TEXT_XS * scale)
+                        .size(theme::TEXT_SM * scale)
                         .color_maybe(name_color),
                     text("\u{25CF}")
                         .size(theme::TEXT_MICRO * scale)
@@ -888,7 +916,7 @@ fn slot_grid<'a>(
                 .into()
             } else {
                 text(slot_name.clone())
-                    .size(theme::TEXT_XS * scale)
+                    .size(theme::TEXT_SM * scale)
                     .color_maybe(name_color)
                     .into()
             };
@@ -1082,7 +1110,7 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         body = body.push(
             iced::widget::text_input("snapshot name", &state.snapshot_names[n - 1])
                 .on_input(Message::SnapshotNameChanged)
-                .size(theme::TEXT_XS * scale)
+                .size(theme::TEXT_SM * scale)
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill),
         );
@@ -1120,23 +1148,22 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .padding(indent(CONTENT_INDENT * scale))
         .width(Length::Fill);
 
-    // Column captions at `TEXT_MICRO`, a tier below the `M1`/`S1`/`1`
-    // labels they sit over, so the cells read as the panel's content and
-    // these as their headers.
+    // Column captions at the panel label size, over the `M1`/`S1`/`1`
+    // cells they name.
     body = body.push(
         row![
             text("mute")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_SM * scale)
                 .color(theme::text_sec())
                 .width(Length::Fill)
                 .center(),
             text("solo")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_SM * scale)
                 .color(theme::text_sec())
                 .width(Length::Fill)
                 .center(),
             text("fader")
-                .size(theme::TEXT_MICRO * scale)
+                .size(theme::TEXT_SM * scale)
                 .color(theme::text_sec())
                 .width(Length::Fill)
                 .center(),
@@ -1158,7 +1185,7 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             let flashing = state.group_edit.is_some()
                 && (target.is_none() || is_target);
             let lit = if flashing { state.group_flash } else { linked };
-            button(centered_label_wide(label, theme::TEXT_XS * scale))
+            button(centered_label_wide(label, theme::TEXT_SM * scale))
                 .padding(theme::SPACE_TIGHT * scale)
                 .width(Length::Fill)
                 .height(SLOT_BTN_H * scale)
@@ -1184,13 +1211,13 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     };
     body = body.push(
         row![
-            button(centered_label_wide(edit_label, theme::TEXT_XS * scale))
+            button(centered_label_wide(edit_label, theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 .height(SLOT_BTN_H * scale)
                 .style(theme::segment_button(state.group_edit.is_some()))
                 .on_press(Message::GroupEditToggle),
-            button(centered_label_wide("clear", theme::TEXT_XS * scale))
+            button(centered_label_wide("clear", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 .height(SLOT_BTN_H * scale)

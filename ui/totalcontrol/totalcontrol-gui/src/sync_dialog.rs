@@ -25,9 +25,9 @@ fn uses_scroll_list(items: usize) -> bool {
 
 pub fn mismatch_modal(state: &TotalControl) -> Element<'_, Message> {
     let scale = state.ui_scale;
-    // Match the Control Room Settings dialog, which uses 16 pt for its
-    // labels, sections, pickers and values at the current UI scale.
-    let text_size = theme::TEXT_DIALOG * scale;
+    // The menu size: 16 pt at the window-fit menu scale, the same
+    // size the Workspace and Options menus use.
+    let text_size = theme::TEXT_DIALOG * crate::app::menu_scale(state);
     let Some(mismatch) = &state.startup_mismatch else {
         return Space::new().into();
     };
