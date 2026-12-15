@@ -436,7 +436,7 @@ pub fn translate(
             rec.records.push(channel_record(2, *out as u8, 0x0011, v));
         }
         Message::Dim(on) => {
-            let _ = rec.set_dim(*on);
+            let _ = rec.set_dim_with(*on, scene.settings.dim_amount_db);
         }
         Message::SpeakerB(on) => {
             let _ = rec.set_speaker_b(*on);
@@ -453,13 +453,15 @@ pub fn translate(
         }
         Message::TalkbackChanged(on) => {
             st.talkback_on = *on;
-            let _ = rec.set_talkback(*on);
+            // Carry the configured source/dims, as the GUI path does;
+            // a bare enable routes no talker audio.
+            let config = crate::core_backend::talkback_config_from_settings(&scene.settings);
+            let _ = rec.set_talkback_with(*on, &config);
         }
         Message::ControlRoomRecall => {
-            // Dim recall restores the pre-dim phones level; the saved
-            // level lives in the device settings the projection does
-            // not carry.  Dim-off is the safe partial step.
-            rec.records.push(block3_record(0x001a, 0.0));
+            // Recall sets the configured recall level and turns Dim off
+            // inside the device op; it is not a Dim-off restore.
+            let _ = rec.set_main_recall(scene.settings.recall_db);
         }
         Message::RmeMasterVolume(v) => {
             let pair = scene.settings.main_out.unwrap_or(0);
@@ -524,6 +526,39 @@ pub fn translate(
                     let next = (cur + db.round() as i32).clamp(0, u32::MAX as i32) as u32;
                     let _ = rec.set_gain(idx, next);
                 }
+            } else {
+                // ARC encoder targets: main / phonesN / selected.  Nudge
+                // the pair volume by the dB delta, both sides together.
+                let pair = match target.as_str() {
+                    "main" => scene.settings.main_out,
+                    "selected" => Some(submix),
+                    t => t
+                        .strip_prefix("phones")
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .and_then(|slot| match slot {
+                            1 => scene.settings.phones_out,
+                            2 => scene.settings.phones_2_out,
+                            3 => scene.settings.phones_3_out,
+                            4 => scene.settings.phones_4_out,
+                            _ => None,
+                        }),
+                };
+                if let Some(pair) = pair {
+                    let gain = scene
+                        .outputs
+                        .get(pair * 2)
+                        .map(|c| c.volume)
+                        .unwrap_or(0.0);
+                    let db_now = if gain <= 0.0 { -65.0 } else { 20.0 * gain.log10() };
+                    let next_db = (db_now + db).clamp(-65.0, 6.0);
+                    let next = if next_db <= -65.0 {
+                        0.0
+                    } else {
+                        10f32.powf(next_db / 20.0)
+                    };
+                    let _ = rec.set_output_volume(pair, 0, next);
+                    let _ = rec.set_output_volume(pair, 1, next);
+                }
             }
         }
         Message::Undo => act!("undo", serde_json::json!({})),
@@ -540,9 +575,11 @@ pub fn translate(
                 GroupLink::Solo => "solo",
                 GroupLink::Fader => "fader",
             };
+            // The storage index is already 0-based; the link action
+            // takes it unchanged.
             act!(
                 "group_link",
-                serde_json::json!({ "kind": kind, "slot": *idx as usize - 1, "on": true })
+                serde_json::json!({ "kind": kind, "slot": *idx, "on": true })
             );
         }
     }

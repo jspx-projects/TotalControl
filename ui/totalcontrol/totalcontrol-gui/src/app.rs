@@ -6879,6 +6879,14 @@ fn strip_target_pair(state: &TotalControl, cid: ChannelId) -> Option<usize> {
         return None;
     }
     match state.routing_mode {
+        // The dest-0 Main display selection binds strips to the derived
+        // Main row: display reads max/mean over routed sends and writes
+        // master-shift every routed send (mixer state spec §6.5).  It is
+        // distinct from the Control Room Main hardware submix, which
+        // binds to its pair like any output via select_strip.
+        RoutingMode::Submix if state.show_main => {
+            Some(totalcontrol_link::addressing::MAIN_PAIR)
+        }
         RoutingMode::Submix => Some(
             state
                 .sel_out
@@ -12786,8 +12794,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             apply_reset_mix(state, kind);
         }
         Message::FxSendChanged(cid, db) => {
-            if let Err(e) = state.device.set_channel_fx_send(cid, db) {
-                fail(state, "set_channel_fx_send", &e);
+            // TMFX writes per-channel FX send records and mirrors them
+            // to the linked partner host-side; never one pair write.
+            for partner in paired_channels(state, cid) {
+                if let Err(e) = state.device.set_channel_fx_send(partner, db) {
+                    fail(state, "set_channel_fx_send", &e);
+                    break;
+                }
             }
             let (kind, id) = channel_slug(cid);
             notify_osc_raw(
@@ -13257,10 +13270,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some(cid) = state.editing {
                 if let Some(v) = parse_db_input(&state.edit_buf) {
                     // An output strip's typed value is its master — use
-                    // the channel index, not the selected submix.
+                    // the channel index, not the selected submix.  Input
+                    // and playback strips use their bound target, the
+                    // same routing the fader edits (Free mode own target,
+                    // Main display under show_main).
                     let out = match cid {
                         ChannelId::Output(i) => i,
-                        _ => state.sel_out,
+                        _ => strip_target_pair(state, cid).unwrap_or(state.sel_out),
                     };
                     set_channel_volume(state, cid, out, v);
                 }
@@ -19474,7 +19490,7 @@ fn strip_params<'a>(
                 active_surface: true,
                 vol: volume * trim_factor(ch.trim),
                 pan,
-                mono_placeholder: !linked && submix_is_mono(state),
+                mono_placeholder: !linked && bound_output_is_mono(state, output_idx),
                 meter: state
                     .input_meters
                     .get(i)
@@ -19585,7 +19601,7 @@ fn strip_params<'a>(
                 active_surface: true,
                 vol: volume * trim_factor(ch.trim),
                 pan,
-                mono_placeholder: !linked && submix_is_mono(state),
+                mono_placeholder: !linked && bound_output_is_mono(state, output_idx),
                 has_trim: true,
                 trim: ch.trim,
                 trim_tip: trim_tip(ch.trim),
@@ -19922,6 +19938,17 @@ fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
 /// split output pair, or a backend that lays outputs out one channel per bus.
 fn submix_is_mono(state: &TotalControl) -> bool {
     state.device.outputs_one_per_pair() || selected_output_block(state).is_some()
+}
+
+/// Whether a strip's bound target pair is a single mono bus.  The Main
+/// display row is a stereo row (max/mean over routed sends), so it is
+/// never mono.  Free mode follows the channel's own target, not the
+/// global selection.
+fn bound_output_is_mono(state: &TotalControl, pair: usize) -> bool {
+    if pair == totalcontrol_link::addressing::MAIN_PAIR {
+        return false;
+    }
+    state.device.outputs_one_per_pair() || !state.device.output_linked(pair)
 }
 
 /// The selected mono output block, when `out` is the current send and the

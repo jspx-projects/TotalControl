@@ -1169,6 +1169,12 @@ This is the same model as the host application:
 - The meter on an input or playback strip shows the channel after its trim
   and before the sends; the meter on an output shows the finished bus.
 
+The submix selector's Main entry selects the Main display instead of a
+hardware output. Input and playback strips then show the loudest routed
+send, and moving a fader shifts every routed send of that channel together.
+The Control Room's Main Out is a hardware output like any other: selecting
+it edits sends into that pair only.
+
 A routing exists only while its send level is above −∞. Drag a channel fader
 all the way down and that channel's route into the current output is removed;
 raise it again and the route comes back. Dragging a Matrix cell to −∞ does the
