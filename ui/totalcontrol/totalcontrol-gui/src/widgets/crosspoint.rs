@@ -148,6 +148,9 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                 if !cursor.is_over(bounds) {
                     return None;
                 }
+                if self.modifiers.control() {
+                    return None;
+                }
                 // Wheel over a cell edits it, like dragging: one step per
                 // notch, Shift for the fine step (GUI spec 8.1/Matrix).
                 let notches = match delta {

@@ -62,6 +62,13 @@ pub(crate) fn pair_bus_label(left: &str, right: &str) -> String {
     if left == right {
         return left.to_string();
     }
+    // L/R suffixes on one stem ("OUT SPDIF L" / "OUT SPDIF R") join to
+    // the stem alone ("OUT SPDIF"), as TotalMix names the linked bus.
+    if let Some(prefix) = left.strip_suffix(" L") {
+        if right == format!("{prefix} R") {
+            return prefix.to_string();
+        }
+    }
     let right_num: String = right.chars().skip_while(|c| !c.is_ascii_digit()).collect();
     if right_num.is_empty() {
         format!("{left}/{right}")
@@ -6550,24 +6557,81 @@ fn enforce_control_room_stereo(state: &mut TotalControl) {
     }
 }
 
-/// The name a strip shows: the user's label unless "show original names"
-/// is on, else the hardware-derived one the caller built. Also hands the
-/// strip its rename-field state. Every `strip::strip` call goes through
-/// this, after any pair-label joining, so a label replaces the whole
-/// strip name ("AN1/2" -> "Vocals"), not one half of it.
+/// The factory scene for `model`, from the same mock profile the
+/// device builders use. Cached per model: one mock open per model.
+fn factory_scene(model: &str) -> Option<Scene> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<Scene>>>> =
+        std::sync::OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(scene) = cache.get(model) {
+        return scene.clone();
+    }
+    let upper = model.to_ascii_uppercase();
+    let mock = if upper.contains("UCX") {
+        MockDevice::open_ucx()
+    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
+        MockDevice::open_babyface_classic()
+    } else {
+        MockDevice::open_uc()
+    };
+    let scene = mock.ok().map(|device| device.capture_scene());
+    cache.insert(model.to_string(), scene.clone());
+    scene
+}
+
+/// The factory profile name of one channel, by internal index.
+fn factory_channel_name(state: &TotalControl, cid: ChannelId) -> Option<String> {
+    let scene = factory_scene(&state.device.canonical_model())?;
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).map(|c| c.name.clone()),
+        ChannelId::Playback(i) => scene.playbacks.get(i).map(|c| c.name.clone()),
+        ChannelId::Output(i) => scene.outputs.get(i).map(|c| c.name.clone()),
+    }
+}
+
+/// The factory name a strip shows in "orig." mode: the profile name,
+/// pair-joined for a linked pair like the caller-built device name.
+fn factory_strip_name(state: &TotalControl, cid: ChannelId, stereo_linked: bool) -> Option<String> {
+    if !stereo_linked {
+        return factory_channel_name(state, cid);
+    }
+    let right = match cid {
+        ChannelId::Input(i) => ChannelId::Input(i + 1),
+        ChannelId::Playback(i) => ChannelId::Playback(i + 1),
+        ChannelId::Output(i) => ChannelId::Output(i + 1),
+    };
+    let left = factory_channel_name(state, cid)?;
+    let right = factory_channel_name(state, right)?;
+    Some(pair_bus_label(&left, &right))
+}
+
+/// The name a strip shows: the user's label in "cust." mode, the
+/// factory profile name in "orig." mode. Also hands the strip its
+/// rename-field state. Every `strip::strip` call goes through this,
+/// after any pair-label joining, so a label replaces the whole strip
+/// name ("AN1/2" -> "Vocals"), not one half of it.
 fn finish_params<'a>(
     state: &'a TotalControl,
     mut p: strip::StripParams<'a>,
 ) -> strip::StripParams<'a> {
     if !p.name_locked {
-        let label = if p.stereo_linked {
-            user_pair_label(state, p.cid)
+        if state.show_original_names {
+            if let Some(factory) = factory_strip_name(state, p.cid, p.stereo_linked) {
+                p.name = factory;
+            }
         } else {
-            user_label(state, p.cid).map(str::to_string)
-        };
-        if let Some(label) = label {
-            p.name = label;
-            p.name_custom = true;
+            let label = if p.stereo_linked {
+                user_pair_label(state, p.cid)
+            } else {
+                user_label(state, p.cid).map(str::to_string)
+            };
+            if let Some(label) = label {
+                p.name = label;
+                p.name_custom = true;
+            }
         }
     }
     p.renaming = p.renameable && state.renaming == Some(p.cid);
@@ -17692,6 +17756,7 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
             scale,
             (-5.0, pitch_slider_max(state)),
             internal,
+            state.modifiers,
             Message::PitchChanged,
             || Message::PitchChanged(0.0),
         );
@@ -23325,14 +23390,18 @@ fn choice_index(choices: &[String], label: &str) -> Option<usize> {
         .and_then(|index| index.checked_sub(1))
 }
 
-fn db_control(value: f32, on_change: fn(f32) -> Message, scale: f32) -> Element<'static, Message> {
+fn db_control(
+    value: f32,
+    on_change: fn(f32) -> Message,
+    scale: f32,
+    ctrl_held: bool,
+) -> Element<'static, Message> {
     let wheel = move |delta: iced::mouse::ScrollDelta| {
-        let dy = match delta {
+        let steps = match delta {
             iced::mouse::ScrollDelta::Lines { y, .. } => y,
-            iced::mouse::ScrollDelta::Pixels { y, .. } => y,
+            iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
         };
-        let step = if dy >= 0.0 { 0.5 } else { -0.5 };
-        on_change(round_half_db(value + step))
+        on_change(round_half_db(value + 0.5 * steps))
     };
     let row = row![
         slider(-65.0..=0.0, value, move |v| on_change(round_half_db(v)))
@@ -23347,14 +23416,16 @@ fn db_control(value: f32, on_change: fn(f32) -> Message, scale: f32) -> Element<
     ]
     .spacing(theme::SPACE_MD * scale)
     .align_y(iced::Alignment::Center);
-    // The whole row, including its vertical padding, is the wheel target.
-    mouse_area(
-        container(row)
-            .padding([theme::SPACE_SM * scale, 0.0])
-            .width(Length::Fill),
-    )
-    .on_scroll(wheel)
-    .into()
+    // The whole row, including its vertical padding, is the wheel
+    // target — except while Ctrl is held: Ctrl+wheel zooms the UI.
+    let row = container(row)
+        .padding([theme::SPACE_SM * scale, 0.0])
+        .width(Length::Fill);
+    if ctrl_held {
+        row.into()
+    } else {
+        mouse_area(row).on_scroll(wheel).into()
+    }
 }
 
 /// The Control Room Settings dialog. It edits a draft only; the live
@@ -23446,7 +23517,8 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
             db_control(
                 draft.talkback_dim_db,
                 Message::ControlRoomTalkbackDim,
-                scale
+                scale,
+                state.modifiers.control(),
             ),
         ),
         section("LISTENBACK"),
@@ -23457,16 +23529,27 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
                 draft.listenback_dim_db,
                 Message::ControlRoomListenbackDim,
                 scale,
+                state.modifiers.control(),
             ),
         ),
         section("MAIN OUT"),
         row_with(
             "Recall",
-            db_control(draft.recall_db, Message::ControlRoomRecallDb, scale),
+            db_control(
+                draft.recall_db,
+                Message::ControlRoomRecallDb,
+                scale,
+                state.modifiers.control(),
+            ),
         ),
         row_with(
             "Dim",
-            db_control(draft.main_dim_db, Message::ControlRoomMainDim, scale),
+            db_control(
+                draft.main_dim_db,
+                Message::ControlRoomMainDim,
+                scale,
+                state.modifiers.control(),
+            ),
         ),
         row_with("External Input", ext_pick.into()),
         row_with(
@@ -23475,6 +23558,7 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
                 draft.external_gain_db,
                 Message::ControlRoomExternalGain,
                 scale,
+                state.modifiers.control(),
             ),
         ),
         section("SOLO / PFL MODE"),
@@ -26178,6 +26262,24 @@ mod tests {
         let _ = update(&mut state, Message::WindowSize(1600.0, 2354.0));
         assert_eq!(state.zoom_factor, 1.0);
         assert!((state.ui_scale - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pair_bus_label_joins_lr_suffixes_to_the_stem() {
+        assert_eq!(super::pair_bus_label("OUT SPDIF L", "OUT SPDIF R"), "OUT SPDIF");
+        assert_eq!(super::pair_bus_label("SPDIF L", "SPDIF R"), "SPDIF");
+        assert_eq!(super::pair_bus_label("AN1", "AN2"), "AN1/2");
+    }
+
+    #[test]
+    fn orig_mode_shows_factory_names() {
+        let mut state = new(true, None, None);
+        state.labels.insert(ChannelId::Output(8), "Mine".into());
+        let shown = super::finish_params(&state, strip_params(&state, ChannelId::Output(8), 0)).name;
+        assert_eq!(shown, "Mine", "cust. mode shows the custom label");
+        state.show_original_names = true;
+        let orig = super::finish_params(&state, strip_params(&state, ChannelId::Output(8), 0)).name;
+        assert_eq!(orig, "OUT SPDIF", "orig. mode shows the factory pair name");
     }
 
     #[test]

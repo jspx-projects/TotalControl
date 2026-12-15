@@ -2526,6 +2526,11 @@ policy also covers it. The startup settings set both groups' policies.
   No load value is decoded from the protocol.
 - The Options panel rows are `rows` (`3`/`2`), `names`
   (`cust.`/`orig.`) and `routing` (`submix`/`free`).
+  In `cust.` mode a strip shows its custom label where one exists.
+  In `orig.` mode a strip shows its factory profile name.
+  The `cust.`/`orig.` choice is always selectable.
+- The device chip names the proprietary transport in full:
+  `Interrupt` or `Isochronous`.
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.

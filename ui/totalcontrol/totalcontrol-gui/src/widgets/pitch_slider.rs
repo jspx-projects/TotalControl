@@ -4,6 +4,7 @@
 //! finer), double-click to reset. The interaction matches the rotary knobs
 //! and faders; only the drawing is a horizontal track.
 
+use iced::keyboard::Modifiers;
 use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
 use iced::{mouse, Color, Element, Length, Point, Rectangle, Size};
 use std::time::Instant;
@@ -27,6 +28,7 @@ pub struct PitchSlider<Message> {
     pub range: (f32, f32),
     pub step: f32,
     pub scale: f32,
+    pub modifiers: Modifiers,
     pub enabled: bool,
     pub on_change: Box<dyn Fn(f32) -> Message>,
     pub on_reset: Box<dyn Fn() -> Message>,
@@ -113,6 +115,9 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if self.modifiers.control() {
+                    return None;
+                }
                 let _ = cursor.position_over(bounds)?;
                 let dy = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
@@ -189,6 +194,7 @@ pub fn pitch_slider(
     scale: f32,
     range: (f32, f32),
     enabled: bool,
+    modifiers: Modifiers,
     on_change: impl Fn(f32) -> crate::app::Message + 'static,
     on_reset: impl Fn() -> crate::app::Message + 'static,
 ) -> Element<'static, crate::app::Message> {
@@ -197,6 +203,7 @@ pub fn pitch_slider(
         range,
         step: 0.1,
         scale,
+        modifiers,
         enabled,
         on_change: Box::new(on_change),
         on_reset: Box::new(on_reset),

@@ -374,7 +374,14 @@ pub(crate) fn device_state(state: &TotalControl) -> (Color, String) {
     } else if state.device.class_compliant() {
         (theme::ysim(), "Class Compliant".to_string())
     } else if let Some(personality) = state.device.personality_label() {
-        (theme::GCONN, format!("Proprietary · {personality}"))
+        // The interface codes (IF0/IF5/PC/AP) stay internal; the chip
+        // names the transport in full words.
+        let transport = match personality {
+            "IF5" | "PC" => "Interrupt",
+            "IF0" | "AP" => "Isochronous",
+            other => other,
+        };
+        (theme::GCONN, format!("Proprietary · {transport}"))
     } else {
         (theme::GCONN, "Proprietary".to_string())
     }
@@ -981,28 +988,19 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     ));
 
-    // TotalMix's "Show Names": the hardware names, even where a strip was
-    // renamed. With nothing renamed there is nothing to switch, so the row
-    // is inert and says how to rename instead of lighting up and doing
-    // nothing.
-    let has_labels = !state.labels.is_empty();
+    // TotalMix's "Show Names": cust. shows the custom labels, orig.
+    // shows the factory profile names. Always enabled: the choice is
+    // remembered even before the first rename, and a label added later
+    // while orig. is selected stays hidden until cust. is chosen.
     let names = segmented_row(
         "cust.",
         "orig.",
-        !state.show_original_names || !has_labels,
-        has_labels.then_some(Message::SetShowOriginalNames(false)),
-        has_labels.then_some(Message::SetShowOriginalNames(true)),
+        !state.show_original_names,
+        Some(Message::SetShowOriginalNames(false)),
+        Some(Message::SetShowOriginalNames(true)),
         scale,
     );
-    body = body.push(options_row(
-        Some("names"),
-        if has_labels {
-            names
-        } else {
-            hint(names, "Double-click a strip's name to rename it", scale)
-        },
-        scale,
-    ));
+    body = body.push(options_row(Some("names"), names, scale));
 
     // TotalMix's View Options > Routing Mode (UC manual 26.5.1): Submix binds
     // every strip's fader to the selected hardware output, Free to the
