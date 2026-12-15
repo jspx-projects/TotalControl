@@ -592,8 +592,12 @@ Hardware Outputs row; it holds your monitoring destinations (see
 [section 10](#10-control-room)).
 
 The right sidebar holds the device card (rate, buffer), Undo/Redo, global
-mute and solo, the FX knob, group and snapshot controls and layout. It
-stays visible as the window narrows and can be collapsed.
+mute and solo, the Show FX checkmark, group and snapshot controls and
+layout. Its face matches an unfocused output strip, and its M/S/F
+masters are normal strip buttons. It
+stays visible as the window narrows and can be collapsed. In Matrix view
+it shows the device card, Undo/Redo, the global masters, Mono Mode,
+snapshots and groups instead.
 
 When the channels do not all fit, one slider at the lower right scrolls all
 three rows together, so the routing picture stays aligned.
@@ -935,6 +939,18 @@ TotalControl is open, make the window smaller first; closing it to the tray
 stops the drawing entirely (see
 [16. Running in the background](#16-running-in-the-background)).
 
+The mixer always fills the window height.
+Dragging the window taller or shorter rescales the strips to match, in
+both the two-row and three-row layouts.
+There is no separate zoom control.
+Ctrl+wheel over the mixer zooms in from the fit size; zooming out
+stops at the fit size.
+Ctrl+wheel over the right sidebar zooms the sidebar alone, in finer
+steps.
+The sidebar width is fixed and cannot be dragged wider or narrower.
+At very small window heights the lowest rows scroll instead of
+shrinking further.
+
 ## 2. Views
 
 TotalControl offers three views:
@@ -947,7 +963,10 @@ TotalControl offers three views:
 - **Mixer**: all strips on three rows, like the host application.
 - **Matrix**: the complete routing grid; drag or scroll a cell to change its
   value, and double-click it to toggle between off and unity. The `Outputs`
-  row edits each hardware output channel's own master volume.
+  row edits each hardware output channel's own master volume. Mono Mode in
+  the sidebar makes each action apply to its one channel; without it,
+  actions apply to the stereo pair. The Matrix view shows no FX column and
+  no Control Room.
 
 These are also the tabs in the top bar, next to the `OPTIONS` menu.
 
@@ -2690,7 +2709,6 @@ the send port. Both address spaces are defined in
 | `--view quick|mixer|matrix` | Start on a view |
 | `--fullscreen` | Start fullscreen |
 | `--minimized` | Start hidden in the tray |
-| `--scale <n>` | Initial UI scale |
 | `--select-out <n>` | Initial submix |
 | `--control-only` | Do not open the capture PCM |
 

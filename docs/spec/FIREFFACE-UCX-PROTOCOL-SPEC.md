@@ -449,14 +449,14 @@ change the audio.
 | `0x3c0a` | Reverb high damp | Hz |
 | `0x3c0b` | Reverb smoothness | 0..100 |
 | `0x3c0c` | Reverb volume | 0.1 dB, signed |
-| `0x3c0d` | Reverb width | 0..100 |
+| `0x3c0d` | Reverb width | 0..100 (0 = mono, 100 = stereo) |
 | `0x3c20` | Echo enable | 0/1 |
 | `0x3c21` | Echo type | 0 Stereo Echo, 1 Stereo Cross, 2 Pong Echo |
 | `0x3c22` | Echo delay | 0.01 s |
 | `0x3c23` | Echo feedback | % |
 | `0x3c24` | Echo high cut | 0 Off, 1 16k, 2 12k, 3 8k, 4 4k, 5 2k |
 | `0x3c25` | Echo volume | 0.1 dB, signed |
-| `0x3c26` | Echo width | 0..100 |
+| `0x3c26` | Echo width | 0..100 (0 = mono, 100 = stereo) |
 | `NN02` | output mode word | bit 0 mute; bit 1 monitor-muted (the inactive Main/Speaker B pair) |
 | `0x3d00` | Speaker B pair index | DSP output pair 0–8 while Speaker B is active; 0 while off |
 | `0x3d01` | Output mute enable | 0 = the unit ignores every output mute; 1 = output mutes act |

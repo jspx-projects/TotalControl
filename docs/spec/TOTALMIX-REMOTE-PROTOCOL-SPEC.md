@@ -582,6 +582,9 @@ A linked pair is addressed by its even base channel and stands for both
 channels. An unlinked pair is addressed per channel. A linked output pair is
 addressed by its even base channel; a split output pair has one destination
 channel per record.
+A per-channel cell value written for one member of a linked pair is
+stored as a per-cell override for that member.
+The override is served for that member's own cell.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
@@ -1378,14 +1381,14 @@ mismatch.
 | `0x0036` | Reverb Damp Frq | Hz |
 | `0x0037` | Smoothness | Amount |
 | `0x0038` | Reverb Volume | dB |
-| `0x0039` | Reverb Stereo Width | Width |
+| `0x0039` | Reverb Stereo Width | 0..1, default 0.6 |
 | `0x003a` | Echo Enable | 1 = on |
 | `0x003b` | Echo Type | Selector |
-| `0x003c` | Echo Delay Time | Milliseconds |
+| `0x003c` | Echo Delay Time | Seconds |
 | `0x003d` | Echo Feedback | Amount |
-| `0x003e` | Echo HighCut | Hz |
+| `0x003e` | Echo HighCut | Selector (0 Off, 1 16k, 2 12k, 3 8k, 4 4k, 5 2k) |
 | `0x003f` | Echo Volume | dB |
-| `0x0040` | Echo Stereo Width | Width |
+| `0x0040` | Echo Stereo Width | 0..1, default 0.6 |
 | `0x0041` | PFL Solo Exlusive | 1 = exclusive |
 
 The property names and ranges come from the server descriptor template at

@@ -61,7 +61,7 @@ fn header(scale: f32) -> Element<'static, Message> {
 const SHORTCUTS: [(&str, &str); 12] = [
     ("Tab", "Next view (Quick, Mixer, Matrix)"),
     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-    ("Ctrl + / Ctrl - / Ctrl 0", "Zoom in / out / reset (also Ctrl+wheel)"),
+    ("Ctrl + wheel", "Zoom in from fit size; out stops at fit"),
     ("Ctrl ,", "TotalControl settings (tray, autostart)"),
     ("F11", "Full screen"),
     ("Esc", "Close a dialog, cancel an edit"),

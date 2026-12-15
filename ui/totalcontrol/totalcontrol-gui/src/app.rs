@@ -62,6 +62,13 @@ pub(crate) fn pair_bus_label(left: &str, right: &str) -> String {
     if left == right {
         return left.to_string();
     }
+    // L/R suffixes on one stem ("OUT SPDIF L" / "OUT SPDIF R") join to
+    // the stem alone ("OUT SPDIF"), as TotalMix names the linked bus.
+    if let Some(prefix) = left.strip_suffix(" L") {
+        if right == format!("{prefix} R") {
+            return prefix.to_string();
+        }
+    }
     let right_num: String = right.chars().skip_while(|c| !c.is_ascii_digit()).collect();
     if right_num.is_empty() {
         format!("{left}/{right}")
@@ -934,6 +941,25 @@ impl RmeDevice for DeviceHandle {
 }
 
 impl DeviceHandle {
+    /// Set the cue target by its wire slot code (0 = Main Out,
+    /// 1..4 = Phones slots). The Recorder path emits the code
+    /// directly; other backends resolve it to a pair from their own
+    /// assignments.
+    pub fn set_cue_target_code(
+        &mut self,
+        code: Option<usize>,
+        pair: Option<usize>,
+    ) -> Result<(), totalcontrol_core::Error> {
+        match self {
+            DeviceHandle::Mirror(m) => {
+                m.set_cue_target_code(code, pair);
+                Ok(())
+            }
+            DeviceHandle::Recorder(rec) => rec.set_cue_target_code(code),
+            other => other.set_cue_target(pair),
+        }
+    }
+
     /// Opens the first real hwdep device: a Fireface UC/UCX or a
     /// Babyface-classic.
     pub fn open_real() -> Option<Self> {
@@ -2206,12 +2232,14 @@ pub enum Message {
     /// The OS window was resized (or just opened) — tracks the current
     /// width in `TotalControl::window_width` (coalesced, `RESIZE_THROTTLE`) so
     /// `responsive_row` can decide whether a strip row fits or scrolls.
-    /// This no longer rescales anything: strips keep their current
-    /// `ui_scale` (changed only by the manual `Zoom*` / `WheelZoom`
-    /// messages), so a window drag is pure scroll/clip.
+    /// The height half rescaled the UI through `WindowSize`; this
+    /// message carries the width half only.
     WindowResized(f32),
     /// The window's full size, kept for the workspace (`window_size`).
     WindowSize(f32, f32),
+    /// Ctrl+wheel over the window: zoom in from the fit size. Zooming
+    /// out stops at the fit size (`zoom_factor` floor 1).
+    WheelZoom(f32),
     /// The window moved to a new logical position.
     WindowMoved(i32, i32),
     /// The window gained or lost focus; background-disable remotes
@@ -2222,16 +2250,6 @@ pub enum Message {
     /// Apply the offset restored from the workspace after the window opens.
     RestoreWorkspaceScroll,
 
-    /// Ctrl+wheel — zooms the UI in/out (see `zoom`). Ignored unless Ctrl
-    /// is held (`TotalControl::modifiers`); plain wheel scrolls as normal.
-    WheelZoom(f32),
-    /// Discrete manual zoom (Ctrl+= / Ctrl+- / Ctrl+0).
-    ZoomIn,
-    ZoomOut,
-    ZoomReset,
-    /// The monitor's logical size, asked once at the first launch to pick
-    /// a sensible starting zoom (`initial_zoom_for`).
-    MonitorSize(Option<iced::Size>),
     /// The window's close button (or a close request from the system):
     /// hides the window when the app runs in the tray, quits otherwise.
     CloseRequested,
@@ -2595,12 +2613,9 @@ pub enum Message {
     /// Expands/collapses the *whole* right sidebar — distinct from
     /// `ToggleSidebarPanel`, see `TotalControl::sidebar_open`'s own doc comment.
     ToggleSidebar,
-    /// One horizontal drag step on the sidebar's own resize strip, in
-    /// logical pixels (negative = the pointer moved left, which *widens*
-    /// the sidebar) — see `sidebar::resize_strip`. Clamped to
-    /// `sidebar::MIN_WIDTH`/`MAX_WIDTH` in `update`. UI-only: never
-    /// pushed on `undo_stack`, never persisted.
-    SidebarResize(f32),
+    /// The pointer entered (`true`) or left (`false`) the sidebar.
+    /// Routes Ctrl+wheel zoom to the sidebar instead of the mixer.
+    SidebarHover(bool),
     /// The Options panel's mixer layout (TotalMix's "2 Row"), see
     /// `RowMode`. UI-only.
     SetRowMode(RowMode),
@@ -2911,12 +2926,16 @@ pub struct TotalControl {
     /// closing.  Collapsing a strip with a panel first slides the panel
     /// away, then starts the width tween.
     pending_collapse: Option<Vec<ChannelId>>,
-    /// Manual UI zoom for the mixer/matrix views — every text size and
-    /// widget dimension there is multiplied by this. Changed only by
-    /// `ZoomIn`/`ZoomOut`/`ZoomReset`/Ctrl+molette (`zoom`); it is NOT tied
-    /// to window size, so resizing never rescales anything — strips keep
-    /// fixed geometry and rows/pages scroll. `SCALE_DEFAULT` is the default.
+    /// UI scale for every view — every text size and widget dimension
+    /// is multiplied by this. Derived from the window height and the
+    /// mixer row mode (`mixer_fit_scale`) so the mixer fills the
+    /// available vertical space, times `zoom_factor`.
+    /// `SCALE_DEFAULT` is the value before the first window-size event.
     pub ui_scale: f32,
+    /// Ctrl+wheel zoom-in factor over the derived scale. At least 1:
+    /// zooming out stops at the fit size, so the vertical fill holds.
+    /// Reset to 1 on every window-size event and row-mode change.
+    pub zoom_factor: f32,
     /// F11 state: the window is currently fullscreen. Kept in sync with
     /// `Message::ToggleFullscreen`; the WM can still change the mode on
     /// its own, in which case this only affects the next F11 toggle.
@@ -3004,8 +3023,6 @@ pub struct TotalControl {
     pub window_id: Option<window::Id>,
     /// An autostart entry exists (`tray::autostart_enabled`).
     pub autostart: bool,
-    /// The first launch has no saved zoom: pick one from the monitor.
-    pub initial_zoom_pending: bool,
     /// When the last resize was actually applied to `window_width`/
     /// `ui_scale` (`None` = never) — the resize coalescing throttle (see
     /// `RESIZE_THROTTLE`) compares against this so a stream of `Resized`
@@ -3220,11 +3237,14 @@ pub struct TotalControl {
     /// an expanded sidebar. `false` reclaims its width for the mixer,
     /// leaving only a thin rail with the button to bring it back.
     pub sidebar_open: bool,
-    /// Draggable width of the whole sidebar, in logical pixels — set by
-    /// `Message::SidebarResize`, starting at `sidebar::DEFAULT_WIDTH` and
-    /// clamped to `sidebar::MIN_WIDTH`/`MAX_WIDTH`. Like `sidebar_open`
-    /// and `sidebar_panels_open`, session state: nothing persists it.
-    pub sidebar_width: f32,
+    /// The sidebar's independent zoom scale. Only Ctrl+wheel over the
+    /// sidebar changes it; window resizes never do. Its width is the
+    /// fixed `sidebar::DEFAULT_WIDTH` times this scale. Transient:
+    /// nothing persists it.
+    pub sidebar_zoom: f32,
+    /// The pointer is over the sidebar (or its collapsed rail). Routes
+    /// Ctrl+wheel zoom to the sidebar instead of the mixer.
+    pub sidebar_hovered: bool,
     /// User channel names, by the strip they were typed on (see
     /// `Message::RenameStart`). A GUI label only: the device model, OSC
     /// addresses and scenes keep the hardware names.
@@ -3853,6 +3873,7 @@ fn new_with_device_handle(
         pending_flyout: None,
         pending_collapse: None,
         ui_scale: theme::SCALE_DEFAULT,
+        zoom_factor: 1.0,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
         // as soon as the first `Opened`/`Resized` event arrives.
@@ -3879,7 +3900,6 @@ fn new_with_device_handle(
         notice: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
-        initial_zoom_pending: false,
         window_width: 1280.0,
         last_resize_applied: None,
         pending_resize_width: None,
@@ -3976,7 +3996,8 @@ fn new_with_device_handle(
         sync_direction,
         sidebar_panels_open: sidebar::PanelsOpen::default(),
         sidebar_open: true,
-        sidebar_width: sidebar::DEFAULT_WIDTH,
+        sidebar_zoom: 1.0,
+        sidebar_hovered: false,
         labels: HashMap::new(),
         show_original_names: false,
         renaming: None,
@@ -4660,7 +4681,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             view: state.view,
             row_mode: state.row_mode,
             sidebar_open: state.sidebar_open,
-            sidebar_width: state.sidebar_width,
+            sidebar_width: sidebar::DEFAULT_WIDTH,
             panels_open: [
                 panels.options,
                 panels.snapshots,
@@ -4716,20 +4737,6 @@ fn apply_workspace(
     path: PathBuf,
 ) -> Result<(), String> {
     apply_workspace_state(state, workspace, Some(path))
-}
-
-/// Installs still on one of the old sidebar defaults move to the current
-/// one; an explicitly chosen width is left alone.
-fn normalized_sidebar_width(width: f32) -> f32 {
-    let width = if sidebar::OLD_DEFAULT_WIDTHS
-        .iter()
-        .any(|old| (width - old).abs() < 0.5)
-    {
-        sidebar::DEFAULT_WIDTH
-    } else {
-        width
-    };
-    width.clamp(sidebar::MIN_WIDTH, sidebar::MAX_WIDTH)
 }
 
 /// Apply the durable GUI, snapshot, group and master state of a workspace
@@ -4791,7 +4798,6 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.view = workspace.view.view;
     state.row_mode = workspace.view.row_mode;
     state.sidebar_open = workspace.view.sidebar_open;
-    state.sidebar_width = normalized_sidebar_width(workspace.view.sidebar_width);
     state.sidebar_panels_open = sidebar::PanelsOpen {
         options: workspace.view.panels_open[0],
         snapshots: workspace.view.panels_open[1],
@@ -4803,6 +4809,14 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .view
         .ui_scale
         .clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+    // The scale is derived from the window; a stored value only
+    // covers the frames before the first window-size event.
+    if let Some((_, h)) = state.window_size {
+        if h > 0.0 {
+            state.zoom_factor = 1.0;
+            state.ui_scale = mixer_fit_scale(h, state.row_mode);
+        }
+    }
     state.sel_out = workspace
         .view
         .sel_out
@@ -5109,8 +5123,7 @@ fn workspace_from_legacy(
     workspace.view.view = prefs.view.unwrap_or(View::Mixer);
     workspace.view.sidebar_open = prefs.sidebar_open.unwrap_or(true);
     workspace.view.fx_panel = prefs.fx_panel.unwrap_or(true);
-    workspace.view.sidebar_width =
-        normalized_sidebar_width(prefs.sidebar_width.unwrap_or(sidebar::DEFAULT_WIDTH));
+    workspace.view.sidebar_width = sidebar::DEFAULT_WIDTH;
     if let Some([options, snapshots, groups, layout]) = prefs.panels_open {
         workspace.view.panels_open = [options, snapshots, groups, layout];
     }
@@ -5178,7 +5191,6 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
                     state.current_workspace_path = None;
                     state.workspace_path = None;
                     state.workspace_dirty = false;
-                    state.initial_zoom_pending = false;
                     return;
                 }
             }
@@ -5204,33 +5216,32 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
     // A mock resolves to a temporary path, so reading it cannot touch a
     // real unit's workspace.
     let loaded = workspaces::load(&path).ok();
-    let (workspace, write_now, fresh) = match loaded {
+    let (workspace, write_now) = match loaded {
         Some(workspace)
             if workspace
                 .scene
                 .check_compatible(state.device.canonical_model())
                 .is_ok() =>
         {
-            (workspace, false, false)
+            (workspace, false)
         }
         Some(_) => {
             log::warn!(
                 "current workspace {} belongs to another model; starting a new one",
                 path.display()
             );
-            (new_workspace_for_device(state), true, false)
+            (new_workspace_for_device(state), true)
         }
-        None if state.device.is_mock() => (new_workspace_for_device(state), true, true),
+        None if state.device.is_mock() => (new_workspace_for_device(state), true),
         None => match migrate_workspace(state) {
-            Some(workspace) => (workspace, true, false),
-            None => (new_workspace_for_device(state), true, true),
+            Some(workspace) => (workspace, true),
+            None => (new_workspace_for_device(state), true),
         },
     };
     apply_workspace_gui(state, &workspace);
     state.startup_workspace_scene = Some(workspace.scene.clone());
     state.workspace_path = None;
     state.workspace_dirty = false;
-    state.initial_zoom_pending = fresh;
     state.last_workspace_save = Instant::now();
     state.snapshot_dirty = false;
     if write_now && !state.device.is_mock() {
@@ -5433,7 +5444,19 @@ fn sync_control_room_runtime(state: &mut TotalControl) {
         .outputs()
         .iter()
         .position(|output| output.cue);
-    if let Err(e) = state.device.set_cue_target(control_room_cue_pair(state)) {
+    // The wire carries the slot code (0 = Main Out, 1..4 = Phones
+    // slots), not the pair index: derive it from the assignments.
+    let cue_pair = control_room_cue_pair(state);
+    let cue_code = cue_pair.and_then(|p| {
+        if state.assign.first() == Some(&Some(p)) {
+            Some(0)
+        } else {
+            (2..=5)
+                .find(|&i| state.assign.get(i) == Some(&Some(p)))
+                .map(|i| i - 1)
+        }
+    });
+    if let Err(e) = state.device.set_cue_target_code(cue_code, cue_pair) {
         log::warn!("Could not set the Cue/PFL target: {e}");
     }
     if let Err(e) = state.device.set_pfl_mode(
@@ -6439,7 +6462,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleFxPanel
             | Message::AssignOutput(..)
             | Message::AssignCueTarget(_)
-            | Message::SidebarResize(_)
             | Message::ToggleSidebarPanel(_)
             | Message::WindowSize(..)
             | Message::WindowMoved(..)
@@ -6450,11 +6472,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleFlyout(..)
             | Message::StripClicked(_)
             | Message::StereoLinkChanged(..)
-            | Message::WheelZoom(_)
-            | Message::ZoomIn
-            | Message::ZoomOut
-            | Message::ZoomReset
-            | Message::MonitorSize(_)
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
             | Message::SetSurround51(_)
@@ -6571,24 +6588,81 @@ fn enforce_control_room_stereo(state: &mut TotalControl) {
     }
 }
 
-/// The name a strip shows: the user's label unless "show original names"
-/// is on, else the hardware-derived one the caller built. Also hands the
-/// strip its rename-field state. Every `strip::strip` call goes through
-/// this, after any pair-label joining, so a label replaces the whole
-/// strip name ("AN1/2" -> "Vocals"), not one half of it.
+/// The factory scene for `model`, from the same mock profile the
+/// device builders use. Cached per model: one mock open per model.
+fn factory_scene(model: &str) -> Option<Scene> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<Scene>>>> =
+        std::sync::OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(scene) = cache.get(model) {
+        return scene.clone();
+    }
+    let upper = model.to_ascii_uppercase();
+    let mock = if upper.contains("UCX") {
+        MockDevice::open_ucx()
+    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
+        MockDevice::open_babyface_classic()
+    } else {
+        MockDevice::open_uc()
+    };
+    let scene = mock.ok().map(|device| device.capture_scene());
+    cache.insert(model.to_string(), scene.clone());
+    scene
+}
+
+/// The factory profile name of one channel, by internal index.
+fn factory_channel_name(state: &TotalControl, cid: ChannelId) -> Option<String> {
+    let scene = factory_scene(&state.device.canonical_model())?;
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).map(|c| c.name.clone()),
+        ChannelId::Playback(i) => scene.playbacks.get(i).map(|c| c.name.clone()),
+        ChannelId::Output(i) => scene.outputs.get(i).map(|c| c.name.clone()),
+    }
+}
+
+/// The factory name a strip shows in "orig." mode: the profile name,
+/// pair-joined for a linked pair like the caller-built device name.
+fn factory_strip_name(state: &TotalControl, cid: ChannelId, stereo_linked: bool) -> Option<String> {
+    if !stereo_linked {
+        return factory_channel_name(state, cid);
+    }
+    let right = match cid {
+        ChannelId::Input(i) => ChannelId::Input(i + 1),
+        ChannelId::Playback(i) => ChannelId::Playback(i + 1),
+        ChannelId::Output(i) => ChannelId::Output(i + 1),
+    };
+    let left = factory_channel_name(state, cid)?;
+    let right = factory_channel_name(state, right)?;
+    Some(pair_bus_label(&left, &right))
+}
+
+/// The name a strip shows: the user's label in "cust." mode, the
+/// factory profile name in "orig." mode. Also hands the strip its
+/// rename-field state. Every `strip::strip` call goes through this,
+/// after any pair-label joining, so a label replaces the whole strip
+/// name ("AN1/2" -> "Vocals"), not one half of it.
 fn finish_params<'a>(
     state: &'a TotalControl,
     mut p: strip::StripParams<'a>,
 ) -> strip::StripParams<'a> {
     if !p.name_locked {
-        let label = if p.stereo_linked {
-            user_pair_label(state, p.cid)
+        if state.show_original_names {
+            if let Some(factory) = factory_strip_name(state, p.cid, p.stereo_linked) {
+                p.name = factory;
+            }
         } else {
-            user_label(state, p.cid).map(str::to_string)
-        };
-        if let Some(label) = label {
-            p.name = label;
-            p.name_custom = true;
+            let label = if p.stereo_linked {
+                user_pair_label(state, p.cid)
+            } else {
+                user_label(state, p.cid).map(str::to_string)
+            };
+            if let Some(label) = label {
+                p.name = label;
+                p.name_custom = true;
+            }
         }
     }
     p.renaming = p.renameable && state.renaming == Some(p.cid);
@@ -9200,7 +9274,11 @@ fn notify_rme_page2(state: &mut TotalControl) {
 fn notify_rme_page3(state: &mut TotalControl) {
     let r = state.device.settings().reverb.unwrap_or_default();
     rme_bool(state, "/3/reverbEnable".into(), r.on);
-    rme_value(state, "/3/reverbType".into(), r.kind as f32);
+    rme_value(
+        state,
+        "/3/reverbType".into(),
+        totalcontrol_core::presets::algorithm_leaf_to_wire(r.kind) as f32,
+    );
     rme_value(
         state,
         "/3/reverbPredelay".into(),
@@ -9934,11 +10012,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::EscapePressed
             | Message::WindowResized(_)
             | Message::WindowSize(..)
-            | Message::WheelZoom(_)
-            | Message::ZoomIn
-            | Message::ZoomOut
-            | Message::ZoomReset
-            | Message::MonitorSize(_)
             | Message::CloseRequested
             | Message::WindowClosed(_)
             | Message::Tray(_)
@@ -10017,7 +10090,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::Redo
             | Message::ToggleSidebarPanel(_)
             | Message::ToggleSidebar
-            | Message::SidebarResize(_)
             | Message::SetRowMode(_)
             | Message::DimToggle
             | Message::Dim(_)
@@ -10404,6 +10476,14 @@ fn apply_matrix_cell(state: &mut TotalControl, cid: ChannelId, block: usize, v: 
     let src_parity = channel_parity(cid);
     let pair_start = (block / 2) * 2;
     let send = effective_to_send(state, cid, v);
+    // Mono Mode: the action is valid for the one clicked channel
+    // only, addressed exactly (UCX manual §26.3).
+    if state.matrix_mono {
+        if let Err(e) = state.device.set_matrix_cell(cid, block, send) {
+            fail(state, "set_matrix_cell", &e);
+        }
+        return;
+    }
     match (source_linked, dest_linked) {
         (true, true) => apply_grouped_volume(state, cid, block / 2, v),
         (true, false) => {
@@ -11822,24 +11902,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 fail(state, "switch device", &e);
             }
         }
-        Message::WheelZoom(y) => {
-            // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
-            // hovered scrollable (which iced handles on its own).
-            if state.modifiers.contains(keyboard::Modifiers::CTRL) {
-                zoom(state, if y > 0.0 { ZOOM_STEP } else { -ZOOM_STEP });
-            }
-        }
-        Message::ZoomIn => zoom(state, ZOOM_STEP),
-        Message::ZoomOut => zoom(state, -ZOOM_STEP),
-        Message::ZoomReset => state.ui_scale = theme::SCALE_DEFAULT,
-        Message::MonitorSize(size) => {
-            if std::mem::take(&mut state.initial_zoom_pending) {
-                if let Some(size) = size {
-                    state.ui_scale = initial_zoom_for(size.height);
-                    state.host_dirty = true;
-                }
-            }
-        }
         Message::QuickChannelSelected(cid) => state.quick_channel = cid,
         Message::QuickDestination(cid) => {
             close_top_menus(state);
@@ -11904,6 +11966,22 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
         }
+        Message::WheelZoom(y) => {
+            // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
+            // hovered scrollable (which iced handles on its own). The
+            // factor floors at 1, so zooming out stops at the fit size
+            // and the vertical fill holds; zooming in grows the content
+            // past the window and the page scrolls.
+            let tracked_ctrl = state.modifiers.contains(keyboard::Modifiers::CTRL);
+            let x11_ctrl = x11_ctrl_down();
+            if log_wheel() {
+                eprintln!(
+                    "wheel zoom y={y} tracked_ctrl={tracked_ctrl} x11_ctrl={x11_ctrl} sidebar_hovered={}",
+                    state.sidebar_hovered
+                );
+            }
+            apply_wheel_zoom(state, y, tracked_ctrl || x11_ctrl);
+        }
         Message::WindowSize(w, h) => {
             // The right-hand control strip is never folded by the window
             // width.  A narrow window keeps it visible and the mixer rows
@@ -11911,6 +11989,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // immediately to the left of the panel.  Only the user's own
             // ToggleSidebar may collapse it.
             state.window_size = Some((w, h));
+            if h > 0.0 {
+                state.zoom_factor = 1.0;
+                state.ui_scale = mixer_fit_scale(h, state.row_mode);
+            }
             return update(state, Message::WindowResized(w));
         }
         Message::WindowMoved(x, y) => state.window_position = Some((x, y)),
@@ -12601,13 +12683,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let mut r = state.device.settings().reverb.unwrap_or_default();
                 match field {
                     "on" => r.on = value >= 0.5,
-                    "type" => r.kind = value.round().clamp(0.0, 9.0) as u8,
+                    "type" => {
+                        r.kind = totalcontrol_core::presets::algorithm_wire_to_leaf(
+                            value.round().clamp(0.0, 14.0) as u8,
+                        )
+                    }
                     "predelay" => r.pre_delay_ms = (value * 999.0).round() as u16,
                     "lowcut" => {
                         r.low_cut_hz = (20.0 * 25.0f32.powf(value.clamp(0.0, 1.0))).round() as u16
                     }
                     "highcut" => {
-                        r.high_cut_hz = (5000.0 * 4.0f32.powf(value.clamp(0.0, 1.0))).round() as u16
+                        r.high_cut_hz = (2000.0 * 10.0f32.powf(value.clamp(0.0, 1.0))).round() as u16
                     }
                     "roomscale" => r.room_scale = 0.5 + value.clamp(0.0, 1.0) * 2.5,
                     "attack" => r.attack_ms = (5.0 + value.clamp(0.0, 1.0) * 395.0).round() as u16,
@@ -13843,11 +13929,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ToggleSidebar => {
             state.sidebar_open = !state.sidebar_open;
         }
-        Message::SidebarResize(dx) => {
-            state.sidebar_width =
-                (state.sidebar_width - dx).clamp(sidebar::MIN_WIDTH, sidebar::MAX_WIDTH);
+        Message::SidebarHover(hovered) => state.sidebar_hovered = hovered,
+        Message::SetRowMode(mode) => {
+            state.row_mode = mode;
+            if let Some((_, h)) = state.window_size {
+                if h > 0.0 {
+                    state.zoom_factor = 1.0;
+                    state.ui_scale = mixer_fit_scale(h, mode);
+                }
+            }
         }
-        Message::SetRowMode(mode) => state.row_mode = mode,
         Message::SetSyncDirection(dir) => {
             state.sync_direction = if state.device.needs_scene_restore() {
                 SyncDirection::GuiToDevice
@@ -15162,19 +15253,10 @@ fn handle_global_event(
                     }
                 }
             }
-            // Ctrl+= / Ctrl+- / Ctrl+0 — manual zoom. Accept "=" and "+"
-            // (shifted/unshifted) and "0"; requires Ctrl.
             if modifiers.contains(keyboard::Modifiers::CTRL) {
                 if let Key::Character(c) = &key {
-                    let zoom = match c.as_str() {
-                        "=" | "+" => Some(Message::ZoomIn),
-                        "-" | "_" => Some(Message::ZoomOut),
-                        "0" => Some(Message::ZoomReset),
-                        "," => Some(Message::ToggleSettings),
-                        _ => None,
-                    };
-                    if zoom.is_some() {
-                        return zoom;
+                    if c.as_str() == "," {
+                        return Some(Message::ToggleSettings);
                     }
                 }
             }
@@ -15202,9 +15284,9 @@ fn handle_global_event(
             Some(Message::PointerPressed)
         }
         iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta, .. }) => {
-            // Reported every wheel tick; `update` decides whether it's a
-            // zoom (Ctrl held) or leaves it alone (plain scroll handled by
-            // the widget tree).
+            // Reported every wheel tick; `update` decides whether it
+            // is a Ctrl+wheel zoom-in or leaves it alone (plain scroll
+            // is handled by the widget tree).
             let y = match delta {
                 iced::mouse::ScrollDelta::Lines { y, .. } => y,
                 iced::mouse::ScrollDelta::Pixels { y, .. } => y,
@@ -15277,10 +15359,10 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     let top = top_bar(state);
     let now = Instant::now();
     let fx_width = fx_slot(state, now);
-    let (content, fx_overlay) = match state.view {
-        View::Quick => (quick_view(state), false),
+    let (content, fx_cr_block) = match state.view {
+        View::Quick => (quick_view(state), None),
         View::Mixer => mixer_view(state, fx_width),
-        View::Matrix => (matrix_view(state), false),
+        View::Matrix => (matrix_view(state), None),
     };
 
     // Explicit Fill — a Shrink parent doesn't actually grant a Fill-sized
@@ -15298,26 +15380,26 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     if !state.connected {
         main = main.push(disconnected_banner(state));
     }
-    if fx_overlay {
-        let width = fx_width.unwrap_or(0.0);
-        let panel = container(
-            container(fx_column(state, width))
-                .width(Length::Fixed(width))
+    // The fixed right block (FX column and Control Room) is attached
+    // to the control strip: stacked over the content's right edge, it
+    // slides over the strips when the window is too narrow for both,
+    // and its parts never overlap each other. The block's background
+    // is opaque, so no strip shows through its empty parts.
+    let content: Element<'_, Message> = match fx_cr_block {
+        Some(block) => stack![
+            content,
+            container(block)
+                .width(Length::Fill)
                 .height(Length::Fill)
-                .style(theme::root),
-        )
+                .align_x(iced::Alignment::End)
+                .align_y(iced::Alignment::Start)
+        ]
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(iced::Alignment::End)
-        .align_y(iced::Alignment::Start);
-        main = main.push(
-            stack(vec![content, panel.into()])
-                .width(Length::Fill)
-                .height(Length::Fill),
-        );
-    } else {
-        main = main.push(content);
-    }
+        .into(),
+        None => content,
+    };
+    main = main.push(content);
     if state.show_osc_log {
         main = main.push(osc_log_panel(state));
     }
@@ -15326,12 +15408,14 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     let main = main.width(Length::Fill).height(Length::Fill);
     // TotalMix's own order across the window: mixer, FX column, control
-    // strip. When the mixer cannot shrink far enough, the FX column is
-    // drawn over the rightmost part of the mixer instead of squeezing it.
+    // strip. The mixer view stacks its right block over the content;
+    // the quick view keeps the standalone FX column beside the view.
+    // The matrix view shows neither FX nor Control Room.
     let mut parts = row![main];
-    if let Some(width) = fx_width {
-        if !fx_overlay {
-            parts = parts.push(fx_column(state, width));
+    if state.view == View::Quick {
+        if let Some(width) = fx_width {
+            let top_offset = theme::TOP_BAR_H * state.ui_scale + theme::SPACE_LG;
+            parts = parts.push(fx_column(state, width, top_offset));
         }
     }
     let mut base: Element<'_, Message> = parts
@@ -15562,7 +15646,32 @@ const REVERB_TYPES: [&str; 15] = [
 ];
 
 fn reverb_type_name(kind: u8) -> &'static str {
-    REVERB_TYPES[(kind as usize) % REVERB_TYPES.len()]
+    // `kind` is the model-leaf algorithm index. The pick list uses
+    // the UI/wire ordering, so the name comes through the same
+    // permutation the device register uses.
+    let ui = totalcontrol_core::presets::algorithm_leaf_to_wire(kind) as usize;
+    REVERB_TYPES[ui % REVERB_TYPES.len()]
+}
+
+/// The parameter set an algorithm shows, by leaf index. Leaf 4 is
+/// Envelope and leaf 5 is Gated in both generations; leaf 6 is Space
+/// in the 15-name generation and Classic in the 7-name generation,
+/// with the same parameter set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReverbKindClass {
+    Rooms,
+    Envelope,
+    Gated,
+    Space,
+}
+
+fn reverb_kind_class(kind: u8) -> ReverbKindClass {
+    match kind {
+        4 => ReverbKindClass::Envelope,
+        5 => ReverbKindClass::Gated,
+        6 => ReverbKindClass::Space,
+        _ => ReverbKindClass::Rooms,
+    }
 }
 
 const ECHO_TYPES: [&str; 3] = ["Stereo Echo", "Stereo Cross", "Pong Echo"];
@@ -15649,6 +15758,7 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
                     arc_from_center: true,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -15949,7 +16059,7 @@ fn workspace_confirm_modal(state: &TotalControl) -> Element<'_, Message> {
 /// The top-bar Workspace menu.  The file dialogs use the remembered
 /// workspace folder, defaulting to the user's Documents directory.
 fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let text_size = theme::TEXT_DIALOG * scale;
     let item = |label: &'static str, message: Message| {
         iced::widget::button(strip::left_label_wide(label, text_size))
@@ -15997,7 +16107,7 @@ fn control_room_available(state: &TotalControl) -> bool {
 /// The top-bar Options menu.  Root groups the device audio configuration,
 /// app-level settings, Control Room settings and the Reset Mix submenu.
 fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let text_size = theme::TEXT_DIALOG * scale;
     let item = |label: String, message: Message, enabled: bool| {
         let button = iced::widget::button(strip::left_label_wide(label, text_size))
@@ -17305,7 +17415,7 @@ impl std::fmt::Display for NominalRate {
 /// The sidebar's current width on screen, open or folded.
 pub(crate) fn sidebar_px(state: &TotalControl) -> f32 {
     let logical = if state.sidebar_open {
-        state.sidebar_width
+        sidebar::DEFAULT_WIDTH
     } else {
         sidebar::COLLAPSED_WIDTH
     };
@@ -17693,6 +17803,7 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
             scale,
             (-5.0, pitch_slider_max(state)),
             internal,
+            state.modifiers,
             Message::PitchChanged,
             || Message::PitchChanged(0.0),
         );
@@ -18733,23 +18844,34 @@ const WORKSPACE_SCROLL_ID: &str = "workspace-page";
 /// Wraps a view's body in the root background, filling the window, with a
 /// vertical scrollbar for when the stacked sections (or the matrix grid)
 /// don't fit the window height.
-fn page<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn page<'a>(
+    body: impl Into<Element<'a, Message>>,
+    show_h_scroll: bool,
+    right_pad: f32,
+) -> Element<'a, Message> {
+    // One scroll area for the whole view.  A narrow window must not
+    // squeeze any row out of the layout: the three mixer rows scroll
+    // horizontally together, with the scrollbar at the bottom, and
+    // vertically when the content is taller than the window. The
+    // horizontal bar exists only when the body is wider than the
+    // viewport; the extra bottom padding keeps it off the strips.
+    let direction = if show_h_scroll {
+        scrollable::Direction::Both {
+            vertical: theme::thin_scrollbar(),
+            horizontal: theme::thin_scrollbar(),
+        }
+    } else {
+        scrollable::Direction::Vertical(theme::thin_scrollbar())
+    };
     mouse_area(
         container(
-            // One scroll area for the whole view.  A narrow window must not
-            // squeeze any row out of the layout: the three mixer rows scroll
-            // horizontally together, with the scrollbar at the bottom, and
-            // vertically when the content is taller than the window.
             scrollable(body)
                 .id(WORKSPACE_SCROLL_ID)
                 .on_scroll(|viewport| {
                     let offset = viewport.absolute_offset();
                     Message::WorkspaceScrolled(offset.x, offset.y)
                 })
-                .direction(scrollable::Direction::Both {
-                    vertical: theme::thin_scrollbar(),
-                    horizontal: theme::thin_scrollbar(),
-                })
+                .direction(direction)
                 .width(Length::Fill)
                 // Fill the window, not the content height: this keeps the
                 // horizontal scrollbar pinned to the bottom of the window
@@ -18758,7 +18880,12 @@ fn page<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
                 .style(theme::scrollable),
         )
         .style(theme::root)
-        .padding([theme::SPACE_LG, theme::SPACE_XL])
+        .padding(iced::Padding {
+            top: theme::SPACE_LG,
+            bottom: theme::SPACE_LG * 2.0,
+            left: theme::SPACE_XL,
+            right: right_pad,
+        })
         .width(Length::Fill)
         .height(Length::Fill),
     )
@@ -18896,8 +19023,8 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     },)
     .style(theme::pick_list)
     .menu_style(theme::menu)
-    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-    .text_size(theme::TEXT_MD * scale);
+    .padding([theme::SPACE_SM * menu_scale(state), theme::SPACE_MD * menu_scale(state)])
+    .text_size(theme::TEXT_MD * menu_scale(state));
     // A present-but-incompatible unit is flagged; hovering explains why.
     let picker: Element<'_, Message> = if current_incompatible {
         crate::widgets::strip::hint(picker, "incompatible driver", scale)
@@ -18940,8 +19067,8 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
                 )
                 .style(theme::pick_list)
                 .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                .text_size(theme::TEXT_MD * scale),
+                .padding([theme::SPACE_SM * menu_scale(state), theme::SPACE_MD * menu_scale(state)])
+                .text_size(theme::TEXT_MD * menu_scale(state)),
             );
     }
 
@@ -19616,40 +19743,142 @@ fn apply_pending_resize(state: &mut TotalControl) {
 /// window that fits everything at 80 % from being any smaller.
 pub(crate) const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
 
-/// The sidebar scales with the zoom only up to this: it is a column of
-/// small controls, and at the strips' 175 % it was as wide as half a
-/// small window for no gain.
-const SIDEBAR_SCALE_MAX: f32 = 1.25;
-/// A starting zoom for a monitor of `height` logical pixels (the OS scale
-/// factor is already in it): 100 % at 1080p and below, more on bigger
-/// screens, where the 10-13 px text is small. Only used at the first
-/// launch; the user's choice is remembered after that.
-pub(crate) fn initial_zoom_for(height: f32) -> f32 {
-    if height >= 2000.0 {
-        1.5
-    } else if height >= 1300.0 {
-        1.25
-    } else if height >= 1100.0 {
-        1.1
-    } else {
-        theme::SCALE_DEFAULT
+/// The section-header line height at scale 1: the larger of its text
+/// box (`TEXT_MD` at the default 1.3 line height) and its 12 px tick
+/// block.
+const SECTION_HEADER_H: f32 = 17.0;
+
+/// The UI scale that makes the mixer fill `window_h` exactly: the
+/// scaled components (top bar, section headers, strip rows) grow with
+/// the scale, the gaps and page padding do not. Clamped to
+/// `SCALE_MIN..SCALE_MAX`; below the minimum full height the page
+/// scrolls vertically, above the maximum extra window height stays
+/// empty below the mixer.
+pub(crate) fn mixer_fit_scale(window_h: f32, row_mode: RowMode) -> f32 {
+    let (scaled_at_one, fixed) = match row_mode {
+        RowMode::Two => (
+            theme::TOP_BAR_H + 2.0 * SECTION_HEADER_H + 2.0 * strip::STRIP_H,
+            6.0 * theme::SPACE_LG,
+        ),
+        RowMode::Three | RowMode::Auto => (
+            theme::TOP_BAR_H + 3.0 * SECTION_HEADER_H + 3.0 * strip::STRIP_H,
+            8.0 * theme::SPACE_LG,
+        ),
+    };
+    ((window_h - fixed) / scaled_at_one).clamp(theme::SCALE_MIN, theme::SCALE_MAX)
+}
+
+/// The scale the sidebar draws at: its own independent zoom, changed
+/// only by Ctrl+wheel over the sidebar, never by a window resize.
+pub(crate) fn sidebar_scale(state: &TotalControl) -> f32 {
+    state.sidebar_zoom
+}
+
+/// The scale menus draw at: the fit scale without any Ctrl+wheel
+/// factor. Menus neither grow nor shrink with wheel zoom; they still
+/// follow the window-fit scale. A user font setting replaces this
+/// derivation later.
+pub(crate) fn menu_scale(state: &TotalControl) -> f32 {
+    match state.window_size {
+        Some((_, h)) if h > 0.0 => mixer_fit_scale(h, state.row_mode),
+        _ => theme::SCALE_DEFAULT,
     }
 }
 
-/// The scale the sidebar draws at: the zoom, capped (`SIDEBAR_SCALE_MAX`).
-pub(crate) fn sidebar_scale(state: &TotalControl) -> f32 {
-    state.ui_scale.min(SIDEBAR_SCALE_MAX)
+/// Whether the Control key is physically down right now, asked from
+/// the X server. Wheel events reach an unfocused window, but modifier
+/// events only reach the focused one, so the tracked modifier state
+/// cannot observe a Ctrl press made while another app is focused.
+/// XWayland's keymap reflects the physical keys. `false` when no X
+/// server answers; the tracked state remains the fallback.
+#[cfg(target_os = "linux")]
+fn x11_ctrl_down() -> bool {
+    use x11rb::protocol::xproto::ConnectionExt;
+    struct X11Keys {
+        conn: x11rb::rust_connection::RustConnection,
+        control: Vec<u8>,
+    }
+    static CELL: std::sync::OnceLock<std::sync::Mutex<Option<X11Keys>>> =
+        std::sync::OnceLock::new();
+    let cell = CELL.get_or_init(|| {
+        let init = (|| {
+            let (conn, _) = x11rb::rust_connection::RustConnection::connect(None)
+                .or_else(|_| x11rb::rust_connection::RustConnection::connect(Some(":0")))
+                .ok()?;
+            let mapping = conn.get_modifier_mapping().ok()?.reply().ok()?;
+            let per = mapping.keycodes_per_modifier() as usize;
+            if per == 0 || mapping.keycodes.len() < 3 * per {
+                return None;
+            }
+            // Modifier index 2 is Control (Shift, Lock, Control, ...).
+            let control = mapping.keycodes[2 * per..3 * per]
+                .iter()
+                .copied()
+                .filter(|kc| *kc != 0)
+                .collect();
+            Some(X11Keys { conn, control })
+        })();
+        std::sync::Mutex::new(init)
+    });
+    let Ok(mut guard) = cell.lock() else {
+        return false;
+    };
+    let Some(keys) = guard.as_mut() else {
+        return false;
+    };
+    let Ok(cookie) = x11rb::protocol::xproto::ConnectionExt::query_keymap(&keys.conn) else {
+        return false;
+    };
+    let Ok(reply) = cookie.reply() else {
+        return false;
+    };
+    keys.control
+        .iter()
+        .any(|kc| reply.keys[(kc / 8) as usize] >> (kc % 8) & 1 == 1)
 }
 
-/// How much one zoom step changes `ui_scale` (a Ctrl+molette notch, or one
-/// Ctrl+= / Ctrl+- press). The scale is decoupled from window size — fixed
-/// geometry, rows and pages scroll — so this is the only thing that moves it.
-const ZOOM_STEP: f32 = 0.1;
+#[cfg(not(target_os = "linux"))]
+fn x11_ctrl_down() -> bool {
+    false
+}
 
-/// Moves `ui_scale` by `delta`, clamped to the manual-zoom range
-/// (`SCALE_MIN`..`SCALE_MAX`). `ZoomReset` sets `SCALE_DEFAULT` directly.
-fn zoom(state: &mut TotalControl, delta: f32) {
-    state.ui_scale = (state.ui_scale + delta).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+/// One Ctrl+wheel step, with the Ctrl state passed in explicitly so
+/// tests do not depend on the physical keyboard. Over the sidebar it
+/// zooms the sidebar only; elsewhere it zooms the mixer from its fit
+/// size. The mixer factor floors at 1, so zooming out stops at the
+/// fit size and the vertical fill holds.
+fn apply_wheel_zoom(state: &mut TotalControl, y: f32, ctrl: bool) {
+    if !ctrl {
+        return;
+    }
+    if state.sidebar_hovered {
+        let zoom = if y > 0.0 {
+            state.sidebar_zoom * 1.05
+        } else {
+            state.sidebar_zoom / 1.05
+        };
+        state.sidebar_zoom = zoom.clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+    } else {
+        let factor = if y > 0.0 {
+            state.zoom_factor * 1.05
+        } else {
+            state.zoom_factor / 1.05
+        };
+        state.zoom_factor = factor.clamp(1.0, 3.0);
+        if let Some((_, h)) = state.window_size {
+            if h > 0.0 {
+                let fit = mixer_fit_scale(h, state.row_mode);
+                state.ui_scale =
+                    (fit * state.zoom_factor).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+            }
+        }
+    }
+}
+
+/// Unfocused-wheel diagnostics, on with `TOTALCONTROL_LOG_WHEEL=1`.
+fn log_wheel() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TOTALCONTROL_LOG_WHEEL").is_some())
 }
 
 /// A strip's on-screen width at the current zoom, matching whatever
@@ -19849,14 +20078,6 @@ fn fx_slot(state: &TotalControl, now: Instant) -> Option<f32> {
         }
         None => state.show_fx_panel.then_some(FX_W * state.ui_scale),
     }
-}
-
-/// How much of the main area the FX column reserves. It grows to the
-/// column's full extent while the mixer has slack, stays pinned at the
-/// mixer's natural width while the column slides over it, and reaches zero
-/// once the mixer itself has to scroll.
-fn fx_reserve(main_space: f32, natural_width: f32, fx_extent: f32) -> f32 {
-    (main_space - natural_width).clamp(0.0, fx_extent)
 }
 
 /// Route is rendered as a Stack overlay, so its row needs the strip's
@@ -20211,6 +20432,7 @@ fn settings_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::PHANTOM),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale,
@@ -20405,6 +20627,7 @@ fn settings_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers: p.modifiers,
                     scale,
@@ -20448,6 +20671,7 @@ fn settings_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -20557,6 +20781,7 @@ fn settings_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -20689,6 +20914,7 @@ fn settings_popover(
                 arc_from_center: false,
                 level_arc_color: Some(theme::PHANTOM),
                 interactive: true,
+                wheel_step: None,
                 log_scale: false,
                 modifiers,
                 scale,
@@ -20844,6 +21070,7 @@ fn dynamics_popover(
             arc_from_center: range.0 < 0.0,
             level_arc_color: Some(colour),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale: ds,
@@ -21188,6 +21415,7 @@ fn trim_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::text_primary()),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale,
@@ -21353,6 +21581,7 @@ fn eq_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::eq_band()[band]),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
@@ -21386,6 +21615,7 @@ fn eq_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: true,
                     modifiers,
                     scale: eq_scale,
@@ -21419,6 +21649,7 @@ fn eq_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
@@ -21488,6 +21719,7 @@ fn eq_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::text_primary()),
             interactive: true,
+            wheel_step: None,
             log_scale: true,
             modifiers,
             scale: eq_scale,
@@ -21609,17 +21841,20 @@ const FX_HEADER_H: f32 = 36.0;
 const FX_TYPE_H: f32 = 31.5;
 /// Reverb controls: three rows of two knob columns plus the volume fader,
 /// which spans the first two rows.
-const FX_REV_CONTROLS_H: f32 = 247.5;
+const FX_REV_CONTROLS_H: f32 = 208.0;
 /// The Reverb panel's tail. This is the type-specific parameter band:
 /// `Envelope` puts attack, hold and release here, `Gated` hold and release,
 /// the Space types reverb time and high damp. It stays reserved and empty
 /// until those registers are known (`docs/work/UCX-OPEN-ITEMS.md`).
 const FX_REV_TAIL_H: f32 = 98.0;
-/// Echo controls: four rows plus the high-cut picker.
-const FX_ECHO_CONTROLS_H: f32 = 360.0;
-/// Row pitch: 70 px at RME scale. Each row owns a whole pitch, so the
-/// rhythm holds whatever the label's font metrics turn out to be.
-const FX_ROW_H: f32 = 78.75;
+/// Echo controls: delay, delay BPM, feedback, high-cut picker, width,
+/// plus the volume fader column and the meter pair.
+const FX_ECHO_CONTROLS_H: f32 = 300.0;
+/// Row pitch, compressed from the RME 78.75 so both panels together
+/// fit the two-row sources height with no scrolling. Each row owns a
+/// whole pitch, so the rhythm holds whatever the label's font metrics
+/// turn out to be.
+const FX_ROW_H: f32 = 68.0;
 /// FX knobs use the house knob size — the same 42 px face as a channel's
 /// balance knob. They are only scaled down where a row needs more of them
 /// than the width holds.
@@ -21629,13 +21864,38 @@ const FX_KNOB: f32 = 1.0;
 const FX_KNOBS_W: f32 = 120.0;
 const FX_FADER_W: f32 = 56.0;
 
-fn fx_column(state: &TotalControl, width: f32) -> Element<'_, Message> {
+/// The FX column's height at `scale`: exactly two strip rows with
+/// their section headers and gaps, in every row mode. In three-row
+/// mode that is the sources area (hardware inputs over software
+/// playback), so the column ends above the hardware-outputs row. In
+/// two-row mode it is the whole mixer height (sources over outputs),
+/// so the column always spans two strips and nothing below it shows.
+fn fx_panel_height(scale: f32) -> f32 {
+    2.0 * SECTION_HEADER_H * scale + 2.0 * strip::STRIP_H * scale + 3.0 * theme::SPACE_LG
+}
+
+/// The empty height left inside the FX column at `scale` once both
+/// panels take their measured bands. The echo band absorbs it, so the
+/// echo panel's bottom edge lands exactly on the column's bottom:
+/// no slack, and no grey area below the panel.
+fn fx_echo_fill(scale: f32) -> f32 {
+    let content = (2.0 * (FX_HEADER_H + FX_TYPE_H)
+        + FX_REV_CONTROLS_H
+        + FX_REV_TAIL_H
+        + FX_ECHO_CONTROLS_H
+        + theme::SPACE_SM)
+        * scale;
+    (fx_panel_height(scale) - content).max(0.0)
+}
+
+fn fx_column(state: &TotalControl, width: f32, top_offset: f32) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let full = FX_W * scale;
+    let panel_h = fx_panel_height(scale) + theme::SPACE_MD * scale;
     let body = column![reverb_panel(state, scale), echo_panel(state, scale)]
         .spacing(theme::SPACE_SM * scale);
-    // The two panels together are 840 px tall, short enough for the default
-    // window; the scrollable is the safety net for a squeezed one.
+    // The two panels together fill the two-strip height (the echo
+    // band absorbs the remainder); the scrollable is the safety net.
     let column = container(
         scrollable(body)
             .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
@@ -21644,14 +21904,21 @@ fn fx_column(state: &TotalControl, width: f32) -> Element<'_, Message> {
             .height(Length::Fill),
     )
     .width(Length::Fixed(full))
-    .height(Length::Fill)
+    .height(Length::Fixed(panel_h))
     .padding(iced::Padding {
         top: theme::SPACE_MD * scale,
         ..iced::Padding::ZERO
     });
+    // The column ends at the panel bottom: nothing extends below it
+    // into the outputs row (in overlay placement the wrapper below
+    // carries the root background only behind this height).
     container(column)
         .width(Length::Fixed(width.max(0.0)))
-        .height(Length::Fill)
+        .height(Length::Fixed(top_offset + panel_h))
+        .padding(iced::Padding {
+            top: top_offset,
+            ..iced::Padding::ZERO
+        })
         .clip(true)
         .into()
 }
@@ -21770,6 +22037,31 @@ fn fx_type_row(picker: Element<'static, Message>, scale: f32) -> Element<'static
 /// two function pointers build the bus message, so Reverb and Echo share
 /// this instead of keeping a copy each.
 #[allow(clippy::too_many_arguments)]
+/// A frequency readout in kHz when it reaches four digits: `18000`
+/// reads `18k`, `11900` reads `11.9k`.
+fn fx_hz_label(hz: f32) -> String {
+    if hz >= 1000.0 {
+        let k = hz / 1000.0;
+        if (k * 10.0).fract() == 0.0 {
+            format!("{}k", k.round() as i32)
+        } else {
+            format!("{k:.1}k")
+        }
+    } else {
+        format!("{}", hz.round() as i32)
+    }
+}
+
+/// FX width readout, TotalMix's own format: two decimals, an explicit
+/// `+` above zero, no sign at zero (`+0.60`, `0.00`).
+fn fx_width_label(v: f32) -> String {
+    if v > 0.0 {
+        format!("+{v:.2}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
 fn fx_knob_cell<'a, T: Copy + 'static>(
     label: &'static str,
     value: f32,
@@ -21793,6 +22085,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         arc_from_center: range.0 < 0.0,
         level_arc_color: Some(colour),
         interactive: true,
+        wheel_step: None,
         log_scale: log,
         modifiers,
         scale: FX_KNOB * scale,
@@ -21824,51 +22117,8 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
     .into()
 }
 
-fn fx_delay_cell(
-    echo: Echo,
-    scale: f32,
-    modifiers: iced::keyboard::Modifiers,
-) -> Element<'static, Message> {
-    let delay_s = echo.delay_ms as f32 / 1000.0;
-    let bpm = 60_000.0 / echo.delay_ms.max(1) as f32;
-    let knob = fx_knob_cell(
-        "delay time",
-        delay_s,
-        (0.01, 2.0),
-        format!("{delay_s:.2}"),
-        theme::KNOB_GREEN,
-        true,
-        0.6,
-        echo,
-        Message::EchoChanged,
-        |e, v| e.delay_ms = (v * 1000.0).round().clamp(10.0, 2_000.0) as u16,
-        modifiers,
-        scale,
-    );
-    iced::widget::stack![
-        container(knob).width(Length::Fill),
-        container(
-            text(format!("{bpm:.0}"))
-                .size(theme::TEXT_XS * scale)
-                .color(theme::text_sec())
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::Alignment::End)
-        .align_y(iced::Alignment::End)
-        .padding(iced::Padding {
-            right: theme::SPACE_TIGHT * scale,
-            bottom: 18.0 * scale,
-            ..iced::Padding::ZERO
-        }),
-    ]
-    .height(Length::Fixed(FX_ROW_H * scale))
-    .width(Length::Fill)
-    .into()
-}
-
 fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message> {
-    let bar_h = 230.0 * scale;
+    let bar_h = (FX_ECHO_CONTROLS_H - 44.0) * scale;
     let bar_w = 14.0 * scale;
     let bus = state.meter_bus.clone();
     let bar = move |i: usize| -> Element<'static, Message> {
@@ -22010,10 +22260,86 @@ fn fx_param_row<'a>(cells: Vec<Element<'a, Message>>, scale: f32) -> Element<'a,
         .into()
 }
 
+/// A vertical volume slider for an FX section, spanning the first
+/// two knob rows: track, then the dB value and `volume` caption below
+/// it, as in TotalMix. `db` is in -30..+6 dB; the fader runs on linear
+/// amplitude 0..2 like the strip FX fader, at the trim fader's smaller
+/// body scale. The channel is orange only while the effect is on.
+/// Double-click does nothing: knob-style reset does not apply here.
+fn fx_volume_slider<'a>(
+    db: f32,
+    on: bool,
+    colour: Color,
+    modifiers: iced::keyboard::Modifiers,
+    scale: f32,
+    on_change: impl Fn(f32) -> Message + 'static,
+) -> Element<'a, Message> {
+    let on_change: std::rc::Rc<dyn Fn(f32) -> Message> = std::rc::Rc::new(on_change);
+    let to_db = |v: f32| {
+        if v <= 0.0 {
+            -30.0
+        } else {
+            (20.0 * v.log10()).clamp(-30.0, 6.0)
+        }
+    };
+    let press = on_change.clone();
+    let drag = on_change.clone();
+    let slider = fader::fader(fader::Fader {
+        value: 10f32.powf(db / 20.0).clamp(0.0, 2.0),
+        range: (0.0, 2.0),
+        default_value: 1.0,
+        meter: fader::MeterFrame::still(0.0),
+        meter_available: false,
+        meter2: None,
+        meter2_available: false,
+        bus: None,
+        meter_trim: 0.0,
+        height: (2.0 * FX_ROW_H - 34.0) * scale,
+        top_inset: 0.0,
+        show_meter: false,
+        fill: colour,
+        slot_w: fader::FX_SLOT_W,
+        meter_bg: if on {
+            theme::PHANTOM
+        } else {
+            theme::METER_WELL
+        },
+        reserved_right: 0.0,
+        columns: None,
+        modifiers,
+        scale: scale * fader::FX_FADER_SCALE,
+        show_track: true,
+        label: None,
+        label_color: theme::text_sec(),
+        compact_width: 26.0,
+        on_press: Box::new(move |v, _| press(to_db(v))),
+        on_drag: Box::new(move |v| drag(to_db(v))),
+        on_release: Box::new(|| Message::Tick),
+        on_reset: Box::new(|| Message::Tick),
+        on_select: None,
+        cap_tint: None,
+        click_selects: false,
+    });
+    column![
+        slider,
+        text(format!("{db:+.1}"))
+            .size(theme::TEXT_XS * scale)
+            .color(theme::text_sec()),
+        text("volume")
+            .size(theme::TEXT_XS * scale)
+            .color(theme::text_sec()),
+    ]
+    .spacing(theme::SPACE_TIGHT * scale)
+    .align_x(iced::Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
 fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let r = state.device.settings().reverb.unwrap_or_default();
     let modifiers = state.modifiers;
     let colour = theme::KNOB_BLUE;
+    let class = reverb_kind_class(r.kind);
 
     let header = fx_header_row(
         "reverb",
@@ -22029,7 +22355,8 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 .collect::<Vec<_>>(),
             Some(reverb_type_name(r.kind).to_string()),
             move |name| {
-                let kind = REVERB_TYPES.iter().position(|n| *n == name).unwrap_or(0) as u8;
+                let ui = REVERB_TYPES.iter().position(|n| *n == name).unwrap_or(0) as u8;
+                let kind = totalcontrol_core::presets::algorithm_wire_to_leaf(ui);
                 Message::ReverbChanged(Reverb { kind, ..r })
             },
         )
@@ -22057,20 +22384,45 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             modifiers,
             scale,
         ),
-        fx_knob_cell(
-            "room scale",
-            r.room_scale,
-            (0.5, 3.0),
-            format!("{:.2}", r.room_scale),
-            colour,
-            false,
-            1.5,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.room_scale = v,
-            modifiers,
-            scale,
-        ),
+        // Room scale shows for the room algorithms. Envelope and
+        // Gated hide it and keep its slot. Space shows reverb time
+        // in its place.
+        match class {
+            ReverbKindClass::Rooms => fx_knob_cell(
+                "room scale",
+                r.room_scale,
+                (0.5, 3.0),
+                format!("{:.2}", r.room_scale),
+                colour,
+                false,
+                1.5,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.room_scale = v,
+                modifiers,
+                scale,
+            ),
+            ReverbKindClass::Space => fx_knob_cell(
+                "time",
+                r.reverb_time_ds as f32 / 10.0,
+                (0.1, 5.0),
+                format!("{:.1}", r.reverb_time_ds as f32 / 10.0),
+                colour,
+                false,
+                3.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.reverb_time_ds = (v * 10.0).round().clamp(1.0, 50.0) as u16,
+                modifiers,
+                scale,
+            ),
+            ReverbKindClass::Envelope | ReverbKindClass::Gated => container(
+                iced::widget::Space::new().height(Length::Fixed(FX_ROW_H * scale)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(FX_ROW_H * scale))
+            .into(),
+        },
         scale,
     );
     let row2 = fx_row(
@@ -22088,20 +22440,38 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             modifiers,
             scale,
         ),
-        fx_knob_cell(
-            "high cut",
-            r.high_cut_hz as f32,
-            (5_000.0, 20_000.0),
-            format!("{}", r.high_cut_hz),
-            colour,
-            true,
-            11_900.0,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.high_cut_hz = v.round() as u16,
-            modifiers,
-            scale,
-        ),
+        // Space shows high damp in place of high cut.
+        if class == ReverbKindClass::Space {
+            fx_knob_cell(
+                "high damp",
+                r.high_damp_hz as f32,
+                (2_000.0, 20_000.0),
+                fx_hz_label(r.high_damp_hz as f32),
+                colour,
+                true,
+                18_000.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.high_damp_hz = v.round().clamp(2_000.0, 20_000.0) as u16,
+                modifiers,
+                scale,
+            )
+        } else {
+            fx_knob_cell(
+                "high cut",
+                r.high_cut_hz as f32,
+                (2_000.0, 20_000.0),
+                fx_hz_label(r.high_cut_hz as f32),
+                colour,
+                true,
+                11_900.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.high_cut_hz = v.round() as u16,
+                modifiers,
+                scale,
+            )
+        },
         scale,
     );
     let row3 = fx_row(
@@ -22121,39 +22491,30 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         ),
         fx_knob_cell(
             "width",
-            r.width,
-            (0.0, 100.0),
-            format!("{:.0}", r.width),
+            r.width / 100.0,
+            (0.0, 1.0),
+            fx_width_label(r.width / 100.0),
             colour,
             false,
-            52.0,
+            0.6,
             r,
             Message::ReverbChanged,
-            |r, v| r.width = v,
+            |r, v| r.width = (v * 100.0).clamp(0.0, 100.0),
             modifiers,
             scale,
         ),
         scale,
     );
 
-    let volume = fx_row_one(
-        fx_knob_cell(
-            "volume",
-            r.volume_db,
-            (-30.0, 6.0),
-            format!("{:+.1}", r.volume_db),
-            colour,
-            false,
-            -15.8,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.volume_db = v,
-            modifiers,
-            scale,
-        ),
+    let volume = fx_volume_slider(
+        r.volume_db,
+        r.on,
+        colour,
+        modifiers,
         scale,
+        move |db| Message::ReverbChanged(Reverb { volume_db: db, ..r }),
     );
-    let volume_column = column![iced::widget::Space::new().height(Length::Fill), volume]
+    let volume_column = column![volume]
         .height(Length::Fixed(FX_REV_CONTROLS_H * scale))
         .width(Length::Fill);
 
@@ -22169,11 +22530,11 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     );
 
     // The band under the knob rows carries the selected type's own
-    // parameters: Attack/Hold/Release for Envelope (`0x3c05..0x3c07`),
-    // Hold/Release for Gated, Reverb Time/High Damp for Space
-    // (`0x3c09`, `0x3c0a`).
-    let tail: Element<'static, Message> = match r.kind {
-        12 => fx_param_row(
+    // parameters: Attack/Hold/Release for Envelope (`0x3c05..0x3c07`)
+    // and Hold/Release for Gated. Space/Classic carries its time and
+    // high damp in the main rows instead, so its band stays empty.
+    let tail: Element<'static, Message> = match class {
+        ReverbKindClass::Envelope => fx_param_row(
             vec![
                 fx_knob_cell(
                     "attack",
@@ -22220,7 +22581,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             ],
             scale,
         ),
-        13 => fx_param_row(
+        ReverbKindClass::Gated => fx_param_row(
             vec![
                 fx_knob_cell(
                     "hold",
@@ -22247,39 +22608,6 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                     r,
                     Message::ReverbChanged,
                     |r, v| r.release_ms = v.round().clamp(5.0, 500.0) as u16,
-                    modifiers,
-                    scale,
-                ),
-            ],
-            scale,
-        ),
-        14 => fx_param_row(
-            vec![
-                fx_knob_cell(
-                    "reverb time",
-                    r.reverb_time_ds as f32 / 10.0,
-                    (0.1, 9.9),
-                    format!("{:.1}", r.reverb_time_ds as f32 / 10.0),
-                    colour,
-                    false,
-                    2.0,
-                    r,
-                    Message::ReverbChanged,
-                    |r, v| r.reverb_time_ds = (v * 10.0).round().clamp(1.0, 99.0) as u16,
-                    modifiers,
-                    scale,
-                ),
-                fx_knob_cell(
-                    "high damp",
-                    r.high_damp_hz as f32,
-                    (200.0, 20_000.0),
-                    format!("{}", r.high_damp_hz),
-                    colour,
-                    true,
-                    12_000.0,
-                    r,
-                    Message::ReverbChanged,
-                    |r, v| r.high_damp_hz = v.round().clamp(200.0, 20_000.0) as u16,
                     modifiers,
                     scale,
                 ),
@@ -22333,7 +22661,46 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     );
 
-    let row1 = fx_delay_cell(e, scale, modifiers);
+    // Delay time and its BPM equivalent are two knobs on one coupled
+    // parameter: either writes delay_ms, the only value the device
+    // knows. TotalMix couples them in its UI; here the GUI must, so
+    // both knobs read back from the same stored delay.
+    let delay_s = e.delay_ms as f32 / 1000.0;
+    let bpm = 60_000.0 / e.delay_ms.max(1) as f32;
+    let row1 = fx_row_one(
+        fx_knob_cell(
+            "delay time",
+            delay_s,
+            (0.2, 2.0),
+            format!("{delay_s:.2}"),
+            colour,
+            true,
+            0.6,
+            e,
+            Message::EchoChanged,
+            |e, v| e.delay_ms = (v * 1000.0).round().clamp(200.0, 2_000.0) as u16,
+            modifiers,
+            scale,
+        ),
+        scale,
+    );
+    let row_bpm = fx_row_one(
+        fx_knob_cell(
+            "delay bpm",
+            bpm,
+            (30.0, 300.0),
+            format!("{bpm:.0}"),
+            colour,
+            false,
+            100.0,
+            e,
+            Message::EchoChanged,
+            |e, v| e.delay_ms = (60_000.0 / v).round().clamp(200.0, 2_000.0) as u16,
+            modifiers,
+            scale,
+        ),
+        scale,
+    );
     let row2 = fx_row_one(
         fx_knob_cell(
             "feedback",
@@ -22354,15 +22721,15 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let row3 = fx_row_one(
         fx_knob_cell(
             "width",
-            e.width,
-            (0.0, 100.0),
-            format!("{:.0}", e.width),
+            e.width / 100.0,
+            (0.0, 1.0),
+            fx_width_label(e.width / 100.0),
             colour,
             false,
-            100.0,
+            0.6,
             e,
             Message::EchoChanged,
-            |e, v| e.width = v,
+            |e, v| e.width = (v * 100.0).clamp(0.0, 100.0),
             modifiers,
             scale,
         ),
@@ -22372,23 +22739,6 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .get(e.high_cut as usize)
         .copied()
         .unwrap_or("Off");
-    let row4 = fx_row_one(
-        fx_knob_cell(
-            "vol.",
-            e.volume_db,
-            (-30.0, 6.0),
-            format!("{:+.1}", e.volume_db),
-            colour,
-            false,
-            -10.0,
-            e,
-            Message::EchoChanged,
-            |e, v| e.volume_db = v,
-            modifiers,
-            scale,
-        ),
-        scale,
-    );
     let high_cut = container(
         row![
             text("HC")
@@ -22420,12 +22770,24 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     .align_x(iced::Alignment::Center)
     .padding([0.0, theme::SPACE_SM * scale]);
 
-    let knobs = column![row1, row2, row3, row4, high_cut]
+    // RME order in the knob column: delay, feedback, HC picker, width.
+    // The volume slider sits beside the first two rows; the FX meters
+    // keep the right-hand column.
+    let knobs = column![row1, row_bpm, row2, high_cut, row3]
         .spacing(0.0)
-        .width(Length::Fixed(100.0 * scale));
-    let meters = container(fx_meter_column(state, scale)).width(Length::Fixed(60.0 * scale));
+        .width(Length::Fixed(78.0 * scale));
+    let slider = container(fx_volume_slider(
+        e.volume_db,
+        e.on,
+        colour,
+        modifiers,
+        scale,
+        move |db| Message::EchoChanged(Echo { volume_db: db, ..e }),
+    ))
+    .width(Length::Fixed(32.0 * scale));
+    let meters = container(fx_meter_column(state, scale)).width(Length::Fixed(50.0 * scale));
     let controls = container(
-        row![knobs, meters]
+        row![knobs, slider, meters]
             .spacing(theme::SPACE_SM * scale)
             .padding(iced::Padding {
                 top: 4.0 * scale,
@@ -22434,7 +22796,7 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 bottom: 0.0,
             }),
     )
-    .height(Length::Fixed(FX_ECHO_CONTROLS_H * scale))
+    .height(Length::Fixed(FX_ECHO_CONTROLS_H * scale + fx_echo_fill(scale)))
     .width(Length::Fill)
     .style(theme::fx_controls);
 
@@ -22454,7 +22816,7 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// output list beside it. Opened by the `assign` button, closed by choosing
 /// an output or a click anywhere else.
 fn assign_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let gap = theme::SPACE_SM * scale;
     let bold = iced::Font {
         weight: iced::font::Weight::Bold,
@@ -23239,14 +23601,18 @@ fn choice_index(choices: &[String], label: &str) -> Option<usize> {
         .and_then(|index| index.checked_sub(1))
 }
 
-fn db_control(value: f32, on_change: fn(f32) -> Message, scale: f32) -> Element<'static, Message> {
+fn db_control(
+    value: f32,
+    on_change: fn(f32) -> Message,
+    scale: f32,
+    ctrl_held: bool,
+) -> Element<'static, Message> {
     let wheel = move |delta: iced::mouse::ScrollDelta| {
-        let dy = match delta {
+        let steps = match delta {
             iced::mouse::ScrollDelta::Lines { y, .. } => y,
-            iced::mouse::ScrollDelta::Pixels { y, .. } => y,
+            iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
         };
-        let step = if dy >= 0.0 { 0.5 } else { -0.5 };
-        on_change(round_half_db(value + step))
+        on_change(round_half_db(value + 0.5 * steps))
     };
     let row = row![
         slider(-65.0..=0.0, value, move |v| on_change(round_half_db(v)))
@@ -23261,14 +23627,16 @@ fn db_control(value: f32, on_change: fn(f32) -> Message, scale: f32) -> Element<
     ]
     .spacing(theme::SPACE_MD * scale)
     .align_y(iced::Alignment::Center);
-    // The whole row, including its vertical padding, is the wheel target.
-    mouse_area(
-        container(row)
-            .padding([theme::SPACE_SM * scale, 0.0])
-            .width(Length::Fill),
-    )
-    .on_scroll(wheel)
-    .into()
+    // The whole row, including its vertical padding, is the wheel
+    // target — except while Ctrl is held: Ctrl+wheel zooms the UI.
+    let row = container(row)
+        .padding([theme::SPACE_SM * scale, 0.0])
+        .width(Length::Fill);
+    if ctrl_held {
+        row.into()
+    } else {
+        mouse_area(row).on_scroll(wheel).into()
+    }
 }
 
 /// The Control Room Settings dialog. It edits a draft only; the live
@@ -23360,7 +23728,8 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
             db_control(
                 draft.talkback_dim_db,
                 Message::ControlRoomTalkbackDim,
-                scale
+                scale,
+                state.modifiers.control(),
             ),
         ),
         section("LISTENBACK"),
@@ -23371,16 +23740,27 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
                 draft.listenback_dim_db,
                 Message::ControlRoomListenbackDim,
                 scale,
+                state.modifiers.control(),
             ),
         ),
         section("MAIN OUT"),
         row_with(
             "Recall",
-            db_control(draft.recall_db, Message::ControlRoomRecallDb, scale),
+            db_control(
+                draft.recall_db,
+                Message::ControlRoomRecallDb,
+                scale,
+                state.modifiers.control(),
+            ),
         ),
         row_with(
             "Dim",
-            db_control(draft.main_dim_db, Message::ControlRoomMainDim, scale),
+            db_control(
+                draft.main_dim_db,
+                Message::ControlRoomMainDim,
+                scale,
+                state.modifiers.control(),
+            ),
         ),
         row_with("External Input", ext_pick.into()),
         row_with(
@@ -23389,6 +23769,7 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
                 draft.external_gain_db,
                 Message::ControlRoomExternalGain,
                 scale,
+                state.modifiers.control(),
             ),
         ),
         section("SOLO / PFL MODE"),
@@ -23450,7 +23831,10 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
     )
 }
 
-fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Message>, bool) {
+fn mixer_view(
+    state: &TotalControl,
+    fx_width: Option<f32>,
+) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
     // Snapshot once for all three inline-panel width tweens.
     let anim_now = Instant::now();
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
@@ -23837,32 +24221,56 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     } else {
         out_width
     };
-    let natural_width = input_width.max(pb_width).max(natural_out);
     let side = sidebar_px(state);
-    let main_space = state.window_width - side - 2.0 * theme::SPACE_XL * scale;
     let fx_panel = fx_width.unwrap_or(0.0);
     let fx_open = fx_width.is_some() && state.device.capabilities().fx && fx_panel > 0.5;
-    let fx_extent = fx_panel + theme::SPACE_MD * scale;
-    // The reserve shrinks continuously once the mixer reaches its natural
-    // width. The Control Room therefore keeps its position while the FX
-    // column starts covering it, instead of jumping to the right when the
-    // layout switches from a sibling column to an overlay.
-    let reserve = if fx_open {
-        fx_reserve(main_space, natural_width, fx_extent)
+    let fx_two_rows = matches!(state.row_mode, RowMode::Two);
+    // The fixed right block beside the scrolling strips: the FX
+    // column, with the Control Room under it in three-row mode. In
+    // two-row mode the Control Room stays in the outputs row and the
+    // block is the FX column alone. The block never scrolls and
+    // never overlaps itself; the strips slide under it when the
+    // window is too narrow for both.
+    let cr_in_block = !fx_two_rows && control_room_available(state);
+    // Width the block reserves beside the strips: the FX column
+    // alone. The Control Room panel can be wider than the FX column
+    // (one strip per assigned destination); it rides right-aligned
+    // over the outputs row instead of pushing the strips out of the
+    // window. The block's own width is the FX width while FX shows,
+    // and the Control Room width while it does not.
+    let fx_reserve_w = if fx_open { fx_panel } else { 0.0 };
+    let fx_block_w = if fx_two_rows {
+        fx_reserve_w
+    } else if fx_open {
+        fx_panel
+    } else if cr_in_block {
+        cr_w
     } else {
         0.0
     };
-    let available = main_space - reserve;
-    let fx_overlay = fx_open && reserve < fx_extent;
+    let strips_space =
+        (state.window_width - side - fx_reserve_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
+    let side_gap = theme::SPACE_XXL * scale;
+    let fx_sources_width = if fx_two_rows {
+        input_width + side_gap + pb_width
+    } else {
+        input_width.max(pb_width)
+    };
+    let body_width = fx_sources_width
+        .max(if fx_two_rows && control_room_available(state) {
+            natural_out
+        } else {
+            out_width
+        })
+        .max(strips_space);
     // The Hardware Outputs indicator marks only the channel strips themselves.
-    // The row below is widened to `available.max(cr_w)` so the Control Room can
-    // overlap it, but the indicator must not stretch into that overlap.
+    // The row below is widened so the Control Room can overlap it, but the
+    // indicator must not stretch into that overlap.
     let hw_out_width = out_width;
-    let out_row: Element<'_, Message> = if control_room_available(state) {
-        // The Control Room keeps the right edge.  When the row cannot hold
-        // both, it covers the right-hand output strips instead of widening
-        // the page and pushing itself out of view.
-        out_width = available.max(cr_w);
+    let out_row: Element<'_, Message> = if control_room_available(state) && fx_two_rows {
+        // Two-row mode: the Control Room rides in the outputs row at
+        // its right edge, attached to the output strips.
+        out_width = body_width.max(cr_w);
         // The strips are the row; the Control Room rides above them, pinned
         // to the right edge, so a slideout widening the panel eats into the
         // channel row instead of pushing it.
@@ -23891,7 +24299,12 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
                 .into()
         }
     } else {
-        out_strips.into()
+        // Three-row mode (and no Control Room): the row is the strips
+        // alone. The Control Room sits in the right block below.
+        row![out_strips]
+            .width(Length::Fixed(out_width))
+            .height(Length::Fixed(strip::STRIP_H * scale))
+            .into()
     };
     // TotalMix's "2 Row" (Options panel): inputs and playbacks side by
     // side, outputs underneath. Always honored once chosen: when the two
@@ -23899,7 +24312,6 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     // any other over-wide strip row. (It used to fall back to the stacked
     // layout instead, so on a narrower window the switch lit up and
     // nothing changed.)
-    let side_gap = theme::SPACE_XXL * scale;
     let two_rows = match state.row_mode {
         RowMode::Two => true,
         RowMode::Three => false,
@@ -23939,7 +24351,8 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     };
     // Two section titles share this line: HARDWARE OUTPUTS over the channel
     // strips, `control room` starting at the section's leftmost channel.
-    let outputs_header: Element<'_, Message> = if control_room_available(state) {
+    let outputs_header: Element<'_, Message> =
+        if control_room_available(state) && fx_two_rows {
         let cr_w = control_room_visual_width(state, scale, anim_now);
         // Keep the two titles on their own sections.  The Control Room title
         // is the top layer, so it covers part of the HARDWARE OUTPUTS title
@@ -23958,6 +24371,12 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
                     container(section_header("CONTROL ROOM", scale))
                         .width(Length::Fixed(cr_w)),
                 )
+                // Opaque: when the row is too narrow this title rides
+                // over the HARDWARE OUTPUTS title behind it.
+                .style(|_theme: &iced::Theme| container::Style {
+                    background: Some(Background::Color(theme::bg_deep())),
+                    ..container::Style::default()
+                })
                 .width(Length::Fill)
                 .align_x(iced::Alignment::End),
             )
@@ -23966,21 +24385,23 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     } else {
         section_header("HARDWARE OUTPUTS", scale)
     };
-    let body_width = input_width.max(pb_width).max(out_width);
-    let body = column![sources, outputs_header, out_row]
+    // Give the page's bidirectional scrollable the real row width, so a
+    // row wider than the window scrolls instead of clipping its right-hand
+    // strips or making the last visible strip look narrower.
+    let body: Element<'_, Message> = column![sources, outputs_header, out_row]
         .spacing(theme::SPACE_LG)
-        // Give the page's bidirectional scrollable the real row width, so a
-        // row wider than the window scrolls instead of clipping its right-hand
-        // strips or making the last visible strip look narrower.
-        .width(Length::Fixed(body_width));
+        .width(Length::Fixed(body_width))
+        .into();
 
-    // The Control Room settings ride over the whole mixer body, not the
-    // output row: a Stack layer is capped at the base layer's height, and the
-    // row is too short for the form. Over the body the panel can be as tall as
-    // it needs, its bottom edge lands on the Control Room's top (one row height
-    // up from the body bottom) and its right edge on the Control Room's right,
-    // and it scrolls with the mixer so it stays anchored.
-    let page_body: Element<'_, Message> = if state.control_room_settings_open {
+    // Two-row mode: the Control Room settings ride over the whole mixer
+    // body, not the output row: a Stack layer is capped at the base
+    // layer's height, and the row is too short for the form. Over the
+    // body the panel can be as tall as it needs, its bottom edge lands
+    // on the Control Room's top (one row height up from the body
+    // bottom) and its right edge on the Control Room's right, and it
+    // scrolls with the mixer so it stays anchored. In three-row mode
+    // the settings ride over the right block instead (below).
+    let page_body: Element<'_, Message> = if state.control_room_settings_open && two_rows {
         let right_pad = (body_width - out_width).max(0.0);
         iced::widget::Stack::new()
             .push(body)
@@ -24003,7 +24424,106 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
         body.into()
     };
 
-    (page(page_body), fx_overlay)
+    let show_h_scroll = body_width > strips_space;
+
+    // The fixed right block beside the scrolling strips. In three-row
+    // mode the Control Room sits under the FX column, aligned with the
+    // outputs row. In two-row mode the block is the FX column alone;
+    // the Control Room stays in the outputs row. With FX hidden in
+    // three-row mode the Control Room keeps its aligned place.
+    let fx_cr_block: Option<Element<'_, Message>> = if fx_two_rows {
+        fx_open.then(|| {
+            container(fx_column(state, fx_panel, theme::SPACE_LG))
+                .clip(true)
+                .style(theme::root)
+                .into()
+        })
+    } else if fx_open || cr_in_block {
+        let mut block = column![]
+            .spacing((theme::SPACE_LG - theme::SPACE_MD * scale).max(0.0));
+        if fx_open {
+            // Right-aligned in the block: the column slides out
+            // towards the left on open and back in towards the
+            // control strip on close, its right edge pinned there.
+            block = block.push(
+                container(fx_column(state, fx_panel, theme::SPACE_LG))
+                    .width(Length::Fill)
+                    .align_x(iced::Alignment::End),
+            );
+        }
+        if cr_in_block {
+            let cr_header = container(section_header("CONTROL ROOM", scale))
+                .width(Length::Fixed(cr_w));
+            let cr_col = column![cr_header, control_room_panel(state, scale, anim_now)]
+                .spacing(theme::SPACE_LG)
+                .width(Length::Fixed(cr_w));
+            // Right-aligned in the block: wider than the FX column,
+            // it overflows left over the outputs row.
+            block = block.push(
+                container(cr_col)
+                    .width(Length::Fill)
+                    .align_x(iced::Alignment::End),
+            );
+        }
+        // Opaque only behind the block's own contents. With FX hidden
+        // the Control Room keeps its aligned place through transparent
+        // padding outside the opaque wrapper, so no rectangle shows
+        // where the FX column was.
+        let inner = container(block)
+            .width(Length::Fixed(fx_block_w))
+            .style(theme::root);
+        let mut block_el: Element<'_, Message> = if fx_open {
+            inner.into()
+        } else {
+            container(inner)
+                .padding(iced::Padding {
+                    top: theme::SPACE_LG + fx_panel_height(scale) + theme::SPACE_LG,
+                    ..iced::Padding::ZERO
+                })
+                .width(Length::Fixed(cr_w))
+                .into()
+        };
+        if cr_in_block && !matches!(state.assign_menu, AssignMenu::Closed) {
+            block_el = iced::widget::Stack::new()
+                .push(block_el)
+                .push(assign_menu_layer(state))
+                .into();
+        }
+        if state.control_room_settings_open && cr_in_block {
+            block_el = iced::widget::Stack::new()
+                .push(block_el)
+                .push(
+                    container(control_room_settings_panel(state))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(iced::Alignment::End)
+                        .align_y(iced::Alignment::End)
+                        .padding(iced::Padding {
+                            bottom: strip::STRIP_H * scale,
+                            right: (fx_block_w - cr_w).max(0.0),
+                            left: 0.0,
+                            top: 0.0,
+                        }),
+                )
+                .width(Length::Fixed(fx_block_w))
+                .into();
+        }
+        Some(block_el)
+    } else {
+        None
+    };
+
+    // The page's right inset clears the fixed block when the window
+    // allows, but never eats the whole strips area: on a narrow
+    // window the block slides over the strips instead.
+    let min_viewport = 2.0 * (strip::STRIP_W + theme::SPACE_MD) * scale;
+    let main_w = state.window_width - side;
+    let right_pad = (fx_reserve_w + theme::SPACE_XL)
+        .min((main_w - theme::SPACE_XL - min_viewport).max(theme::SPACE_XL));
+    (
+        page(page_body, show_h_scroll, right_pad),
+        fx_cr_block,
+    )
 }
 
 /// Submix / Free radio buttons, mirroring TotalMix's Routing Mode option
@@ -24070,19 +24590,7 @@ fn matrix_view(state: &TotalControl) -> Element<'_, Message> {
         .clip(true);
     let body = column![
         section_header("MATRIX MIXER", scale),
-        row![
-            caption,
-            routing_mode_picker(state, scale),
-            // The submix column highlight has no meaning without a selected
-            // submix (GUI spec 8.1).
-            iced::widget::button(strip::centered_label_auto(
-                "MONO MODE",
-                theme::TEXT_XS * scale
-            ))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::toggle_button(state.matrix_mono, theme::ACCENT))
-            .on_press(Message::ToggleMatrixMono),
-        ]
+        row![caption, routing_mode_picker(state, scale)]
         .align_y(iced::Alignment::Center)
         .spacing(theme::SPACE_MD),
         matrix::view(state),
@@ -24210,10 +24718,8 @@ fn quick_source_channel(state: &TotalControl, cid: ChannelId) -> ChannelId {
 /// How much bigger than a normal strip the two Quick Control blocks are:
 /// the point of this view is that the one source and one destination that
 /// matter are large, easy targets, not a dense grid. A plain multiple of
-/// `scale`, like every other dimension, so Ctrl+wheel zoom grows the strips
-/// too, and the view scrolls once they no longer fit. Sizing them to the
-/// window instead would cancel the zoom out: the fit would hand back exactly
-/// the room the zoom had just taken away.
+/// `scale`, like every other dimension, times the `quick_fit` window
+/// factor below; the view scrolls once they no longer fit.
 ///
 /// 1.8 rather than 2 so the whole group still fits, centered, in the default
 /// 1280x800 window at 100%. That is now the floor: a taller window grows
@@ -24223,11 +24729,10 @@ const QUICK_SCALE_MULT: f32 = 1.8;
 /// The largest the Quick strips grow on a tall window.
 const QUICK_SCALE_MAX: f32 = 3.0;
 
-/// The strip multiple that fills `height` (the view's height at zoom 1),
-/// between `QUICK_SCALE_MULT` and `QUICK_SCALE_MAX`. Measured at zoom 1
-/// and then multiplied by the zoom, so the zoom keeps growing the strips
-/// (and the view scrolls once they no longer fit) instead of being
-/// cancelled by a fit that hands back the room it took.
+/// The strip multiple that fills `height` (the view's height at scale
+/// 1), between `QUICK_SCALE_MULT` and `QUICK_SCALE_MAX`. Measured at
+/// scale 1 and then multiplied by the UI scale, like every other
+/// dimension; the view scrolls once the result no longer fits.
 fn quick_fit(height: f32) -> f32 {
     ((height - QUICK_CHROME) / QUICK_STRIP_UNIT).clamp(QUICK_SCALE_MULT, QUICK_SCALE_MAX)
 }
@@ -24500,7 +25005,7 @@ mod tests {
         channel_with_parity, choose_startup_kind,
         choose_startup_target, control_room_available, control_room_visual_width,
         control_room_width, converter_frames,
-        engine_sched_policy, frames_ms, fx_reserve, fx_slot, global_feedback,
+        engine_sched_policy, frames_ms, fx_slot, global_feedback,
         engine_poll_fast, global_feedback_is_typed, global_messages, global_state_commands,
         host_settings_of,
         input_gain_knob_label, is_control_room_cid, is_undoable, mute_armed, new, new_with_device,
@@ -24512,13 +25017,13 @@ mod tests {
         strength_from_levels, strip_params, strip_target_pair, sync_control_room_runtime,
         temporary_group_exists, trim_factor, trim_meter_levels,
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
-        ucx_urb_frames, update, zoom, AssignMenu, ChannelId, DeviceHandle,
+        ucx_urb_frames, update, mixer_fit_scale, AssignMenu, ChannelId, DeviceHandle,
         DeviceKind, DeviceTarget, EditField, EngineRateMode, Message, MeterAnim, OptionsMenu,
         LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
         PwClock, ResetMix, RoutingMode, RowMode, StartupMismatch,
         TotalControl, View, WorkspaceMenu, CONTROL_ROOM_W, CUE_DEST, FX_ECHO_CONTROLS_H,
         FX_FADER_W, FX_HEADER_H, FX_KNOBS_W, FX_REV_CONTROLS_H, FX_REV_TAIL_H, FX_ROW_H, FX_TYPE_H,
-        FX_W, MAIN_DEST, METER_RELEASE_DB_S, ZOOM_STEP,
+        FX_W, MAIN_DEST, METER_RELEASE_DB_S,
     };
     use crate::osc::OscOutbound;
     use crate::sidebar;
@@ -26049,41 +26554,68 @@ mod tests {
     }
 
     #[test]
-    fn zoom_in_steps_up_from_default() {
-        let mut state = new(true, None, None);
-        assert_eq!(state.ui_scale, crate::theme::SCALE_DEFAULT);
-        zoom(&mut state, ZOOM_STEP);
-        assert!(
-            (state.ui_scale - (crate::theme::SCALE_DEFAULT + ZOOM_STEP)).abs() < 1e-6,
-            "one zoom-in should add exactly ZOOM_STEP: {}",
-            state.ui_scale
-        );
+    fn mixer_fit_scale_fills_the_window_height() {
+        // Three rows at scale 1: top bar 48 + 3 headers 51 + 3 strips
+        // 1050 = 1149 scaled units, plus 64 fixed gap/padding units.
+        assert!((mixer_fit_scale(1213.0, RowMode::Three) - 1.0).abs() < 1e-6);
+        assert!((mixer_fit_scale(2362.0, RowMode::Three) - 2.0).abs() < 1e-6);
+        // Two rows at scale 1: 48 + 34 + 700 = 782 scaled, 48 fixed.
+        assert!((mixer_fit_scale(830.0, RowMode::Two) - 1.0).abs() < 1e-6);
+        assert_eq!(mixer_fit_scale(420.0, RowMode::Three), theme::SCALE_MIN);
+        assert_eq!(mixer_fit_scale(9000.0, RowMode::Two), theme::SCALE_MAX);
     }
 
     #[test]
-    fn zoom_clamps_to_min_and_max() {
+    fn window_resize_sets_the_fit_scale() {
         let mut state = new(true, None, None);
-        for _ in 0..200 {
-            zoom(&mut state, -ZOOM_STEP);
-        }
-        assert_eq!(state.ui_scale, crate::theme::SCALE_MIN);
-        for _ in 0..400 {
-            zoom(&mut state, ZOOM_STEP);
-        }
-        assert_eq!(state.ui_scale, crate::theme::SCALE_MAX);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
+        let _ = update(&mut state, Message::SetRowMode(RowMode::Two));
+        let want = (1213.0 - 48.0) / 782.0;
+        assert!((state.ui_scale - want).abs() < 1e-6, "{}", state.ui_scale);
+        assert_eq!(state.window_width, 1600.0);
     }
 
     #[test]
-    fn window_resize_does_not_change_the_zoom() {
-        // The whole point of fixed geometry: a resize must NOT rescale.
-        // `zoom` is the only thing that moves `ui_scale`; a resize just
-        // updates `window_width` (see `apply_pending_resize`).
+    fn ctrl_wheel_zooms_in_from_fit_and_stops_at_fit() {
         let mut state = new(true, None, None);
-        let before = state.ui_scale;
-        state.pending_resize_width = Some(700.0);
-        apply_pending_resize(&mut state);
-        assert_eq!(state.ui_scale, before);
-        assert_eq!(state.window_width, 700.0);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
+        // Plain wheel does not zoom. The Ctrl state is passed in
+        // explicitly: the live handler also reads the X keymap, which
+        // depends on the physical keyboard during the test run.
+        super::apply_wheel_zoom(&mut state, 1.0, false);
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
+        super::apply_wheel_zoom(&mut state, 1.0, true);
+        assert!((state.ui_scale - 1.05).abs() < 1e-6, "{}", state.ui_scale);
+        for _ in 0..5 {
+            super::apply_wheel_zoom(&mut state, -1.0, true);
+        }
+        assert!((state.ui_scale - 1.0).abs() < 1e-6, "out stops at fit");
+        assert_eq!(state.zoom_factor, 1.0);
+        // A resize resets the factor.
+        super::apply_wheel_zoom(&mut state, 1.0, true);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 2362.0));
+        assert_eq!(state.zoom_factor, 1.0);
+        assert!((state.ui_scale - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pair_bus_label_joins_lr_suffixes_to_the_stem() {
+        assert_eq!(super::pair_bus_label("OUT SPDIF L", "OUT SPDIF R"), "OUT SPDIF");
+        assert_eq!(super::pair_bus_label("SPDIF L", "SPDIF R"), "SPDIF");
+        assert_eq!(super::pair_bus_label("AN1", "AN2"), "AN1/2");
+    }
+
+    #[test]
+    fn orig_mode_shows_factory_names() {
+        let mut state = new(true, None, None);
+        state.labels.insert(ChannelId::Output(8), "Mine".into());
+        let shown = super::finish_params(&state, strip_params(&state, ChannelId::Output(8), 0)).name;
+        assert_eq!(shown, "Mine", "cust. mode shows the custom label");
+        state.show_original_names = true;
+        let orig = super::finish_params(&state, strip_params(&state, ChannelId::Output(8), 0)).name;
+        assert_eq!(orig, "OUT SPDIF", "orig. mode shows the factory pair name");
     }
 
     #[test]
@@ -26546,41 +27078,15 @@ mod tests {
     }
 
     #[test]
-    fn the_old_default_sidebar_width_migrates_to_the_new_one() {
+    fn the_sidebar_width_is_fixed() {
+        // A stored width from an older workspace file is ignored: the
+        // column is the fixed DEFAULT_WIDTH times its own zoom.
         let mut state = new(true, None, None);
         let mut workspace = crate::workspaces::Workspace::default();
-        workspace.view.sidebar_width = sidebar::OLD_DEFAULT_WIDTHS[0];
-        apply_workspace_gui(&mut state, &workspace);
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH);
-
-        let mut custom = new(true, None, None);
         workspace.view.sidebar_width = 250.0;
-        apply_workspace_gui(&mut custom, &workspace);
-        assert_eq!(custom.sidebar_width, 250.0);
-    }
-
-    #[test]
-    fn sidebar_resize_clamps_and_is_not_undoable() {
-        let mut state = new(true, None, None);
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH);
-
-        // Dragging the strip left (negative dx) widens the column.
-        let _ = update(&mut state, Message::SidebarResize(-40.0));
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH + 40.0);
-
-        // Clamped both ends, so a fast drag past the window edge can't
-        // produce a zero or negative width to lay the mixer out against.
-        let _ = update(&mut state, Message::SidebarResize(-10_000.0));
-        assert_eq!(state.sidebar_width, sidebar::MAX_WIDTH);
-        let _ = update(&mut state, Message::SidebarResize(10_000.0));
-        assert_eq!(state.sidebar_width, sidebar::MIN_WIDTH);
-
-        // One message per drag step, so this is the assertion that
-        // matters: a resize must not push a `Scene` per mouse move.
-        assert!(
-            state.undo_stack.is_empty(),
-            "resizing the sidebar is UI chrome, not a device change"
-        );
+        apply_workspace_gui(&mut state, &workspace);
+        assert_eq!(super::sidebar_px(&state), sidebar::DEFAULT_WIDTH);
+        assert_eq!(capture_workspace(&state).view.sidebar_width, sidebar::DEFAULT_WIDTH);
     }
 
     #[test]
@@ -27832,7 +28338,6 @@ mod tests {
         let mut state = new(true, None, None);
         state.view = View::Matrix;
         state.sidebar_open = false;
-        state.sidebar_width = 300.0;
         state.row_mode = RowMode::Two;
         state.ui_scale = 1.25;
         state.sidebar_panels_open.groups = false;
@@ -27847,7 +28352,7 @@ mod tests {
         apply_workspace_gui(&mut fresh, &saved);
         assert_eq!(fresh.view, View::Matrix);
         assert!(!fresh.sidebar_open);
-        assert_eq!(fresh.sidebar_width, 300.0);
+        assert_eq!(saved.view.sidebar_width, sidebar::DEFAULT_WIDTH);
         assert_eq!(fresh.row_mode, RowMode::Two);
         assert_eq!(fresh.ui_scale, 1.25);
         assert!(!fresh.sidebar_panels_open.groups);
@@ -27874,14 +28379,21 @@ mod tests {
     }
 
     #[test]
-    fn the_fx_column_pushes_until_the_mixer_reaches_its_natural_width() {
-        let natural = 900.0;
-        let fx = FX_W + theme::SPACE_MD;
-        assert_eq!(fx_reserve(natural + fx + 100.0, natural, fx), fx);
-        assert_eq!(fx_reserve(natural + fx, natural, fx), fx);
-        assert_eq!(fx_reserve(natural + fx - 50.0, natural, fx), fx - 50.0);
-        assert_eq!(fx_reserve(natural, natural, fx), 0.0);
-        assert_eq!(fx_reserve(natural - 50.0, natural, fx), 0.0);
+    #[test]
+    fn the_fx_panel_height_is_two_strip_rows() {
+        // Two headers, two strips, three gaps at scale 1, in every
+        // row mode: beside the sources in three-row mode, spanning
+        // sources and outputs in two-row mode.
+        assert!((super::fx_panel_height(1.0) - 758.0).abs() < 1e-6);
+        assert!((super::fx_panel_height(2.0) - 1492.0).abs() < 1e-6);
+        // The echo band absorbs the remainder, so the panels fill
+        // the height exactly and no slack shows below the echo panel.
+        let content = 2.0 * (FX_HEADER_H + FX_TYPE_H)
+            + FX_REV_CONTROLS_H
+            + FX_REV_TAIL_H
+            + FX_ECHO_CONTROLS_H
+            + theme::SPACE_SM;
+        assert!((content + super::fx_echo_fill(1.0) - super::fx_panel_height(1.0)).abs() < 1e-6);
     }
 
     #[test]
@@ -27914,21 +28426,36 @@ mod tests {
         assert!((FX_W - 160.0 * 1.125).abs() < 0.01);
         // The inset plus the knob block and the fader column fill the width.
         assert!((theme::SPACE_SM + FX_KNOBS_W + FX_FADER_W - FX_W).abs() < 0.01);
-        // Each band is the measured height at the same ratio.
         assert!((FX_HEADER_H - 32.0 * 1.125).abs() < 0.01);
         assert!((FX_TYPE_H - 28.0 * 1.125).abs() < 0.01);
-        assert!((FX_REV_CONTROLS_H - 220.0 * 1.125).abs() < 0.01);
         assert!((FX_REV_TAIL_H - 87.0 * 1.125).abs() < 0.2);
-        assert!((FX_ECHO_CONTROLS_H - 320.0 * 1.125).abs() < 0.2);
-        // 70 px knob pitch.
-        assert!((FX_ROW_H - 70.0 * 1.125).abs() < 0.01);
+        // Deliberately compressed below the measured heights so both
+        // panels fit the two-strip height with no scrolling:
+        // knob pitch 68 (was 78.75), reverb band 208, echo band 300
+        // (the echo band grew by the coupled BPM knob row).
+        assert!((FX_REV_CONTROLS_H - 208.0).abs() < 0.01);
+        assert!((FX_ECHO_CONTROLS_H - 300.0).abs() < 0.01);
+        assert!((FX_ROW_H - 68.0).abs() < 0.01);
+        // Both panels plus the gap and the column's top pad fit the
+        // two-strip height at scale 1.
+        let total = 2.0 * (FX_HEADER_H + FX_TYPE_H)
+            + FX_REV_CONTROLS_H
+            + FX_REV_TAIL_H
+            + FX_ECHO_CONTROLS_H
+            + theme::SPACE_SM
+            + theme::SPACE_MD;
+        assert!(
+            total <= super::fx_panel_height(1.0) + theme::SPACE_MD,
+            "FX content {total} exceeds the two-strip height"
+        );
     }
 
     #[test]
     fn fx_knob_rows_fit_their_control_bands() {
         // Reverb: 3.5 px top pad, three rows.
         assert!(3.5 + 3.0 * FX_ROW_H <= FX_REV_CONTROLS_H + 0.01);
-        // Echo: 4 px top pad, four rows and the 24 px high-cut picker row.
+        // Echo: 4 px top pad, delay/BPM/feedback/width rows and the
+        // 24 px high-cut picker row between feedback and width.
         assert!(4.0 + 4.0 * FX_ROW_H + 24.0 <= FX_ECHO_CONTROLS_H + 0.01);
     }
 
@@ -27963,7 +28490,6 @@ mod tests {
         workspace.view.ui_scale = 9.0;
         workspace.labels.push((ChannelId::Input(0), "   ".into()));
         apply_workspace_gui(&mut state, &workspace);
-        assert_eq!(state.sidebar_width, sidebar::MAX_WIDTH);
         assert_eq!(state.ui_scale, theme::SCALE_MAX);
         assert!(state.labels.is_empty(), "a blank label is no label");
     }
@@ -28259,36 +28785,14 @@ mod tests {
     }
 
     #[test]
-    fn the_initial_zoom_follows_the_monitor_height() {
-        use super::initial_zoom_for;
-        assert_eq!(initial_zoom_for(1080.0), 1.0);
-        assert_eq!(initial_zoom_for(768.0), 1.0);
-        assert_eq!(initial_zoom_for(1200.0), 1.1);
-        assert_eq!(initial_zoom_for(1440.0), 1.25);
-        assert_eq!(initial_zoom_for(2160.0), 1.5);
-    }
-
-    #[test]
-    fn the_first_launch_picks_a_zoom_from_the_monitor_and_later_ones_keep_the_users() {
-        let mut state = new(true, None, None);
-        state.initial_zoom_pending = true;
-        let _ = update(
-            &mut state,
-            Message::MonitorSize(Some(iced::Size::new(2560.0, 1440.0))),
-        );
-        assert_eq!(state.ui_scale, 1.25);
-        assert!(!state.initial_zoom_pending && state.host_dirty);
-        let _ = update(
-            &mut state,
-            Message::MonitorSize(Some(iced::Size::new(3840.0, 2160.0))),
-        );
-        assert_eq!(state.ui_scale, 1.25, "asked once only");
-
+    fn a_saved_scale_covers_frames_before_the_first_window_size_event() {
         let mut saved = new(true, None, None);
         let mut workspace = crate::workspaces::Workspace::default();
         workspace.view.ui_scale = 1.0;
         apply_workspace_gui(&mut saved, &workspace);
-        assert_eq!(saved.ui_scale, 1.0, "a saved zoom is never overridden");
+        assert_eq!(saved.ui_scale, 1.0, "no window size known yet");
+        let _ = update(&mut saved, Message::WindowSize(1600.0, 2362.0));
+        assert!((saved.ui_scale - 2.0).abs() < 1e-6, "the fit takes over");
     }
 
     #[test]
@@ -28312,12 +28816,19 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_stops_growing_with_the_zoom() {
+    fn the_sidebar_zoom_is_independent_of_the_mixer_scale() {
         let mut state = new(true, None, None);
         state.ui_scale = 1.75;
-        assert_eq!(super::sidebar_scale(&state), 1.25);
-        state.ui_scale = 1.0;
-        assert_eq!(super::sidebar_scale(&state), 1.0);
+        assert_eq!(super::sidebar_scale(&state), 1.0, "window zoom leaves it alone");
+        // Ctrl+wheel over the sidebar zooms only the sidebar.
+        let _ = update(&mut state, Message::SidebarHover(true));
+        super::apply_wheel_zoom(&mut state, 1.0, true);
+        assert!((state.sidebar_zoom - 1.05).abs() < 1e-6, "{}", state.sidebar_zoom);
+        assert_eq!(state.ui_scale, 1.75, "mixer scale untouched");
+        // A window resize resets the mixer factor, never the sidebar zoom.
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
+        assert!((state.sidebar_zoom - 1.05).abs() < 1e-6);
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -29405,7 +29916,6 @@ mod tests {
         state.view = View::Mixer;
         state.row_mode = RowMode::Two;
         state.sidebar_open = false;
-        state.sidebar_width = 240.0;
         state.labels.insert(ChannelId::Input(0), "Vocal".into());
         state.groups[0].members = vec![ChannelId::Output(0), ChannelId::Output(2)];
         state.groups[0].fader_linked = true;
@@ -29417,7 +29927,7 @@ mod tests {
         let workspace = capture_workspace(&state);
         assert_eq!(workspace.view.view, View::Mixer);
         assert_eq!(workspace.view.row_mode, RowMode::Two);
-        assert_eq!(workspace.view.sidebar_width, 240.0);
+        assert_eq!(workspace.view.sidebar_width, sidebar::DEFAULT_WIDTH);
         assert_eq!(workspace.labels[0].1, "Vocal");
         assert!(workspace.groups[0].fader_linked);
         assert!(workspace.view.collapsed.contains(&ChannelId::Input(1)));
@@ -30830,7 +31340,7 @@ mod tests {
         let mut state = new(true, None, None);
         super::restore_startup_workspace_at(&mut state, Some("test-unit".into()), path.clone());
         assert_eq!(state.view, View::Matrix);
-        assert_eq!(state.sidebar_width, 310.0);
+        assert_eq!(super::sidebar_px(&state), sidebar::DEFAULT_WIDTH, "stored width ignored");
         assert_eq!(state.window_size, Some((1600.0, 900.0)));
         assert_eq!(state.workspace_scroll, (7.0, 11.0));
         assert_eq!(state.groups[0].members, saved.groups[0].members);

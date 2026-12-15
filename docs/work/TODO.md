@@ -178,6 +178,7 @@ These are the remaining items; none blocks the current PR.
 | # | Item | Scope | Status |
 |---|---|---|---|
 | G1 | Solo-in-Place scope: TD now solos the current submix through `set_solo_at`; the legacy GUI direct path still calls the global `set_solo` and must migrate at the TD cutover. | UCX, UC, host | open (TD done) |
+| G1a | Supply the DSP-software word to TotalMix Remote clients so their Reverb type list selects the 15-name generation on this UCX (DSP SW 26). Remote reads the word into its model field `+0x45b70` from session frames; TotalControl does not supply it, the field stays 0, and Remote shows the 7-name Room list. Names are never sent on the wire. Our GUI and server already implement the TMFX 2.1 law. | UCX, host | needs-capture |
 | G2 | Overlapping monitor overrides (External Input, Cue/PFL, Talkback, Dim): define one precedence and a shared restore stack. | host | open |
 | G3 | External Input source list offers hardware inputs only; decide whether software playback pairs are valid. | host | open |
 | G4 | Gate the Control Room writer by capability: the UC uses a true matrix, the UCX per-pair sends. | UC, UCX | open |

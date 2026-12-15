@@ -457,7 +457,7 @@ pub(crate) fn left_label_wide<'a>(
 
 /// `label` with the master's pause mark before or after it, centred in a
 /// button; without `paused` it is the plain centred label.
-fn centered_master_label<'a>(
+pub(crate) fn centered_master_label<'a>(
     label: &'a str,
     size: f32,
     scale: f32,
@@ -790,7 +790,7 @@ fn header_row<'a>(
             .on_input(Message::RenameChanged)
             .on_submit(Message::RenameCommit)
             .style(theme::text_input)
-            .size(theme::TEXT_SM * scale)
+            .size(theme::TEXT_MD * scale)
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
             .width(Length::Fill)
             .into();
@@ -1191,6 +1191,8 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         arc_from_center: true,
         level_arc_color: Some(theme::PHANTOM),
         interactive: balance_available,
+        // One wheel notch = one pan/balance unit.
+        wheel_step: Some(0.005),
         log_scale: false,
         modifiers: p.modifiers,
         scale,

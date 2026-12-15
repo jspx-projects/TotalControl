@@ -762,8 +762,40 @@ slideout-tab and minimize faces are the right-hand exception: their glyphs
 stay in the content box, but the face extends through the right padding to
 the card edge.  The collapsed strip is a separate narrow layout.
 
-Every dimension, font size and gap is multiplied by the UI zoom
-(`0.75..1.75`); the aspect ratio is invariant.
+Every dimension, font size and gap is multiplied by the UI scale;
+the aspect ratio is invariant.
+The UI scale is derived from the window height and the row mode.
+The derived scale makes the mixer rows fill the available vertical
+space exactly.
+The derivation is clamped to `0.375..3.0`.
+Below the clamped minimum the mixer page scrolls vertically.
+There is no manual zoom control.
+Ctrl+wheel multiplies the derived scale by a factor of at least 1.
+Zooming out by Ctrl+wheel stops at the derived scale.
+The Ctrl state is read from the X server keymap when one answers.
+Wheel zoom therefore also works while the window is unfocused.
+The vertical fill therefore holds at every window size, and a
+zoomed-in mixer scrolls instead of overflowing silently.
+The right sidebar draws at its own scale.
+Only Ctrl+wheel over the sidebar changes the sidebar scale.
+A window resize never changes the sidebar scale.
+The sidebar width is fixed at 170 logical pixels times its scale.
+It has no resize drag.
+The workspace, Options and Assign popup menus draw at the fit
+scale without any Ctrl+wheel factor.
+Wheel over a fader track, a knob, the pitch slider, a matrix cell
+or an EQ handle adjusts that control.
+Wheel over the strip dB readout adjusts nothing.
+The readout is display only.
+A drag whose release was lost clears itself when no input arrives
+for over 400 ms and the pointer is gone from the widget.
+Wheel input during a stuck drag moves the cap with the wheel.
+The recovery applies to faders, the pitch slider and matrix cells.
+The horizontal scrollbar appears only when the mixer body is wider
+than the viewport.
+The page keeps a bottom padding below the last row.
+The Control Room section title has an opaque face where it rides
+over the outputs title.
 
 Rows are separated by a gap.  The Centre column is the reference centre line
 for the Top rows and the Bottom readout.  Columns are centred on their own
@@ -1028,8 +1060,9 @@ runtime, so a difference in geometry or composition is a defect.
 | each bar's meter well, colour zones and the level labels behind them | sample names, readouts and levels |
 
 The preview reads no runtime state: names, readouts and levels are samples.
-Its zoom range is `0.75..3.0`; the runtime uses `0.75..1.75`.  Approve
-structure in the preview and pixels in the window.
+Its scale range is `0.75..3.0`.
+The runtime range is `0.375..3.0`.
+Approve structure in the preview and pixels in the window.
 
 ## 3. Runtime reference
 
@@ -1652,26 +1685,82 @@ the FX bus.  The knob lights while the column is out.
 Reverb sits above Echo in one 180 px column.
 
 The column opens and closes with the same constant-speed width tween as the
-strip panels. It first reduces the mixer area until the widest row reaches its
-natural width. If that still leaves no room for the column, it slides over
-the rightmost part of the rows instead of forcing them to scroll further.
-The overlap grows continuously as the window narrows; an open slideout keeps
-its position and is covered from the right. Widening the window moves the
-column back into the layout; closing FX removes it.
+strip panels.
+On open it slides out towards the left.
+On close it slides in towards the control strip.
+
+The FX column and the Control Room form one fixed block with the
+control strip.
+The block sits at the window's right edge.
+It never scrolls.
+The block adjoins the control strip.
+The column and the Control Room move with the control strip.
+Without the control strip they sit at the window's right edge.
+No part of the block slides over another part.
+The control strip never slides over the FX column or the Control
+Room.
+Closing FX removes the column.
+Closing FX keeps the Control Room in the block in three-row mode.
+No area below the column is left empty while it shows.
+With FX hidden, no rectangle shows where the column was.
+
+Zone widths at scale 1 (ui_scale and sidebar_zoom apply as noted):
+
+| Zone | Width |
+|---|---|
+| FX column | 180 × ui_scale, tweened 0..full |
+| Control Room panel | 90 + assigned × 96 + 8, × ui_scale |
+| Control strip | 170 × sidebar_zoom |
+| Collapsed control strip | 34 × sidebar_zoom |
+| Strips viewport | window − control strip − FX reserve − page pads |
+
+Only the FX column reserves width beside the strips.
+The Control Room panel is wider than the FX column whenever more
+than one destination is assigned.
+The Control Room rides right-aligned over the outputs row.
+It never dictates block width.
+It never pushes the strips out of the window.
+The block's background is opaque behind its own contents only.
+Transparent padding outside the opaque wrapper positions the
+Control Room while FX is hidden.
+
+In three-row mode the Control Room sits beneath the FX column.
+In two-row mode the Control Room stays in the outputs row at its
+right edge, and the block is the FX column alone.
+The column is exactly two strip rows high in every row mode, with
+their section headers and gaps.
+In three-row mode it sits beside the hardware-input and
+software-playback rows.
+The hardware-outputs row runs beneath it in three-row mode.
+In two-row mode it sits beside the sources and outputs rows together.
+
+When the window is too narrow for the strips and the block, the
+block slides over the rightmost strips.
+The strips viewport keeps at least two strips of width.
+The page right inset never consumes the whole strips area.
+Initial frames with no window size yet keep the same minimum.
+Its content scrolls inside that height when the panels are taller.
+An open slideout keeps its position and is covered from the right.
 
 | Band | Height |
 |---|---:|
 | Header (on switch + effect name) | 36 |
 | Type row | 31.5 |
-| Reverb controls | 247.5 |
+| Reverb controls | 208 |
 | Reverb type-specific band | 98 |
-| Echo controls | 343 |
+| Echo controls | 300 |
 
-Knob rows are 78.75 px apart and knobs are 49.5 px across. Reverb's volume
-fader occupies the right-hand column across the first two knob rows. Echo's
-volume is a knob in the second column; its high-cut picker sits below it. The
-Echo panel's right-hand column carries the `FX` `in`/`out` meter pair, fed by
-the UCX FX bus power channels.
+Knob rows are 68 px apart and knobs are 49.5 px across. The compressed
+pitch is deliberate: both panels together fit the two-strip height
+with no scrolling.
+The echo band extends to fill the column exactly.
+No slack shows below the echo panel.
+Reverb's volume fader occupies the right-hand column across the first
+two knob rows.
+Echo's volume fader sits beside its first two knob rows.
+Echo's high-cut picker sits above its width knob.
+The Echo panel's right-hand column carries the `FX` `in`/`out` meter
+pair, fed by the UCX FX bus power channels.
 
 ### 6.1 Reverb
 
@@ -1683,19 +1772,22 @@ the UCX FX bus power channels.
 | Room scale | 0.50..3.00 |
 | Volume | −30..+6 dB, vertical fader |
 | Low cutoff | 20..500 Hz |
-| High cutoff | 5..20 kHz |
+| High cutoff | 2..20 kHz |
 | Smooth | 0..100 |
-| Width | 0..100 |
+| Width | 0.00..1.00 |
 
 The lower band holds the type-specific parameters, in the same knobs:
 
 | Type | Controls |
 |---|---|
-| Envelope (12) | attack 5..400 ms, hold 5..400 ms, release 5..500 ms |
-| Gated (13) | hold 5..400 ms, release 5..500 ms |
-| Space (14) | reverb time 0.1..9.9 s, high damp 200..20000 Hz |
+| Envelope | attack 5..400 ms, hold 5..400 ms, release 5..500 ms |
+| Gated | hold 5..400 ms, release 5..500 ms |
 
 Other types leave the band empty.
+Envelope and Gated hide Room Scale in the main rows.
+Their Room Scale slots stay empty.
+Space shows Time in place of Room Scale.
+Space shows High Damp in place of High Cut.
 
 ### 6.2 Echo
 
@@ -1710,14 +1802,19 @@ overload segment at the top when the peak reaches full scale.
 |---|---|
 | On | on/off |
 | Type | Stereo Echo, Stereo Cross, Pong Echo |
-| Delay time | 10..2000 ms; second readout 30..300 BPM |
+| Delay time | 200..2000 ms |
+| Delay BPM | 30..300 BPM |
 | Feedback | 0..100 % |
 | High cutoff | Off, 16k, 12k, 8k, 4k, 2k |
-| Width | 0..100 |
-| Volume | −30..+6 dB knob |
+| Width | 0.00..1.00 |
+| Volume | −30..+6 dB, vertical fader |
 
-BPM is derived from the delay: it reads `60000 / delay` and writes the delay
-register, `60000 / bpm`.
+BPM is a knob below the delay-time knob, coupled to it in the GUI:
+it reads `60000 / delay` and writes the delay register,
+`60000 / bpm`.
+Only the delay time is sent to the device.
+The width knobs are 0.00..1.00: 0.00 is mono and 1.00 is full stereo.
+Double-click resets a width knob to 0.60.
 
 ### 6.3 FX Return
 
@@ -2492,8 +2589,28 @@ policy also covers it. The startup settings set both groups' policies.
   fixed or externally sized face. Structured controls that arrange several
   elements — the device card, panel headers, the brand lockup and the assign
   selector — keep their designed arrangement instead of being treated as one
-  label. The three masters and the group storage cells use the normal sidebar
-  button height.
+  label. The three masters use the normal strip-button style at a taller
+  height; the group storage cells use the normal sidebar button height.
+- The sidebar face is the unfocused output strip card colour.
+- The sidebar FX control is a checkmark with the text `Show FX`.
+  No DSP-load percentage is shown.
+  No load value is decoded from the protocol.
+- The Options panel rows are `rows` (`3`/`2`), `names`
+  (`user`/`orig.`) and `routing` (`submix`/`free`).
+  In `user` mode a strip shows its custom label where one exists.
+  In `orig.` mode a strip shows its factory profile name.
+  The `user`/`orig.` choice is always selectable.
+- Sidebar labels use `TEXT_SM`, the Options caption size.
+  Status dots, panel chevrons and the dirty dot keep their smaller
+  glyph sizes.
+- In Matrix view the control strip shows the device card,
+  Undo/Redo, the global masters, Mono Mode, Snapshots and Groups.
+  Show FX, Options and Mixer Layout are absent there.
+  The Matrix view shows no FX column and no Control Room.
+- The device chip names the proprietary transport in full:
+  `Interrupt` or `Isochronous`.
+- The snapshot, group and mixer-layout slot buttons share one
+  height: the Mix1 cell height.
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.
@@ -2501,7 +2618,8 @@ policy also covers it. The startup settings set both groups' policies.
   strip.
 - Panel and row transitions use the constant-speed width tween.
 - The right sidebar remains visible while expanded, at every window width.
-- Menu items and dialog body text use `theme::TEXT_DIALOG` (16 px at scale 1.0).
+- Menu items and dialog body text use `theme::TEXT_DIALOG` at the
+  menu scale.
 - The app settings sheet is a modal over a dimmed scrim, anchored below the top bar.
 - The three channel rows scroll together under one horizontal slider.
 - Phase, pan, output balance, dynamics, FX and loopback survive scene recall.

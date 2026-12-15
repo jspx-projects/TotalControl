@@ -426,6 +426,16 @@ impl Mirror {
         });
     }
 
+    /// Set the cue target by wire slot code (0 = Main Out, 1..4 =
+    /// Phones slots). The Recorder emits the code directly; other
+    /// backends resolve it to a pair from their own assignments.
+    pub fn set_cue_target_code(&self, code: Option<usize>, pair: Option<usize>) {
+        self.run_checked(move |d| match d {
+            crate::app::DeviceHandle::Recorder(rec) => rec.set_cue_target_code(code),
+            other => other.set_cue_target(pair),
+        });
+    }
+
     /// The server-free idle device-rate write (the JACK / direct-ALSA pro
     /// path). Updates the local scene rate at once — the rate-change reapply
     /// captures the mirror scene immediately after this call — and queues the

@@ -348,6 +348,30 @@ The block-3 value and the dump word use different units for reverb time,
 reverb width, echo delay and echo width. The field stores the block-3 unit.
 The dump decoder converts the dump unit before the comparison.
 
+The reverb algorithm field stores the model-leaf index.
+The device register `0x3c01` stores the UI/wire index.
+Leaf to wire: 4..6 gain 8, 7..14 lose 3, all other values are unchanged.
+Wire to leaf is the inverse permutation.
+The permutation applies on the UCX at DSP software 25 and above.
+
+Selecting an algorithm restores the remembered room scale and high
+cut for that algorithm.
+Writing room scale updates the current algorithm's remembered room
+scale.
+Writing high cut updates the current algorithm's remembered high cut.
+
+Initial remembered values on the UCX, by leaf algorithm 0..14:
+
+| Algorithm | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Room scale | 1.5 | 2.0 | 2.0 | 1.5 | 2.0 | 1.5 | 1.7 | 2.0 | 2.0 | 1.0 | 1.0 | 2.0 | 3.0 | 1.5 | 2.0 |
+| High cut (Hz) | 8000 | 8000 | 6000 | 10000 | 10000 | 8000 | 12000 | 12000 | 16000 | 18000 | 18000 | 18000 | 10000 | 14000 | 12000 |
+
+Leaf 4 is Envelope.
+Leaf 5 is Gated.
+Leaf 6 is Space.
+Every other leaf is a room algorithm.
+
 The UC has no effect block and no field in this table.
 
 ### 5.6.1 Reference group projection

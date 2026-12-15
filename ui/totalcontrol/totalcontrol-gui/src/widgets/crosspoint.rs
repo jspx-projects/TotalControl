@@ -75,6 +75,7 @@ pub struct State {
     last_y: Option<f32>,
     drag_t: f32,
     last_click: Option<Instant>,
+    last_drag_move: Option<Instant>,
 }
 
 /// The cell text: bare dB with one decimal, signed when above unity.
@@ -125,12 +126,25 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
         match event {
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if state.pressed {
+                    if crate::widgets::fader::lost_release(
+                        state.pressed,
+                        state.last_drag_move,
+                        Instant::now(),
+                        cursor.position_over(bounds).is_some(),
+                    ) {
+                        state.pressed = false;
+                        state.dragging = false;
+                        state.last_y = None;
+                        state.last_drag_move = None;
+                        return None;
+                    }
                     let y = cursor.land().position()?.y;
                     let last = state.last_y.replace(y).unwrap_or(y);
                     if y == last {
                         return None;
                     }
                     state.dragging = true;
+                    state.last_drag_move = Some(Instant::now());
                     state.drag_t =
                         dragged(state.drag_t, y - last, self.scale, self.modifiers.shift());
                     return Some(
@@ -148,6 +162,9 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                 if !cursor.is_over(bounds) {
                     return None;
                 }
+                if self.modifiers.control() {
+                    return None;
+                }
                 // Wheel over a cell edits it, like dragging: one step per
                 // notch, Shift for the fine step (GUI spec 8.1/Matrix).
                 let notches = match delta {
@@ -162,6 +179,9 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                 if t <= 0.0 {
                     t = 0.0;
                 }
+                if state.pressed || state.dragging {
+                    state.drag_t = t.clamp(0.0, 1.0);
+                }
                 Some(
                     canvas::Action::publish((self.on_change)(t_to_vol(t.clamp(0.0, 1.0))))
                         .and_capture(),
@@ -175,6 +195,7 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                     .is_some_and(|t| now.duration_since(t) < DOUBLE_CLICK);
                 state.last_click = if double { None } else { Some(now) };
                 state.pressed = true;
+                state.last_drag_move = Some(now);
                 state.dragging = false;
                 state.last_y = Some(pos.y);
                 state.drag_t = vol_to_t(self.value);
@@ -199,7 +220,37 @@ impl<Message: Clone> canvas::Program<Message> for Crosspoint<Message> {
                 state.pressed = false;
                 state.dragging = false;
                 state.last_y = None;
+                state.last_drag_move = None;
                 Some(canvas::Action::publish(self.on_release.clone()).and_capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.pressed,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.pressed = false;
+                    state.dragging = false;
+                    state.last_y = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+                None
+            }
+            canvas::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.pressed,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.pressed = false;
+                    state.dragging = false;
+                    state.last_y = None;
+                    state.last_drag_move = None;
+                }
+                None
             }
             _ => None,
         }

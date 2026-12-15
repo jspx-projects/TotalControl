@@ -71,7 +71,7 @@ pub(crate) const PAINT_EPSILON: f32 = 0.001;
 /// Whether a drag lost its release: still dragging, no press or move
 /// input for over 400 ms, and the cursor is no longer over the widget.
 /// A live drag always has recent moves inside the bounds.
-fn lost_release(dragging: bool, last_move: Option<Instant>, now: Instant, over: bool) -> bool {
+pub(crate) fn lost_release(dragging: bool, last_move: Option<Instant>, now: Instant, over: bool) -> bool {
     dragging
         && !over
         && last_move.is_some_and(|t| now.duration_since(t) > Duration::from_millis(400))
@@ -587,7 +587,7 @@ pub struct State {
     /// A Shift+press on the track, held until it either becomes a fine drag
     /// (the pointer moves) or a group click (it is released in place):
     /// `(press y, value under the press)`.
-    pending_shift: Option<(f32, f32)>,
+    pending_shift: Option<(f32, f32, Instant)>,
     /// Last cursor Y seen during an active drag. Each move applies the
     /// delta since this point (scaled by `FINE_SENSITIVITY` while Shift is
     /// held) rather than an absolute cursor-to-value mapping, and is
@@ -682,7 +682,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     }
                     // A press grabs the cap where it is (see the plain
                     // press below): the pending value is the current one.
-                    state.pending_shift = Some((pos.y, self.value));
+                    state.pending_shift = Some((pos.y, self.value, Instant::now()));
                     return Some(canvas::Action::capture());
                 }
                 let pos = cursor.position_over(bounds)?;
@@ -716,7 +716,14 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some((press_y, press_value)) = state.pending_shift {
+                if let Some((press_y, press_value, press_at)) = state.pending_shift {
+                    // A shift press whose release was lost must not
+                    // convert a later plain hover into a fine drag from
+                    // the stale press value.
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_shift = None;
+                        return Some(canvas::Action::capture());
+                    }
                     let pos = cursor.land().position()?;
                     if (pos.y - press_y).abs() < SHIFT_DRAG_PX * self.scale {
                         return Some(canvas::Action::capture());
@@ -735,6 +742,21 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     );
                 }
                 if !state.dragging {
+                    return None;
+                }
+                // A drag whose release was lost long ago: this move is
+                // plain hover now, not a continuation. Clear the stale
+                // drag instead of jumping from its last position.
+                if lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
                     return None;
                 }
                 let pos = cursor.land().position()?;
@@ -782,6 +804,24 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 state.last_drag_move = None;
                 Some(canvas::Action::publish((self.on_release)()).and_capture())
             }
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                // The pointer left after going quiet: evaluate the
+                // same lost-release recovery here instead of waiting
+                // for a redraw that an idle window may not schedule.
+                if lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+                None
+            }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let Some(pos) = cursor.position_over(bounds) else {
                     return None;
@@ -826,6 +866,13 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 let new_t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
                 state.scroll_t = Some(new_t);
                 state.last_scroll = Some(now);
+                // While dragging (or stuck believing so after a lost
+                // release) the cap is drawn from drag_t: keep it in
+                // step with the wheel or the cap freezes in place.
+                if state.dragging {
+                    state.drag_t = Some(new_t);
+                    state.drag_pos = Some(pos.y);
+                }
                 let value = t_to_vol(new_t);
                 Some(canvas::Action::publish((self.on_drag)(value)).and_capture())
             }
@@ -849,6 +896,11 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     state.drag_pos = None;
                     state.drag_t = None;
                     state.last_drag_move = None;
+                }
+                if let Some((_, _, press_at)) = state.pending_shift {
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_shift = None;
+                    }
                 }
                 let mut bus_live = false;
                 let mut bus_moving = false;

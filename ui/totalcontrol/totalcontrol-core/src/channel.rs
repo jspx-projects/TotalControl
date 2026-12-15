@@ -248,22 +248,34 @@ impl Dynamics {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Reverb {
     pub on: bool,
-    /// Algorithm index (measured 3 = one of the room/short types; the full
-    /// name→index list is still an oracle item).
+    /// Algorithm, model-leaf index 0..14 (block-3 property `0x2d`).
+    /// Leaf 4 is Envelope, 5 is Gated, 6 is Space/Classic. The device
+    /// register `0x3c01` uses the UI/wire ordering instead; the
+    /// permutation lives in `presets::algorithm_leaf_to_wire`.
     pub kind: u8,
+    /// Per-algorithm remembered room scale, indexed by leaf algorithm.
+    /// Selecting an algorithm restores its remembered value; writing
+    /// room scale updates the current algorithm's entry.
+    #[serde(default = "default_room_scale_by_kind")]
+    pub room_scale_by_kind: [f32; 15],
+    /// Per-algorithm remembered high cut in Hz, indexed by leaf
+    /// algorithm. Same law as `room_scale_by_kind`.
+    #[serde(default = "default_high_cut_by_kind")]
+    pub high_cut_by_kind: [f32; 15],
     /// 0..999 ms.
     pub pre_delay_ms: u16,
     /// 20..500 Hz.
     pub low_cut_hz: u16,
     /// 0.5..3.0; 0.01 units.
     pub room_scale: f32,
-    /// 5000..20000 Hz.
+    /// 2000..20000 Hz.
     pub high_cut_hz: u16,
     /// 0..100.
     pub smoothness: u8,
     /// Signed dB, 0.1 dB units on the wire.
     pub volume_db: f32,
-    /// 0 = mono, 100 = stereo; 0.01 units.
+    /// 0..100: 0 mono, 100 full stereo; 0.01 units on the wire
+    /// (block-3 property 0..1, device register `0x3c0d`).
     pub width: f32,
     /// Envelope only: attack, 5..400 ms (`0x3c05`).
     #[serde(default = "default_attack_ms")]
@@ -301,6 +313,27 @@ fn default_strip_level() -> f32 {
     1.0
 }
 
+/// Initial per-algorithm room scale (UCX), by leaf algorithm index.
+/// Seeded by the host model; selecting an algorithm before any room
+/// scale write restores these values.
+pub const ROOM_SCALE_BY_KIND_INIT: [f32; 15] = [
+    1.5, 2.0, 2.0, 1.5, 2.0, 1.5, 1.7, 2.0, 2.0, 1.0, 1.0, 2.0, 3.0, 1.5, 2.0,
+];
+
+/// Initial per-algorithm high cut in Hz, by leaf algorithm index.
+pub const HIGH_CUT_BY_KIND_INIT: [f32; 15] = [
+    8000.0, 8000.0, 6000.0, 10000.0, 10000.0, 8000.0, 12000.0, 12000.0, 16000.0, 18000.0,
+    18000.0, 18000.0, 10000.0, 14000.0, 12000.0,
+];
+
+fn default_room_scale_by_kind() -> [f32; 15] {
+    ROOM_SCALE_BY_KIND_INIT
+}
+
+fn default_high_cut_by_kind() -> [f32; 15] {
+    HIGH_CUT_BY_KIND_INIT
+}
+
 fn default_attack_ms() -> u16 {
     20
 }
@@ -322,6 +355,8 @@ impl Default for Reverb {
         Self {
             on: false,
             kind: 0,
+            room_scale_by_kind: ROOM_SCALE_BY_KIND_INIT,
+            high_cut_by_kind: HIGH_CUT_BY_KIND_INIT,
             pre_delay_ms: 22,
             low_cut_hz: 49,
             room_scale: 1.5,
@@ -354,7 +389,8 @@ pub struct Echo {
     pub high_cut: u8,
     /// Signed dB, 0.1 dB units on the wire.
     pub volume_db: f32,
-    /// 0 = mono, 100 = stereo; 0.01 units.
+    /// 0..100: 0 mono, 100 full stereo; 0.01 units on the wire
+    /// (block-3 property 0..1, device register `0x3c26`).
     pub width: f32,
 }
 

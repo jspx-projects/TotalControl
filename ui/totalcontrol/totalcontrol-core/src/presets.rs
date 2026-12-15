@@ -206,6 +206,28 @@ pub const PRESET_FAMILIES: &[PresetFamily] = &[
     },
 ];
 
+/// Reverb algorithm, model leaf to device-wire index (UCX, DSP
+/// software >= 25). Leaf and wire orderings differ above index 3:
+/// leaf 4..6 (Envelope, Gated, Space) are wire 12..14, and leaf
+/// 7..14 are wire 4..11. Indices 0..3 coincide.
+pub fn algorithm_leaf_to_wire(leaf: u8) -> u8 {
+    match leaf {
+        4..=6 => leaf + 8,
+        7..=14 => leaf - 3,
+        other => other,
+    }
+}
+
+/// Reverb algorithm, device-wire index to model leaf. Inverse of
+/// `algorithm_leaf_to_wire`.
+pub fn algorithm_wire_to_leaf(wire: u8) -> u8 {
+    match wire {
+        4..=11 => wire + 3,
+        12..=14 => wire - 8,
+        other => other,
+    }
+}
+
 /// Read one block-3 Reverb property in state units.
 ///
 /// The state units are the ones in the block-3 table: milliseconds, hertz,
@@ -232,17 +254,33 @@ pub fn reverb_property(reverb: &Reverb, property: u16) -> Option<f32> {
 }
 
 /// Write one block-3 Reverb property from a state value.
+///
+/// Selecting an algorithm (0x2d) restores the remembered room scale
+/// and high cut for that algorithm. Writing room scale (0x34) or
+/// high cut (0x30) updates the remembered value for the current
+/// algorithm.
 pub fn set_reverb_property(reverb: &mut Reverb, property: u16, value: f32) -> bool {
     match property {
         0x2c => reverb.on = value >= 0.5,
-        0x2d => reverb.kind = value.round().clamp(0.0, 14.0) as u8,
+        0x2d => {
+            reverb.kind = value.round().clamp(0.0, 14.0) as u8;
+            let idx = reverb.kind as usize;
+            reverb.room_scale = reverb.room_scale_by_kind[idx];
+            reverb.high_cut_hz = reverb.high_cut_by_kind[idx].round().clamp(2000.0, 20000.0) as u16;
+        }
         0x2e => reverb.pre_delay_ms = value.round().clamp(0.0, 999.0) as u16,
         0x2f => reverb.low_cut_hz = value.round().clamp(20.0, 500.0) as u16,
-        0x30 => reverb.high_cut_hz = value.round().clamp(2000.0, 20000.0) as u16,
+        0x30 => {
+            reverb.high_cut_hz = value.round().clamp(2000.0, 20000.0) as u16;
+            reverb.high_cut_by_kind[reverb.kind as usize] = reverb.high_cut_hz as f32;
+        }
         0x31 => reverb.attack_ms = value.round().clamp(5.0, 400.0) as u16,
         0x32 => reverb.hold_ms = value.round().clamp(5.0, 400.0) as u16,
         0x33 => reverb.release_ms = value.round().clamp(5.0, 500.0) as u16,
-        0x34 => reverb.room_scale = value.clamp(0.5, 3.0),
+        0x34 => {
+            reverb.room_scale = value.clamp(0.5, 3.0);
+            reverb.room_scale_by_kind[reverb.kind as usize] = reverb.room_scale;
+        }
         0x35 => reverb.reverb_time_ds = (value * 10.0).round().clamp(1.0, 50.0) as u16,
         0x36 => reverb.high_damp_hz = value.round().clamp(2000.0, 20000.0) as u16,
         0x37 => reverb.smoothness = value.round().clamp(0.0, 100.0) as u8,
@@ -280,4 +318,67 @@ pub fn set_echo_property(echo: &mut Echo, property: u16, value: f32) -> bool {
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fx_widths_clamp_to_the_0_to_1_scale() {
+        // The block-3 width scale is 0..1 (0 mono, 1 full stereo) in
+        // both directions, matching the descriptor template, the
+        // device register (0..100) and the TotalMix Remote knob.
+        let mut reverb = Reverb::default();
+        assert!(set_reverb_property(&mut reverb, 0x39, 0.6));
+        assert!((reverb.width - 60.0).abs() < 1e-4);
+        assert!(reverb_property(&reverb, 0x39).unwrap() - 0.6 < 1e-6);
+        assert!(set_reverb_property(&mut reverb, 0x39, -0.5));
+        assert_eq!(reverb.width, 0.0);
+        assert!(set_reverb_property(&mut reverb, 0x39, 1.5));
+        assert_eq!(reverb.width, 100.0);
+
+        let mut echo = Echo::default();
+        assert!(set_echo_property(&mut echo, 0x40, 0.25));
+        assert!((echo.width - 25.0).abs() < 1e-4);
+        assert!(echo_property(&echo, 0x40).unwrap() - 0.25 < 1e-6);
+        assert!(set_echo_property(&mut echo, 0x40, -1.0));
+        assert_eq!(echo.width, 0.0);
+        assert!(set_echo_property(&mut echo, 0x40, 2.0));
+        assert_eq!(echo.width, 100.0);
+    }
+
+    #[test]
+    fn algorithm_leaf_and_wire_orders_are_inverse() {
+        // Leaf 4..6 (Envelope, Gated, Space) are wire 12..14.
+        assert_eq!(algorithm_leaf_to_wire(4), 12);
+        assert_eq!(algorithm_leaf_to_wire(5), 13);
+        assert_eq!(algorithm_leaf_to_wire(6), 14);
+        assert_eq!(algorithm_leaf_to_wire(7), 4);
+        assert_eq!(algorithm_leaf_to_wire(14), 11);
+        assert_eq!(algorithm_leaf_to_wire(3), 3);
+        for leaf in 0..=14u8 {
+            assert_eq!(algorithm_wire_to_leaf(algorithm_leaf_to_wire(leaf)), leaf);
+        }
+    }
+
+    #[test]
+    fn selecting_an_algorithm_restores_its_room_scale_and_high_cut() {
+        let mut reverb = Reverb::default();
+        // Customize the values under algorithm 0.
+        assert!(set_reverb_property(&mut reverb, 0x34, 2.5));
+        assert!(set_reverb_property(&mut reverb, 0x30, 9000.0));
+        // Envelope (leaf 4) restores its seeded values.
+        assert!(set_reverb_property(&mut reverb, 0x2d, 4.0));
+        assert_eq!(reverb.kind, 4);
+        assert!((reverb.room_scale - 2.0).abs() < 1e-6);
+        assert_eq!(reverb.high_cut_hz, 10_000);
+        // Customize under Envelope, then switch away and back.
+        assert!(set_reverb_property(&mut reverb, 0x34, 1.2));
+        assert!(set_reverb_property(&mut reverb, 0x2d, 0.0));
+        assert!((reverb.room_scale - 2.5).abs() < 1e-6);
+        assert_eq!(reverb.high_cut_hz, 9000);
+        assert!(set_reverb_property(&mut reverb, 0x2d, 4.0));
+        assert!((reverb.room_scale - 1.2).abs() < 1e-6);
+    }
 }

@@ -13105,6 +13105,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     && self.monitor_protection_law(property, value)
             }
             0x0017 => self.device.submit_now(WriteOp::SpeakerB(on)).is_ok(),
+            0x0018 => {
+                // The cued output channel, as a display channel on the
+                // wire (-1 = none). Activating it runs the cue action;
+                // the output PFL leaf (block 2, 0x000a) alone only
+                // stores the leaf and never activates.
+                if value < 0.0 {
+                    match self.device.cue() {
+                        Some(index) => {
+                            self.set_output_cue(index, false) == WriteOutcome::Acked
+                        }
+                        None => true,
+                    }
+                } else {
+                    let index = display_to_internal(
+                        self.device.as_device(),
+                        value.round() as usize,
+                    );
+                    self.set_output_cue(index, true) == WriteOutcome::Acked
+                }
+            }
             0x0019 => self.monitor_cue_law(property, value),
             0x001a => {
                 // SetDimMainFader: engage caches the Main Out fader level
@@ -17966,6 +17986,33 @@ mod tests {
             decode_records(&backend.blob()).into_iter().collect();
         assert_eq!(value_f32(&records[&key]), 0.0);
         assert_eq!(value_f32(&records[&crate::serialize::block3_key(0x0018)]), -1.0);
+    }
+
+    #[test]
+    fn cue_channel_record_activates_and_releases_the_cue() {
+        use crate::record::{f32_value, value_f32};
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Display channel 6 is Phones left (internal channel 0).
+        backend.apply(&[(crate::serialize::block3_key(0x0018), f32_value(6.0))]);
+        assert_eq!(backend.device().cue(), Some(0));
+        assert!(backend.device().outputs()[0].cue);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0018)]),
+            6.0
+        );
+
+        backend.apply(&[(crate::serialize::block3_key(0x0018), f32_value(-1.0))]);
+        assert_eq!(backend.device().cue(), None);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(
+            value_f32(&records[&crate::serialize::block3_key(0x0018)]),
+            -1.0
+        );
     }
 
     #[test]
