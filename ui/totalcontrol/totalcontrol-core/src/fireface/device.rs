@@ -140,6 +140,36 @@ pub struct DeviceIdentity {
 }
 
 impl DeviceInfo {
+    /// Warn when the reported geometry does not meet the profile
+    /// requirements.  Connect continues: the requirement values are
+    /// characterised per personality, and a hard refusal on a driver
+    /// semantics difference would brick a working unit.  The warning
+    /// keeps the mismatch visible instead of silent.
+    pub fn check_requirements(&self) {
+        let profile = crate::fireface::models::profile_for_personality(self.personality);
+        let req = &profile.requires;
+        let short = |label: &str, got: usize, min: usize| {
+            if got < min {
+                log::warn!(
+                    "{label} count {got} below profile minimum {min} for {}",
+                    self.name
+                );
+            }
+        };
+        short("inputs", self.inputs, req.min_inputs);
+        short("outputs", self.outputs, req.min_outputs);
+        short("playback", self.playback, req.min_playback);
+        if let Some(meter_len) = req.meter_len {
+            if self.meter_bytes as u32 != meter_len {
+                log::warn!(
+                    "meter length {} differs from profile expectation {meter_len} for {}",
+                    self.meter_bytes,
+                    self.name
+                );
+            }
+        }
+    }
+
     pub fn identity(&self) -> DeviceIdentity {
         DeviceIdentity {
             model: self.model,
@@ -1395,6 +1425,7 @@ impl Fireface {
         info: DeviceInfo,
         async_writer: bool,
     ) -> Result<Self, Error> {
+        info.check_requirements();
         let model = info.model;
         log::info!(
             "opened {} as {} (model {:?}, ISO {})",
@@ -2146,6 +2177,12 @@ impl Fireface {
     }
 
     fn uc_set_talkback_with(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
+        let result = self.uc_set_talkback_with_inner(on, config);
+        self.settings.talkback_active = self.talkback_active;
+        result
+    }
+
+    fn uc_set_talkback_with_inner(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
             return Ok(());
         }
@@ -4551,6 +4588,12 @@ impl Fireface {
         if self.is_uc() {
             return self.uc_set_talkback_with(on, config);
         }
+        let result = self.set_talkback_with_ucx(on, config);
+        self.settings.talkback_active = self.talkback_active;
+        result
+    }
+
+    fn set_talkback_with_ucx(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
             return Ok(());
         }
@@ -6928,12 +6971,9 @@ impl RmeDevice for Fireface {
     }
 
     fn main_display_pairs(&self) -> usize {
-        // The profile carries the characterised presence row for the
-        // device-reported layout (`model+0xc`).  The UCX row for layout 5
-        // scans pairs 0..6 (`cell_helper_a`, table 0x14019c940 row 55).
+        // Rate-banded presence row (UCX 9/7/6 by band), from the profile.
         self.profile
-            .main_display_pairs
-            .unwrap_or_else(|| self.output_pair_count())
+            .main_display_pairs_at(self.settings.sample_rate)
     }
 
     fn output_display_order(&self) -> Vec<usize> {
@@ -7838,6 +7878,10 @@ impl RmeDevice for Fireface {
         }
     }
 
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.profile().factory_channel_name(channel)
+    }
+
     fn reset_names(&mut self) -> Result<(), Error> {
         let channels = self.profile().channels;
         for (index, spec) in channels.inputs.iter().enumerate() {
@@ -8527,6 +8571,8 @@ impl RmeDevice for Fireface {
         let was = self.pfl_mode;
         self.pfl_mode = pfl;
         self.pfl_exclusive = exclusive;
+        self.settings.pfl_mode = pfl;
+        self.settings.pfl_exclusive = exclusive;
         // PFL Mode selects the presented control.  The PFL state is kept:
         // leaving PFL mode restores the target but keeps every PFL field;
         // entering the mode cues the stored PFL set again.

@@ -7,7 +7,6 @@
 //! §4.5, §4.6, §4.7 and §4.13.
 //!
 //! Slice 1 limits, to revisit with the write path:
-//! - The Main destination row (dest 0) is not projected.
 //! - A split source pair's per-block pans ride in `balance` only;
 //!   mono routing rides in `matrix_overrides` without its pan.
 //! - Channel solo derives from any cell solo flag of the source.
@@ -48,25 +47,23 @@ fn base_scene_and_order(model: &str) -> (Scene, crate::addressing::DisplayOrder)
         return (scene.clone(), crate::addressing::DisplayOrder::from_pairs(order.clone()));
     }
     let upper = model.to_ascii_uppercase();
+    // Known served models only.  An unknown model projects onto an
+    // empty scene instead of silently taking another model's topology.
     let mock = if upper.contains("UCX") {
-        MockDevice::open_ucx()
-    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
-        MockDevice::open_babyface_classic()
+        Some(MockDevice::open_ucx())
+    } else if upper.starts_with("BABYFACE-CLASSIC") {
+        Some(MockDevice::open_babyface_classic())
+    } else if upper.contains("FIREFFACE UC") {
+        Some(MockDevice::open_uc())
     } else {
-        MockDevice::open_uc()
+        None
     };
     let (scene, order) = match mock {
-        Ok(device) => {
+        Some(Ok(device)) => {
             let order = device.output_display_order();
             (device.capture_scene(), order)
         }
-        Err(_) => match MockDevice::open_ucx() {
-            Ok(device) => {
-                let order = device.output_display_order();
-                (device.capture_scene(), order)
-            }
-            Err(_) => (Scene::new(model), Vec::new()),
-        },
+        _ => (Scene::new(model), Vec::new()),
     };
     cache
         .lock()
@@ -119,6 +116,9 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
     // destinations in `scene.main_sends`.
     let mut main_level: BTreeMap<usize, f32> = BTreeMap::new();
     let mut main_pan: BTreeMap<usize, f32> = BTreeMap::new();
+    // The CueToChannel slot code resolves against the final assignment
+    // values, so it is collected here and applied after the loop.
+    let mut cue_code: Option<i32> = None;
 
     for (key, value) in records {
         let v = value_f32(value);
@@ -175,7 +175,7 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
                 }
                 apply_channel_property(&mut scene, block, channel, property, v);
             }
-            3 => apply_block3(&mut scene, &order, property, v),
+            3 => apply_block3(&mut scene, &order, property, v, &mut cue_code),
             4 => {
                 // Output fader: block 4, bit 9 set, channel in the low byte.
                 // Collected and applied after the link leaves are known: a
@@ -252,6 +252,25 @@ pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
         })
         .collect();
     apply_cells(&mut scene, &order, &cells);
+    if let Some(code) = cue_code.filter(|c| *c >= 0) {
+        let s = &mut scene.settings;
+        s.cue_target = Some(code as usize);
+        s.cue_target_pair = match code {
+            0 => s.main_out,
+            1 => s.phones_out,
+            2 => s.phones_2_out,
+            3 => s.phones_3_out,
+            4 => s.phones_4_out,
+            _ => None,
+        };
+    }
+    // Linked-pair right gain rides on the even channel's gain_right.
+    for pair in 0..scene.inputs.len() / 2 {
+        let (left, right) = (pair * 2, pair * 2 + 1);
+        if let Some(gain) = scene.inputs[right].gain {
+            scene.inputs[left].gain_right = Some(gain);
+        }
+    }
     scene
 }
 
@@ -299,6 +318,7 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                 0x0010 => c.autoset = on(v),
                 0x0011 => c.talkback_select = v,
                 0x0014 => c.pad = on(v),
+                0x0031 => c.trim = v,
                 0x0024 | 0x0025 | 0x0026 | 0x0027 | 0x0028 | 0x0029 | 0x002a | 0x002b
                 | 0x002c | 0x002d | 0x002e | 0x002f => {
                     apply_dynamics(&mut c.dynamics, property, v);
@@ -324,6 +344,7 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                 0x000b => c.fx_send_db = v.max(-65.0),
                 0x000f => c.record = on(v),
                 0x0011 => c.talkback_select = v.round() as i8,
+                0x0031 => c.trim = v,
                 _ => {}
             }
         }
@@ -352,7 +373,10 @@ fn apply_channel_property(scene: &mut Scene, block: u16, ch: usize, property: u1
                 }
                 0x000c => c.loopback = on(v),
                 0x000f => c.record = on(v),
-                0x0011 => c.talkback_select = v.round() as i8,
+                0x0011 => {
+                    c.talkback_select = v.round() as i8;
+                    c.talkback = v >= 0.0;
+                }
                 0x0012 => c.no_trim = on(v),
                 0x0024 | 0x0025 | 0x0026 | 0x0027 | 0x0028 | 0x0029 | 0x002a | 0x002b
                 | 0x002c | 0x002d | 0x002e | 0x002f => {
@@ -620,19 +644,23 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                     c.balance[balance_block] = pan;
                 }
             }
-            // Channel solo from any cell solo flag of the source pair.
-            let solo = [base, base + 1].iter().any(|&src| {
-                [b0, b1].iter().any(|&block| {
+            // Channel solo from cell solo flags (bit 6).  A linked pair
+            // is one strip: a flag on either member solos both.  A split
+            // pair keeps per-channel solo: each member follows only its
+            // own flags (soloing the odd mono channel must not land on
+            // the pair base).
+            for slot in 0..2 {
+                let src = base + slot;
+                let src_solo = [b0, b1].iter().any(|&block| {
                     cells.flags.get(&(src, block)).is_some_and(|f| *f as i32 & 64 != 0)
-                })
-            });
-            if solo {
-                // A linked pair is one strip: both members carry the
-                // flag the base record stands for.
+                });
+                if !src_solo {
+                    continue;
+                }
                 let targets: &[usize] = if linked {
                     &[chan_index, chan_index + 1]
                 } else {
-                    &[chan_index]
+                    &[chan_index + slot]
                 };
                 for &target in targets {
                     if is_playback {
@@ -648,7 +676,13 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
     }
 }
 
-fn apply_block3(scene: &mut Scene, order: &crate::addressing::DisplayOrder, property: u16, v: f32) {
+fn apply_block3(
+    scene: &mut Scene,
+    order: &crate::addressing::DisplayOrder,
+    property: u16,
+    v: f32,
+    cue_code: &mut Option<i32>,
+) {
     let s = &mut scene.settings;
     let chan = |v: f32| -> Option<usize> {
         if v < 0.0 {
@@ -676,8 +710,9 @@ fn apply_block3(scene: &mut Scene, order: &crate::addressing::DisplayOrder, prop
             }
         }
         0x0019 => {
-            let t = v.round() as i32;
-            s.cue_target_pair = if (1..=4).contains(&t) { Some((t - 1) as usize) } else { None };
+            // Slot code (0 = Main, 1..4 = Phones slots), resolved to a
+            // pair by the caller once assignments are final.
+            *cue_code = Some(v.round() as i32);
         }
         0x001a => s.dim = on(v),
         0x001b => s.dim_amount_db = v,
@@ -691,8 +726,9 @@ fn apply_block3(scene: &mut Scene, order: &crate::addressing::DisplayOrder, prop
         0x0029 => s.listen_channel = chan(v),
         0x002a => s.talkback_dim_db = v,
         0x002b => s.listenback_dim_db = v,
-        0x0023 => {}
-        0x0041 => {}
+        0x0023 => s.pfl_mode = on(v),
+        0x0041 => s.pfl_exclusive = on(v),
+        0x0027 => s.talkback_active = on(v),
         0x002c..=0x0039 => {
             let rev = s.reverb.get_or_insert_with(Reverb::default);
             match property {

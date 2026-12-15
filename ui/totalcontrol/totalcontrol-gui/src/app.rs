@@ -777,6 +777,19 @@ impl RmeDevice for DeviceHandle {
     fn set_main_recall(&mut self, db: f32) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_main_recall(db))
     }
+    fn set_recall_amount(&mut self, db: f32) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_recall_amount(db))
+    }
+    fn set_channel_name(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_channel_name(channel, name))
+    }
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        delegate!(self, factory_channel_name(channel))
+    }
     fn set_speaker_b(&mut self, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_speaker_b(on))
     }
@@ -2795,6 +2808,10 @@ pub struct GroupEdit {
     pub target: Option<(usize, sidebar::GroupLink)>,
     /// Membership being built, only meaningful with a target.
     pub pending: Vec<ChannelId>,
+    /// Membership and link state as they were when the place was
+    /// chosen; Escape restores them (clicks remote as they are made).
+    pub before: Vec<ChannelId>,
+    pub before_linked: bool,
 }
 
 /// One master's stored set. The resting master is idle: not suspended, empty,
@@ -3214,6 +3231,12 @@ pub struct TotalControl {
     /// `None` = that slot has never been stored to.
     pub layouts: [Option<HashSet<ChannelId>>; 6],
     pub active_layout: Option<usize>,
+    /// A layout recall was just requested by this GUI; the next served
+    /// update's hide state may be adopted into `collapsed` (self-recall
+    /// only, never foreign recalls).
+    pub pending_layout_recall: bool,
+    /// Layout slots the server reports as stored (served masks).
+    pub layout_occupied: [bool; 6],
     pub active_snapshot: Option<usize>,
     /// Which "Mix n" slots have a stored scene on disk, so the sidebar can
     /// tell an empty slot from a stored one. Read once at startup, kept in
@@ -3993,6 +4016,8 @@ fn new_with_device_handle(
         // Layout slots live inside the current workspace.
         layouts: Default::default(),
         active_layout: None,
+        pending_layout_recall: false,
+        layout_occupied: [false; 6],
         active_snapshot: None,
         stored_snapshots: std::array::from_fn(|i| snapshots[i].is_some()),
         snapshots,
@@ -5016,7 +5041,7 @@ fn apply_workspace_quantum(state: &mut TotalControl, workspace: &Workspace) {
 /// second pass is what makes Dim and Speaker B follow the assignments saved
 /// in the workspace.
 fn apply_workspace_monitor_state(state: &mut TotalControl, scene: &Scene) -> Result<(), String> {
-    if !state.device.is_uc_family() {
+    if !state.device.capabilities().control_room {
         return Ok(());
     }
     // The device service applies commands in order but its mirror snapshot
@@ -5423,12 +5448,30 @@ fn control_room_cue_pair(state: &TotalControl) -> Option<usize> {
 fn apply_control_room_settings(state: &mut TotalControl) {
     state.host_dirty = true;
     flush_host_settings(state);
-    if state.device.settings().dim {
-        if let Err(e) = state
-            .device
-            .set_dim_with(true, state.control_room.main_dim_db)
-        {
-            fail(state, "dim", &e);
+    // Config values push on every change (TC clients stay exactly in
+    // sync), including while the associated action is off.
+    if let Err(e) = state
+        .device
+        .set_dim_with(state.device.settings().dim, state.control_room.main_dim_db)
+    {
+        fail(state, "dim", &e);
+    }
+    if let Err(e) = state.device.set_recall_amount(state.control_room.recall_db) {
+        fail(state, "recall amount", &e);
+    }
+    if !state.device.talkback_active().unwrap_or(false) {
+        let config = talkback_config(state);
+        if let Err(e) = state.device.set_talkback_with(false, &config) {
+            fail(state, "talkback config", &e);
+        }
+    }
+    if !state.device.settings().external_input {
+        if let Err(e) = state.device.set_external_input(
+            false,
+            state.control_room.external_input,
+            state.control_room.external_gain_db,
+        ) {
+            fail(state, "external input config", &e);
         }
     }
     if let Err(e) = state
@@ -5519,6 +5562,16 @@ pub fn apply_control_room_assignments(
     let main_b = state.assign.get(1).copied().flatten();
     if state.device.settings().main_b_out != main_b {
         state.device.set_main_out_b(main_b)?;
+    }
+    // Phones assignments ride the link as block-3 records when this GUI
+    // is a TC client; direct backends keep them GUI-workspace-local.
+    let phones: Vec<Option<usize>> = (1..=4)
+        .map(|slot| state.assign.get(1 + slot).copied().flatten())
+        .collect();
+    if let DeviceHandle::Recorder(rec) = &mut state.device {
+        for (i, pair) in phones.into_iter().enumerate() {
+            rec.set_phones_assignment(i + 1, pair)?;
+        }
     }
     state
         .device
@@ -7479,6 +7532,29 @@ fn tc_reset_mix(state: &mut TotalControl, kind: ResetMix) {
             tc_action(state, "reset_mix", serde_json::json!({ "code": code }));
         }
     }
+}
+
+/// Remote the temporary (shift-click) fader group to TCS as it changes:
+/// membership and gang state ride one action, applied server-side to
+/// the free-group masks/flag and broadcast to every client.
+fn sync_temp_group(state: &mut TotalControl) {
+    if state.tc_client.is_none() {
+        return;
+    }
+    let members: Vec<serde_json::Value> = state
+        .selected
+        .iter()
+        .map(|c| match c {
+            ChannelId::Input(i) => serde_json::json!([0, i]),
+            ChannelId::Playback(i) => serde_json::json!([1, i]),
+            ChannelId::Output(i) => serde_json::json!([2, i]),
+        })
+        .collect();
+    tc_action(
+        state,
+        "group_set_global",
+        serde_json::json!({ "members": members, "on": state.fader_ganged }),
+    );
 }
 
 fn apply_group_edit(
@@ -10593,30 +10669,49 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
         state.assign[3] = s.phones_2_out;
         state.assign[4] = s.phones_3_out;
         state.assign[5] = s.phones_4_out;
+        state.assign[6] = s.cue_target;
+        // Control Room config is served mixer state: adopt it so every
+        // TC GUI holds identical config regardless of origin.
+        let cr = &mut state.control_room;
+        cr.main_dim_db = s.dim_amount_db;
+        cr.recall_db = s.recall_db;
+        cr.talkback_input = s.talk_channel;
+        cr.talkback_dim_db = s.talkback_dim_db;
+        cr.listenback_input = s.listen_channel;
+        cr.listenback_dim_db = s.listenback_dim_db;
+        cr.external_input = s.external_input_channel;
+        cr.external_gain_db = s.external_input_gain_db;
+        cr.speaker_b_linked = s.speaker_b_linked;
+        cr.pfl_replaces_solo = s.pfl_mode;
+        cr.exclusive_solo_pfl = s.pfl_exclusive;
+        // Fader-group membership and links are served state (masks and
+        // flags); adopt them so every TC GUI gangs the same channels.
+        // Mute/solo memberships are not wire-served (host-owned in the
+        // RME model) and stay in the local group copy.
+        for slot in 0..4 {
+            state.groups[slot].fader_linked = update.groups_fader.1[slot];
+            if update.groups_fader.1[slot] || !update.groups_fader.0[slot].is_empty() {
+                state.groups[slot].members = update.groups_fader.0[slot].clone();
+            }
+        }
+        state.selected = update.free_group.0.iter().copied().collect();
+        state.fader_ganged = update.free_group.1 && !update.free_group.0.is_empty();
+        state.layout_occupied = update.layout_occupied;
+        if state.pending_layout_recall {
+            state.pending_layout_recall = false;
+            state.collapsed = update.hidden_channels.iter().copied().collect();
+            state.collapse_anim.clear();
+        }
         state.tc_has_main = !update.scene.main_sends.is_empty();
         if !state.tc_has_main {
             state.show_main = false;
         }
     }
-    // The served current submix is shared selection state: adopt
-    // it on every update (startup included) so this GUI opens on
-    // the submix TCS serves and follows selections made by other
-    // clients.  Adoption never writes back; local selections go
-    // through note_submix_selected as before.
-    if let Some(dest) = update.current_submix {
-        if dest == 0 {
-            state.show_main = state.tc_has_main;
-        } else {
-            let order = totalcontrol_link::addressing::DisplayOrder::from_pairs(
-                state.device.output_display_order(),
-            );
-            let display_pair = (dest as usize).saturating_sub(2) / 2;
-            let pairs = state.device.output_pair_count().max(1);
-            state.sel_out = order.internal_pair(display_pair).min(pairs - 1);
-            state.sel_out_side = (dest as usize).saturating_sub(2) % 2;
-            state.show_main = false;
-        }
-    }
+    // The selected submix is per-GUI presentation state.  The served
+    // current submix (for TM Remote Follow-Submix compatibility) is
+    // never adopted here: a selection in another TC GUI must not move
+    // this GUI's submix.  Local selections still publish through
+    // note_submix_selected for TM Remote followers.
     if !update.units.is_empty() {
         state.tc_present = update.units.clone();
     }
@@ -12035,7 +12130,35 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if state.group_edit.is_some() {
                 // Leaving without the second `edit` press discards the
                 // membership built so far; the group keeps what it had.
-                state.group_edit = None;
+                // Clicks remote as they are made, so discard restores
+                // the pre-session membership and link flag everywhere.
+                let edit = state.group_edit.take().unwrap();
+                if let Some((group, link)) = edit.target {
+                    apply_group_edit(state, group, link, edit.before.clone());
+                    if let Some(g) = state.groups.get_mut(group) {
+                        match link {
+                            sidebar::GroupLink::Mute => g.mute_linked = edit.before_linked,
+                            sidebar::GroupLink::Solo => g.solo_linked = edit.before_linked,
+                            sidebar::GroupLink::Fader => g.fader_linked = edit.before_linked,
+                        }
+                    }
+                    if state.tc_client.is_some() {
+                        let kind = match link {
+                            sidebar::GroupLink::Mute => "mute",
+                            sidebar::GroupLink::Solo => "solo",
+                            sidebar::GroupLink::Fader => "fader",
+                        };
+                        tc_action(
+                            state,
+                            "group_link",
+                            serde_json::json!({
+                                "kind": kind,
+                                "slot": group,
+                                "on": edit.before_linked
+                            }),
+                        );
+                    }
+                }
             } else if state.workspace_pending.is_some() {
                 state.workspace_pending = None;
             } else if state.show_about {
@@ -13216,18 +13339,61 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             );
             // While a storage place flashes, clicks build its membership
             // instead of touching the selection (RME's modal setup).
-            if let Some(edit) = state.group_edit.as_mut().filter(|e| e.target.is_some()) {
-                let before = edit.pending.len();
-                if let Some(pos) = edit.pending.iter().position(|c| *c == cid) {
-                    edit.pending.remove(pos);
-                } else {
-                    edit.pending.push(cid);
+            if let Some((group, link)) =
+                state.group_edit.as_ref().and_then(|e| e.target)
+            {
+                let before = state.group_edit.as_ref().unwrap().pending.len();
+                {
+                    let edit = state.group_edit.as_mut().unwrap();
+                    // RME group domains: a mute group holds inputs
+                    // (hardware inputs and playbacks) or outputs, never
+                    // both — clicking the other domain replaces the
+                    // membership.  A solo group holds inputs only —
+                    // clicking an output empties it.  Fader groups span
+                    // all three rows.
+                    match link {
+                        sidebar::GroupLink::Solo
+                            if matches!(cid, ChannelId::Output(_)) =>
+                        {
+                            edit.pending.clear();
+                        }
+                        sidebar::GroupLink::Mute => {
+                            let clicked_output = matches!(cid, ChannelId::Output(_));
+                            if edit
+                                .pending
+                                .iter()
+                                .any(|c| matches!(c, ChannelId::Output(_)) != clicked_output)
+                            {
+                                edit.pending.clear();
+                            }
+                            if let Some(pos) =
+                                edit.pending.iter().position(|c| *c == cid)
+                            {
+                                edit.pending.remove(pos);
+                            } else {
+                                edit.pending.push(cid);
+                            }
+                        }
+                        _ => {
+                            if let Some(pos) =
+                                edit.pending.iter().position(|c| *c == cid)
+                            {
+                                edit.pending.remove(pos);
+                            } else {
+                                edit.pending.push(cid);
+                            }
+                        }
+                    }
                 }
+                let pending = state.group_edit.as_ref().unwrap().pending.clone();
                 log::debug!(
                     "groups: click {cid:?} with target {:?}: pending {before} -> {}",
-                    edit.target,
-                    edit.pending.len()
+                    Some((group, link)),
+                    pending.len()
                 );
+                // Remote each membership change as it is made, so every
+                // client sees the group being built one click at a time.
+                apply_group_edit(state, group, link, pending);
                 return Task::none();
             }
             if state.modifiers.shift() {
@@ -13239,6 +13405,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
                 state.fader_ganged = !state.selected.is_empty();
                 state.select_anchor = Some(cid);
+                sync_temp_group(state);
             }
             // Both gestures focus the strip; a plain click leaves the
             // stored fader group exactly as it was.
@@ -13255,6 +13422,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // nothing to toggle and leaves the master off.
             if !state.selected.is_empty() {
                 state.fader_ganged = !state.fader_ganged;
+                sync_temp_group(state);
             }
             state.last_activity = Instant::now();
         }
@@ -13992,8 +14160,18 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let label = state.rename_buf.trim().to_string();
                 if label.is_empty() {
                     state.labels.remove(&cid);
+                    let factory = state
+                        .device
+                        .factory_channel_name(cid)
+                        .unwrap_or_default();
+                    if let Err(e) = state.device.set_channel_name(cid, &factory) {
+                        fail(state, "rename", &e);
+                    }
                 } else {
-                    state.labels.insert(cid, label);
+                    state.labels.insert(cid, label.clone());
+                    if let Err(e) = state.device.set_channel_name(cid, &label) {
+                        fail(state, "rename", &e);
+                    }
                 }
                 state.rename_buf.clear();
             }
@@ -14683,9 +14861,20 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .get(idx)
                     .map(|g| g.members.clone())
                     .unwrap_or_default();
+                let before_linked = state
+                    .groups
+                    .get(idx)
+                    .map(|g| match link {
+                        sidebar::GroupLink::Mute => g.mute_linked,
+                        sidebar::GroupLink::Solo => g.solo_linked,
+                        sidebar::GroupLink::Fader => g.fader_linked,
+                    })
+                    .unwrap_or(false);
                 state.group_edit = Some(GroupEdit {
                     target: Some((idx, link)),
-                    pending: seeded,
+                    pending: seeded.clone(),
+                    before: seeded,
+                    before_linked,
                 });
             } else if let Some(g) = state.groups.get_mut(idx) {
                 let on = match link {
@@ -14743,6 +14932,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::LayoutClicked(n) => {
             if state.tc_client.is_some() {
                 state.active_layout = Some(n as usize);
+                state.pending_layout_recall = true;
                 tc_action(state, "layout_recall", serde_json::json!({ "slot": n as usize - 1 }));
                 return Task::none();
             }
@@ -14759,7 +14949,23 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::LayoutStore => {
             if state.tc_client.is_some() {
                 if let Some(n) = state.active_layout {
-                    tc_action(state, "layout_store", serde_json::json!({ "slot": n - 1 }));
+                    // The store captures this GUI's collapsed set: name
+                    // it in the action so the server establishes the
+                    // hide state before storing the slot.
+                    let hidden: Vec<serde_json::Value> = state
+                        .collapsed
+                        .iter()
+                        .map(|c| match c {
+                            ChannelId::Input(i) => serde_json::json!([0, i]),
+                            ChannelId::Playback(i) => serde_json::json!([1, i]),
+                            ChannelId::Output(i) => serde_json::json!([2, i]),
+                        })
+                        .collect();
+                    tc_action(
+                        state,
+                        "layout_store",
+                        serde_json::json!({ "slot": n - 1, "hidden": hidden }),
+                    );
                 }
                 return Task::none();
             }
@@ -16119,11 +16325,11 @@ fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 }
 
 /// Whether the Control Room menu and settings are meaningful for the active
-/// backend. The UC and Babyface-classic Control Room paths are not mapped yet;
-/// keep them out of the UI until the host-side monitoring and Talkback writes
-/// are implemented. The mixer section uses the same capability gate.
+/// backend, gated on the dedicated Control Room capability.  A backend
+/// with no Control Room surface (Babyface-classic in TotalMix) keeps the
+/// menu and section out of the UI.
 fn control_room_available(state: &TotalControl) -> bool {
-    state.device.capabilities().talkback
+    state.device.capabilities().control_room
 }
 
 /// The top-bar Options menu.  Root groups the device audio configuration,
@@ -19388,6 +19594,7 @@ fn strip_params<'a>(
         solo_armed: false,
 
         cue: false,
+        cue_supported: false,
         speaker_b_link: None,
         default_vol: 1.0,
         editing: state.editing == Some(cid),
@@ -19709,6 +19916,7 @@ fn strip_params<'a>(
                 solo: ch.solo,
 
                 cue: ch.cue,
+                cue_supported: state.device.capabilities().cue,
                 // The assigned Speaker B monitor (Assign slot 1) shows LINK
                 // ganged to Main instead of CUE.
                 speaker_b_link: (state.assign.get(1).copied().flatten() == Some(i / 2))
@@ -23287,6 +23495,7 @@ fn control_room_panel(
     scale: f32,
     anim_now: std::time::Instant,
 ) -> Element<'_, Message> {
+    let caps = state.device.capabilities();
     let settings = state.device.settings();
     // Monitoring outputs that are assigned live here rather than in the
     // hardware-output row, renamed for their destination (manual 25.4:
@@ -23509,7 +23718,7 @@ fn control_room_panel(
                 // Speaker B switches between the assigned Main and Speaker B
                 // pairs, so it needs both, as in TotalMix. Without them the
                 // button stays visible but inert.
-                (state.device.is_uc_family()
+                (caps.speaker_b
                     && state.assign.get(MAIN_DEST).copied().flatten().is_some()
                     && state.assign.get(SPEAKER_B_DEST).copied().flatten().is_some())
                 .then_some(Message::SpeakerB(!settings.speaker_b)),
@@ -23531,12 +23740,14 @@ fn control_room_panel(
             slot(
                 "talkback",
                 theme::TEXT_MD,
-                state.talkback_on,
+                state.device.talkback_active().unwrap_or(state.talkback_on),
                 state
                     .device
                     .capabilities()
                     .talkback
-                    .then_some(Message::TalkbackChanged(!state.talkback_on)),
+                    .then_some(Message::TalkbackChanged(
+                        !state.device.talkback_active().unwrap_or(state.talkback_on),
+                    )),
             ),
             slot(
                 "ext. input",
@@ -26071,6 +26282,10 @@ mod tests {
             info: None,
             endpoint: None,
             current_submix: None,
+            groups_fader: Default::default(),
+            free_group: (Vec::new(), false),
+            hidden_channels: Vec::new(),
+            layout_occupied: [false; 6],
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");

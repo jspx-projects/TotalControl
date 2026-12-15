@@ -843,6 +843,34 @@ fn recall_layout_slot(value: f32) -> Option<usize> {
     }
 }
 
+/// Remove hide-state and layout-mask fields from a snapshot payload
+/// (a JSON document).  Snapshots carry mixer values only; the hide
+/// fields are live host layout state (Remote spec §4.12.4).
+fn strip_snapshot_hide(bytes: &[u8]) -> Option<Vec<u8>> {
+    fn walk(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.remove("HideState");
+                map.remove("Reserved1");
+                for child in map.values_mut() {
+                    walk(child);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut document: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if let Some(mixer) = document.get_mut("mixer") {
+        walk(mixer);
+    }
+    serde_json::to_vec(&document).ok()
+}
+
 /// The other lane of one channel's pair.
 fn layout_pair_partner(
     id: crate::mixer_model::ChannelId,
@@ -4414,7 +4442,14 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         let saved = std::mem::take(&mut self.snapshots);
         let bytes = self.persist_live_state();
         self.snapshots = saved;
+        // A snapshot carries mixer values only: strip the hide/mask
+        // fields from the stored payload (recall also preserves the
+        // current hide state, which covers legacy payloads).
+        let bytes = strip_snapshot_hide(&bytes).unwrap_or(bytes);
         self.snapshots[slot as usize] = Some(bytes);
+        // Store marks the slot current, as recall does (decoded store
+        // tail writes block-3 leaf 0 = slot+1; capture-verified).
+        self.snapshot_current = slot as u32 + 1;
         true
     }
 
@@ -4455,6 +4490,74 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         host.free_fader = current.free_fader;
         host.snapshots = current.snapshots;
         host.snapshot_current = current.snapshot_current;
+        // A snapshot carries mixer values only (Remote spec §4.12.4):
+        // hide state and layout masks are live host layout state, not
+        // snapshot content.  Preserve the current fields across the
+        // load so a recall never changes the served hide state.
+        let hide_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::HideState)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        let mask_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::Reserved1)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        // LoadRecPlaywSnap defaults off in the RME host: a recall does
+        // not change RecordEnable/PlayChannel on input and output
+        // channels (playback channels apply unconditionally).  TCS
+        // behavior matches the default: preserve the current values.
+        let rec_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter(|(id, _)| id.family != crate::mixer_model::Family::Playback)
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::Record)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        let play_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter(|(id, _)| id.family != crate::mixer_model::Family::Playback)
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::AutoSet)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        // Names are excluded from snapshot content (capture-verified):
+        // preserve the current served names across the load.
+        let label_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::Label)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        let names_now = self.name_buffers.clone();
         let bytes = match serde_json::to_vec(&document) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -4464,6 +4567,54 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         match self.load_live_state(&bytes) {
             Ok(_) => {
+                for channel in self.state.channels.values_mut() {
+                    channel.fields.remove(&FieldId::HideState);
+                    channel.fields.remove(&FieldId::Reserved1);
+                }
+                for (id, value) in hide_now {
+                    self.state
+                        .channels
+                        .entry(id)
+                        .or_default()
+                        .fields
+                        .insert(FieldId::HideState, value);
+                }
+                for (id, value) in mask_now {
+                    self.state
+                        .channels
+                        .entry(id)
+                        .or_default()
+                        .fields
+                        .insert(FieldId::Reserved1, value);
+                }
+                for channel in self.state.channels.values_mut() {
+                    channel.fields.remove(&FieldId::Label);
+                }
+                for (id, value) in label_now {
+                    self.state
+                        .channels
+                        .entry(id)
+                        .or_default()
+                        .fields
+                        .insert(FieldId::Label, value);
+                }
+                for (id, channel) in self.state.channels.iter_mut() {
+                    if id.family != crate::mixer_model::Family::Playback {
+                        channel.fields.remove(&FieldId::Record);
+                        channel.fields.remove(&FieldId::AutoSet);
+                    }
+                }
+                for (id, value) in rec_now {
+                    if let Some(channel) = self.state.channels.get_mut(&id) {
+                        channel.fields.insert(FieldId::Record, value);
+                    }
+                }
+                for (id, value) in play_now {
+                    if let Some(channel) = self.state.channels.get_mut(&id) {
+                        channel.fields.insert(FieldId::AutoSet, value);
+                    }
+                }
+                self.name_buffers = names_now;
                 self.snapshot_current = slot as u32 + 1;
                 true
             }
@@ -7130,6 +7281,99 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         Ok(changed)
     }
 
+    fn set_global_fader_group(
+        &mut self,
+        members: &[(u8, u16)],
+        on: bool,
+    ) -> Result<Vec<Record>, String> {
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let set: std::collections::BTreeSet<crate::mixer_model::ChannelId> = members
+            .iter()
+            .filter_map(|(family, index)| {
+                let index = *index as usize;
+                match family {
+                    0 => mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index),
+                    1 => mixer_projection::family_id(profile, crate::mixer_model::Family::Playback, index),
+                    2 => mixer_projection::output_id(self.device.as_device(), profile, index),
+                    _ => None,
+                }
+            })
+            .collect();
+        self.groups.set_global_members(set.clone());
+        self.groups.set_global_enabled(on && !set.is_empty());
+        let changed = self.blob_diff_since(&before);
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        Ok(changed)
+    }
+
+    fn layout_store_with_hide(
+        &mut self,
+        slot: u8,
+        hidden: &[(u8, u16)],
+    ) -> Result<Vec<Record>, String> {
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let hidden_set: std::collections::BTreeSet<(u8, u16)> =
+            hidden.iter().copied().collect();
+        let mut hides: Vec<(crate::mixer_model::ChannelId, f32)> = Vec::new();
+        for index in 0..self.device.inputs().len() {
+            if let Some(id) = mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index) {
+                hides.push((id, if hidden_set.contains(&(0, index as u16)) { 1.0 } else { -1.0 }));
+            }
+        }
+        for index in 0..self.device.playbacks().len() {
+            if let Some(id) = mixer_projection::family_id(profile, crate::mixer_model::Family::Playback, index) {
+                hides.push((id, if hidden_set.contains(&(1, index as u16)) { 1.0 } else { -1.0 }));
+            }
+        }
+        for index in 0..self.device.outputs().len() {
+            if let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) {
+                hides.push((id, if hidden_set.contains(&(2, index as u16)) { 1.0 } else { -1.0 }));
+            }
+        }
+        for (id, v) in hides {
+            self.state
+                .channels
+                .entry(id)
+                .or_default()
+                .fields
+                .insert(
+                    crate::mixer_model::FieldId::HideState,
+                    crate::mixer_model::FieldValue {
+                        value: crate::mixer_model::Value::Number(v),
+                        meta: Default::default(),
+                    },
+                );
+        }
+        if !self.store_layout((slot as f32) + 1.0) {
+            return Err("layout store refused".into());
+        }
+        let changed = self.blob_diff_since(&before);
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        Ok(changed)
+    }
+
     fn set_trim_value(
         &mut self,
         block: u8,
@@ -7179,6 +7423,24 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.device
             .submit_now(WriteOp::Trim { channel, db })
             .map_err(|e| e.to_string())?;
+        let changed = self.blob_diff_since(&before);
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        Ok(changed)
+    }
+
+    fn set_recall_amount(&mut self, db: f32) -> Result<Vec<Record>, String> {
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
+        self.device.settings_mut().recall_db = db;
         let changed = self.blob_diff_since(&before);
         if !changed.is_empty() {
             self.journal_finish_entry(entry);
@@ -8140,6 +8402,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             // key is ignored before it reaches the model.
             if !key_has_odd_parity(key) {
                 continue;
+            }
+            // The layout mask 0x0033 is computed by the builder from
+            // leaf-0x30 sub-values; a client set stores no leaf (the
+            // host rejects it on input/playback and serves the computed
+            // mask on every family).  Ignore channel 0x0033 sets.
+            {
+                let element = u16::from_le_bytes([key[2], key[3]]);
+                let property = u16::from_le_bytes([key[0], key[1]]);
+                if ((element >> 12) & 0x7) <= 2 && property == 0x0033 {
+                    continue;
+                }
             }
             // A channel scalar record is identified by the kind nibble in
             // the element low byte.  The input booleans are the first fields
@@ -10462,8 +10735,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         self.factory_preset(number);
                         true
                     }
-                    0x000e => self.recall_layout(number),
-                    0x000f => self.store_layout(number),
+                    // Decoded TMFX mapping: 0x000e stores (zero-based
+                    // slot), 0x000f recalls (zero-based slot).
+                    0x000e => self.store_layout(number + 1.0),
+                    0x000f => self.recall_layout(number),
                     _ => false,
                 };
             }
@@ -19574,7 +19849,7 @@ mod tests {
         backend.apply(&[
             (hide_a, f32_value(1.0)),
             (hide_b, f32_value(1.0)),
-            (block5_key(0x000f), f32_value(1.0)),
+            (block5_key(0x000e), f32_value(0.0)),
         ]);
         let mask = |backend: &CoreBackend<MockDevice>, id| {
             backend
@@ -19594,7 +19869,7 @@ mod tests {
         backend.apply(&[
             (hide_a, f32_value(-1.0)),
             (hide_b, f32_value(-1.0)),
-            (block5_key(0x000e), f32_value(0.0)),
+            (block5_key(0x000f), f32_value(0.0)),
         ]);
         for id in [a, b] {
             match backend.state.channels[&id].fields[&FieldId::HideState].value {
@@ -23119,6 +23394,50 @@ mod tests {
             value_f32(&served[&block3_key(0x0000)]),
             1.0,
             "block-3 0x0000 carries the one-based slot"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_store_marks_current_and_recall_keeps_names() {
+        use crate::record::{f32_value, value_f32};
+        use crate::serialize::{block3_key, block5_key};
+        use crate::state_map::channel_key;
+        let name0 = channel_key(0, 0, 0x0001, 0);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.apply(&[(name0, f32_value(f32::from_le_bytes(*b"TEST")))]);
+        let _ = backend.apply(&[(block5_key(0x0007), f32_value(1.0))]);
+        let served = served_records(&backend.blob());
+        assert_eq!(
+            value_f32(&served[&block3_key(0x0000)]),
+            2.0,
+            "store marks the one-based slot current"
+        );
+        let _ = backend.apply(&[(name0, f32_value(0.0))]);
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(1.0))]);
+        let served = served_records(&backend.blob());
+        assert_eq!(
+            value_f32(&served[&name0]),
+            0.0,
+            "recall does not restore strip names"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_recall_leaves_hide_state_alone() {
+        use crate::record::{f32_value, value_f32};
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        let hide = channel_key(0, 0, 0x0030, 0);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.apply(&[(hide, f32_value(1.0))]);
+        let _ = backend.apply(&[(block5_key(0x0007), f32_value(0.0))]);
+        let _ = backend.apply(&[(hide, f32_value(-1.0))]);
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        let served = served_records(&backend.blob());
+        assert_eq!(
+            value_f32(&served[&hide]),
+            -1.0,
+            "snapshot recall does not restore hide state"
         );
     }
 

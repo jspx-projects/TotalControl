@@ -318,6 +318,10 @@ impl DeviceProfile {
             talkback: has_global(GlobalControl::Talkback),
             dim: has_global(GlobalControl::Dim),
             speaker_b: has_global(GlobalControl::SpeakerB),
+            cue: has_output(Operation::Cue),
+            control_room: has_global(GlobalControl::Dim)
+                || has_global(GlobalControl::Talkback)
+                || has_global(GlobalControl::SpeakerB),
             phase: has_input(Operation::Phase),
             phase_without_eq: self.phase_without_eq,
             output_phase: has_output(Operation::Phase),
@@ -502,6 +506,8 @@ const UCX_OUTPUT_OPS: OperationSet = OperationSet::new(
         Operation::NoTrim,
         Operation::Loopback,
         Operation::TalkbackReceive,
+        Operation::Cue,
+        Operation::RefLevel,
     ],
     &[Operation::Volume, Operation::Balance],
 );
@@ -637,6 +643,7 @@ const UC_OUTPUT_OPS: OperationSet = OperationSet::new(
         Operation::NoTrim,
         Operation::Loopback,
         Operation::TalkbackReceive,
+        Operation::Cue,
     ],
     &[Operation::Volume, Operation::Balance],
 );

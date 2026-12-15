@@ -541,10 +541,10 @@ channels of a linked pair, including the hidden side.  A channel that belongs
 to Layout 1 and Layout 2 carries `3`.  The builder computes `0x0033` per
 channel from the channel's six layout sub-values of its cell (the six
 floats behind `0x0030`); it does not store `0x0033` as an independent
-field.
+field.  A client set of `0x0033` stores no leaf and changes no mask.
 
 The layout name slots are `0x2014`..`0x2019` (§4.12.1).  The store and recall
-actions are `0x000f` and `0x000e` (§4.12.3).  The Remote applies the served
+actions are `0x000e` and `0x000f` (§4.12.3).  The Remote applies the served
 hide state to its channel view, so the host and Remote keep the same mixer
 layout.
 
@@ -759,6 +759,13 @@ manual states that groups can only be stored by TotalMix FX in a Workspace on
 the host computer.  The host writes the mask; the server stores the membership,
 serves the mask and moves the members.  The Remote colours the member faders
 from the served mask and the block-3 flags.
+
+Group domains follow the host Groups card.  A mute group holds hardware
+inputs and software playbacks, or hardware outputs.  It never holds both.
+Clicking a channel of the other domain while building a mute group replaces
+the membership with that channel.  A solo group holds hardware inputs and
+software playbacks only.  Clicking a hardware output while building a solo
+group empties the group.  A fader group spans all three rows.
 
 The Remote's Groups card writes only the block-3 enable flag and sends no
 membership record.  The client writes a fader record only when the fader value
@@ -1052,8 +1059,8 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x0006` | Reset channel names / total-reset flag | `06 00 00 d0` | 0.0 |
 | `0x0007` | Snapshot store | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
 | `0x0008` | Snapshot recall | `08 00 00 50` | Zero-based snapshot slot `0`..`7` |
-| `0x000e` | Layout recall | `0e 00 00 50` | Zero-based layout index `0`..`5` |
-| `0x000f` | Layout store | `0f 00 00 d0` | Layout index `1`..`6`; observed 1, 2 and 5 |
+| `0x000e` | Layout store | `0e 00 00 50` | Zero-based layout index `0`..`5` |
+| `0x000f` | Layout recall | `0f 00 00 d0` | Zero-based layout index `0`..`5` |
 | `0x000a` | Preset recall | `0a 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000b` | Preset store | `0b 00 00 50` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000c` | Factory preset apply | `0c 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + factory index` (one-based) |
@@ -1078,7 +1085,8 @@ The redo command is not captured.
 The actions are consumed. A snapshot recall sets block 3 property `0x0000`
 to the one-based slot and changes TCS-state; the `0x0008` record itself
 stays at its previous value. The store action captures the current state into
-the slot without changing the mixer.
+the slot and also sets block 3 property `0x0000` to the one-based slot.
+A snapshot recall leaves strip name records unchanged.
 
 Properties `0x0001`..`0x0003`, `0x0009`, `0x000d`, `0x0010`..`0x0014`
 and the remaining scalars are not yet classified. They are not the DUREC
@@ -1098,9 +1106,22 @@ The snapshot and Channel Layout commands use the action scalars above. The
 snapshot content and Channel Layout content are host state. They are absent from `?t=all`,
 which carries only the slot names.
 
-A Channel Layout store (`0x000f`) captures the current `0x0030` hide state into
+Snapshot content is mixer values only. It covers strip fields `0x00` through
+`0x2f`, matrix cells, output Room EQ fields `0x34` through `0x54` when present,
+and block-3 settings. It excludes hide state (`0x0030`), layout masks
+(`0x0033`), layout presets, group memberships and flags, presets, snapshot
+names, and the current submix selection. A snapshot recall leaves hide state
+and layout masks unchanged.
+
+A snapshot recall applies strip fields `0x0f` (RecordEnable) and `0x10`
+(PlayChannel) on input and output channels only when the host preference
+LoadRecPlaywSnap ("Load Record/Play with Snapshot") is set.  It defaults to
+0, so a default recall leaves those two fields unchanged.  Playback
+channels apply unconditionally.
+
+A Channel Layout store (`0x000e`) captures the current `0x0030` hide state into
 the layout slot and sets the slot's bit in `0x0033` on every member channel.  A
-Channel Layout recall (`0x000e`) writes the stored hide state into `0x0030`.
+Channel Layout recall (`0x000f`) writes the stored hide state into `0x0030`.
 Channel Layout state is not part of the mixer undo stack; undo restores the
 mixer, not the channel layout.
 
@@ -1470,6 +1491,44 @@ index into the nine-rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
 rate; a rate change is an ordinary state delta. A saved status record is not
 reused. Clock source and pitch belong to the driver and are not records of
 this protocol.
+
+### 4.14 Synchronization scope
+
+This section states what the host synchronizes with a Remote client and what it does not. The host is TotalMix FX or a compatible server. The client is a TM Remote client.
+
+| Element | Host to Remote | Remote to host | Rule |
+|---|---|---|---|
+| Mixer strip and cell values | Live | Live | Synchronized in both directions. |
+| Main display row | Derived by the host and served | Never sent by the client as Main state | Host-derived. |
+| Link state | Live | Live | Synchronized in both directions. |
+| Device names | Served; empty means the client default name | Name chunk writes | Synchronized in both directions. |
+| Hide state `0x0030` and layout masks `0x0033` | Served live | No main-column writes | Host-owned. The Remote applies the served hide state to its view. |
+| External-controller hide leaf `0x0031` | Never served | The Remote's Channel Layout dialog edits the MIDI/OSC controller columns | Host-stored per controller. The main hide columns are not affected. |
+| Layout presets | Transferred with Sync Channel Layouts on | Store and recall actions | Host presets. Sync Channel Layouts is a client preference (on by default). |
+| Snapshots | Names served; content absent from `?t=all` | Store and recall actions | Host content. Mixer values only (§4.12.4). |
+| Groups | Masks and block-3 flags served | Enable flags only | Membership is host-owned. |
+| Submix selection | Host selection served as block-5 `0x0032` | Client selection is view-local | Follow Submix of Host is a client preference. |
+| Control Room and monitor state | Served | Ordinary sets | Synchronized in both directions. |
+| Cue/PFL target | Derived and served by the host | Cue engage on an output strip | Target derived by the host. |
+| Presets (EQ, dynamics, effects) | Recall writes channel records | Store and recall actions | Payloads are host state. Block-5 slots carry names and selectors. |
+| Workspaces and scenes | Host loads serve as ordinary state sets | The Remote cannot save complete workspaces | Host GUI files. |
+| Meters | Per-session frames | Heartbeat only | Live telemetry. Ballistics are client-side. |
+| Window, panel, row-mode and scroll state | Not served | Not sent | Per-client local. |
+| Channel wide/narrow (collapsed) state | Not served as view state | Not sent as view state | Per-client local. See the open item in §4.14.1. |
+
+**Never synced.** The following state is local to each client. It is never written to host state by a client click: the selected submix in the client's view; window position and size; panel open and closed states; FX panel visibility; two-row and three-row mode; scroll position. A bare output-fader click sends only its property-2 record. The selection it displays stays local.
+
+**Host-owned.** Group membership is host state. The Remote displays host groups and writes only block-3 enable flags. Snapshot contents, layout preset contents, and preset payloads are host state. Only their names and selectors are served.
+
+**Why.** Total visual mirroring does not serve a remote operator. It would interfere with another operator, or with the same operator's second view. Sync Channel Layouts (on by default) transfers the layout presets and the current channel layout state from host to remote for a mirror-style setup. Switching it off gives the client independent layout presets. Snapshots carry mixer state only. They do not switch the channel layout; layout presets exist for that. User-management rights (viewing only, one submix, full access) scope what a remote user may change on a shared monitor mix. They are not part of a snapshot.
+
+### 4.14.1 Open items
+
+| Item | Condition |
+|---|---|
+| Channel wide/narrow in snapshots | One capture: hide nothing, collapse one channel, store a snapshot, expand it, recall the snapshot, and read the served strip field set. The manual registers wide/narrow in snapshots; the field range evidence is open. |
+| External-controller hide client writes | One capture of a TM Remote Channel Layout dialog edit per controller column, with the resulting record set. |
+| Wire property `0x0010` naming | The TMFX descriptor names leaf 16 PlayChannel; captures to date label wire property `0x10` AutoSet. One TMFX GUI toggle observation (AutoSet button vs PlayChannel state) decides which name the wire property carries. |
 
 ## 5. Set frames
 
@@ -2244,7 +2303,7 @@ block-3 rows above.
 | State blob key layout, record order and group rules | Yes | Yes |
 | Fader click and current submix | Partial: client-side selection decoded; the host update of block-5 `0x0032` from a property-2 set is not in the binary evidence set | Yes |
 | Fader group mask and gang law | Yes: mask bits 12..15 and 16, the moved cell's mask selects the groups | Yes |
-| Channel Layout state | Partial: `0x0030` hide state, computed `0x0033` mask and store/recall actions `0x000f`/`0x000e` decoded; the six mask source fields are open (§6.8) | Yes |
+| Channel Layout state | Partial: `0x0030` hide state, computed `0x0033` mask and store/recall actions `0x000e`/`0x000f` decoded; the six mask source fields are open (§6.8) | Yes |
 | Client set vocabulary | Yes: state map plus registration | Yes |
 | Channel property table | Mapped controls and status records | Payload semantics, not framing |
 | Block 3 field table | Control Room fields plus static settings | Payload semantics, not framing |

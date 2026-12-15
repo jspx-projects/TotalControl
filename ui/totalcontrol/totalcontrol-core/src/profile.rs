@@ -8,6 +8,7 @@
 
 use crate::capabilities::DeviceCapabilities;
 use crate::channel::{ChannelType, InputChannel, OutputChannel, PlaybackChannel, Sensitivity};
+use crate::ChannelId;
 
 /// Read policy for one host operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub enum Operation {
     Instrument,
     Level,
     Autoset,
+    Cue,
+    RefLevel,
 }
 
 impl Operation {
@@ -485,6 +488,58 @@ impl DeviceProfile {
         self.channels.output_pair_count()
     }
 
+    /// The factory (profile) name of one channel, if this profile
+    /// carries it.
+    pub fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        match channel {
+            ChannelId::Input(i) => self
+                .channels
+                .inputs
+                .get(i)
+                .map(|spec| spec.name.to_string()),
+            ChannelId::Playback(i) => {
+                let spec = self.channels.playback_pairs.get(i / 2)?;
+                Some(
+                    if i % 2 == 0 {
+                        spec.left
+                    } else {
+                        spec.right
+                    }
+                    .to_string(),
+                )
+            }
+            ChannelId::Output(i) => {
+                let spec = self.channels.outputs.get(i / 2)?;
+                Some(
+                    if i % 2 == 0 {
+                        spec.left
+                    } else {
+                        spec.right
+                    }
+                    .to_string(),
+                )
+            }
+        }
+    }
+
+    /// Output pairs the Main display scans at one sample rate.  A
+    /// characterised profile (`main_display_pairs` set) follows the
+    /// ADAT presence rule: four ADAT channels absent at 2x, six at 4x
+    /// (UCX: 9/7/6).  Uncharacterised profiles scan every pair.
+    pub fn main_display_pairs_at(&self, sample_rate: u32) -> usize {
+        if self.main_display_pairs.is_none() {
+            return self.output_pair_count();
+        }
+        let absent_channels: usize = if sample_rate >= 176_400 {
+            6
+        } else if sample_rate >= 88_200 {
+            4
+        } else {
+            0
+        };
+        (self.output_pair_count() - absent_channels / 2).max(1)
+    }
+
     pub fn build_inputs(&self) -> Vec<InputChannel> {
         self.channels.build_inputs()
     }
@@ -530,6 +585,10 @@ impl DeviceProfile {
             talkback: has_global(GlobalControl::Talkback),
             dim: has_global(GlobalControl::Dim),
             speaker_b: has_global(GlobalControl::SpeakerB),
+            cue: has_output(Operation::Cue),
+            control_room: has_global(GlobalControl::Dim)
+                || has_global(GlobalControl::Talkback)
+                || has_global(GlobalControl::SpeakerB),
             phase: has_input(Operation::Phase),
             phase_without_eq: self.phase_without_eq,
             output_phase: has_output(Operation::Phase),

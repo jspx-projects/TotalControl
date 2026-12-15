@@ -91,7 +91,12 @@ place flashes.  Choosing a place keeps only it flashing, seeds it with the
 group's current members and turns the button into `end edit`; clicks on
 strips then add or remove members.  `end edit` stores the membership and
 engages the chosen link, choosing another place stores the current one and
-starts the next, and Esc cancels the session.  A linked place keeps its
+starts the next, and Esc cancels the session.  A mute group holds hardware
+inputs and software playbacks, or hardware outputs.  It never holds both.
+Clicking a channel of the other domain during mute-group editing replaces
+the membership with that channel.  A solo group holds hardware inputs and
+software playbacks only.  Clicking a hardware output during solo-group
+editing empties the group.  A fader group spans all three rows.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
 colour; the global fader group tints them yellow while it is ganged.
@@ -1006,7 +1011,8 @@ value by the same delta.
 
 The collapsed strip is a separate narrow layout: rotated name, `M`, `S` or
 `CUE`, a VU element, a `+` expand button and a dark bottom display face.  It
-does not use the T/M/B grid.  The face is short, spans the collapsed card
+does not use the T/M/B grid.  Collapsed state is per-GUI presentation.  It is
+never synchronized between clients.  The face is short, spans the collapsed card
 width, and uses the normal button face shape and colour; it carries no
 control yet.  It puts the `+` button on the B1 line.  The VU element keeps
 the normal well colour: a linked pair shows two bars, a mono or split

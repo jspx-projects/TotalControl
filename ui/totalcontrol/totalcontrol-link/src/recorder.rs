@@ -12,6 +12,7 @@ use totalcontrol_core::{
 pub enum RecorderAction {
     AudioSetting(serde_json::Value),
     Trim { block: u8, index: usize, db: f32 },
+    RecallAmount { db: f32 },
     Scene(Box<Scene>),
     ResetCode(i64),
 }
@@ -173,6 +174,34 @@ impl Recorder {
             _ => None,
         });
         self.inner.set_cue_target(pair)
+    }
+
+    /// Set one Phones assignment (slot 1..4) by internal pair.  The wire
+    /// carries the pair's base display channel on block-3 records
+    /// 0x0013..=0x0016, as the server stores them.
+    pub fn set_phones_assignment(
+        &mut self,
+        slot: usize,
+        pair: Option<usize>,
+    ) -> Result<(), Error> {
+        let stored = pair.map(|p| self.out_display(p * 2));
+        self.chan3(
+            0x0012 + slot as u16,
+            stored.map(|c| c as f32).unwrap_or(-1.0),
+        );
+        let settings = self.inner.settings_mut();
+        match slot {
+            1 => settings.phones_out = stored,
+            2 => settings.phones_2_out = stored,
+            3 => settings.phones_3_out = stored,
+            4 => settings.phones_4_out = stored,
+            _ => {
+                return Err(Error::InvalidChannel(format!(
+                    "phones slot {slot}"
+                )))
+            }
+        }
+        Ok(())
     }
 
     fn chan(&mut self, block: u8, idx: usize, prop: u16, v: f32) {
@@ -546,6 +575,14 @@ impl RmeDevice for Recorder {
         self.inner.set_loopback_channel(channel, on)
     }
     fn set_ms_proc(&mut self, on: bool) -> Result<(), Error> {
+        // Master MS applies to every input and playback channel; emit
+        // the per-channel records so remote clients stay in sync.
+        for i in 0..self.inner.inputs().len() {
+            self.chan_on(0, i, 0x0008, on);
+        }
+        for i in 0..self.inner.playbacks().len() {
+            self.chan_on(1, i, 0x0008, on);
+        }
         self.inner.set_ms_proc(on)
     }
     fn set_input_record(&mut self, idx: usize, on: bool) -> Result<(), Error> {
@@ -576,6 +613,12 @@ impl RmeDevice for Recorder {
     fn set_main_recall(&mut self, db: f32) -> Result<(), Error> {
         self.chan3(0x001f, db);
         self.inner.set_main_recall(db)
+    }
+    fn set_recall_amount(&mut self, db: f32) -> Result<(), Error> {
+        // Config only: the server stores the amount (no recall), then
+        // broadcasts the settings diff to every client.
+        self.actions.push(RecorderAction::RecallAmount { db });
+        self.inner.set_recall_amount(db)
     }
     fn set_main_out(&mut self, pair: Option<usize>) -> Result<(), Error> {
         self.chan3(
@@ -637,7 +680,17 @@ impl RmeDevice for Recorder {
         self.inner.set_pfl(channel, on)
     }
     fn clear_pfl_except(&mut self, keep: ChannelId) {
-        let _ = keep;
+        // Emit the per-channel PFL releases the exclusive listen implies.
+        for i in 0..self.inner.inputs().len() {
+            if keep != ChannelId::Input(i) {
+                self.chan_on(0, i, 0x000a, false);
+            }
+        }
+        for i in 0..self.inner.playbacks().len() {
+            if keep != ChannelId::Playback(i) {
+                self.chan_on(1, i, 0x000a, false);
+            }
+        }
         self.inner.clear_pfl_except(keep)
     }
 
@@ -651,15 +704,20 @@ impl RmeDevice for Recorder {
         self.inner.set_talkback(on)
     }
     fn set_talkback_with(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
-        // Source and dim land before enable, as for External Input.
+        // Source, dims and listenback land before enable, as for
+        // External Input.
         if on {
             self.chan3(0x0028, config.source.map(|s| s as f32).unwrap_or(-1.0));
             self.chan3(0x002a, config.dim_db);
+            self.chan3(0x0029, config.listenback.map(|s| s as f32).unwrap_or(-1.0));
+            self.chan3(0x002b, config.listenback_dim_db);
             self.chan3(0x0027, 1.0);
         } else {
             self.chan3(0x0027, 0.0);
             self.chan3(0x0028, config.source.map(|s| s as f32).unwrap_or(-1.0));
             self.chan3(0x002a, config.dim_db);
+            self.chan3(0x0029, config.listenback.map(|s| s as f32).unwrap_or(-1.0));
+            self.chan3(0x002b, config.listenback_dim_db);
         }
         self.inner.set_talkback_with(on, config)
     }
@@ -796,7 +854,35 @@ impl RmeDevice for Recorder {
         self.chan_on(2, idx, 0x0012, on);
         self.inner.set_no_trim(idx, on)
     }
+    fn set_channel_name(&mut self, channel: ChannelId, name: &str) -> Result<(), Error> {
+        // Served name chunks: a rename in this GUI reaches every other
+        // TC GUI and TM Remote client as the channel name.
+        let (block, idx) = kind_block(channel);
+        let mut buf = [0u8; 16];
+        for (i, b) in name.bytes().take(16).enumerate() {
+            buf[i] = b;
+        }
+        for chunk in 0..4 {
+            let mut v = [0u8; 4];
+            v.copy_from_slice(&buf[chunk * 4..chunk * 4 + 4]);
+            self.chan(block, idx, 0x0001 + ((chunk as u16) << 8), f32::from_le_bytes(v));
+        }
+        self.inner.set_channel_name(channel, name)
+    }
+
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.inner.factory_channel_name(channel)
+    }
+
     fn set_fx_send(&mut self, db: f32) -> Result<(), Error> {
+        // Master FX send applies per channel; mirror it per channel.
+        let v = if db <= -65.0 { -300.0 } else { db };
+        for i in 0..self.inner.inputs().len() {
+            self.chan(0, i, 0x000b, v);
+        }
+        for i in 0..self.inner.playbacks().len() {
+            self.chan(1, i, 0x000b, v);
+        }
         self.inner.set_fx_send(db)
     }
     fn set_channel_fx_send(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {

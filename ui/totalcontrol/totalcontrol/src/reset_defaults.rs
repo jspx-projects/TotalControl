@@ -24,13 +24,13 @@ pub const INPUT_FIELDS: &[u16] = &[
     0x000e, 0x000f, 0x0010, 0x0011, 0x0014, 0x0015, 0x0016, 0x0017, 0x0018, 0x0019,
     0x001a, 0x001b, 0x001c, 0x001d, 0x001e, 0x001f, 0x0020, 0x0021, 0x0022, 0x0023,
     0x0024, 0x0025, 0x0026, 0x0027, 0x0028, 0x0029, 0x002a, 0x002b, 0x002c, 0x002d,
-    0x002e, 0x002f, 0x0033,
+    0x002e, 0x002f, 0x0031, 0x0033,
 ];
 
 /// Properties the playback serializer emits for a displayed strip.
 pub const PLAYBACK_FIELDS: &[u16] = &[
     0x0002, 0x0003, 0x0004, 0x0005, 0x0007, 0x0008, 0x0009, 0x000a, 0x000b, 0x000f,
-    0x0010, 0x0011, 0x0033,
+    0x0010, 0x0011, 0x0031, 0x0033,
 ];
 
 /// Properties the output serializer emits for a displayed strip.
@@ -123,6 +123,7 @@ pub fn scalar_default(family: Family, property: u16) -> Option<f32> {
         0x002e => -60.0, // exp threshold
         0x002f => 1.0,   // exp ratio
         0x0030 => 0.0,
+        0x0031 if family != Family::Output => 0.0, // channel trim
         0x0033 => 0.0,
         _ => return None,
     })
@@ -220,6 +221,7 @@ pub fn read_input(channel: &InputChannel, property: u16) -> Option<f32> {
         0x002d => channel.dynamics.as_ref()?.comp_ratio,
         0x002e => channel.dynamics.as_ref()?.exp_threshold_db,
         0x002f => channel.dynamics.as_ref()?.exp_ratio,
+        0x0031 => channel.trim,
         0x0033 => 0.0,
         _ => return None,
     })
@@ -240,6 +242,7 @@ pub fn read_playback(channel: &PlaybackChannel, property: u16) -> Option<f32> {
         0x000f => switch(channel.record),
         0x0010 => 0.0,
         0x0011 => channel.talkback_select as f32,
+        0x0031 => channel.trim,
         0x0033 => 0.0,
         _ => return None,
     })
@@ -369,6 +372,7 @@ pub fn write_input(channel: &mut InputChannel, property: u16, value: f32) -> boo
                 _ => unreachable!(),
             }
         }
+        0x0031 => channel.trim = value,
         0x0033 => {}
         _ => return false,
     }
@@ -388,6 +392,7 @@ pub fn write_playback(channel: &mut PlaybackChannel, property: u16, value: f32) 
         0x000b => channel.fx_send_db = value,
         0x000f => channel.record = on(value),
         0x0011 => channel.talkback_select = value.round().clamp(-1.0, 127.0) as i8,
+        0x0031 => channel.trim = value,
         0x0033 => {}
         _ => return false,
     }

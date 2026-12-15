@@ -280,6 +280,17 @@ pub struct DeviceSettings {
     /// Control-room Cue/PFL target pair, in internal pair order.
     #[serde(default)]
     pub cue_target_pair: Option<usize>,
+    /// PFL replaces Solo on input/playback strips (host presentation
+    /// mode, synced from the device PFL mode state).
+    #[serde(default)]
+    pub pfl_mode: bool,
+    /// Exclusive PFL listening (one input at a time).
+    #[serde(default)]
+    pub pfl_exclusive: bool,
+    /// Talkback momentary engage state, synced from the device
+    /// Talkback runtime so remote clients display it.
+    #[serde(default)]
+    pub talkback_active: bool,
     /// Control-room talk channel, as the Remote channel value.
     #[serde(default)]
     pub talk_channel: Option<usize>,
@@ -625,8 +636,10 @@ pub trait RmeDevice {
             no_trim: false,
             record_arm: false,
             talkback: false,
-            dim: true,
-            speaker_b: true,
+            dim: false,
+            speaker_b: false,
+            cue: false,
+            control_room: false,
             phase: self.phase_supported(),
             phase_without_eq: false,
             output_phase: false,
@@ -1056,6 +1069,42 @@ pub trait RmeDevice {
         Ok(())
     }
 
+    /// Set one channel's served name.  Host-model state (no register
+    /// on the Fireface paths); TC-link recorders emit the name-chunk
+    /// records so every client sees the same name.
+    fn set_channel_name(&mut self, channel: ChannelId, name: &str) -> Result<(), Error> {
+        match channel {
+            ChannelId::Input(i) => {
+                let c = self
+                    .inputs_mut()
+                    .get_mut(i)
+                    .ok_or_else(|| Error::InvalidChannel(format!("input {i}")))?;
+                c.name = name.to_string();
+            }
+            ChannelId::Playback(i) => {
+                let c = self
+                    .playbacks_mut()
+                    .get_mut(i)
+                    .ok_or_else(|| Error::InvalidChannel(format!("playback {i}")))?;
+                c.name = name.to_string();
+            }
+            ChannelId::Output(i) => {
+                let c = self
+                    .outputs_mut()
+                    .get_mut(i)
+                    .ok_or_else(|| Error::InvalidChannel(format!("output {i}")))?;
+                c.name = name.to_string();
+            }
+        }
+        Ok(())
+    }
+
+    /// The factory name of one channel, when the backend's profile
+    /// carries it.
+    fn factory_channel_name(&self, _channel: ChannelId) -> Option<String> {
+        None
+    }
+
     /// Get solo state for a channel.
     fn solo(&self, channel: ChannelId) -> Result<bool, Error>;
 
@@ -1331,6 +1380,13 @@ pub trait RmeDevice {
         Err(Error::InvalidChannel(
             "Recall is not supported on this backend".into(),
         ))
+    }
+
+    /// Store the Control Room Recall amount without recalling.  The
+    /// amount is host settings state; storing it changes no level.
+    fn set_recall_amount(&mut self, db: f32) -> Result<(), Error> {
+        self.settings_mut().recall_db = db;
+        Ok(())
     }
 
     /// Control-room Assign: which hardware output pair is the Main Out, in

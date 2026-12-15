@@ -26,6 +26,11 @@ pub struct DeviceCapabilities {
     pub dim: bool,
     /// The backend can switch the Control Room Speaker B pair.
     pub speaker_b: bool,
+    /// The backend can cue an output submix to the Cue/PFL target.
+    pub cue: bool,
+    /// The connection has a Control Room surface (Dim, Speaker B,
+    /// Talkback, Mono, External Input or Cue/PFL target controls).
+    pub control_room: bool,
     pub phase: bool,
     /// Input phase works without an EQ section (the UC stores it in the
     /// matrix sign; the UCX has a channel register).
