@@ -454,7 +454,14 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
             } else {
                 scene.settings.input_pair_link.get(src_pair).copied().unwrap_or(false)
             };
-            let mono_sources: &[usize] = if linked { &[base] } else { &[base, base + 1] };
+            // A linked source into a split destination keeps both mono
+            // cells: each side carries its own level and pan record.
+            let pair_linked = linked && !dest_split;
+            let mono_sources: &[usize] = if pair_linked {
+                &[base]
+            } else {
+                &[base, base + 1]
+            };
             let mut pair_volume: Option<f32> = None;
             let mut pair_pan: Option<f32> = None;
             // A split source keeps one send per channel.  The per-pair
@@ -470,7 +477,7 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                     }
                     let gain = amp(db);
                     let p = pan(src, block);
-                    if linked {
+                    if pair_linked {
                         match pair_volume {
                             None => {
                                 pair_volume = Some(gain);
@@ -495,6 +502,28 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                     }
                 }
             }
+            // A pan-only write (silent cell) still carries balance: the
+            // level loop above skipped silent blocks, so recover the
+            // pan from any block when no level-bearing block had one.
+            if pair_linked && pair_pan.is_none() {
+                'outer: for &src in mono_sources {
+                    for block in [b0, b1] {
+                        if let Some(p) = cells.pan.get(&(src, block)) {
+                            pair_pan = Some(*p);
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            if !pair_linked {
+                for slot in 0..2 {
+                    if mono_pan[slot].is_none() {
+                        mono_pan[slot] = [b0, b1]
+                            .iter()
+                            .find_map(|&b| cells.pan.get(&(base + slot, b)).copied());
+                    }
+                }
+            }
             let volume = pair_volume.unwrap_or(0.0);
             let pan100 = (pair_pan.unwrap_or(0.0) * 100.0).round() as i8;
             let chan_index = if is_playback { base - 18 } else { base };
@@ -504,11 +533,16 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
             // the base record stands for both channels (protocol
             // section 4.6), so the partner slot mirrors it.  Without
             // the mirror the partner keeps its base-scene default and
-            // a linked strip reading max(L, R) shows that default.
-            let slots: Vec<(usize, f32, i8)> = if linked {
-                let mut v = vec![(chan_index, volume, pan100)];
+            // a linked strip reading max(L, R) shows that default. The
+            // pair level splits into per-member volumes by the balance
+            // law: readers derive pan from the L/R volume ratio, so
+            // mirrored equal volumes would always read centre.
+            let slots: Vec<(usize, f32, i8)> = if pair_linked {
+                let (gl, gr) =
+                    totalcontrol_core::device::output_balance_to_volumes(volume, pan100);
+                let mut v = vec![(chan_index, gl, pan100)];
                 if chan_index + 1 < if is_playback { scene.playbacks.len() } else { scene.inputs.len() } {
-                    v.push((chan_index + 1, volume, pan100));
+                    v.push((chan_index + 1, gr, pan100));
                 }
                 v
             } else {
@@ -525,6 +559,15 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
             // The wire addresses destinations by display pair; the model
             // stores them per internal pair.
             let dest_pair = internal_dest;
+            // The stored per-block balance index: the DSP block on UCX,
+            // the sequential block elsewhere. Readers fall back to it
+            // at level zero, where no volume ratio exists.
+            let balance_block = if scene.model.to_ascii_uppercase().contains("UCX") {
+                totalcontrol_core::fireface::protocol::ucx::output_pair_dsp(internal_dest)
+                    .unwrap_or(internal_dest * 2)
+            } else {
+                internal_dest * 2
+            };
             for (index, level, pan) in slots {
                 if is_playback {
                     if let Some(c) = scene.playbacks.get_mut(index) {
@@ -534,6 +577,10 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                         if c.pans.len() > dest_pair {
                             c.pans[dest_pair] = pan;
                         }
+                        if c.balance.len() <= balance_block {
+                            c.balance.resize(balance_block + 1, 0);
+                        }
+                        c.balance[balance_block] = pan;
                     }
                 } else if let Some(c) = scene.inputs.get_mut(index) {
                     if c.volumes.len() > dest_pair {
@@ -542,6 +589,10 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                     if c.pans.len() > dest_pair {
                         c.pans[dest_pair] = pan;
                     }
+                    if c.balance.len() <= balance_block {
+                        c.balance.resize(balance_block + 1, 0);
+                    }
+                    c.balance[balance_block] = pan;
                 }
             }
             // Channel solo from any cell solo flag of the source pair.
@@ -698,6 +749,43 @@ mod tests {
         assert!(scene.inputs[0].mute);
         assert_eq!(scene.inputs[0].name, "VOX");
         records.clear();
+    }
+
+    #[test]
+    fn linked_playback_pan_splits_the_pair_volumes() {
+        // Linked playback pair 0 at 0 dB into display pair 0 (dest
+        // bytes 2/3, internal pair 1), pan -50: the pair level splits
+        // by the balance law, it does not mirror.
+        let records = vec![
+            (key(0x0000, 1, 0), f32_value(1.0)),
+            (key(0x0000, 2, 0), f32_value(1.0)),
+            (cell_key(2, 0, 0, true), f32_value(0.0)),
+            (cell_key(3, 0, 0, true), f32_value(0.0)),
+            (cell_key(2, 0, 1, true), f32_value(-0.5)),
+            (cell_key(3, 0, 1, true), f32_value(-0.5)),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        assert!((scene.playbacks[0].volumes[1] - 1.0).abs() < 1e-6, "{:?}", scene.playbacks[0].volumes);
+        assert!((scene.playbacks[1].volumes[1] - 0.5).abs() < 1e-6, "{:?}", scene.playbacks[1].volumes);
+        assert_eq!(scene.playbacks[0].pans[1], -50);
+        assert_eq!(scene.playbacks[1].pans[1], -50);
+        // Internal pair 1's UCX DSP block is 0.
+        assert_eq!(scene.playbacks[0].balance[0], -50);
+        assert_eq!(scene.playbacks[1].balance[0], -50);
+    }
+
+    #[test]
+    fn silent_cell_pan_still_projects_balance() {
+        let records = vec![
+            (key(0x0000, 1, 0), f32_value(1.0)),
+            (key(0x0000, 2, 0), f32_value(1.0)),
+            (cell_key(2, 0, 0, true), f32_value(-300.0)),
+            (cell_key(2, 0, 1, true), f32_value(-0.5)),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        assert_eq!(scene.playbacks[0].volumes[1], 0.0);
+        assert_eq!(scene.playbacks[0].balance[0], -50);
+        assert_eq!(scene.playbacks[1].balance[0], -50);
     }
 
     #[test]

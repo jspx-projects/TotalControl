@@ -15684,6 +15684,7 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
                     arc_from_center: true,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -20361,6 +20362,7 @@ fn settings_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::PHANTOM),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale,
@@ -20555,6 +20557,7 @@ fn settings_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers: p.modifiers,
                     scale,
@@ -20598,6 +20601,7 @@ fn settings_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -20707,6 +20711,7 @@ fn settings_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -20839,6 +20844,7 @@ fn settings_popover(
                 arc_from_center: false,
                 level_arc_color: Some(theme::PHANTOM),
                 interactive: true,
+                wheel_step: None,
                 log_scale: false,
                 modifiers,
                 scale,
@@ -20994,6 +21000,7 @@ fn dynamics_popover(
             arc_from_center: range.0 < 0.0,
             level_arc_color: Some(colour),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale: ds,
@@ -21338,6 +21345,7 @@ fn trim_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::text_primary()),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale,
@@ -21503,6 +21511,7 @@ fn eq_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::eq_band()[band]),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
@@ -21536,6 +21545,7 @@ fn eq_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: true,
                     modifiers,
                     scale: eq_scale,
@@ -21569,6 +21579,7 @@ fn eq_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
@@ -21638,6 +21649,7 @@ fn eq_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::text_primary()),
             interactive: true,
+            wheel_step: None,
             log_scale: true,
             modifiers,
             scale: eq_scale,
@@ -21759,20 +21771,20 @@ const FX_HEADER_H: f32 = 36.0;
 const FX_TYPE_H: f32 = 31.5;
 /// Reverb controls: three rows of two knob columns plus the volume fader,
 /// which spans the first two rows.
-const FX_REV_CONTROLS_H: f32 = 220.0;
+const FX_REV_CONTROLS_H: f32 = 208.0;
 /// The Reverb panel's tail. This is the type-specific parameter band:
 /// `Envelope` puts attack, hold and release here, `Gated` hold and release,
 /// the Space types reverb time and high damp. It stays reserved and empty
 /// until those registers are known (`docs/work/UCX-OPEN-ITEMS.md`).
 const FX_REV_TAIL_H: f32 = 98.0;
-/// Echo controls: delay, feedback, high-cut picker, width, plus the
-/// volume fader column and the meter pair.
-const FX_ECHO_CONTROLS_H: f32 = 244.0;
+/// Echo controls: delay, delay BPM, feedback, high-cut picker, width,
+/// plus the volume fader column and the meter pair.
+const FX_ECHO_CONTROLS_H: f32 = 300.0;
 /// Row pitch, compressed from the RME 78.75 so both panels together
 /// fit the two-row sources height with no scrolling. Each row owns a
 /// whole pitch, so the rhythm holds whatever the label's font metrics
 /// turn out to be.
-const FX_ROW_H: f32 = 72.0;
+const FX_ROW_H: f32 = 68.0;
 /// FX knobs use the house knob size — the same 42 px face as a channel's
 /// balance knob. They are only scaled down where a row needs more of them
 /// than the width holds.
@@ -21944,6 +21956,21 @@ fn fx_type_row(picker: Element<'static, Message>, scale: f32) -> Element<'static
 /// two function pointers build the bus message, so Reverb and Echo share
 /// this instead of keeping a copy each.
 #[allow(clippy::too_many_arguments)]
+/// A frequency readout in kHz when it reaches four digits: `18000`
+/// reads `18k`, `11900` reads `11.9k`.
+fn fx_hz_label(hz: f32) -> String {
+    if hz >= 1000.0 {
+        let k = hz / 1000.0;
+        if (k * 10.0).fract() == 0.0 {
+            format!("{}k", k.round() as i32)
+        } else {
+            format!("{k:.1}k")
+        }
+    } else {
+        format!("{}", hz.round() as i32)
+    }
+}
+
 fn fx_knob_cell<'a, T: Copy + 'static>(
     label: &'static str,
     value: f32,
@@ -21967,6 +21994,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         arc_from_center: range.0 < 0.0,
         level_arc_color: Some(colour),
         interactive: true,
+        wheel_step: None,
         log_scale: log,
         modifiers,
         scale: FX_KNOB * scale,
@@ -21994,49 +22022,6 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
     ]
     .spacing(theme::KNOB_LABEL_GAP * scale)
     .align_x(iced::Alignment::Center)
-    .width(Length::Fill)
-    .into()
-}
-
-fn fx_delay_cell(
-    echo: Echo,
-    scale: f32,
-    modifiers: iced::keyboard::Modifiers,
-) -> Element<'static, Message> {
-    let delay_s = echo.delay_ms as f32 / 1000.0;
-    let bpm = 60_000.0 / echo.delay_ms.max(1) as f32;
-    let knob = fx_knob_cell(
-        "delay time",
-        delay_s,
-        (0.01, 2.0),
-        format!("{delay_s:.2}"),
-        theme::KNOB_GREEN,
-        true,
-        0.6,
-        echo,
-        Message::EchoChanged,
-        |e, v| e.delay_ms = (v * 1000.0).round().clamp(10.0, 2_000.0) as u16,
-        modifiers,
-        scale,
-    );
-    iced::widget::stack![
-        container(knob).width(Length::Fill),
-        container(
-            text(format!("{bpm:.0}"))
-                .size(theme::TEXT_XS * scale)
-                .color(theme::text_sec())
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::Alignment::End)
-        .align_y(iced::Alignment::End)
-        .padding(iced::Padding {
-            right: theme::SPACE_TIGHT * scale,
-            bottom: 18.0 * scale,
-            ..iced::Padding::ZERO
-        }),
-    ]
-    .height(Length::Fixed(FX_ROW_H * scale))
     .width(Length::Fill)
     .into()
 }
@@ -22187,10 +22172,12 @@ fn fx_param_row<'a>(cells: Vec<Element<'a, Message>>, scale: f32) -> Element<'a,
 /// A vertical volume slider for an FX section, spanning the first
 /// two knob rows: track, then the dB value and `volume` caption below
 /// it, as in TotalMix. `db` is in -30..+6 dB; the fader runs on linear
-/// amplitude 0..2 like the strip FX fader.
+/// amplitude 0..2 like the strip FX fader, at the trim fader's smaller
+/// body scale. The channel is orange only while the effect is on.
+/// Double-click does nothing: knob-style reset does not apply here.
 fn fx_volume_slider<'a>(
     db: f32,
-    reset_db: f32,
+    on: bool,
     colour: Color,
     modifiers: iced::keyboard::Modifiers,
     scale: f32,
@@ -22206,11 +22193,10 @@ fn fx_volume_slider<'a>(
     };
     let press = on_change.clone();
     let drag = on_change.clone();
-    let reset = on_change.clone();
     let slider = fader::fader(fader::Fader {
         value: 10f32.powf(db / 20.0).clamp(0.0, 2.0),
         range: (0.0, 2.0),
-        default_value: 10f32.powf(reset_db / 20.0),
+        default_value: 1.0,
         meter: fader::MeterFrame::still(0.0),
         meter_available: false,
         meter2: None,
@@ -22222,11 +22208,15 @@ fn fx_volume_slider<'a>(
         show_meter: false,
         fill: colour,
         slot_w: fader::FX_SLOT_W,
-        meter_bg: theme::METER_WELL,
+        meter_bg: if on {
+            theme::PHANTOM
+        } else {
+            theme::METER_WELL
+        },
         reserved_right: 0.0,
         columns: None,
         modifiers,
-        scale,
+        scale: scale * fader::FX_FADER_SCALE,
         show_track: true,
         label: None,
         label_color: theme::text_sec(),
@@ -22234,7 +22224,7 @@ fn fx_volume_slider<'a>(
         on_press: Box::new(move |v, _| press(to_db(v))),
         on_drag: Box::new(move |v| drag(to_db(v))),
         on_release: Box::new(|| Message::Tick),
-        on_reset: Box::new(move || reset(reset_db)),
+        on_reset: Box::new(|| Message::Tick),
         on_select: None,
         cap_tint: None,
         click_selects: false,
@@ -22336,7 +22326,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             "high cut",
             r.high_cut_hz as f32,
             (5_000.0, 20_000.0),
-            format!("{}", r.high_cut_hz),
+            fx_hz_label(r.high_cut_hz as f32),
             colour,
             true,
             11_900.0,
@@ -22382,7 +22372,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
     let volume = fx_volume_slider(
         r.volume_db,
-        -15.8,
+        r.on,
         colour,
         modifiers,
         scale,
@@ -22508,7 +22498,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                     "high damp",
                     r.high_damp_hz as f32,
                     (200.0, 20_000.0),
-                    format!("{}", r.high_damp_hz),
+                    fx_hz_label(r.high_damp_hz as f32),
                     colour,
                     true,
                     12_000.0,
@@ -22568,7 +22558,46 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     );
 
-    let row1 = fx_delay_cell(e, scale, modifiers);
+    // Delay time and its BPM equivalent are two knobs on one coupled
+    // parameter: either writes delay_ms, the only value the device
+    // knows. TotalMix couples them in its UI; here the GUI must, so
+    // both knobs read back from the same stored delay.
+    let delay_s = e.delay_ms as f32 / 1000.0;
+    let bpm = 60_000.0 / e.delay_ms.max(1) as f32;
+    let row1 = fx_row_one(
+        fx_knob_cell(
+            "delay time",
+            delay_s,
+            (0.01, 2.0),
+            format!("{delay_s:.2}"),
+            colour,
+            true,
+            0.6,
+            e,
+            Message::EchoChanged,
+            |e, v| e.delay_ms = (v * 1000.0).round().clamp(10.0, 2_000.0) as u16,
+            modifiers,
+            scale,
+        ),
+        scale,
+    );
+    let row_bpm = fx_row_one(
+        fx_knob_cell(
+            "delay bpm",
+            bpm,
+            (30.0, 300.0),
+            format!("{bpm:.0}"),
+            colour,
+            false,
+            100.0,
+            e,
+            Message::EchoChanged,
+            |e, v| e.delay_ms = (60_000.0 / v).round().clamp(10.0, 2_000.0) as u16,
+            modifiers,
+            scale,
+        ),
+        scale,
+    );
     let row2 = fx_row_one(
         fx_knob_cell(
             "feedback",
@@ -22589,15 +22618,15 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let row3 = fx_row_one(
         fx_knob_cell(
             "width",
-            e.width,
-            (0.0, 100.0),
-            format!("{:.0}", e.width),
+            e.width / 50.0 - 1.0,
+            (-1.0, 1.0),
+            format!("{:.2}", e.width / 50.0 - 1.0),
             colour,
             false,
-            100.0,
+            1.0,
             e,
             Message::EchoChanged,
-            |e, v| e.width = v,
+            |e, v| e.width = ((v + 1.0) * 50.0).clamp(0.0, 100.0),
             modifiers,
             scale,
         ),
@@ -22641,12 +22670,12 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     // RME order in the knob column: delay, feedback, HC picker, width.
     // The volume slider sits beside the first two rows; the FX meters
     // keep the right-hand column.
-    let knobs = column![row1, row2, high_cut, row3]
+    let knobs = column![row1, row_bpm, row2, high_cut, row3]
         .spacing(0.0)
         .width(Length::Fixed(78.0 * scale));
     let slider = container(fx_volume_slider(
         e.volume_db,
-        -10.0,
+        e.on,
         colour,
         modifiers,
         scale,
@@ -28182,10 +28211,11 @@ mod tests {
         assert!((FX_REV_TAIL_H - 87.0 * 1.125).abs() < 0.2);
         // Deliberately compressed below the measured heights so both
         // panels fit the two-row sources height with no scrolling:
-        // knob pitch 72 (was 78.75), reverb band 220, echo band 244.
-        assert!((FX_REV_CONTROLS_H - 220.0).abs() < 0.01);
-        assert!((FX_ECHO_CONTROLS_H - 244.0).abs() < 0.01);
-        assert!((FX_ROW_H - 72.0).abs() < 0.01);
+        // knob pitch 68 (was 78.75), reverb band 208, echo band 300
+        // (the echo band grew by the coupled BPM knob row).
+        assert!((FX_REV_CONTROLS_H - 208.0).abs() < 0.01);
+        assert!((FX_ECHO_CONTROLS_H - 300.0).abs() < 0.01);
+        assert!((FX_ROW_H - 68.0).abs() < 0.01);
         // Both panels plus the gap and the column's top pad fit the
         // three-row sources height at scale 1.
         let total = 2.0 * (FX_HEADER_H + FX_TYPE_H)
@@ -28204,9 +28234,9 @@ mod tests {
     fn fx_knob_rows_fit_their_control_bands() {
         // Reverb: 3.5 px top pad, three rows.
         assert!(3.5 + 3.0 * FX_ROW_H <= FX_REV_CONTROLS_H + 0.01);
-        // Echo: 4 px top pad, delay/feedback/width rows and the 24 px
-        // high-cut picker row between feedback and width.
-        assert!(4.0 + 3.0 * FX_ROW_H + 24.0 <= FX_ECHO_CONTROLS_H + 0.01);
+        // Echo: 4 px top pad, delay/BPM/feedback/width rows and the
+        // 24 px high-cut picker row between feedback and width.
+        assert!(4.0 + 4.0 * FX_ROW_H + 24.0 <= FX_ECHO_CONTROLS_H + 0.01);
     }
 
     #[test]

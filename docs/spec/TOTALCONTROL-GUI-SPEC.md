@@ -1698,11 +1698,11 @@ column back into the layout; closing FX removes it.
 |---|---:|
 | Header (on switch + effect name) | 36 |
 | Type row | 31.5 |
-| Reverb controls | 220 |
+| Reverb controls | 208 |
 | Reverb type-specific band | 98 |
-| Echo controls | 244 |
+| Echo controls | 300 |
 
-Knob rows are 72 px apart and knobs are 49.5 px across. The compressed
+Knob rows are 68 px apart and knobs are 49.5 px across. The compressed
 pitch is deliberate: both panels together fit the two-row sources
 height with no scrolling.
 Reverb's volume fader occupies the right-hand column across the first
@@ -1749,14 +1749,19 @@ overload segment at the top when the peak reaches full scale.
 |---|---|
 | On | on/off |
 | Type | Stereo Echo, Stereo Cross, Pong Echo |
-| Delay time | 10..2000 ms; second readout 30..300 BPM |
+| Delay time | 10..2000 ms |
+| Delay BPM | 30..300 BPM |
 | Feedback | 0..100 % |
 | High cutoff | Off, 16k, 12k, 8k, 4k, 2k |
-| Width | 0..100 |
+| Width | −1.00..+1.00 |
 | Volume | −30..+6 dB, vertical fader |
 
-BPM is derived from the delay: it reads `60000 / delay` and writes the delay
-register, `60000 / bpm`.
+BPM is a knob below the delay-time knob, coupled to it in the GUI:
+it reads `60000 / delay` and writes the delay register,
+`60000 / bpm`.
+Only the delay time is sent to the device.
+The width knob matches the channel width knob: −1.00..+1.00 with
+the centre at 0.00, mapped onto the device's 0..100 width.
 
 ### 6.3 FX Return
 

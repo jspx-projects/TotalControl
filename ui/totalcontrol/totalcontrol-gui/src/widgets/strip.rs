@@ -1191,6 +1191,8 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         arc_from_center: true,
         level_arc_color: Some(theme::PHANTOM),
         interactive: balance_available,
+        // One wheel notch = one pan/balance unit.
+        wheel_step: Some(0.005),
         log_scale: false,
         modifiers: p.modifiers,
         scale,

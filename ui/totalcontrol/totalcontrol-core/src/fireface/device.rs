@@ -3118,6 +3118,17 @@ impl Fireface {
             .copied()
             .unwrap_or(0.0)
             * self.dest_trim(ChannelId::Playback(other), pair * 2 + 1);
+        // Balance applies at write time from the stored pans, like the
+        // input pair gains: the louder side stays, the other attenuates.
+        let balance = self.playbacks[base]
+            .pans
+            .get(pair)
+            .copied()
+            .unwrap_or(0)
+            .clamp(-100, 100) as f32
+            / 100.0;
+        let gl = gl * (1.0 - balance.max(0.0));
+        let gr = gr * (1.0 + balance.min(0.0));
         if gl <= 0.0 && gr <= 0.0 {
             return Ok(());
         }
@@ -3142,9 +3153,21 @@ impl Fireface {
         if self.playbacks[idx & !1].width != 1.0 || self.playbacks[idx & !1].ms_proc {
             return self.ucx_write_playback_pair(idx & !1, pair);
         }
-        let side = dev % 2;
-        let volume = volume * self.dest_trim(ChannelId::Playback(idx), pair * 2 + side);
-        self.ucx_write_matrix((dsp + side) as u8, Source::Playback(dev), volume as f64)
+        // Mono: pan splits this channel's own level across both sides,
+        // like the UC path and the UCX mono input. A linked pair member
+        // writes only its own side; the partner call writes the other.
+        if self.playback_linked(idx / 2) {
+            let side = dev % 2;
+            let volume = volume * self.dest_trim(ChannelId::Playback(idx), pair * 2 + side);
+            return self.ucx_write_matrix((dsp + side) as u8, Source::Playback(dev), volume as f64);
+        }
+        let pan = self.playbacks[idx].pans.get(pair).copied().unwrap_or(0);
+        let (l, r) = pan_split_equal_power(volume, pan);
+        let l = l * self.dest_trim(ChannelId::Playback(idx), pair * 2);
+        let r = r * self.dest_trim(ChannelId::Playback(idx), pair * 2 + 1);
+        let source = Source::Playback(dev);
+        self.ucx_write_matrix(dsp as u8, source, l as f64)?;
+        self.ucx_write_matrix((dsp + 1) as u8, source, r as f64)
     }
 
     fn ucx_write_output_volume(&self, idx: usize, volume: f32) -> Result<(), Error> {
@@ -7373,6 +7396,13 @@ impl RmeDevice for Fireface {
                         let volume = self.playbacks[other].volumes[output];
                         self.uc_write_playback(other, output, volume)?;
                     }
+                } else if linked {
+                    // UCX pair gains apply the stored pan at write time
+                    // (ucx_write_playback_pair): rewrite the pair matrix.
+                    self.ucx_write_playback_pair(idx & !1, output)?;
+                } else {
+                    let volume = self.playbacks[idx].volumes[output];
+                    self.ucx_write_playback(idx, output, volume)?;
                 }
             }
             ChannelId::Output(idx) => {

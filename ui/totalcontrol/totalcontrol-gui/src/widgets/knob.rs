@@ -94,6 +94,10 @@ pub struct Knob<Message> {
     /// clearer, more honest signal than either a working-looking fake or
     /// nothing at all.
     pub interactive: bool,
+    /// Wheel step in t-space per line notch, overriding the default
+    /// 0.03 (pixels scale by 1/20). The pan/balance knob sets this to
+    /// 1/200 of its range so one notch moves the value by exactly 1.
+    pub wheel_step: Option<f32>,
     /// `true` maps `value`↔drag-position logarithmically instead of
     /// linearly — for frequency knobs (EQ band freq, low-cut freq),
     /// where `range` spans 20-20,000 Hz. A linear mapping there
@@ -390,8 +394,10 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     return None;
                 }
                 let (dy, base_step) = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => (*y, 0.03),
-                    mouse::ScrollDelta::Pixels { y, .. } => (*y, 0.0015),
+                    mouse::ScrollDelta::Lines { y, .. } => (*y, self.wheel_step.unwrap_or(0.03)),
+                    mouse::ScrollDelta::Pixels { y, .. } => {
+                        (*y, self.wheel_step.map_or(0.0015, |s| s / 20.0))
+                    }
                 };
                 if dy == 0.0 {
                     return None;
@@ -533,14 +539,17 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // arc below don't need their own dragging-only color flip to stay
             // readable — one visual state to reason about, not two.
             const DRAG_LIGHTEN: f32 = 0.18;
+            const HOVER_LIGHTEN: f32 = 0.10;
             let face_color = if state.dragging {
                 theme::blend(theme::knob_face(), Color::WHITE, DRAG_LIGHTEN)
+            } else if state.hover != HoverTarget::None {
+                theme::blend(theme::knob_face(), Color::WHITE, HOVER_LIGHTEN)
             } else {
                 theme::knob_face()
             };
             frame.fill(&Path::circle(center, radius.max(1.0)), face_color);
             let border_color = if self.interactive && state.hover != HoverTarget::None {
-                theme::FADER
+                Color::WHITE
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };
@@ -650,9 +659,8 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // Value labels, centered in the face — the knob doubles as its
             // own readout instead of a separate text element below it.
             // A linked gain pair prints two lines; each line is drawn from
-            // the same measured cell used by the wheel hit test, and the
-            // line under the pointer keeps full opacity while the other
-            // dims.
+            // the same measured cell used by the wheel hit test. The line
+            // under the pointer lights up white; the other dims.
             let (primary, secondary) = self.label_parts();
             let layout = self.label_layout(Self::local_bounds(bounds));
             let alpha = |is_secondary: bool| {
@@ -666,13 +674,23 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     1.0
                 }
             };
+            let lit = |is_secondary: bool| {
+                self.interactive
+                    && ((is_secondary && state.hover == HoverTarget::Secondary)
+                        || (!is_secondary && state.hover == HoverTarget::Primary))
+            };
             let mut draw_line = |line: &str, cell: Rectangle, is_secondary: bool| {
+                let base = if lit(is_secondary) {
+                    Color::WHITE
+                } else {
+                    theme::text_primary()
+                };
                 frame.fill_text(canvas::Text {
                     content: line.to_owned(),
                     position: iced::Point::new(center.x, cell.y + cell.height / 2.0),
                     color: Color {
                         a: dim * alpha(is_secondary),
-                        ..theme::text_primary()
+                        ..base
                     },
                     size: layout.font_size.into(),
                     align_x: text::Alignment::Center,
@@ -728,6 +746,7 @@ mod tests {
             arc_from_center: false,
             level_arc_color: None,
             interactive: true,
+            wheel_step: None,
             log_scale,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -748,6 +767,7 @@ mod tests {
             arc_from_center: false,
             level_arc_color: None,
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -826,6 +846,7 @@ mod tests {
             arc_from_center: false,
             level_arc_color: None,
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,

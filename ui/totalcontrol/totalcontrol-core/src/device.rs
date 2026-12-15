@@ -82,7 +82,7 @@ pub(crate) fn output_balance_from_volumes(left: f32, right: f32) -> i8 {
 /// Split a linked pair level into its two channel volumes. This is the
 /// inverse of [`output_balance_from_volumes`] and keeps a split/re-link
 /// round trip stable.
-pub(crate) fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
+pub fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
     let volume = volume.clamp(0.0, 2.0);
     let balance = balance.clamp(-100, 100) as f32 / 100.0;
     let left = volume * if balance > 0.0 { 1.0 - balance } else { 1.0 };

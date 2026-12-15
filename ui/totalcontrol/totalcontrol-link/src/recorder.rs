@@ -650,9 +650,11 @@ impl RmeDevice for Recorder {
         self.inner.set_phase(idx, invert)
     }
     fn set_input_phase_right(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
+        self.chan_on(0, idx + 1, 0x0007, invert);
         self.inner.set_input_phase_right(idx, invert)
     }
     fn set_input_gain_right(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
+        self.chan(0, idx + 1, 0x0005, gain as f32);
         self.inner.set_input_gain_right(idx, gain)
     }
     fn set_output_phase(&mut self, idx: usize, invert: bool) -> Result<(), Error> {
