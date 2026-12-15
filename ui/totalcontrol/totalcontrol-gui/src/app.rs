@@ -24232,13 +24232,24 @@ fn mixer_view(
     // never overlaps itself; the strips slide under it when the
     // window is too narrow for both.
     let cr_in_block = !fx_two_rows && control_room_available(state);
+    // Width the block reserves beside the strips: the FX column
+    // alone. The Control Room panel can be wider than the FX column
+    // (one strip per assigned destination); it rides right-aligned
+    // over the outputs row instead of pushing the strips out of the
+    // window. The block's own width is the FX width while FX shows,
+    // and the Control Room width while it does not.
+    let fx_reserve_w = if fx_open { fx_panel } else { 0.0 };
     let fx_block_w = if fx_two_rows {
-        if fx_open { fx_panel } else { 0.0 }
+        fx_reserve_w
+    } else if fx_open {
+        fx_panel
+    } else if cr_in_block {
+        cr_w
     } else {
-        fx_panel.max(if cr_in_block { cr_w } else { 0.0 })
+        0.0
     };
     let strips_space =
-        (state.window_width - side - fx_block_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
+        (state.window_width - side - fx_reserve_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
     let side_gap = theme::SPACE_XXL * scale;
     let fx_sources_width = if fx_two_rows {
         input_width + side_gap + pb_width
@@ -24446,13 +24457,21 @@ fn mixer_view(
             let cr_col = column![cr_header, control_room_panel(state, scale, anim_now)]
                 .spacing(theme::SPACE_LG)
                 .width(Length::Fixed(cr_w));
-            block = block.push(cr_col);
+            // Right-aligned in the block: wider than the FX column,
+            // it overflows left over the outputs row.
+            block = block.push(
+                container(cr_col)
+                    .width(Length::Fill)
+                    .align_x(iced::Alignment::End),
+            );
         }
         // Opaque only behind the block's own contents. With FX hidden
         // the Control Room keeps its aligned place through transparent
         // padding outside the opaque wrapper, so no rectangle shows
         // where the FX column was.
-        let inner = container(block).clip(true).style(theme::root);
+        let inner = container(block)
+            .width(Length::Fixed(fx_block_w))
+            .style(theme::root);
         let mut block_el: Element<'_, Message> = if fx_open {
             inner.into()
         } else {
@@ -24499,7 +24518,7 @@ fn mixer_view(
     // window the block slides over the strips instead.
     let min_viewport = 2.0 * (strip::STRIP_W + theme::SPACE_MD) * scale;
     let main_w = state.window_width - side;
-    let right_pad = (fx_block_w + theme::SPACE_XL)
+    let right_pad = (fx_reserve_w + theme::SPACE_XL)
         .min((main_w - theme::SPACE_XL - min_viewport).max(theme::SPACE_XL));
     (
         page(page_body, show_h_scroll, right_pad),

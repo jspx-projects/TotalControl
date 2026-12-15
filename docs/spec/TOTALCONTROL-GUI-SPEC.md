@@ -1688,10 +1688,42 @@ The column opens and closes with the same constant-speed width tween as the
 strip panels.
 On open it slides out towards the left.
 On close it slides in towards the control strip.
+
 The FX column and the Control Room form one fixed block with the
 control strip.
 The block sits at the window's right edge.
 It never scrolls.
+The block adjoins the control strip.
+The column and the Control Room move with the control strip.
+Without the control strip they sit at the window's right edge.
+No part of the block slides over another part.
+The control strip never slides over the FX column or the Control
+Room.
+Closing FX removes the column.
+Closing FX keeps the Control Room in the block in three-row mode.
+No area below the column is left empty while it shows.
+With FX hidden, no rectangle shows where the column was.
+
+Zone widths at scale 1 (ui_scale and sidebar_zoom apply as noted):
+
+| Zone | Width |
+|---|---|
+| FX column | 180 × ui_scale, tweened 0..full |
+| Control Room panel | 90 + assigned × 96 + 8, × ui_scale |
+| Control strip | 170 × sidebar_zoom |
+| Collapsed control strip | 34 × sidebar_zoom |
+| Strips viewport | window − control strip − FX reserve − page pads |
+
+Only the FX column reserves width beside the strips.
+The Control Room panel is wider than the FX column whenever more
+than one destination is assigned.
+The Control Room rides right-aligned over the outputs row.
+It never dictates block width.
+It never pushes the strips out of the window.
+The block's background is opaque behind its own contents only.
+Transparent padding outside the opaque wrapper positions the
+Control Room while FX is hidden.
+
 In three-row mode the Control Room sits beneath the FX column.
 In two-row mode the Control Room stays in the outputs row at its
 right edge, and the block is the FX column alone.
@@ -1701,21 +1733,14 @@ In three-row mode it sits beside the hardware-input and
 software-playback rows.
 The hardware-outputs row runs beneath it in three-row mode.
 In two-row mode it sits beside the sources and outputs rows together.
-The block adjoins the control strip.
-The column and the Control Room move with the control strip.
-Without the control strip they sit at the window's right edge.
+
 When the window is too narrow for the strips and the block, the
 block slides over the rightmost strips.
-No part of the block slides over another part.
-The control strip never slides over the FX column or the Control
-Room.
-No area below the column is left empty.
-The block's background is opaque.
-Its empty parts show no strips through.
+The strips viewport keeps at least two strips of width.
+The page right inset never consumes the whole strips area.
+Initial frames with no window size yet keep the same minimum.
 Its content scrolls inside that height when the panels are taller.
 An open slideout keeps its position and is covered from the right.
-Closing FX removes the column.
-Closing FX keeps the Control Room in the block in three-row mode.
 
 | Band | Height |
 |---|---:|
