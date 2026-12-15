@@ -1714,7 +1714,9 @@ It never scrolls.
 The block adjoins the control strip.
 The column and the Control Room move with the control strip.
 Without the control strip they sit at the window's right edge.
-No part of the block slides over another part.
+The FX column slides over the upper area of the block.
+The Control Room does not move while the FX column slides.
+The block width does not change while the Control Room shows.
 The control strip never slides over the FX column or the Control
 Room.
 Closing FX removes the column.

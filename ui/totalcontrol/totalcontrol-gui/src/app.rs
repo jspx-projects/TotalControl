@@ -24545,10 +24545,12 @@ fn mixer_view(
     let fx_reserve_w = if fx_open { fx_panel } else { 0.0 };
     let fx_block_w = if fx_two_rows {
         fx_reserve_w
+    } else if cr_in_block {
+        // Constant while the Control Room shows: the FX column slides
+        // over the block instead of resizing it (see fx_cr_block).
+        (FX_W * scale).max(cr_w)
     } else if fx_open {
         fx_panel
-    } else if cr_in_block {
-        cr_w
     } else {
         0.0
     };
@@ -24742,52 +24744,44 @@ fn mixer_view(
                 .style(theme::root)
                 .into()
         })
-    } else if fx_open || cr_in_block {
-        let mut block = column![]
-            .spacing((theme::SPACE_LG - theme::SPACE_MD * scale).max(0.0));
+    } else if cr_in_block {
+        // The Control Room layer never moves: it sits at its aligned
+        // place (below the FX column's height) at a constant block
+        // width.  The FX column is an overlay layer above it,
+        // right-aligned, sliding out towards the left on open and
+        // back in towards the control strip on close.  Backgrounds
+        // stay behind each layer's own contents only.
+        let cr_header = container(section_header("CONTROL ROOM", scale))
+            .width(Length::Fixed(cr_w));
+        let cr_col = column![cr_header, control_room_panel(state, scale, anim_now)]
+            .spacing(theme::SPACE_LG)
+            .width(Length::Fixed(cr_w));
+        let mut stack = iced::widget::Stack::new().push(
+            container(
+                container(cr_col)
+                    .width(Length::Fixed(cr_w))
+                    .style(theme::root),
+            )
+            .width(Length::Fill)
+            .align_x(iced::Alignment::End)
+            .padding(iced::Padding {
+                top: theme::SPACE_LG + fx_panel_height(scale) + theme::SPACE_LG,
+                ..iced::Padding::ZERO
+            }),
+        );
         if fx_open {
-            // Right-aligned in the block: the column slides out
-            // towards the left on open and back in towards the
-            // control strip on close, its right edge pinned there.
-            block = block.push(
+            stack = stack.push(
                 container(fx_column(state, fx_panel, theme::SPACE_LG))
                     .width(Length::Fill)
-                    .align_x(iced::Alignment::End),
+                    .align_x(iced::Alignment::End)
+                    .clip(true)
+                    .style(theme::root),
             );
         }
-        if cr_in_block {
-            let cr_header = container(section_header("CONTROL ROOM", scale))
-                .width(Length::Fixed(cr_w));
-            let cr_col = column![cr_header, control_room_panel(state, scale, anim_now)]
-                .spacing(theme::SPACE_LG)
-                .width(Length::Fixed(cr_w));
-            // Right-aligned in the block: wider than the FX column,
-            // it overflows left over the outputs row.
-            block = block.push(
-                container(cr_col)
-                    .width(Length::Fill)
-                    .align_x(iced::Alignment::End),
-            );
-        }
-        // Opaque only behind the block's own contents. With FX hidden
-        // the Control Room keeps its aligned place through transparent
-        // padding outside the opaque wrapper, so no rectangle shows
-        // where the FX column was.
-        let inner = container(block)
+        let mut block_el: Element<'_, Message> = container(stack)
             .width(Length::Fixed(fx_block_w))
-            .style(theme::root);
-        let mut block_el: Element<'_, Message> = if fx_open {
-            inner.into()
-        } else {
-            container(inner)
-                .padding(iced::Padding {
-                    top: theme::SPACE_LG + fx_panel_height(scale) + theme::SPACE_LG,
-                    ..iced::Padding::ZERO
-                })
-                .width(Length::Fixed(cr_w))
-                .into()
-        };
-        if cr_in_block && !matches!(state.assign_menu, AssignMenu::Closed) {
+            .into();
+        if !matches!(state.assign_menu, AssignMenu::Closed) {
             block_el = iced::widget::Stack::new()
                 .push(block_el)
                 .push(assign_menu_layer(state))
@@ -24813,6 +24807,15 @@ fn mixer_view(
                 .into();
         }
         Some(block_el)
+    } else if fx_open {
+        let inner = container(
+            container(fx_column(state, fx_panel, theme::SPACE_LG))
+                .width(Length::Fill)
+                .align_x(iced::Alignment::End),
+        )
+        .width(Length::Fixed(fx_block_w))
+        .style(theme::root);
+        Some(inner.into())
     } else {
         None
     };
