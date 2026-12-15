@@ -774,6 +774,13 @@ Ctrl+wheel multiplies the derived scale by a factor of at least 1.
 Zooming out by Ctrl+wheel stops at the derived scale.
 The vertical fill therefore holds at every window size, and a
 zoomed-in mixer scrolls instead of overflowing silently.
+The right sidebar draws at its own scale.
+Only Ctrl+wheel over the sidebar changes the sidebar scale.
+A window resize never changes the sidebar scale.
+The sidebar width is fixed at 170 logical pixels times its scale.
+It has no resize drag.
+The workspace, Options and Assign popup menus draw at the fit
+scale without any Ctrl+wheel factor.
 
 Rows are separated by a gap.  The Centre column is the reference centre line
 for the Top rows and the Bottom readout.  Columns are centred on their own

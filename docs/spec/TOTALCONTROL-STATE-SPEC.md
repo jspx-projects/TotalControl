@@ -293,7 +293,7 @@ The GUI config restores the durable presentation state:
 
 - window size, position, fullscreen/maximised state;
 - scroll positions;
-- view, row mode, sidebar state and width;
+- view, row mode and sidebar state;
 - open sidebar panels, FX panel and channel panels/flyouts;
 - collapsed strips;
 - UI scale, as the value for frames before the first window-size
@@ -312,6 +312,7 @@ The following is transient and is not restored:
 - audio meters and peak holds;
 - fader and panel animations;
 - pointer hover, drag and pending click state;
+- sidebar zoom and the Ctrl+wheel zoom factor;
 - modal dialogs and notices;
 - active Talkback and Listenback;
 - the actual hidden/tray state (a normal launch opens the window; the session

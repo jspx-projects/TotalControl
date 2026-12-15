@@ -49,18 +49,9 @@ use crate::widgets::pause_mark::pause_mark;
 /// something the layout negotiates with the mixer. Kept deliberately
 /// narrow: every control in it is `Fill`, so the mixer gets the space and
 /// the labels still fit.
-pub const DEFAULT_WIDTH: f32 = 140.0;
-/// Defaults from before the current one.  Existing prefs at exactly one of
-/// these are migrated to `DEFAULT_WIDTH` once; a user who deliberately
-/// chose another width keeps it.
-pub const OLD_DEFAULT_WIDTHS: [f32; 2] = [210.0, 200.0];
-/// Bounds on `TotalControl::sidebar_width`. The floor allows the Options
-/// rows to wrap onto a second line (a taller row, not a broken one), since
-/// reclaiming mixer space is the point of a resize and the drag is
-/// trivially reversible. The ceiling is where the mixer's own strips stop
-/// having room to spare on a 1920px window.
-pub const MIN_WIDTH: f32 = 130.0;
-pub const MAX_WIDTH: f32 = 420.0;
+/// The sidebar's fixed logical width. It is not user-resizable:
+/// Ctrl+wheel over the sidebar zooms it independently instead.
+pub const DEFAULT_WIDTH: f32 = 170.0;
 /// Width of the collapsed rail: the panel toggle plus its padding, so
 /// collapsing reclaims most of the width for the mixer while the button
 /// that brings the column back stays exactly where it was.
@@ -159,14 +150,6 @@ impl PanelsOpen {
     }
 }
 
-/// Width of the drag strip that resizes this column, on its inner edge.
-/// Sized to the column's own left padding (`SPACE_MD`), and the column's
-/// left padding is in turn dropped in its favour (`sidebar`'s own
-/// `scrollable`): the strip occupies exactly the space nothing was drawn
-/// in, so resizing costs the layout no width and every row still starts
-/// `SPACE_MD` from the column's left edge.
-const RESIZE_W: f32 = theme::SPACE_MD;
-
 /// The fold control, part of the panel itself: the "toggle sidebar"
 /// icon (`widgets::panel_icon`) at the right end of the panel's title row
 /// when open, and at the top of the rail when collapsed — the same spot
@@ -227,8 +210,7 @@ fn title_row(scale: f32) -> Element<'static, Message> {
     .into()
 }
 
-/// The 1px line on the panel's inner edge while collapsed. Open, the
-/// resize strip draws the same line at rest (see `widgets::splitter`).
+/// The 1px line on the panel's inner edge, in both states.
 fn edge_line(scale: f32) -> Element<'static, Message> {
     container(
         iced::widget::Space::new()
@@ -243,17 +225,16 @@ fn edge_line(scale: f32) -> Element<'static, Message> {
 }
 
 /// Top-level entry point — one scrollable column, filling the window's
-/// full height alongside the main content (see `app.rs::view`). Its width
-/// is the user's (`TotalControl::sidebar_width`, dragged via `resize_strip`, so
-/// a narrow one trades the Options labels' one-line fit for mixer space
-/// and a wide one gives the Groups/Layout lists room). Collapsible:
+/// full height alongside the main content (see `app.rs::view`). Its
+/// width is fixed (`DEFAULT_WIDTH`); Ctrl+wheel over it zooms it
+/// independently of the mixer scale. Collapsible:
 /// `state.sidebar_open == false` renders just `COLLAPSED_WIDTH` of rail
 /// with an expand button, reclaiming the rest of the width for the mixer —
 /// the whole point being asked for ("rabattable"), not just a visual
 /// nicety.
 pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
-    // Capped (`app::sidebar_scale`): a column of small controls gains
-    // nothing from the strips' full zoom.
+    // Independent of the mixer scale (`app::sidebar_scale`): only
+    // Ctrl+wheel over this column changes it, never a window resize.
     let scale = crate::app::sidebar_scale(state);
 
     // Collapsed, the rail is exactly the tab plus its own padding — the
@@ -300,6 +281,8 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         // Double-click, like the open panel: one gesture both ways. The
         // button at the top still opens it with a single click.
         .on_double_click(Message::ToggleSidebar)
+        .on_enter(Message::SidebarHover(true))
+        .on_exit(Message::SidebarHover(false))
         .into();
     }
 
@@ -318,14 +301,11 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         .push(panel(groups_panel(state, scale), scale))
         .push(panel(layout_panel(state, scale), scale))
         .spacing(theme::SPACE_MD * scale)
-        // Left padding dropped in favour of the resize strip (`RESIZE_W`):
-        // rows still start `SPACE_MD` from the column's edge, with the strip
-        // sitting in what used to be that padding.
         .padding(iced::Padding {
             top: theme::SPACE_MD * scale,
             right: theme::SPACE_MD * scale,
             bottom: theme::SPACE_MD * scale,
-            left: 0.0,
+            left: theme::SPACE_MD * scale,
         })
         .width(Length::Fill);
 
@@ -346,25 +326,19 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     mouse_area(
         container(
             row![
-                resize_strip(scale),
+                edge_line(scale),
                 content.width(Length::Fill)
             ]
             .height(Length::Fill),
         )
-        .width(Length::Fixed(state.sidebar_width * scale))
+        .width(Length::Fixed(DEFAULT_WIDTH * scale))
         .height(Length::Fill)
         .style(theme::top_bar),
     )
     .on_double_click(Message::ToggleSidebar)
+    .on_enter(Message::SidebarHover(true))
+    .on_exit(Message::SidebarHover(false))
     .into()
-}
-
-/// The resize grip on the column's inner edge — a `splitter` that reports
-/// horizontal drag deltas as `Message::SidebarResize`. Only ever reached
-/// with the column open (the collapsed rail has a fixed width), and it
-/// needs no overlay of its own: it sits in the column's own left padding.
-fn resize_strip(scale: f32) -> Element<'static, Message> {
-    crate::widgets::splitter::splitter(Message::SidebarResize, scale, RESIZE_W * scale)
 }
 
 /// Gives one panel its own top margin on top of the outer column's

@@ -939,6 +939,11 @@ The mixer always fills the window height.
 Dragging the window taller or shorter rescales the strips to match, in
 both the two-row and three-row layouts.
 There is no separate zoom control.
+Ctrl+wheel over the mixer zooms in from the fit size; zooming out
+stops at the fit size.
+Ctrl+wheel over the right sidebar zooms the sidebar alone, in finer
+steps.
+The sidebar width is fixed and cannot be dragged wider or narrower.
 At very small window heights the lowest rows scroll instead of
 shrinking further.
 

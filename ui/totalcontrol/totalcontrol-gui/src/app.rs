@@ -2587,12 +2587,9 @@ pub enum Message {
     /// Expands/collapses the *whole* right sidebar — distinct from
     /// `ToggleSidebarPanel`, see `TotalControl::sidebar_open`'s own doc comment.
     ToggleSidebar,
-    /// One horizontal drag step on the sidebar's own resize strip, in
-    /// logical pixels (negative = the pointer moved left, which *widens*
-    /// the sidebar) — see `sidebar::resize_strip`. Clamped to
-    /// `sidebar::MIN_WIDTH`/`MAX_WIDTH` in `update`. UI-only: never
-    /// pushed on `undo_stack`, never persisted.
-    SidebarResize(f32),
+    /// The pointer entered (`true`) or left (`false`) the sidebar.
+    /// Routes Ctrl+wheel zoom to the sidebar instead of the mixer.
+    SidebarHover(bool),
     /// The Options panel's mixer layout (TotalMix's "2 Row"), see
     /// `RowMode`. UI-only.
     SetRowMode(RowMode),
@@ -3214,11 +3211,14 @@ pub struct TotalControl {
     /// an expanded sidebar. `false` reclaims its width for the mixer,
     /// leaving only a thin rail with the button to bring it back.
     pub sidebar_open: bool,
-    /// Draggable width of the whole sidebar, in logical pixels — set by
-    /// `Message::SidebarResize`, starting at `sidebar::DEFAULT_WIDTH` and
-    /// clamped to `sidebar::MIN_WIDTH`/`MAX_WIDTH`. Like `sidebar_open`
-    /// and `sidebar_panels_open`, session state: nothing persists it.
-    pub sidebar_width: f32,
+    /// The sidebar's independent zoom scale. Only Ctrl+wheel over the
+    /// sidebar changes it; window resizes never do. Its width is the
+    /// fixed `sidebar::DEFAULT_WIDTH` times this scale. Transient:
+    /// nothing persists it.
+    pub sidebar_zoom: f32,
+    /// The pointer is over the sidebar (or its collapsed rail). Routes
+    /// Ctrl+wheel zoom to the sidebar instead of the mixer.
+    pub sidebar_hovered: bool,
     /// User channel names, by the strip they were typed on (see
     /// `Message::RenameStart`). A GUI label only: the device model, OSC
     /// addresses and scenes keep the hardware names.
@@ -3970,7 +3970,8 @@ fn new_with_device_handle(
         sync_direction,
         sidebar_panels_open: sidebar::PanelsOpen::default(),
         sidebar_open: true,
-        sidebar_width: sidebar::DEFAULT_WIDTH,
+        sidebar_zoom: 1.0,
+        sidebar_hovered: false,
         labels: HashMap::new(),
         show_original_names: false,
         renaming: None,
@@ -4654,7 +4655,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             view: state.view,
             row_mode: state.row_mode,
             sidebar_open: state.sidebar_open,
-            sidebar_width: state.sidebar_width,
+            sidebar_width: sidebar::DEFAULT_WIDTH,
             panels_open: [
                 panels.options,
                 panels.snapshots,
@@ -4710,20 +4711,6 @@ fn apply_workspace(
     path: PathBuf,
 ) -> Result<(), String> {
     apply_workspace_state(state, workspace, Some(path))
-}
-
-/// Installs still on one of the old sidebar defaults move to the current
-/// one; an explicitly chosen width is left alone.
-fn normalized_sidebar_width(width: f32) -> f32 {
-    let width = if sidebar::OLD_DEFAULT_WIDTHS
-        .iter()
-        .any(|old| (width - old).abs() < 0.5)
-    {
-        sidebar::DEFAULT_WIDTH
-    } else {
-        width
-    };
-    width.clamp(sidebar::MIN_WIDTH, sidebar::MAX_WIDTH)
 }
 
 /// Apply the durable GUI, snapshot, group and master state of a workspace
@@ -4785,7 +4772,6 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.view = workspace.view.view;
     state.row_mode = workspace.view.row_mode;
     state.sidebar_open = workspace.view.sidebar_open;
-    state.sidebar_width = normalized_sidebar_width(workspace.view.sidebar_width);
     state.sidebar_panels_open = sidebar::PanelsOpen {
         options: workspace.view.panels_open[0],
         snapshots: workspace.view.panels_open[1],
@@ -5111,8 +5097,7 @@ fn workspace_from_legacy(
     workspace.view.view = prefs.view.unwrap_or(View::Mixer);
     workspace.view.sidebar_open = prefs.sidebar_open.unwrap_or(true);
     workspace.view.fx_panel = prefs.fx_panel.unwrap_or(true);
-    workspace.view.sidebar_width =
-        normalized_sidebar_width(prefs.sidebar_width.unwrap_or(sidebar::DEFAULT_WIDTH));
+    workspace.view.sidebar_width = sidebar::DEFAULT_WIDTH;
     if let Some([options, snapshots, groups, layout]) = prefs.panels_open {
         workspace.view.panels_open = [options, snapshots, groups, layout];
     }
@@ -6439,7 +6424,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleFxPanel
             | Message::AssignOutput(..)
             | Message::AssignCueTarget(_)
-            | Message::SidebarResize(_)
             | Message::ToggleSidebarPanel(_)
             | Message::WindowSize(..)
             | Message::WindowMoved(..)
@@ -10007,7 +9991,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::Redo
             | Message::ToggleSidebarPanel(_)
             | Message::ToggleSidebar
-            | Message::SidebarResize(_)
             | Message::SetRowMode(_)
             | Message::DimToggle
             | Message::Dim(_)
@@ -11883,17 +11866,30 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // and the vertical fill holds; zooming in grows the content
             // past the window and the page scrolls.
             if state.modifiers.contains(keyboard::Modifiers::CTRL) {
-                let factor = if y > 0.0 {
-                    state.zoom_factor * 1.1
+                // Over the sidebar, Ctrl+wheel zooms the sidebar only;
+                // elsewhere it zooms the mixer from its fit size. The
+                // mixer factor floors at 1, so zooming out stops at the
+                // fit size and the vertical fill holds.
+                if state.sidebar_hovered {
+                    let zoom = if y > 0.0 {
+                        state.sidebar_zoom * 1.05
+                    } else {
+                        state.sidebar_zoom / 1.05
+                    };
+                    state.sidebar_zoom = zoom.clamp(theme::SCALE_MIN, theme::SCALE_MAX);
                 } else {
-                    state.zoom_factor / 1.1
-                };
-                state.zoom_factor = factor.clamp(1.0, 3.0);
-                if let Some((_, h)) = state.window_size {
-                    if h > 0.0 {
-                        let fit = mixer_fit_scale(h, state.row_mode);
-                        state.ui_scale =
-                            (fit * state.zoom_factor).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+                    let factor = if y > 0.0 {
+                        state.zoom_factor * 1.05
+                    } else {
+                        state.zoom_factor / 1.05
+                    };
+                    state.zoom_factor = factor.clamp(1.0, 3.0);
+                    if let Some((_, h)) = state.window_size {
+                        if h > 0.0 {
+                            let fit = mixer_fit_scale(h, state.row_mode);
+                            state.ui_scale = (fit * state.zoom_factor)
+                                .clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+                        }
                     }
                 }
             }
@@ -13841,10 +13837,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ToggleSidebar => {
             state.sidebar_open = !state.sidebar_open;
         }
-        Message::SidebarResize(dx) => {
-            state.sidebar_width =
-                (state.sidebar_width - dx).clamp(sidebar::MIN_WIDTH, sidebar::MAX_WIDTH);
-        }
+        Message::SidebarHover(hovered) => state.sidebar_hovered = hovered,
         Message::SetRowMode(mode) => {
             state.row_mode = mode;
             if let Some((_, h)) = state.window_size {
@@ -15946,7 +15939,7 @@ fn workspace_confirm_modal(state: &TotalControl) -> Element<'_, Message> {
 /// The top-bar Workspace menu.  The file dialogs use the remembered
 /// workspace folder, defaulting to the user's Documents directory.
 fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let text_size = theme::TEXT_DIALOG * scale;
     let item = |label: &'static str, message: Message| {
         iced::widget::button(strip::left_label_wide(label, text_size))
@@ -15994,7 +15987,7 @@ fn control_room_available(state: &TotalControl) -> bool {
 /// The top-bar Options menu.  Root groups the device audio configuration,
 /// app-level settings, Control Room settings and the Reset Mix submenu.
 fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let text_size = theme::TEXT_DIALOG * scale;
     let item = |label: String, message: Message, enabled: bool| {
         let button = iced::widget::button(strip::left_label_wide(label, text_size))
@@ -17302,7 +17295,7 @@ impl std::fmt::Display for NominalRate {
 /// The sidebar's current width on screen, open or folded.
 pub(crate) fn sidebar_px(state: &TotalControl) -> f32 {
     let logical = if state.sidebar_open {
-        state.sidebar_width
+        sidebar::DEFAULT_WIDTH
     } else {
         sidebar::COLLAPSED_WIDTH
     };
@@ -18893,8 +18886,8 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     },)
     .style(theme::pick_list)
     .menu_style(theme::menu)
-    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-    .text_size(theme::TEXT_MD * scale);
+    .padding([theme::SPACE_SM * menu_scale(state), theme::SPACE_MD * menu_scale(state)])
+    .text_size(theme::TEXT_MD * menu_scale(state));
     // A present-but-incompatible unit is flagged; hovering explains why.
     let picker: Element<'_, Message> = if current_incompatible {
         crate::widgets::strip::hint(picker, "incompatible driver", scale)
@@ -18937,8 +18930,8 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
                 )
                 .style(theme::pick_list)
                 .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                .text_size(theme::TEXT_MD * scale),
+                .padding([theme::SPACE_SM * menu_scale(state), theme::SPACE_MD * menu_scale(state)])
+                .text_size(theme::TEXT_MD * menu_scale(state)),
             );
     }
 
@@ -19613,10 +19606,6 @@ fn apply_pending_resize(state: &mut TotalControl) {
 /// window that fits everything at 80 % from being any smaller.
 pub(crate) const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
 
-/// The sidebar scales with the zoom only up to this: it is a column of
-/// small controls, and at the strips' 175 % it was as wide as half a
-/// small window for no gain.
-const SIDEBAR_SCALE_MAX: f32 = 1.25;
 /// The section-header line height at scale 1: the larger of its text
 /// box (`TEXT_MD` at the default 1.3 line height) and its 12 px tick
 /// block.
@@ -19642,10 +19631,21 @@ pub(crate) fn mixer_fit_scale(window_h: f32, row_mode: RowMode) -> f32 {
     ((window_h - fixed) / scaled_at_one).clamp(theme::SCALE_MIN, theme::SCALE_MAX)
 }
 
-/// The scale the sidebar draws at: the UI scale, capped
-/// (`SIDEBAR_SCALE_MAX`).
+/// The scale the sidebar draws at: its own independent zoom, changed
+/// only by Ctrl+wheel over the sidebar, never by a window resize.
 pub(crate) fn sidebar_scale(state: &TotalControl) -> f32 {
-    state.ui_scale.min(SIDEBAR_SCALE_MAX)
+    state.sidebar_zoom
+}
+
+/// The scale menus draw at: the fit scale without any Ctrl+wheel
+/// factor. Menus neither grow nor shrink with wheel zoom; they still
+/// follow the window-fit scale. A user font setting replaces this
+/// derivation later.
+pub(crate) fn menu_scale(state: &TotalControl) -> f32 {
+    match state.window_size {
+        Some((_, h)) if h > 0.0 => mixer_fit_scale(h, state.row_mode),
+        _ => theme::SCALE_DEFAULT,
+    }
 }
 
 /// A strip's on-screen width at the current zoom, matching whatever
@@ -22450,7 +22450,7 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// output list beside it. Opened by the `assign` button, closed by choosing
 /// an output or a click anywhere else.
 fn assign_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let gap = theme::SPACE_SM * scale;
     let bold = iced::Font {
         weight: iced::font::Weight::Bold,
@@ -26077,7 +26077,7 @@ mod tests {
             Message::ModifiersChanged(iced::keyboard::Modifiers::CTRL),
         );
         let _ = update(&mut state, Message::WheelZoom(1.0));
-        assert!((state.ui_scale - 1.1).abs() < 1e-6, "{}", state.ui_scale);
+        assert!((state.ui_scale - 1.05).abs() < 1e-6, "{}", state.ui_scale);
         for _ in 0..5 {
             let _ = update(&mut state, Message::WheelZoom(-1.0));
         }
@@ -26550,41 +26550,15 @@ mod tests {
     }
 
     #[test]
-    fn the_old_default_sidebar_width_migrates_to_the_new_one() {
+    fn the_sidebar_width_is_fixed() {
+        // A stored width from an older workspace file is ignored: the
+        // column is the fixed DEFAULT_WIDTH times its own zoom.
         let mut state = new(true, None, None);
         let mut workspace = crate::workspaces::Workspace::default();
-        workspace.view.sidebar_width = sidebar::OLD_DEFAULT_WIDTHS[0];
-        apply_workspace_gui(&mut state, &workspace);
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH);
-
-        let mut custom = new(true, None, None);
         workspace.view.sidebar_width = 250.0;
-        apply_workspace_gui(&mut custom, &workspace);
-        assert_eq!(custom.sidebar_width, 250.0);
-    }
-
-    #[test]
-    fn sidebar_resize_clamps_and_is_not_undoable() {
-        let mut state = new(true, None, None);
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH);
-
-        // Dragging the strip left (negative dx) widens the column.
-        let _ = update(&mut state, Message::SidebarResize(-40.0));
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH + 40.0);
-
-        // Clamped both ends, so a fast drag past the window edge can't
-        // produce a zero or negative width to lay the mixer out against.
-        let _ = update(&mut state, Message::SidebarResize(-10_000.0));
-        assert_eq!(state.sidebar_width, sidebar::MAX_WIDTH);
-        let _ = update(&mut state, Message::SidebarResize(10_000.0));
-        assert_eq!(state.sidebar_width, sidebar::MIN_WIDTH);
-
-        // One message per drag step, so this is the assertion that
-        // matters: a resize must not push a `Scene` per mouse move.
-        assert!(
-            state.undo_stack.is_empty(),
-            "resizing the sidebar is UI chrome, not a device change"
-        );
+        apply_workspace_gui(&mut state, &workspace);
+        assert_eq!(super::sidebar_px(&state), sidebar::DEFAULT_WIDTH);
+        assert_eq!(capture_workspace(&state).view.sidebar_width, sidebar::DEFAULT_WIDTH);
     }
 
     #[test]
@@ -27836,7 +27810,6 @@ mod tests {
         let mut state = new(true, None, None);
         state.view = View::Matrix;
         state.sidebar_open = false;
-        state.sidebar_width = 300.0;
         state.row_mode = RowMode::Two;
         state.ui_scale = 1.25;
         state.sidebar_panels_open.groups = false;
@@ -27851,7 +27824,7 @@ mod tests {
         apply_workspace_gui(&mut fresh, &saved);
         assert_eq!(fresh.view, View::Matrix);
         assert!(!fresh.sidebar_open);
-        assert_eq!(fresh.sidebar_width, 300.0);
+        assert_eq!(saved.view.sidebar_width, sidebar::DEFAULT_WIDTH);
         assert_eq!(fresh.row_mode, RowMode::Two);
         assert_eq!(fresh.ui_scale, 1.25);
         assert!(!fresh.sidebar_panels_open.groups);
@@ -27967,7 +27940,6 @@ mod tests {
         workspace.view.ui_scale = 9.0;
         workspace.labels.push((ChannelId::Input(0), "   ".into()));
         apply_workspace_gui(&mut state, &workspace);
-        assert_eq!(state.sidebar_width, sidebar::MAX_WIDTH);
         assert_eq!(state.ui_scale, theme::SCALE_MAX);
         assert!(state.labels.is_empty(), "a blank label is no label");
     }
@@ -28294,12 +28266,20 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_stops_growing_with_the_zoom() {
+    fn the_sidebar_zoom_is_independent_of_the_mixer_scale() {
         let mut state = new(true, None, None);
         state.ui_scale = 1.75;
-        assert_eq!(super::sidebar_scale(&state), 1.25);
-        state.ui_scale = 1.0;
-        assert_eq!(super::sidebar_scale(&state), 1.0);
+        assert_eq!(super::sidebar_scale(&state), 1.0, "window zoom leaves it alone");
+        // Ctrl+wheel over the sidebar zooms only the sidebar.
+        let _ = update(&mut state, Message::ModifiersChanged(iced::keyboard::Modifiers::CTRL));
+        let _ = update(&mut state, Message::SidebarHover(true));
+        let _ = update(&mut state, Message::WheelZoom(1.0));
+        assert!((state.sidebar_zoom - 1.05).abs() < 1e-6, "{}", state.sidebar_zoom);
+        assert_eq!(state.ui_scale, 1.75, "mixer scale untouched");
+        // A window resize resets the mixer factor, never the sidebar zoom.
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1205.0));
+        assert!((state.sidebar_zoom - 1.05).abs() < 1e-6);
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -29387,7 +29367,6 @@ mod tests {
         state.view = View::Mixer;
         state.row_mode = RowMode::Two;
         state.sidebar_open = false;
-        state.sidebar_width = 240.0;
         state.labels.insert(ChannelId::Input(0), "Vocal".into());
         state.groups[0].members = vec![ChannelId::Output(0), ChannelId::Output(2)];
         state.groups[0].fader_linked = true;
@@ -29399,7 +29378,7 @@ mod tests {
         let workspace = capture_workspace(&state);
         assert_eq!(workspace.view.view, View::Mixer);
         assert_eq!(workspace.view.row_mode, RowMode::Two);
-        assert_eq!(workspace.view.sidebar_width, 240.0);
+        assert_eq!(workspace.view.sidebar_width, sidebar::DEFAULT_WIDTH);
         assert_eq!(workspace.labels[0].1, "Vocal");
         assert!(workspace.groups[0].fader_linked);
         assert!(workspace.view.collapsed.contains(&ChannelId::Input(1)));
@@ -30812,7 +30791,7 @@ mod tests {
         let mut state = new(true, None, None);
         super::restore_startup_workspace_at(&mut state, Some("test-unit".into()), path.clone());
         assert_eq!(state.view, View::Matrix);
-        assert_eq!(state.sidebar_width, 310.0);
+        assert_eq!(super::sidebar_px(&state), sidebar::DEFAULT_WIDTH, "stored width ignored");
         assert_eq!(state.window_size, Some((1600.0, 900.0)));
         assert_eq!(state.workspace_scroll, (7.0, 11.0));
         assert_eq!(state.groups[0].members, saved.groups[0].members);

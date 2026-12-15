@@ -37,6 +37,8 @@ pub struct WorkspaceView {
     pub view: View,
     pub row_mode: RowMode,
     pub sidebar_open: bool,
+    /// Kept for file compatibility. The sidebar width is fixed; a
+    /// stored value is ignored on load.
     pub sidebar_width: f32,
     pub panels_open: [bool; 4],
     pub fx_panel: bool,
