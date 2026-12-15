@@ -4455,6 +4455,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         host.free_fader = current.free_fader;
         host.snapshots = current.snapshots;
         host.snapshot_current = current.snapshot_current;
+        // A snapshot carries mixer values only (Remote spec §4.12.4):
+        // hide state and layout masks are live host layout state, not
+        // snapshot content.  Preserve the current fields across the
+        // load so a recall never changes the served hide state.
+        let hide_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::HideState)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
+        let mask_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
+            self.state
+                .channels
+                .iter()
+                .filter_map(|(id, channel)| {
+                    channel
+                        .fields
+                        .get(&FieldId::Reserved1)
+                        .map(|v| (*id, v.clone()))
+                })
+                .collect();
         let bytes = match serde_json::to_vec(&document) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -4464,6 +4490,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         match self.load_live_state(&bytes) {
             Ok(_) => {
+                for channel in self.state.channels.values_mut() {
+                    channel.fields.remove(&FieldId::HideState);
+                    channel.fields.remove(&FieldId::Reserved1);
+                }
+                for (id, value) in hide_now {
+                    self.state
+                        .channels
+                        .entry(id)
+                        .or_default()
+                        .fields
+                        .insert(FieldId::HideState, value);
+                }
+                for (id, value) in mask_now {
+                    self.state
+                        .channels
+                        .entry(id)
+                        .or_default()
+                        .fields
+                        .insert(FieldId::Reserved1, value);
+                }
                 self.snapshot_current = slot as u32 + 1;
                 true
             }
@@ -8252,6 +8298,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             if !key_has_odd_parity(key) {
                 continue;
             }
+            // The layout mask 0x0033 is computed by the builder from
+            // leaf-0x30 sub-values; a client set stores no leaf (the
+            // host rejects it on input/playback and serves the computed
+            // mask on every family).  Ignore channel 0x0033 sets.
+            {
+                let element = u16::from_le_bytes([key[2], key[3]]);
+                let property = u16::from_le_bytes([key[0], key[1]]);
+                if ((element >> 12) & 0x7) <= 2 && property == 0x0033 {
+                    continue;
+                }
+            }
             // A channel scalar record is identified by the kind nibble in
             // the element low byte.  The input booleans are the first fields
             // owned by the authoritative model.  They run as semantic
@@ -10573,8 +10630,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         self.factory_preset(number);
                         true
                     }
-                    0x000e => self.recall_layout(number),
-                    0x000f => self.store_layout(number),
+                    // Decoded TMFX mapping: 0x000e stores (zero-based
+                    // slot), 0x000f recalls (zero-based slot).
+                    0x000e => self.store_layout(number + 1.0),
+                    0x000f => self.recall_layout(number),
                     _ => false,
                 };
             }
@@ -19685,7 +19744,7 @@ mod tests {
         backend.apply(&[
             (hide_a, f32_value(1.0)),
             (hide_b, f32_value(1.0)),
-            (block5_key(0x000f), f32_value(1.0)),
+            (block5_key(0x000e), f32_value(0.0)),
         ]);
         let mask = |backend: &CoreBackend<MockDevice>, id| {
             backend
@@ -19705,7 +19764,7 @@ mod tests {
         backend.apply(&[
             (hide_a, f32_value(-1.0)),
             (hide_b, f32_value(-1.0)),
-            (block5_key(0x000e), f32_value(0.0)),
+            (block5_key(0x000f), f32_value(0.0)),
         ]);
         for id in [a, b] {
             match backend.state.channels[&id].fields[&FieldId::HideState].value {
@@ -23230,6 +23289,25 @@ mod tests {
             value_f32(&served[&block3_key(0x0000)]),
             1.0,
             "block-3 0x0000 carries the one-based slot"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_recall_leaves_hide_state_alone() {
+        use crate::record::{f32_value, value_f32};
+        use crate::serialize::block5_key;
+        use crate::state_map::channel_key;
+        let hide = channel_key(0, 0, 0x0030, 0);
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let _ = backend.apply(&[(hide, f32_value(1.0))]);
+        let _ = backend.apply(&[(block5_key(0x0007), f32_value(0.0))]);
+        let _ = backend.apply(&[(hide, f32_value(-1.0))]);
+        let _ = backend.apply(&[(block5_key(0x0008), f32_value(0.0))]);
+        let served = served_records(&backend.blob());
+        assert_eq!(
+            value_f32(&served[&hide]),
+            -1.0,
+            "snapshot recall does not restore hide state"
         );
     }
 

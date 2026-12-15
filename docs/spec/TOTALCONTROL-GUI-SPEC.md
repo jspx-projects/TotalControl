@@ -1011,7 +1011,8 @@ value by the same delta.
 
 The collapsed strip is a separate narrow layout: rotated name, `M`, `S` or
 `CUE`, a VU element, a `+` expand button and a dark bottom display face.  It
-does not use the T/M/B grid.  The face is short, spans the collapsed card
+does not use the T/M/B grid.  Collapsed state is per-GUI presentation.  It is
+never synchronized between clients.  The face is short, spans the collapsed card
 width, and uses the normal button face shape and colour; it carries no
 control yet.  It puts the `+` button on the B1 line.  The VU element keeps
 the normal well colour: a linked pair shows two bars, a mono or split

@@ -1507,7 +1507,7 @@ pub(crate) fn dispatch_action(
             None => (AckOutcome::Refused, Some("snapshot_recall needs slot".into()), None, None, None),
         },
         "layout_recall" => match num("slot") {
-            Some(slot) => apply_set(vec![(block5_key(0x0e, 0x50), totalcontrol_link::record::f32_value(slot as f32))]),
+            Some(slot) => apply_set(vec![(block5_key(0x0f, 0xd0), totalcontrol_link::record::f32_value(slot as f32))]),
             None => (AckOutcome::Refused, Some("layout_recall needs slot".into()), None, None, None),
         },
         "layout_store" => match num("slot") {
@@ -1539,7 +1539,7 @@ pub(crate) fn dispatch_action(
                             Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
                         }
                     }
-                    None => apply_set(vec![(block5_key(0x0f, 0xd0), totalcontrol_link::record::f32_value((slot + 1) as f32))]),
+                    None => apply_set(vec![(block5_key(0x0e, 0x50), totalcontrol_link::record::f32_value(slot as f32))]),
                 }
             }
             None => (AckOutcome::Refused, Some("layout_store needs slot".into()), None, None, None),
