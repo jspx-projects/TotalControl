@@ -568,6 +568,16 @@ impl RmeDevice for Recorder {
     }
     fn set_cue(&mut self, channel: usize, on: bool) -> Result<(), Error> {
         self.chan_on(2, channel, 0x000a, on);
+        // Activating or releasing the cue channel itself: the leaf
+        // above only stores the PFL flag server-side.
+        self.chan3(
+            0x0018,
+            if on {
+                self.out_display(channel) as f32
+            } else {
+                -1.0
+            },
+        );
         self.inner.set_cue(channel, on)
     }
     fn set_input_link(&mut self, linked: bool) -> Result<(), Error> {
@@ -834,6 +844,21 @@ mod tests {
         assert!(rec
             .records
             .contains(&crate::payload::block3_record(0x0039, 0.8)));
+    }
+
+    #[test]
+    fn cue_records_leaf_and_cue_channel() {
+        let mut rec = Recorder::new("Fireface UCX");
+        // Internal output 2 is display channel 0.
+        let _ = rec.set_cue(2, true);
+        assert!(rec
+            .records
+            .contains(&crate::payload::block3_record(0x0018, 0.0)));
+        rec.records.clear();
+        let _ = rec.set_cue(2, false);
+        assert!(rec
+            .records
+            .contains(&crate::payload::block3_record(0x0018, -1.0)));
     }
 
     #[test]
