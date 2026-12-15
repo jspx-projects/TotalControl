@@ -2259,6 +2259,19 @@ impl Fireface {
         }
         self.uc_monitor_saved = Some(saved);
         self.cue_state = Some((idx, target, Vec::new()));
+        // The UC copy is pair-wide: mark both channels of the cued pair,
+        // as the UCX path does for a linked pair.  Without the flags the
+        // strip button never lights and re-pressing re-engages instead
+        // of releasing.
+        for output in &mut self.outputs {
+            output.cue = false;
+        }
+        if let Some(out) = self.outputs.get_mut(idx * 2) {
+            out.cue = true;
+        }
+        if let Some(out) = self.outputs.get_mut(idx * 2 + 1) {
+            out.cue = true;
+        }
         Ok(())
     }
 
@@ -6601,6 +6614,12 @@ impl Fireface {
     /// Rewrite the cue target so it contains only the active PFL inputs at
     /// unity; all other sources are silent.
     fn rewrite_pfl_target(&mut self) -> Result<(), Error> {
+        // UCX-only register traffic; see save_pfl_target.
+        if self.is_uc() {
+            return Err(Error::InvalidChannel(
+                "PFL listening is not implemented for Fireface UC".into(),
+            ));
+        }
         let Some((target, _)) = self.pfl_saved else {
             return Ok(());
         };
@@ -6702,6 +6721,14 @@ impl Fireface {
 
     /// Save the target pair and its FX returns while PFL is listening.
     fn save_pfl_target(&mut self) -> Result<(), Error> {
+        // The PFL target rewrite below is UCX register traffic.  The UC
+        // PFL routing law is not mapped yet; refuse instead of writing
+        // UCX words into a UC.
+        if self.is_uc() {
+            return Err(Error::InvalidChannel(
+                "PFL listening is not implemented for Fireface UC".into(),
+            ));
+        }
         let target = self
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("PFL needs a Cue/PFL target".into()))?;
@@ -12002,6 +12029,23 @@ mod tests {
         assert!(words.contains(&(0x3f98, 0xffff)));
         let centre = ucx::matrix_gain(std::f32::consts::FRAC_1_SQRT_2 as f64);
         assert!(words.contains(&(0x4180, centre)));
+        assert!(!dev.outputs()[2].cue);
+        assert!(!dev.outputs()[3].cue);
+    }
+
+    #[test]
+    fn uc_cue_marks_the_cued_pair_so_the_strip_lights_and_releases() {
+        // Regression: uc_set_cue copied the submix but never set the
+        // output cue flags, so the GUI button stayed dark and the next
+        // press re-engaged instead of releasing.
+        let (mut dev, _writes) = open(Model::Uc);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_cue_target(Some(0)).unwrap();
+        dev.set_cue(2, true).unwrap();
+        assert!(dev.outputs()[2].cue);
+        assert!(dev.outputs()[3].cue);
+        assert!(!dev.outputs()[0].cue);
+        dev.set_cue(2, false).unwrap();
         assert!(!dev.outputs()[2].cue);
         assert!(!dev.outputs()[3].cue);
     }

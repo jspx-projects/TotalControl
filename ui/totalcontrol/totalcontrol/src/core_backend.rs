@@ -485,8 +485,6 @@ pub struct CoreBackend<D: RmeDevice + Send> {
     pfl_exclusive: bool,
     surround_51: bool,
     surround_71: bool,
-    /// Pre-dim Main Out fader level cache (`SetDimMainFader`).
-    dim_cache: Option<f32>,
     /// The authoritative cell store.  A key is
     /// `(source block, source channel, wire destination)`.  Destination 0 is
     /// the Main display row; hardware destinations start at 2.  The host
@@ -617,6 +615,20 @@ pub enum Device {
     /// A Fireface on the kernel hwdep transport.
     #[cfg(feature = "alsa")]
     Fireface(totalcontrol_core::fireface::Fireface),
+}
+
+/// The Talkback generator configuration carried by device settings.
+/// Shared by the server backend and the surface translators, so a
+/// remote Talkback engage routes the configured source and dims.
+pub fn talkback_config_from_settings(
+    settings: &totalcontrol_core::DeviceSettings,
+) -> TalkbackConfig {
+    TalkbackConfig {
+        source: settings.talk_channel,
+        dim_db: settings.talkback_dim_db,
+        listenback: settings.listen_channel,
+        listenback_dim_db: settings.listenback_dim_db,
+    }
 }
 
 impl Device {
@@ -969,7 +981,6 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             pfl_exclusive: false,
             surround_51: false,
             surround_71: false,
-            dim_cache: None,
             cells: std::collections::BTreeMap::new(),
             cell_undo: None,
             link_leaves: std::collections::BTreeMap::new(),
@@ -12604,13 +12615,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// unsupported rather than silently accepted.
     /// The Control Room values the UCX Talkback generator consumes.
     fn talkback_config(&self) -> TalkbackConfig {
-        let settings = self.device.settings();
-        TalkbackConfig {
-            source: settings.talk_channel,
-            dim_db: settings.talkback_dim_db,
-            listenback: settings.listen_channel,
-            listenback_dim_db: settings.listenback_dim_db,
-        }
+        talkback_config_from_settings(self.device.settings())
     }
 
     /// Apply one block-3 record.
@@ -13127,37 +13132,17 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             }
             0x0019 => self.monitor_cue_law(property, value),
             0x001a => {
-                // SetDimMainFader: engage caches the Main Out fader level
-                // and offsets it by the dim amount; release restores the
-                // cache.  The device Dim op carries the switch itself.
-                let was_on = self.device.settings().dim;
+                // Single owner for Dim scaling: the device op captures,
+                // scales and restores both Main/Speaker B sides.  The
+                // server must not pre-offset any fader here; doing so
+                // polluted the device's saved capture with an already
+                // dimmed left level and ratcheted it down every cycle.
+                // The amount is the configured Dim amount; a following
+                // 0x001b record adjusts an engaged Dim to a new amount.
                 let amount = self.device.settings().dim_amount_db;
-                if on && !was_on {
-                    if let Some(pair) = self.device.settings().main_out {
-                        let left = pair * 2;
-                        if let Some(level) =
-                            self.output_number(left, FieldId::OutputFaderLevel)
-                        {
-                            self.dim_cache = Some(level);
-                            let _ = self.set_output_number(
-                                left,
-                                FieldId::OutputFaderLevel,
-                                level + amount,
-                            );
-                        }
-                    }
-                } else if !on && was_on {
-                    if let (Some(cached), Some(pair)) =
-                        (self.dim_cache.take(), self.device.settings().main_out)
-                    {
-                        let _ = self.set_output_number(
-                            pair * 2,
-                            FieldId::OutputFaderLevel,
-                            cached,
-                        );
-                    }
-                }
-                self.device.submit_now(WriteOp::Dim(on)).is_ok()
+                self.device
+                    .submit_now(WriteOp::DimWith { on, amount_db: amount })
+                    .is_ok()
             }
             0x0023 => {
                 self.pfl_mode = on;

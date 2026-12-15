@@ -1893,6 +1893,14 @@ selector appears in the Matrix header.
 The modes differ only in which routing a channel is bound to. In both, a fader
 edit changes exactly one routing.
 
+The submix selector's Main entry selects the dest-0 Main display row instead
+of a hardware output pair. Strips then bind to that row. Its level is the
+maximum routed level and its pan is the mean contributing pan, per the mixer
+state specification. A fader or pan write to the Main display row master-shifts
+every routed send of that channel by the same delta. The Control Room Main
+hardware submix is an ordinary selectable hardware pair and binds strips to
+that pair.
+
 In Free mode each channel pair carries its own routing target, shown in its
 routing field. A linked pair selects one target for both of its channels; a
 split pair lets each side select its own. Choosing a target in Free mode
