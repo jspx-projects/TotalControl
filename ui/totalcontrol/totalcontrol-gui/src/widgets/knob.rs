@@ -135,6 +135,7 @@ pub struct State {
     /// See `Fader::State::drag_pos` — re-read fresh every move rather than
     /// anchored at press time, so Shift can toggle mid-drag without a jump.
     drag_pos: Option<f32>,
+    last_drag_move: Option<Instant>,
     /// See `Fader::State::drag_t` — accumulated across the drag rather
     /// than re-derived from `self.value`, so a batch of several
     /// `CursorMoved` events per rendered frame doesn't drop all but the
@@ -326,15 +327,32 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     state.last_click = None;
                     state.drag_pos = None;
                     state.drag_t = None;
+                    state.last_drag_move = None;
                     return Some(canvas::Action::publish((self.on_reset)()).and_capture());
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
+                state.last_drag_move = Some(now);
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(self.value_to_t(self.position_value(self.value)));
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                // A drag whose release was lost: this move is plain
+                // hover now, not a continuation. Clear the stale drag
+                // instead of following the pointer without a button.
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if !state.dragging {
                     let hover = self.hover_at(cursor, bounds);
                     if hover == state.hover {
@@ -356,10 +374,23 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     .unwrap_or_else(|| self.value_to_t(self.position_value(self.value)));
                 let t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
                 state.drag_pos = Some(pos.y);
+                state.last_drag_move = Some(Instant::now());
                 state.drag_t = Some(t);
                 Some(canvas::Action::publish((self.on_change)(self.t_to_value(t))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if state.hover == HoverTarget::None {
                     return None;
                 }
@@ -377,6 +408,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 state.dragging = false;
                 state.drag_pos = None;
                 state.drag_t = None;
+                state.last_drag_move = None;
                 state.display = if self.secondary_value.is_some() {
                     None
                 } else {
@@ -430,6 +462,9 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 };
                 let t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
                 state.scroll_t = Some(t);
+                if state.dragging {
+                    state.drag_t = Some(t);
+                }
                 state.scroll_readout = target;
                 state.last_scroll = Some(now);
                 let value = self.t_to_value(t);
@@ -441,6 +476,18 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             }
             // See `Fader::update`'s identical arm.
             canvas::Event::Window(window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if state.dragging {
                     return None;
                 }

@@ -81,6 +81,7 @@ pub fn eq_plot<'a, Message: 'a>(
 #[derive(Default)]
 pub struct State {
     drag: Option<Drag>,
+    last_drag_move: Option<Instant>,
     last_click: Option<(Drag, Instant)>,
     last_band: Option<(u16, f32)>,
     last_low_cut: Option<u16>,
@@ -206,6 +207,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
 
                 state.last_click = Some((target, now));
                 state.drag = Some(target);
+                state.last_drag_move = Some(now);
                 state.last_band = None;
                 state.last_low_cut = None;
                 state.scroll_q = None;
@@ -215,6 +217,19 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let target = state.drag?;
+                if crate::widgets::fader::lost_release(
+                    true,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.drag = None;
+                    state.last_band = None;
+                    state.last_low_cut = None;
+                    state.last_drag_move = None;
+                    return None;
+                }
+                state.last_drag_move = Some(Instant::now());
                 let pos = local_point(bounds, cursor.land().position()?);
                 match target {
                     Drag::Band(band) => {
@@ -244,7 +259,36 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 }
                 state.last_band = None;
                 state.last_low_cut = None;
+                state.last_drag_move = None;
                 Some(canvas::Action::capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.drag.is_some(),
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.drag = None;
+                    state.last_band = None;
+                    state.last_low_cut = None;
+                    state.last_drag_move = None;
+                }
+                None
+            }
+            canvas::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.drag.is_some(),
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.drag = None;
+                    state.last_band = None;
+                    state.last_low_cut = None;
+                    state.last_drag_move = None;
+                }
+                None
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let pos = local_point(bounds, cursor.position_over(bounds)?);

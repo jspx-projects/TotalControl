@@ -787,6 +787,10 @@ Wheel over a fader track, a knob, the pitch slider, a matrix cell
 or an EQ handle adjusts that control.
 Wheel over the strip dB readout adjusts nothing.
 The readout is display only.
+A drag whose release was lost clears itself when no input arrives
+for over 400 ms and the pointer is gone from the widget.
+Wheel input during a stuck drag moves the cap with the wheel.
+The recovery applies to faders, the pitch slider and matrix cells.
 The horizontal scrollbar appears only when the mixer body is wider
 than the viewport.
 The page keeps a bottom padding below the last row.
