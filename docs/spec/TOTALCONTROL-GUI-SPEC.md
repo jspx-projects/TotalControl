@@ -783,6 +783,10 @@ The sidebar width is fixed at 170 logical pixels times its scale.
 It has no resize drag.
 The workspace, Options and Assign popup menus draw at the fit
 scale without any Ctrl+wheel factor.
+Wheel over a fader track, a knob, the pitch slider, a matrix cell
+or an EQ handle adjusts that control.
+Wheel over the strip dB readout adjusts nothing.
+The readout is display only.
 
 Rows are separated by a gap.  The Centre column is the reference centre line
 for the Top rows and the Bottom readout.  Columns are centred on their own
@@ -2531,6 +2535,8 @@ policy also covers it. The startup settings set both groups' policies.
   The `cust.`/`orig.` choice is always selectable.
 - The device chip names the proprietary transport in full:
   `Interrupt` or `Isochronous`.
+- The snapshot, group and mixer-layout slot buttons share one
+  height: the Mix1 cell height.
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.

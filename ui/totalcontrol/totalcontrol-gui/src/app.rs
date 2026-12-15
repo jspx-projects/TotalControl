@@ -15365,7 +15365,6 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
         let panel = container(
             container(fx_column(state, width, theme::SPACE_LG))
                 .width(Length::Fixed(width))
-                .height(Length::Fill)
                 .style(theme::root),
         )
         .width(Length::Fill)
@@ -21796,9 +21795,12 @@ fn fx_column(state: &TotalControl, width: f32, top_offset: f32) -> Element<'_, M
         top: theme::SPACE_MD * scale,
         ..iced::Padding::ZERO
     });
+    // The column ends at the panel bottom: nothing extends below it
+    // into the outputs row (in overlay placement the wrapper below
+    // carries the root background only behind this height).
     container(column)
         .width(Length::Fixed(width.max(0.0)))
-        .height(Length::Fill)
+        .height(Length::Fixed(top_offset + panel_h))
         .padding(iced::Padding {
             top: top_offset,
             ..iced::Padding::ZERO

@@ -901,6 +901,7 @@ fn slot_grid<'a>(
                 button(container(label).center_x(Length::Fill))
                     .padding([theme::SPACE_SM * scale, theme::SPACE_SM * scale])
                     .width(Length::Fill)
+                    .height(SLOT_BTN_H * scale)
                     .style(theme::segment_button(is_active))
                     .on_press(on_press(n)),
                 container(text(tip).size(theme::TEXT_DIALOG * scale))
@@ -938,6 +939,7 @@ fn store_row(
     container(
         button(centered_label_auto(label, theme::TEXT_XS * scale))
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+            .height(SLOT_BTN_H * scale)
             .style(theme::ghost_button)
             .on_press_maybe(active.map(|_| on_press)),
     )
@@ -1024,6 +1026,11 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .width(Length::Fill)
         .into()
 }
+
+/// The shared height of the slot buttons (Mix/Layout cells, group
+/// cells, store/edit/clear actions): the Mix1 cell's natural height,
+/// padding plus text line at scale 1.
+const SLOT_BTN_H: f32 = 25.0;
 
 const SNAPSHOT_COUNT: u8 = 8;
 
@@ -1154,6 +1161,7 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             button(centered_label_wide(label, theme::TEXT_XS * scale))
                 .padding(theme::SPACE_TIGHT * scale)
                 .width(Length::Fill)
+                .height(SLOT_BTN_H * scale)
                 .style(theme::toggle_button(lit, colour))
                 .on_press(Message::GroupLinkToggle(i, link))
                 .into()
@@ -1179,11 +1187,13 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             button(centered_label_wide(edit_label, theme::TEXT_XS * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
+                .height(SLOT_BTN_H * scale)
                 .style(theme::segment_button(state.group_edit.is_some()))
                 .on_press(Message::GroupEditToggle),
             button(centered_label_wide("clear", theme::TEXT_XS * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
+                .height(SLOT_BTN_H * scale)
                 .style(theme::ghost_button)
                 .on_press(Message::GroupClear),
         ]
