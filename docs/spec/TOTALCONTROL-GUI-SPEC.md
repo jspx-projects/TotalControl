@@ -426,7 +426,10 @@ fader; the column is anchored to it, below the FX fader when the unit has an
 FX bus and directly below the fader top otherwise.  The column holds the
 symbols the channel can have, in the fixed order `T`, settings gear, `EQ`,
 `D`.  The UC has `T` and the gear; the UCX adds `EQ` and `D` on inputs and
-outputs.  Software playback has `T` and the gear.  A hardware output without
+outputs.  Software playback has `T` and the gear.  The `T` tab opens
+TotalControl's stored trim on inputs and playbacks.  The host
+application's `T` is its Trim Gain mode, which synchronises all routings
+of one channel.  TotalControl has no equivalent mode.  A hardware output without
 `T` keeps an empty `T` slot so the gear, `EQ` and `D` stay on the shared
 grid.  The gap below the FX fader is `theme::SPACE_LG` plus the column's own
 spacing (12 px at scale 1) and the symbols are `theme::SPACE_MD` (6 px)
@@ -570,7 +573,8 @@ channels) shares the strip's control width; an output never shows `M` alone.
 
 - The strip's submix box spans the strip width at the strip height, with the
   bus name vertically centred at the left and the arrow at the right.
-- The dB readout under the main fader is centred on the fader track and has
+- The dB readout under the main fader has its decimal point on the fader
+  track centre line for every value and has
   no unit suffix; the numeric scale is printed inside the VU element, and
   the level marks run from its right edge to the track. The collapse button
   sits at the right edge of the readout row.
@@ -872,8 +876,12 @@ centred in the element in both cases.  The OVR segment occupies the top of
 the VU element, inside its bounds; the level scale runs the full element
 height behind it.
 
-M1 is drawn as text only, right-aligned inside each cell with a small inset
-so the values sit inside the edges of the T3 buttons above.  The left cell is
+M1 is drawn as text only.  Each readout has a fixed-width text field.  The
+field width is the rendered width of the widest reachable readout string in
+the readout font.  The field is centred on the T3 button above it.  The text
+is left-aligned in the field, with the minus slot reserved for positive
+values.  Every readout string starts at the same horizontal position.  The
+left cell is
 the left channel and the right cell is the right channel; no `L` or `R`
 prefix is printed.  The cell width accommodates `-99.9`.  Values of magnitude
 100 and above omit the fractional part (`100`, `120`, `-150`).  Silence, and
@@ -1853,6 +1861,9 @@ The T2 control follows the source channel and the selected submix:
 | mono input or playback | stereo output | pan knob; equal-power law, -3 dB at centre |
 | linked stereo pair | mono output | balance knob; one side attenuated, 0 dB at centre |
 | linked stereo pair | stereo output | balance knob; 0 dB at centre |
+
+The knob prints `C` at centre.  Otherwise it prints `L01`…`L100` or
+`R01`…`R100`, zero-padded to two digits.
 
 `MONO` is drawn in the same T2 box as the knob, so the rows below it do not
 move. The rule applies to the strip's source: a mono source into a mono

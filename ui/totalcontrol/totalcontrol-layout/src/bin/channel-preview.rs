@@ -392,13 +392,16 @@ fn draw_card(
                     ChannelSide::Left => "-12.3",
                     ChannelSide::Right => "-9.8",
                 };
-                draw_text_aligned(
+                // Fixed field centred on the cell, text left-aligned in it.
+                let x = rect.centre_x() - 13.0 * scale;
+                let _ = write!(
                     svg,
-                    rect,
-                    value,
-                    &c.text.secondary,
-                    v.readout_size * scale,
-                    "end",
+                    r#"<text x="{x:.1}" y="{y:.1}" fill="{color}" font-family="sans-serif" font-size="{size:.1}" text-anchor="start" dominant-baseline="central">{text}</text>"#,
+                    x = x,
+                    y = rect.centre_y(),
+                    color = c.text.secondary,
+                    size = v.readout_size * scale,
+                    text = value,
                 );
             }
             ElementKind::Meter => draw_meter(svg, rect, template.stereo, c, v, scale),

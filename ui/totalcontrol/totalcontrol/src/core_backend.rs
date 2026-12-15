@@ -2859,10 +2859,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             return WriteOutcome::TimedOut;
         }
         let active = self.device.cue();
-        // Cueing the target itself is refused; the host serves no cue flag.
-        if on && active != Some(index) {
-            return WriteOutcome::Rejected;
-        }
+        // Cueing the target itself forces CueChannel to -1 (TMFX
+        // model_setter 0x0018 guard): the device released the previous
+        // cue and engaged nothing.  Publish that state; do not reject,
+        // or the served flags keep showing the released cue.
         let cued = active == Some(index);
         let profile = mixer_profile::for_device(self.device.as_device());
         for output in self.device.outputs_mut() {

@@ -540,23 +540,47 @@ fn pinned<'a>(
     .into()
 }
 
-/// One of the two numerical strength readouts.  Right-aligned, text only.
+/// Fixed width of one strength readout field at scale 1: the rendered
+/// width of the widest reachable readout string (`-99.9`) at the readout
+/// font size.  The field is centred on the M/S/CUE button above it and
+/// the text is left-aligned in the field, reserving the minus slot, so
+/// the text start never moves as the value changes length.
+const READOUT_FIELD_W: f32 = 26.0;
+
+/// Pan/balance knob text: `C` at centre, otherwise `L01`…`L100` /
+/// `R01`…`R100`, zero-padded to two digits (the host application's form).
+pub(crate) fn pan_text(pan: i8) -> String {
+    match pan.cmp(&0) {
+        std::cmp::Ordering::Less => format!("L{:02}", -(pan as i16)),
+        std::cmp::Ordering::Greater => format!("R{:02}", pan as i16),
+        std::cmp::Ordering::Equal => "C".to_string(),
+    }
+}
+
+/// One of the two numerical strength readouts.  Text only, in a
+/// fixed-width field centred on the cell (the button above).
 fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<'a, Message> {
     let label = value.map(strength_text).unwrap_or_default();
-    container(
+    // Reserve the minus slot for positive values so the first digit sits
+    // where a negative value's digit sits.
+    let label = if label.is_empty() || label.starts_with('-') {
+        label
+    } else {
+        format!(" {label}")
+    };
+    let field = container(
         text(label)
             .size(theme::TEXT_XS * scale)
             .color(theme::text_primary())
             .wrapping(advanced_text::Wrapping::None),
     )
-    .width(Length::Fixed(w))
-    .height(Length::Fixed(h))
-    .padding(iced::Padding {
-        right: theme::SPACE_TIGHT * scale,
-        ..iced::Padding::ZERO
-    })
-    .align_x(iced::Alignment::End)
-    .align_y(iced::Alignment::Center)
+    .width(Length::Fixed(READOUT_FIELD_W * scale))
+    .align_x(iced::Alignment::Start);
+    container(field)
+        .width(Length::Fixed(w))
+        .height(Length::Fixed(h))
+        .align_x(iced::Alignment::Center)
+        .align_y(iced::Alignment::Center)
     .into()
 }
 
@@ -564,7 +588,7 @@ fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<
 /// power word is `power_dbfs(32)` = -150.5 dBFS (power 31 and below is
 /// "below range"), and TotalMix stops at the same place.  Anything lower is
 /// the bar's decay tail, not a measurement, and reads as silence.
-const READOUT_FLOOR_DB: f32 = -150.6;
+const READOUT_FLOOR_DB: f32 = -150.5;
 
 fn strength_text(linear: f32) -> String {
     if linear <= 0.0 {
@@ -574,10 +598,28 @@ fn strength_text(linear: f32) -> String {
     if db < READOUT_FLOOR_DB {
         return "-∞".to_string();
     }
-    if db.abs() >= 100.0 {
-        format!("{db:.0}")
+    // Branch on the rounded value so -99.97 dB prints -100, never the
+    // six-character -100.0 the unrounded branch produced.
+    let rounded = (db * 10.0).round() / 10.0;
+    if rounded.abs() >= 100.0 {
+        format!("{rounded:.0}")
     } else {
-        format!("{db:.1}")
+        format!("{rounded:.1}")
+    }
+}
+
+/// The B1 fader dB readout text.  The integer part is right-aligned in a
+/// three-character field, so the decimal point always sits at the same
+/// column, centred on the fader slot.  Silence puts the infinity glyph
+/// in the units column.
+fn db_readout_text(vol: f32) -> String {
+    if vol <= 0.0 {
+        return " -∞  ".to_string();
+    }
+    let text = format!("{:.1}", 20.0 * vol.log10());
+    match text.split_once('.') {
+        Some((int, frac)) => format!("{int:>3}.{frac}"),
+        None => format!("{text:>3}  "),
     }
 }
 
@@ -1171,11 +1213,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     // is derived from their difference.  Backends without a balance path
     // keep the knob dimmed (the same footprint, so every strip stays the
     // same height).
-    let pan_str = match p.pan.cmp(&0) {
-        std::cmp::Ordering::Less => format!("L{}", -p.pan),
-        std::cmp::Ordering::Greater => format!("R{}", p.pan),
-        std::cmp::Ordering::Equal => "C".to_string(),
-    };
+    let pan_str = pan_text(p.pan);
     let is_output = matches!(cid, ChannelId::Output(_));
     let balance_available = !is_output || p.output_balance_supported;
     let pan_knob = Knob {
@@ -1216,7 +1254,9 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     } else {
         "Pan — drag, scroll, Shift: fine, double-click to reset"
     };
-    let pan_element = if p.mono_placeholder {
+    // A linked output without balance support draws the MONO placeholder
+    // in the same box instead of an inert knob.
+    let pan_element = if p.mono_placeholder || (is_output && !p.output_balance_supported) {
         hint(
             container(
                 text("MONO")
@@ -1455,11 +1495,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             "-inf".into()
         };
         mouse_area(
-            text(if p.vol > 0.0 {
-                format!("{:.1}", 20.0 * p.vol.log10())
-            } else {
-                "-∞".into()
-            })
+            text(db_readout_text(p.vol))
                 .color(theme::text_primary())
                 .size(theme::TEXT_XS * scale)
                 .wrapping(advanced_text::Wrapping::None),
@@ -1600,11 +1636,41 @@ mod tests {
         assert_eq!(strength_text(10f32.powf(-150.4 / 20.0)), "-150");
         assert_eq!(strength_text(10f32.powf(-120.0 / 20.0)), "-120");
         assert_eq!(strength_text(10f32.powf(-99.9 / 20.0)), "-99.9");
+        // Rounding crosses to the integer form; never "-100.0".
+        assert_eq!(strength_text(10f32.powf(-99.97 / 20.0)), "-100");
+        assert_eq!(strength_text(10f32.powf(-150.6 / 20.0)), "-∞");
         assert_eq!(strength_text(10f32.powf(-151.0 / 20.0)), "-∞");
         assert_eq!(strength_text(1.0e-40), "-∞");
         assert_eq!(strength_text(0.0), "-∞");
         assert_eq!(strength_text(10f32.powf(-80.0 / 20.0)), "-80.0");
         assert_eq!(strength_text(10f32.powf(-6.0 / 20.0)), "-6.0");
+    }
+
+    #[test]
+    fn pan_text_pads_to_two_digits() {
+        assert_eq!(pan_text(-100), "L100");
+        assert_eq!(pan_text(-99), "L99");
+        assert_eq!(pan_text(-1), "L01");
+        assert_eq!(pan_text(0), "C");
+        assert_eq!(pan_text(1), "R01");
+        assert_eq!(pan_text(100), "R100");
+    }
+
+    #[test]
+    fn db_readout_aligns_the_decimal_point() {
+        // The decimal point sits at char index 3 for every numeric value.
+        for (vol, want) in [
+            (1.0f32, "  0.0"),
+            (10f32.powf(6.0 / 20.0), "  6.0"),
+            (10f32.powf(-6.0 / 20.0), " -6.0"),
+            (10f32.powf(-12.3 / 20.0), "-12.3"),
+            (10f32.powf(-65.0 / 20.0), "-65.0"),
+        ] {
+            let text = db_readout_text(vol);
+            assert_eq!(text, want);
+            assert_eq!(text.find('.'), Some(3), "{text}");
+        }
+        assert_eq!(db_readout_text(0.0), " -∞  ");
     }
 
     #[test]

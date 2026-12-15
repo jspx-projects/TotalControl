@@ -75,7 +75,12 @@ const PLAYBACK_OPS: OperationSet = OperationSet::new(
 );
 
 const OUTPUT_OPS: OperationSet = OperationSet::new(
-    &[Operation::Volume, Operation::Mute, Operation::Name],
+    &[
+        Operation::Volume,
+        Operation::Balance,
+        Operation::Mute,
+        Operation::Name,
+    ],
     &[Operation::Volume],
 );
 

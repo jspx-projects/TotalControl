@@ -395,6 +395,10 @@
           "at": "MR1"
         },
         {
+          "kind": "trim_tab",
+          "at": "MR2"
+        },
+        {
           "kind": "settings_tab",
           "at": "MR3"
         },
@@ -448,6 +452,10 @@
         {
           "kind": "minimize",
           "at": "B1R"
+        },
+        {
+          "kind": "trim_tab",
+          "at": "MR2"
         },
         {
           "kind": "settings_tab",
