@@ -1686,25 +1686,34 @@ Reverb sits above Echo in one 180 px column.
 
 The column opens and closes with the same constant-speed width tween as the
 strip panels.
-It always reserves its width in the layout.
-It never slides over the strips.
-A window narrower than the mixer body scrolls instead.
+The FX column and the Control Room form one fixed block with the
+control strip.
+The block sits at the window's right edge.
+It never scrolls.
+In three-row mode the Control Room sits beneath the FX column.
+In two-row mode the Control Room stays in the outputs row at its
+right edge, and the block is the FX column alone.
 The column is exactly two strip rows high in every row mode, with
 their section headers and gaps.
 In three-row mode it sits beside the hardware-input and
 software-playback rows.
-The hardware-outputs row runs the full width beneath it.
+The hardware-outputs row runs beneath it in three-row mode.
 In two-row mode it sits beside the sources and outputs rows together.
-The column adjoins the right sidebar.
-The Control Room sits at the right edge beneath the column in
-three-row mode.
-The column and the Control Room move with the sidebar.
-Without the sidebar they sit at the window's right edge.
-It never covers or pushes the Control Room.
+The block adjoins the control strip.
+The column and the Control Room move with the control strip.
+Without the control strip they sit at the window's right edge.
+When the window is too narrow for the strips and the block, the
+block slides over the rightmost strips.
+No part of the block slides over another part.
+The control strip never slides over the FX column or the Control
+Room.
 No area below the column is left empty.
+The block's background is opaque.
+Its empty parts show no strips through.
 Its content scrolls inside that height when the panels are taller.
 An open slideout keeps its position and is covered from the right.
 Closing FX removes the column.
+Closing FX keeps the Control Room in the block in three-row mode.
 
 | Band | Height |
 |---|---:|
@@ -2564,6 +2573,13 @@ policy also covers it. The startup settings set both groups' policies.
   In `user` mode a strip shows its custom label where one exists.
   In `orig.` mode a strip shows its factory profile name.
   The `user`/`orig.` choice is always selectable.
+- Sidebar labels use `TEXT_SM`, the Options caption size.
+  Status dots, panel chevrons and the dirty dot keep their smaller
+  glyph sizes.
+- In Matrix view the control strip shows the device card,
+  Undo/Redo, the global masters, Mono Mode, Snapshots and Groups.
+  Show FX, Options and Mixer Layout are absent there.
+  The Matrix view shows no FX column and no Control Room.
 - The device chip names the proprietary transport in full:
   `Interrupt` or `Isochronous`.
 - The snapshot, group and mixer-layout slot buttons share one
@@ -2575,7 +2591,8 @@ policy also covers it. The startup settings set both groups' policies.
   strip.
 - Panel and row transitions use the constant-speed width tween.
 - The right sidebar remains visible while expanded, at every window width.
-- Menu items and dialog body text use `theme::TEXT_DIALOG` (16 px at scale 1.0).
+- Menu items and dialog body text use `theme::TEXT_DIALOG` at the
+  menu scale.
 - The app settings sheet is a modal over a dimmed scrim, anchored below the top bar.
 - The three channel rows scroll together under one horizontal slider.
 - Phase, pan, output balance, dynamics, FX and loopback survive scene recall.

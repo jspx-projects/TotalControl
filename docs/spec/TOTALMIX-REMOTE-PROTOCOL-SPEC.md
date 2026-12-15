@@ -582,6 +582,9 @@ A linked pair is addressed by its even base channel and stands for both
 channels. An unlinked pair is addressed per channel. A linked output pair is
 addressed by its even base channel; a split output pair has one destination
 channel per record.
+A per-channel cell value written for one member of a linked pair is
+stored as a per-cell override for that member.
+The override is served for that member's own cell.
 
 | Property low byte | Meaning | Value |
 |---|---|---|

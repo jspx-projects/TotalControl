@@ -10476,6 +10476,14 @@ fn apply_matrix_cell(state: &mut TotalControl, cid: ChannelId, block: usize, v: 
     let src_parity = channel_parity(cid);
     let pair_start = (block / 2) * 2;
     let send = effective_to_send(state, cid, v);
+    // Mono Mode: the action is valid for the one clicked channel
+    // only, addressed exactly (UCX manual §26.3).
+    if state.matrix_mono {
+        if let Err(e) = state.device.set_matrix_cell(cid, block, send) {
+            fail(state, "set_matrix_cell", &e);
+        }
+        return;
+    }
     match (source_linked, dest_linked) {
         (true, true) => apply_grouped_volume(state, cid, block / 2, v),
         (true, false) => {
@@ -15351,10 +15359,10 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     let top = top_bar(state);
     let now = Instant::now();
     let fx_width = fx_slot(state, now);
-    let (content, fx_placement) = match state.view {
-        View::Quick => (quick_view(state), FxPlacement::Sibling),
+    let (content, fx_cr_block) = match state.view {
+        View::Quick => (quick_view(state), None),
         View::Mixer => mixer_view(state, fx_width),
-        View::Matrix => (matrix_view(state), FxPlacement::Sibling),
+        View::Matrix => (matrix_view(state), None),
     };
 
     // Explicit Fill — a Shrink parent doesn't actually grant a Fill-sized
@@ -15372,6 +15380,27 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     if !state.connected {
         main = main.push(disconnected_banner(state));
     }
+    // The fixed right block (FX column and Control Room) is attached
+    // to the control strip: stacked over the content's right edge, it
+    // slides over the strips when the window is too narrow for both,
+    // and its parts never overlap each other. The block's background
+    // is opaque, so no strip shows through its empty parts.
+    let content: Element<'_, Message> = match fx_cr_block {
+        Some(block) => stack![
+            content,
+            container(block)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::Alignment::End)
+                .align_y(iced::Alignment::Start)
+                .clip(true)
+                .style(theme::root)
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into(),
+        None => content,
+    };
     main = main.push(content);
     if state.show_osc_log {
         main = main.push(osc_log_panel(state));
@@ -15381,11 +15410,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     let main = main.width(Length::Fill).height(Length::Fill);
     // TotalMix's own order across the window: mixer, FX column, control
-    // strip. The mixer view embeds the column in its body; the sibling
-    // here serves the quick and matrix views.
+    // strip. The mixer view stacks its right block over the content;
+    // the quick view keeps the standalone FX column beside the view.
+    // The matrix view shows neither FX nor Control Room.
     let mut parts = row![main];
-    if let Some(width) = fx_width {
-        if fx_placement == FxPlacement::Sibling {
+    if state.view == View::Quick {
+        if let Some(width) = fx_width {
             let top_offset = theme::TOP_BAR_H * state.ui_scale + theme::SPACE_LG;
             parts = parts.push(fx_column(state, width, top_offset));
         }
@@ -18816,7 +18846,11 @@ const WORKSPACE_SCROLL_ID: &str = "workspace-page";
 /// Wraps a view's body in the root background, filling the window, with a
 /// vertical scrollbar for when the stacked sections (or the matrix grid)
 /// don't fit the window height.
-fn page<'a>(body: impl Into<Element<'a, Message>>, show_h_scroll: bool) -> Element<'a, Message> {
+fn page<'a>(
+    body: impl Into<Element<'a, Message>>,
+    show_h_scroll: bool,
+    right_pad: f32,
+) -> Element<'a, Message> {
     // One scroll area for the whole view.  A narrow window must not
     // squeeze any row out of the layout: the three mixer rows scroll
     // horizontally together, with the scrollbar at the bottom, and
@@ -18852,7 +18886,7 @@ fn page<'a>(body: impl Into<Element<'a, Message>>, show_h_scroll: bool) -> Eleme
             top: theme::SPACE_LG,
             bottom: theme::SPACE_LG * 2.0,
             left: theme::SPACE_XL,
-            right: theme::SPACE_XL,
+            right: right_pad,
         })
         .width(Length::Fill)
         .height(Length::Fill),
@@ -23799,17 +23833,10 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
     )
 }
 
-/// Where the FX column sits for this frame. `Embedded` is built into
-/// the mixer body beside the sources (three-row) or the whole column
-/// (two-row); `Sibling` keeps the standalone column beside the view
-/// (quick and matrix views).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FxPlacement {
-    Sibling,
-    Embedded,
-}
-
-fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Message>, FxPlacement) {
+fn mixer_view(
+    state: &TotalControl,
+    fx_width: Option<f32>,
+) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
     // Snapshot once for all three inline-panel width tweens.
     let anim_now = Instant::now();
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
@@ -24197,50 +24224,44 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
         out_width
     };
     let side = sidebar_px(state);
-    let main_space = state.window_width - side - 2.0 * theme::SPACE_XL * scale;
     let fx_panel = fx_width.unwrap_or(0.0);
     let fx_open = fx_width.is_some() && state.device.capabilities().fx && fx_panel > 0.5;
-    let fx_extent = fx_panel + theme::SPACE_MD * scale;
-    // The FX column always reserves its place in the mixer body. It
-    // never slides over the strips: a window narrower than the body
-    // scrolls instead. Beside the sources in three-row mode, the
-    // outputs row runs underneath it and the Control Room stays at
-    // the body's right edge, attached to the column's bottom. Beside
-    // the whole column in two-row mode, it spans both strip rows.
-    // Nothing below the column is left as dead background.
-    let fx_embedded = fx_open;
     let fx_two_rows = matches!(state.row_mode, RowMode::Two);
+    // The fixed right block beside the scrolling strips: the FX
+    // column, with the Control Room under it in three-row mode. In
+    // two-row mode the Control Room stays in the outputs row and the
+    // block is the FX column alone. The block never scrolls and
+    // never overlaps itself; the strips slide under it when the
+    // window is too narrow for both.
+    let cr_in_block = !fx_two_rows && control_room_available(state);
+    let fx_block_w = if fx_two_rows {
+        if fx_open { fx_panel } else { 0.0 }
+    } else {
+        fx_panel.max(if cr_in_block { cr_w } else { 0.0 })
+    };
+    let strips_space =
+        (state.window_width - side - fx_block_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
     let side_gap = theme::SPACE_XXL * scale;
     let fx_sources_width = if fx_two_rows {
         input_width + side_gap + pb_width
     } else {
         input_width.max(pb_width)
     };
-    let fx_body_width: Option<f32> = fx_embedded.then(|| {
-        if fx_two_rows {
-            (fx_sources_width.max(natural_out) + fx_extent).max(main_space)
+    let body_width = fx_sources_width
+        .max(if fx_two_rows && control_room_available(state) {
+            natural_out
         } else {
-            (fx_sources_width + fx_extent)
-                .max(natural_out)
-                .max(main_space)
-        }
-    });
+            out_width
+        })
+        .max(strips_space);
     // The Hardware Outputs indicator marks only the channel strips themselves.
     // The row below is widened so the Control Room can overlap it, but the
     // indicator must not stretch into that overlap.
     let hw_out_width = out_width;
-    let out_row: Element<'_, Message> = if control_room_available(state) {
-        // The Control Room keeps the right edge.  When the row cannot hold
-        // both, it covers the right-hand output strips instead of widening
-        // the page and pushing itself out of view.
-        out_width = (if fx_embedded && !fx_two_rows {
-            fx_body_width.unwrap_or(main_space)
-        } else if fx_embedded {
-            fx_body_width.unwrap_or(main_space) - fx_extent
-        } else {
-            main_space
-        })
-        .max(cr_w);
+    let out_row: Element<'_, Message> = if control_room_available(state) && fx_two_rows {
+        // Two-row mode: the Control Room rides in the outputs row at
+        // its right edge, attached to the output strips.
+        out_width = body_width.max(cr_w);
         // The strips are the row; the Control Room rides above them, pinned
         // to the right edge, so a slideout widening the panel eats into the
         // channel row instead of pushing it.
@@ -24269,7 +24290,12 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
                 .into()
         }
     } else {
-        out_strips.into()
+        // Three-row mode (and no Control Room): the row is the strips
+        // alone. The Control Room sits in the right block below.
+        row![out_strips]
+            .width(Length::Fixed(out_width))
+            .height(Length::Fixed(strip::STRIP_H * scale))
+            .into()
     };
     // TotalMix's "2 Row" (Options panel): inputs and playbacks side by
     // side, outputs underneath. Always honored once chosen: when the two
@@ -24316,7 +24342,8 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     };
     // Two section titles share this line: HARDWARE OUTPUTS over the channel
     // strips, `control room` starting at the section's leftmost channel.
-    let outputs_header: Element<'_, Message> = if control_room_available(state) {
+    let outputs_header: Element<'_, Message> =
+        if control_room_available(state) && fx_two_rows {
         let cr_w = control_room_visual_width(state, scale, anim_now);
         // Keep the two titles on their own sections.  The Control Room title
         // is the top layer, so it covers part of the HARDWARE OUTPUTS title
@@ -24349,54 +24376,23 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     } else {
         section_header("HARDWARE OUTPUTS", scale)
     };
-    let mut body_width = input_width.max(pb_width).max(out_width);
     // Give the page's bidirectional scrollable the real row width, so a
     // row wider than the window scrolls instead of clipping its right-hand
     // strips or making the last visible strip look narrower.
-    // The embedded FX column adjoins the right sidebar, not the last
-    // strip: a Fill spacer takes the slack between the sources and
-    // the column, so the column's right edge lands on the body edge
-    // in both row modes.
-    let body: Element<'_, Message> = if fx_embedded && two_rows {
-        body_width = fx_body_width.unwrap_or(body_width);
-        row![
-            column![sources, outputs_header, out_row].spacing(theme::SPACE_LG),
-            iced::widget::Space::new().width(Length::Fill),
-            fx_column(state, fx_panel, 0.0)
-        ]
-        .spacing(theme::SPACE_MD * scale)
-        .width(Length::Fixed(body_width))
-        .into()
-    } else if fx_embedded {
-        body_width = fx_body_width.unwrap_or(body_width);
-        column![
-            row![
-                sources,
-                iced::widget::Space::new().width(Length::Fill),
-                fx_column(state, fx_panel, 0.0)
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .width(Length::Fixed(body_width)),
-            outputs_header,
-            out_row
-        ]
+    let body: Element<'_, Message> = column![sources, outputs_header, out_row]
         .spacing(theme::SPACE_LG)
         .width(Length::Fixed(body_width))
-        .into()
-    } else {
-        column![sources, outputs_header, out_row]
-            .spacing(theme::SPACE_LG)
-            .width(Length::Fixed(body_width))
-            .into()
-    };
+        .into();
 
-    // The Control Room settings ride over the whole mixer body, not the
-    // output row: a Stack layer is capped at the base layer's height, and the
-    // row is too short for the form. Over the body the panel can be as tall as
-    // it needs, its bottom edge lands on the Control Room's top (one row height
-    // up from the body bottom) and its right edge on the Control Room's right,
-    // and it scrolls with the mixer so it stays anchored.
-    let page_body: Element<'_, Message> = if state.control_room_settings_open {
+    // Two-row mode: the Control Room settings ride over the whole mixer
+    // body, not the output row: a Stack layer is capped at the base
+    // layer's height, and the row is too short for the form. Over the
+    // body the panel can be as tall as it needs, its bottom edge lands
+    // on the Control Room's top (one row height up from the body
+    // bottom) and its right edge on the Control Room's right, and it
+    // scrolls with the mixer so it stays anchored. In three-row mode
+    // the settings ride over the right block instead (below).
+    let page_body: Element<'_, Message> = if state.control_room_settings_open && two_rows {
         let right_pad = (body_width - out_width).max(0.0);
         iced::widget::Stack::new()
             .push(body)
@@ -24419,14 +24415,79 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
         body.into()
     };
 
-    let show_h_scroll = body_width
-        > state.window_width - sidebar_px(state) - 2.0 * theme::SPACE_XL;
-    let placement = if fx_embedded {
-        FxPlacement::Embedded
+    let show_h_scroll = body_width > strips_space;
+
+    // The fixed right block beside the scrolling strips. In three-row
+    // mode the Control Room sits under the FX column, aligned with the
+    // outputs row. In two-row mode the block is the FX column alone;
+    // the Control Room stays in the outputs row. With FX hidden in
+    // three-row mode the Control Room keeps its aligned place.
+    let fx_cr_block: Option<Element<'_, Message>> = if fx_two_rows {
+        fx_open.then(|| fx_column(state, fx_panel, theme::SPACE_LG))
+    } else if fx_open || cr_in_block {
+        let mut block = column![]
+            .spacing((theme::SPACE_LG - theme::SPACE_MD * scale).max(0.0));
+        if fx_open {
+            block = block.push(fx_column(state, fx_panel, theme::SPACE_LG));
+        }
+        if cr_in_block {
+            let cr_header = container(section_header("CONTROL ROOM", scale))
+                .width(Length::Fixed(cr_w));
+            let cr_col = column![cr_header, control_room_panel(state, scale, anim_now)]
+                .spacing(theme::SPACE_LG)
+                .width(Length::Fixed(cr_w));
+            if fx_open {
+                block = block.push(cr_col);
+            } else {
+                block = block.push(
+                    container(cr_col)
+                        .padding(iced::Padding {
+                            top: theme::SPACE_LG + fx_panel_height(scale) + theme::SPACE_LG,
+                            ..iced::Padding::ZERO
+                        })
+                        .width(Length::Fixed(cr_w)),
+                );
+            }
+        }
+        let mut block_el: Element<'_, Message> = block.into();
+        if cr_in_block && !matches!(state.assign_menu, AssignMenu::Closed) {
+            block_el = iced::widget::Stack::new()
+                .push(block_el)
+                .push(assign_menu_layer(state))
+                .into();
+        }
+        if state.control_room_settings_open && cr_in_block {
+            block_el = iced::widget::Stack::new()
+                .push(block_el)
+                .push(
+                    container(control_room_settings_panel(state))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(iced::Alignment::End)
+                        .align_y(iced::Alignment::End)
+                        .padding(iced::Padding {
+                            bottom: strip::STRIP_H * scale,
+                            right: (fx_block_w - cr_w).max(0.0),
+                            left: 0.0,
+                            top: 0.0,
+                        }),
+                )
+                .width(Length::Fixed(fx_block_w))
+                .into();
+        }
+        Some(block_el)
     } else {
-        FxPlacement::Sibling
+        None
     };
-    (page(page_body, show_h_scroll), placement)
+
+    (
+        page(
+            page_body,
+            show_h_scroll,
+            fx_block_w + theme::SPACE_XL,
+        ),
+        fx_cr_block,
+    )
 }
 
 /// Submix / Free radio buttons, mirroring TotalMix's Routing Mode option
@@ -24493,19 +24554,7 @@ fn matrix_view(state: &TotalControl) -> Element<'_, Message> {
         .clip(true);
     let body = column![
         section_header("MATRIX MIXER", scale),
-        row![
-            caption,
-            routing_mode_picker(state, scale),
-            // The submix column highlight has no meaning without a selected
-            // submix (GUI spec 8.1).
-            iced::widget::button(strip::centered_label_auto(
-                "MONO MODE",
-                theme::TEXT_XS * scale
-            ))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::toggle_button(state.matrix_mono, theme::ACCENT))
-            .on_press(Message::ToggleMatrixMono),
-        ]
+        row![caption, routing_mode_picker(state, scale)]
         .align_y(iced::Alignment::Center)
         .spacing(theme::SPACE_MD),
         matrix::view(state),

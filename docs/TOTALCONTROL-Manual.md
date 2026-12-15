@@ -595,7 +595,9 @@ The right sidebar holds the device card (rate, buffer), Undo/Redo, global
 mute and solo, the Show FX checkmark, group and snapshot controls and
 layout. Its face matches an unfocused output strip, and its M/S/F
 masters are normal strip buttons. It
-stays visible as the window narrows and can be collapsed.
+stays visible as the window narrows and can be collapsed. In Matrix view
+it shows the device card, Undo/Redo, the global masters, Mono Mode,
+snapshots and groups instead.
 
 When the channels do not all fit, one slider at the lower right scrolls all
 three rows together, so the routing picture stays aligned.
@@ -961,7 +963,10 @@ TotalControl offers three views:
 - **Mixer**: all strips on three rows, like the host application.
 - **Matrix**: the complete routing grid; drag or scroll a cell to change its
   value, and double-click it to toggle between off and unity. The `Outputs`
-  row edits each hardware output channel's own master volume.
+  row edits each hardware output channel's own master volume. Mono Mode in
+  the sidebar makes each action apply to its one channel; without it,
+  actions apply to the stereo pair. The Matrix view shows no FX column and
+  no Control Room.
 
 These are also the tabs in the top bar, next to the `OPTIONS` menu.
 
