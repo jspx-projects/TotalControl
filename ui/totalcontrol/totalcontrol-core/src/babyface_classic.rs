@@ -1133,6 +1133,10 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported("set_clock_source"))
     }
 
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.state.factory_channel_name(channel)
+    }
+
     fn capture_scene(&self) -> Scene {
         // The inner mock state names its model with a `(mock)` suffix;
         // a real scene carries the canonical model name, or the GUI

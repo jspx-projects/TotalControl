@@ -623,6 +623,10 @@ impl RmeDevice for Mirror {
         self.info.capabilities
     }
 
+    fn talkback_active(&self) -> Option<bool> {
+        Some(self.scene.settings.talkback_active)
+    }
+
     fn protocol_features(&self) -> bool {
         self.info.protocol_features
     }
@@ -1309,6 +1313,15 @@ impl RmeDevice for Mirror {
 
     fn set_main_recall(&mut self, db: f32) -> Result<(), Error> {
         self.run_checked(move |d| d.set_main_recall(db));
+        Ok(())
+    }
+    fn set_recall_amount(&mut self, db: f32) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_recall_amount(db));
+        Ok(())
+    }
+    fn set_channel_name(&mut self, channel: ChannelId, name: &str) -> Result<(), Error> {
+        let name = name.to_string();
+        self.run_checked(move |d| d.set_channel_name(channel, &name));
         Ok(())
     }
 

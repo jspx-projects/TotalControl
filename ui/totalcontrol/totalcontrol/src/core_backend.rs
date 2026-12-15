@@ -7130,6 +7130,99 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         Ok(changed)
     }
 
+    fn set_global_fader_group(
+        &mut self,
+        members: &[(u8, u16)],
+        on: bool,
+    ) -> Result<Vec<Record>, String> {
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let set: std::collections::BTreeSet<crate::mixer_model::ChannelId> = members
+            .iter()
+            .filter_map(|(family, index)| {
+                let index = *index as usize;
+                match family {
+                    0 => mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index),
+                    1 => mixer_projection::family_id(profile, crate::mixer_model::Family::Playback, index),
+                    2 => mixer_projection::output_id(self.device.as_device(), profile, index),
+                    _ => None,
+                }
+            })
+            .collect();
+        self.groups.set_global_members(set.clone());
+        self.groups.set_global_enabled(on && !set.is_empty());
+        let changed = self.blob_diff_since(&before);
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        Ok(changed)
+    }
+
+    fn layout_store_with_hide(
+        &mut self,
+        slot: u8,
+        hidden: &[(u8, u16)],
+    ) -> Result<Vec<Record>, String> {
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
+        let profile = mixer_profile::for_device(self.device.as_device());
+        let hidden_set: std::collections::BTreeSet<(u8, u16)> =
+            hidden.iter().copied().collect();
+        let mut hides: Vec<(crate::mixer_model::ChannelId, f32)> = Vec::new();
+        for index in 0..self.device.inputs().len() {
+            if let Some(id) = mixer_projection::family_id(profile, crate::mixer_model::Family::Input, index) {
+                hides.push((id, if hidden_set.contains(&(0, index as u16)) { 1.0 } else { -1.0 }));
+            }
+        }
+        for index in 0..self.device.playbacks().len() {
+            if let Some(id) = mixer_projection::family_id(profile, crate::mixer_model::Family::Playback, index) {
+                hides.push((id, if hidden_set.contains(&(1, index as u16)) { 1.0 } else { -1.0 }));
+            }
+        }
+        for index in 0..self.device.outputs().len() {
+            if let Some(id) = mixer_projection::output_id(self.device.as_device(), profile, index) {
+                hides.push((id, if hidden_set.contains(&(2, index as u16)) { 1.0 } else { -1.0 }));
+            }
+        }
+        for (id, v) in hides {
+            self.state
+                .channels
+                .entry(id)
+                .or_default()
+                .fields
+                .insert(
+                    crate::mixer_model::FieldId::HideState,
+                    crate::mixer_model::FieldValue {
+                        value: crate::mixer_model::Value::Number(v),
+                        meta: Default::default(),
+                    },
+                );
+        }
+        if !self.store_layout((slot as f32) + 1.0) {
+            return Err("layout store refused".into());
+        }
+        let changed = self.blob_diff_since(&before);
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        Ok(changed)
+    }
+
     fn set_trim_value(
         &mut self,
         block: u8,
@@ -7179,6 +7272,24 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.device
             .submit_now(WriteOp::Trim { channel, db })
             .map_err(|e| e.to_string())?;
+        let changed = self.blob_diff_since(&before);
+        if !changed.is_empty() {
+            self.journal_finish_entry(entry);
+        }
+        Ok(changed)
+    }
+
+    fn set_recall_amount(&mut self, db: f32) -> Result<Vec<Record>, String> {
+        let before: std::collections::BTreeMap<[u8; 4], [u8; 4]> =
+            decode_records(&self.blob()).into_iter().collect();
+        let entry = if self.journal_suppressed {
+            None
+        } else if let Some(pending) = self.journal_pending.take() {
+            Some(pending)
+        } else {
+            Some(self.persist_live_state())
+        };
+        self.device.settings_mut().recall_db = db;
         let changed = self.blob_diff_since(&before);
         if !changed.is_empty() {
             self.journal_finish_entry(entry);

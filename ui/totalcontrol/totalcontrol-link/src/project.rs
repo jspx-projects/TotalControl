@@ -644,19 +644,23 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                     c.balance[balance_block] = pan;
                 }
             }
-            // Channel solo from any cell solo flag of the source pair.
-            let solo = [base, base + 1].iter().any(|&src| {
-                [b0, b1].iter().any(|&block| {
+            // Channel solo from cell solo flags (bit 6).  A linked pair
+            // is one strip: a flag on either member solos both.  A split
+            // pair keeps per-channel solo: each member follows only its
+            // own flags (soloing the odd mono channel must not land on
+            // the pair base).
+            for slot in 0..2 {
+                let src = base + slot;
+                let src_solo = [b0, b1].iter().any(|&block| {
                     cells.flags.get(&(src, block)).is_some_and(|f| *f as i32 & 64 != 0)
-                })
-            });
-            if solo {
-                // A linked pair is one strip: both members carry the
-                // flag the base record stands for.
+                });
+                if !src_solo {
+                    continue;
+                }
                 let targets: &[usize] = if linked {
                     &[chan_index, chan_index + 1]
                 } else {
-                    &[chan_index]
+                    &[chan_index + slot]
                 };
                 for &target in targets {
                     if is_playback {
@@ -724,6 +728,7 @@ fn apply_block3(
         0x002b => s.listenback_dim_db = v,
         0x0023 => s.pfl_mode = on(v),
         0x0041 => s.pfl_exclusive = on(v),
+        0x0027 => s.talkback_active = on(v),
         0x002c..=0x0039 => {
             let rev = s.reverb.get_or_insert_with(Reverb::default);
             match property {

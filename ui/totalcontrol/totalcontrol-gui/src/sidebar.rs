@@ -1258,7 +1258,13 @@ fn layout_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .padding(indent(CONTENT_INDENT * scale))
         .width(Length::Fill);
 
-    let layouts_stored: Vec<bool> = state.layouts.iter().map(Option::is_some).collect();
+    // In TC-client mode the served slot occupancy decides the dots;
+    // standalone, the local workspace slots do.
+    let layouts_stored: Vec<bool> = if state.tc_client.is_some() {
+        state.layout_occupied.to_vec()
+    } else {
+        state.layouts.iter().map(Option::is_some).collect()
+    };
     body = body.push(slot_grid(
         LAYOUT_COUNT,
         "Layout",

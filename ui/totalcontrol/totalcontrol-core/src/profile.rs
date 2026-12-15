@@ -8,6 +8,7 @@
 
 use crate::capabilities::DeviceCapabilities;
 use crate::channel::{ChannelType, InputChannel, OutputChannel, PlaybackChannel, Sensitivity};
+use crate::ChannelId;
 
 /// Read policy for one host operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -485,6 +486,40 @@ impl DeviceProfile {
 
     pub fn output_pair_count(&self) -> usize {
         self.channels.output_pair_count()
+    }
+
+    /// The factory (profile) name of one channel, if this profile
+    /// carries it.
+    pub fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        match channel {
+            ChannelId::Input(i) => self
+                .channels
+                .inputs
+                .get(i)
+                .map(|spec| spec.name.to_string()),
+            ChannelId::Playback(i) => {
+                let spec = self.channels.playback_pairs.get(i / 2)?;
+                Some(
+                    if i % 2 == 0 {
+                        spec.left
+                    } else {
+                        spec.right
+                    }
+                    .to_string(),
+                )
+            }
+            ChannelId::Output(i) => {
+                let spec = self.channels.outputs.get(i / 2)?;
+                Some(
+                    if i % 2 == 0 {
+                        spec.left
+                    } else {
+                        spec.right
+                    }
+                    .to_string(),
+                )
+            }
+        }
     }
 
     /// Output pairs the Main display scans at one sample rate.  A

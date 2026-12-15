@@ -293,6 +293,7 @@ impl MockDevice {
                 cue_target_pair: None,
                 pfl_mode: false,
                 pfl_exclusive: false,
+                talkback_active: false,
                 talk_channel: None,
                 listen_channel: None,
                 talkback_dim_db: -20.0,
@@ -1093,6 +1094,10 @@ impl RmeDevice for MockDevice {
         Ok(*ch.0)
     }
 
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.profile.factory_channel_name(channel)
+    }
+
     fn reset_names(&mut self) -> Result<(), Error> {
         let channels = self.profile.channels;
         for (index, spec) in channels.inputs.iter().enumerate() {
@@ -1662,6 +1667,7 @@ impl RmeDevice for MockDevice {
 
     fn set_talkback(&mut self, on: bool) -> Result<(), Error> {
         self.talkback_active = on;
+        self.settings.talkback_active = on;
         Ok(())
     }
 

@@ -212,6 +212,32 @@ pub trait Backend: Send {
         Err("group membership is not supported by this backend".into())
     }
 
+    /// Store the Control Room Recall amount without recalling; the
+    /// returned records are the served-state diff.
+    fn set_recall_amount(&mut self, _db: f32) -> Result<Vec<Record>, String> {
+        Err("recall amount is not supported by this backend".into())
+    }
+
+    /// Replace the free (shift-click) fader group membership and gate;
+    /// the returned records are the served-state diff.
+    fn set_global_fader_group(
+        &mut self,
+        _members: &[(u8, u16)],
+        _on: bool,
+    ) -> Result<Vec<Record>, String> {
+        Err("global fader group is not supported by this backend".into())
+    }
+
+    /// Store one layout slot from an explicit hidden-channel list
+    /// (family, index pairs); the returned records are the diff.
+    fn layout_store_with_hide(
+        &mut self,
+        _slot: u8,
+        _hidden: &[(u8, u16)],
+    ) -> Result<Vec<Record>, String> {
+        Err("layout store is not supported by this backend".into())
+    }
+
     /// Set one channel's trim (changes no record by itself on some
     /// channels; the returned records are the served-state diff).
     fn set_trim_value(

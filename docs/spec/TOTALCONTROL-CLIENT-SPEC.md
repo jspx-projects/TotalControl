@@ -550,7 +550,69 @@ Rules:
   Meters and engine status continue: they report the device, not
   the unapplied state.
 
-## 12. Implementation status
+## 12. Mirroring between clients
+
+The serving process holds one mixer state. Clients of two classes read and write it: TotalControl GUI clients on this link, and TM Remote clients on the Remote protocol. This section states what mirrors for each class.
+
+### 12.1 TotalControl clients — complete synchronization
+
+Every TotalControl GUI client holds identical mixer state. A mixer-state change made in any TotalControl GUI client appears in every other TotalControl GUI client. The origin of a change does not affect the result. Every setting that is not listed in §12.4 and is not a live meter frame is synchronized mixer state under this section.
+
+A rename in a TotalControl GUI client writes the served channel name records. The served name is the one label store for channel names. A GUI-local user label is a cache of the locally entered name. It never replaces the served name for another client.
+
+Stored groups synchronize as they are built. Each membership click during a group-edit session writes the group's served membership at once. A link toggle writes the served group flag at once. Clearing writes empty memberships and off flags for every kind and slot. Another TotalControl GUI client adopts the served membership and link state. The temporary fader group synchronizes the same way: each shift-click membership toggle and each gang toggle writes the served free-group membership and flag at once.
+
+### 12.2 TM Remote clients — compatibility with the RME host
+
+A TM Remote client receives the behaviour of an RME TotalMix FX host serving TotalMix Remote clients, as decoded in `TOTALMIX-REMOTE-PROTOCOL-SPEC.md`. Connection and session behaviour follow that specification. Record order and scales follow that specification. Per-session submix selection and meter frames follow that specification. A divergence from the decoded host behaviour is a defect.
+
+The host selection is served state as block-5 property `0x0032`. A TotalControl GUI client's selection writes that property for TM Remote followers. A TotalControl GUI client never adopts it. A TM Remote client's own selection is per-session state.
+
+A channel name record is empty unless the channel carries a custom name. A custom served name replaces the client's default name. A rename in a TotalControl GUI client writes the served name records and reaches TM Remote clients. A rename from a TM Remote client writes the served name records and reaches TotalControl GUI clients as the served channel name. A TotalControl GUI user label takes display precedence over the served name in that GUI.
+
+Group membership is host-owned. TM Remote clients receive served masks and enable flags. A TM Remote client writes enable flags only. It does not write memberships.
+
+Channel hide state and layout masks are served host state. TM Remote clients apply the served hide state to their view.
+
+### 12.3 Per-element mirroring
+
+| Element | TC GUI to TC GUI | TC GUI to TM Remote | TM Remote to TC GUI |
+|---|---|---|---|
+| Names and user labels | Mirrored | Mirrored as served name records | Served name records; user label keeps display precedence |
+| Mute, solo, PFL, cue and cue target, pan/balance, link state | Mirrored | Mirrored | Mirrored |
+| Fader levels, Main sends, FX send and return | Mirrored | Mirrored | Mirrored |
+| Trim, EQ, dynamics | Mirrored | Mirrored | Mirrored |
+| Control Room assignments, states and settings | Mirrored | Mirrored where the protocol carries the field | Mirrored where the protocol carries the field |
+| Stored groups | Mirrored as built | Masks and flags served | Enable flags only |
+| Temporary fader group | Mirrored as built | Free-group mask and flag served | Free-group mask and flag |
+| Snapshots and snapshot names | Mirrored | Mirrored | Mirrored |
+| Audio settings | Mirrored | Mirrored where carried | Where carried |
+| Selected submix, routing mode, row mode, layout presentation, live meter levels | Local (§12.4) | Host selection served as `0x0032`; client selection per-session | Client selection per-session |
+
+### 12.4 Per-client presentation state
+
+The following state is local to each TotalControl GUI client. It is never written to served state by a TotalControl GUI client. It is never adopted from another TotalControl GUI client.
+
+| State | Rule |
+|---|---|
+| Window position, window size and fullscreen state | Local to each GUI. |
+| Two-row / three-row view mode | Local to each GUI. |
+| Slideout state: which panel is open on which strip, expand and collapse of slideouts | Local to each GUI. |
+| Channel minimized/collapsed state per strip; mixer layout slot contents; active layout indicator | Local to each GUI. A layout recall requested in this GUI adopts the served hide state once. |
+| Submix/free routing-mode presentation, including per-strip free targets | Local to each GUI. Values written through it are mixer state and synchronize. |
+| Selected submix and selected side; Main-display flag | Local to each GUI. |
+| Sidebar state: open/closed, panel-open flags, sidebar zoom, mixer scroll position | Local to each GUI. |
+| View tab (Quick/Mixer/Matrix); Quick View channel selection | Local to each GUI. |
+| Matrix mono-mode presentation toggle | Local to each GUI. |
+| FX panel open/closed | Local to each GUI. |
+| Channel template document (`gui-layout.json` geometry, visual tokens, colours and templates) | Local to each machine. It carries no mixer values. |
+| Show-original-names display toggle | Local to each GUI. |
+| Hover, keyboard focus, selection anchor, text-editing and rename-in-progress buffers, drag state, group-edit session, Assign-menu state, Control Room settings dialog open state | Transient per-GUI state. A commit of an edit is mixer state and synchronizes. |
+| Mute/solo master suspended memory | Local to each GUI. The master member sets derive from synchronized mute/solo state. |
+
+Live meter levels are telemetry in both classes. Meter frames carry no mixer state. Per-GUI VU ballistics and release rate are presentation state.
+
+## 13. Implementation status
 
 | Item | Status |
 |---|---|
@@ -560,7 +622,7 @@ Rules:
 | Link sets and Acks | implemented: atomic batches, journal deltas broadcast to every session including the originator, superseded and deduplicated requests. Cross-reconnect dedupe by (instance id, request id). |
 | Served-unit selection | implemented: HelloAck and `units_changed` events carry the present list plus the mock device; the `switch_unit` action serves any listed unit, mock included. Mock state is discarded on switch away. |
 | Link actions | implemented: reset, snapshots, layouts, presets, group membership/link, trim, audio settings, scene apply/export, undo/redo. |
-| Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains undecoded (§13). |
+| Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains undecoded (§14). |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
 | Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. |
@@ -568,7 +630,7 @@ Rules:
 | User list, rights and submix scope | implemented: TCS user list in settings, TCP challenge-response, submix-scoped write enforcement on the link and on Remote sessions, token validation at `?t=all`. |
 | Remote-protocol redo record | not decoded |
 
-## 13. Open items
+## 14. Open items
 
 | Item | Condition |
 |---|---|
@@ -581,3 +643,8 @@ Rules:
 | Journal bound and persistence | Entry count bound, and whether the journal survives a TCS restart. |
 | Credential storage form | Token at rest in TCS settings: plain, or hashed. The challenge-response proof (§2) works over a hash of the token. |
 | Transport encryption for non-loopback TCP | TLS for the link listener, or a deployment rule that requires a secure tunnel. §2 defines the trusted-network assumption until then. |
+| Cross-GUI same-channel rename masking | A stale GUI-local user label masks a later served rename from another TotalControl GUI on the same channel. Decided by origin-aware label adoption in the link publish path. |
+| Mute/solo group membership adoption between TotalControl GUIs | Fader-group masks are wire-served and adopted. Mute/solo memberships are host-owned state outside the Remote wire masks; publication to TotalControl clients is not yet implemented. |
+| Cumulative client record map removals | A delta cannot express a removed record. A membership-changing server transition can leave a stale field in a remote TotalControl GUI until the next snapshot. |
+| Layout names in TotalControl clients | Layout slot names are served block-5 name buffers for TM Remote. TotalControl clients show generic slot labels. |
+| Unlinked right-channel solo in the RME host | Observation from a TMFX VM experiment: right input channels, when unlinked, do not solo. Unverified against the decode. The projector follows per-channel solo flags as served. |

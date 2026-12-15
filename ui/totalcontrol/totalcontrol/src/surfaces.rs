@@ -170,7 +170,33 @@ fn apply_recorder_actions(
     for action in actions {
         match action {
             totalcontrol_link::RecorderAction::AudioSetting(change) => {
-                let _ = backend.lock().unwrap().apply_audio(&change);
+                let mut guard = backend.lock().unwrap();
+                let before: std::collections::BTreeMap<
+                    totalcontrol_link::record::Key,
+                    totalcontrol_link::record::Value,
+                > = totalcontrol_link::record::decode_records(&guard.blob())
+                    .into_iter()
+                    .collect();
+                if guard.apply_audio(&change).is_ok() {
+                    let after: std::collections::BTreeMap<
+                        totalcontrol_link::record::Key,
+                        totalcontrol_link::record::Value,
+                    > = totalcontrol_link::record::decode_records(&guard.blob())
+                        .into_iter()
+                        .collect();
+                    let changed: Vec<totalcontrol_link::record::Record> = after
+                        .iter()
+                        .filter(|(k, v)| before.get(*k) != Some(*v))
+                        .map(|(k, v)| (*k, *v))
+                        .collect();
+                    drop(guard);
+                    remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
+                }
+            }
+            totalcontrol_link::RecorderAction::RecallAmount { db } => {
+                if let Ok(changed) = backend.lock().unwrap().set_recall_amount(db) {
+                    remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
+                }
             }
             totalcontrol_link::RecorderAction::Trim { block, index, db } => {
                 if let Ok(changed) = backend.lock().unwrap().set_trim_value(block, index, db) {

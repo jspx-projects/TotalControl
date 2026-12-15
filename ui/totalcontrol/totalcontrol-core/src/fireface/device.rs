@@ -2177,6 +2177,12 @@ impl Fireface {
     }
 
     fn uc_set_talkback_with(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
+        let result = self.uc_set_talkback_with_inner(on, config);
+        self.settings.talkback_active = self.talkback_active;
+        result
+    }
+
+    fn uc_set_talkback_with_inner(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
             return Ok(());
         }
@@ -4582,6 +4588,12 @@ impl Fireface {
         if self.is_uc() {
             return self.uc_set_talkback_with(on, config);
         }
+        let result = self.set_talkback_with_ucx(on, config);
+        self.settings.talkback_active = self.talkback_active;
+        result
+    }
+
+    fn set_talkback_with_ucx(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
             return Ok(());
         }
@@ -7864,6 +7876,10 @@ impl RmeDevice for Fireface {
                 .map(|c| c.mute)
                 .ok_or_else(|| Error::InvalidChannel(format!("playback {idx}"))),
         }
+    }
+
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.profile().factory_channel_name(channel)
     }
 
     fn reset_names(&mut self) -> Result<(), Error> {

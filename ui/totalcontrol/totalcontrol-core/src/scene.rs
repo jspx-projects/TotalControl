@@ -197,6 +197,7 @@ impl Scene {
                 cue_target_pair: None,
                 pfl_mode: false,
                 pfl_exclusive: false,
+                talkback_active: false,
                 talk_channel: None,
                 listen_channel: None,
                 talkback_dim_db: -20.0,
