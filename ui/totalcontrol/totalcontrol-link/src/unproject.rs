@@ -283,17 +283,17 @@ fn reverb_records(out: &mut Vec<Record>, rev: &Reverb) {
     out.push(block3_record(0x0036, rev.high_damp_hz as f32));
     out.push(block3_record(0x0037, rev.smoothness as f32));
     out.push(block3_record(0x0038, rev.volume_db));
-    out.push(block3_record(0x0039, rev.width));
+    out.push(block3_record(0x0039, rev.width / 100.0));
 }
 
 fn echo_records(out: &mut Vec<Record>, echo: &Echo) {
     out.push(block3_record(0x003a, on(echo.on)));
     out.push(block3_record(0x003b, echo.kind as f32));
-    out.push(block3_record(0x003c, echo.delay_ms as f32));
+    out.push(block3_record(0x003c, echo.delay_ms as f32 / 1000.0));
     out.push(block3_record(0x003d, echo.feedback as f32));
-    out.push(block3_record(0x003e, match echo.high_cut { 1 => 16000.0, 2 => 12000.0, 3 => 8000.0, 4 => 4000.0, 5 => 2000.0, _ => 0.0 }));
+    out.push(block3_record(0x003e, echo.high_cut as f32));
     out.push(block3_record(0x003f, echo.volume_db));
-    out.push(block3_record(0x0040, echo.width));
+    out.push(block3_record(0x0040, echo.width / 100.0));
 }
 
 /// Emit the complete record set for one typed scene.

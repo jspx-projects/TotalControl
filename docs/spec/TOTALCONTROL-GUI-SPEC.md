@@ -1722,7 +1722,7 @@ pair, fed by the UCX FX bus power channels.
 | Room scale | 0.50..3.00 |
 | Volume | −30..+6 dB, vertical fader |
 | Low cutoff | 20..500 Hz |
-| High cutoff | 5..20 kHz |
+| High cutoff | 2..20 kHz |
 | Smooth | 0..100 |
 | Width | 0..100 |
 
@@ -1749,7 +1749,7 @@ overload segment at the top when the peak reaches full scale.
 |---|---|
 | On | on/off |
 | Type | Stereo Echo, Stereo Cross, Pong Echo |
-| Delay time | 10..2000 ms |
+| Delay time | 200..2000 ms |
 | Delay BPM | 30..300 BPM |
 | Feedback | 0..100 % |
 | High cutoff | Off, 16k, 12k, 8k, 4k, 2k |

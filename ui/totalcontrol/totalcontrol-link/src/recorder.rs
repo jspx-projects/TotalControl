@@ -190,17 +190,17 @@ impl Recorder {
         self.chan3(0x0036, rev.high_damp_hz as f32);
         self.chan3(0x0037, rev.smoothness as f32);
         self.chan3(0x0038, rev.volume_db);
-        self.chan3(0x0039, rev.width);
+        self.chan3(0x0039, rev.width / 100.0);
     }
 
     fn emit_echo(&mut self, echo: &totalcontrol_core::Echo) {
         self.chan3(0x003a, if echo.on { 1.0 } else { 0.0 });
         self.chan3(0x003b, echo.kind as f32);
-        self.chan3(0x003c, echo.delay_ms as f32);
+        self.chan3(0x003c, echo.delay_ms as f32 / 1000.0);
         self.chan3(0x003d, echo.feedback as f32);
-        self.chan3(0x003e, match echo.high_cut { 1 => 16000.0, 2 => 12000.0, 3 => 8000.0, 4 => 4000.0, 5 => 2000.0, _ => 0.0 });
+        self.chan3(0x003e, echo.high_cut as f32);
         self.chan3(0x003f, echo.volume_db);
-        self.chan3(0x0040, echo.width);
+        self.chan3(0x0040, echo.width / 100.0);
     }
 }
 
@@ -800,6 +800,40 @@ mod tests {
             rec.records,
             vec![crate::payload::fader_record(0, 1, 0.25)]
         );
+    }
+
+    #[test]
+    fn echo_and_reverb_widths_use_the_server_scales() {
+        // The server law reads delay in seconds, high-cut as the
+        // 0..5 enum, and both widths on a 0..1 scale (captured factory
+        // presets in presets.rs). The recorder must emit those scales.
+        let mut rec = Recorder::new("Fireface UCX");
+        let echo = totalcontrol_core::Echo {
+            delay_ms: 250,
+            high_cut: 3,
+            width: 60.0,
+            ..Default::default()
+        };
+        // The inner mock rejects Echo; the records are emitted first.
+        let _ = rec.set_echo(&echo);
+        assert!(rec
+            .records
+            .contains(&crate::payload::block3_record(0x003c, 0.25)));
+        assert!(rec
+            .records
+            .contains(&crate::payload::block3_record(0x003e, 3.0)));
+        assert!(rec
+            .records
+            .contains(&crate::payload::block3_record(0x0040, 0.6)));
+        rec.records.clear();
+        let rev = totalcontrol_core::Reverb {
+            width: 80.0,
+            ..Default::default()
+        };
+        let _ = rec.set_reverb(&rev);
+        assert!(rec
+            .records
+            .contains(&crate::payload::block3_record(0x0039, 0.8)));
     }
 
     #[test]

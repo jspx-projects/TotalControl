@@ -332,7 +332,7 @@ pub fn translate(
                     "type" => r.kind = value.round().clamp(0.0, 9.0) as u8,
                     "predelay" => r.pre_delay_ms = (*value * 999.0).round() as u16,
                     "lowcut" => r.low_cut_hz = (20.0 * 25.0f32.powf(value.clamp(0.0, 1.0))).round() as u16,
-                    "highcut" => r.high_cut_hz = (5000.0 * 4.0f32.powf(value.clamp(0.0, 1.0))).round() as u16,
+                    "highcut" => r.high_cut_hz = (2000.0 * 10.0f32.powf(value.clamp(0.0, 1.0))).round() as u16,
                     "roomscale" => r.room_scale = 0.5 + value.clamp(0.0, 1.0) * 2.5,
                     "attack" => r.attack_ms = (5.0 + value.clamp(0.0, 1.0) * 395.0).round() as u16,
                     "hold" => r.hold_ms = (5.0 + value.clamp(0.0, 1.0) * 395.0).round() as u16,
