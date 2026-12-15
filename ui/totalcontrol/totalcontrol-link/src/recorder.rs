@@ -231,7 +231,6 @@ impl Recorder {
 
     fn emit_reverb(&mut self, rev: &totalcontrol_core::Reverb) {
         self.chan3(0x002c, if rev.on { 1.0 } else { 0.0 });
-        self.chan3(0x002d, rev.kind as f32);
         self.chan3(0x002e, rev.pre_delay_ms as f32);
         self.chan3(0x002f, rev.low_cut_hz as f32);
         self.chan3(0x0030, rev.high_cut_hz as f32);
@@ -239,6 +238,14 @@ impl Recorder {
         self.chan3(0x0032, rev.hold_ms as f32);
         self.chan3(0x0033, rev.release_ms as f32);
         self.chan3(0x0034, rev.room_scale);
+        // The algorithm goes last: selecting it restores the room
+        // scale and high cut remembered for it on the server. The
+        // values above are the GUI's current ones, unchanged by a
+        // type switch, so emitting the algorithm after them keeps
+        // the restoration authoritative. A full-state load keeps
+        // the descriptor order instead (unproject.rs), where the
+        // loaded room scale and high cut are authoritative.
+        self.chan3(0x002d, rev.kind as f32);
         self.chan3(0x0035, rev.reverb_time_ds as f32 / 10.0);
         self.chan3(0x0036, rev.high_damp_hz as f32);
         self.chan3(0x0037, rev.smoothness as f32);

@@ -934,7 +934,7 @@ fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb, out: &mut Vec<St
         }
     }
     if let Some(w) = get(0x3c01) {
-        let kind = w as u8;
+        let kind = crate::presets::algorithm_wire_to_leaf(w as u8);
         if reverb.kind != kind {
             out.push(format!("Reverb type: device {kind}, TotalControl {}", reverb.kind));
             reverb.kind = kind;
@@ -958,6 +958,7 @@ fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb, out: &mut Vec<St
             out.push(format!("Reverb room scale: device {scale:.2}, TotalControl {:.2}", reverb.room_scale));
             reverb.room_scale = scale;
         }
+        reverb.room_scale_by_kind[reverb.kind as usize] = reverb.room_scale;
     }
     if let Some(w) = get(0x3c05) {
         if reverb.attack_ms != w {
@@ -982,6 +983,7 @@ fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb, out: &mut Vec<St
             out.push(format!("Reverb high cut: device {w} Hz, TotalControl {} Hz", reverb.high_cut_hz));
             reverb.high_cut_hz = w;
         }
+        reverb.high_cut_by_kind[reverb.kind as usize] = reverb.high_cut_hz as f32;
     }
     if let Some(w) = get(0x3c09) {
         if reverb.reverb_time_ds != w {

@@ -259,7 +259,10 @@ pub fn page3(
 ) {
     let r = ctx.scene.settings.reverb.clone().unwrap_or_default();
     ctx.boolean("/3/reverbEnable".into(), r.on);
-    ctx.value("/3/reverbType".into(), r.kind as f32);
+    ctx.value(
+        "/3/reverbType".into(),
+        totalcontrol_core::presets::algorithm_leaf_to_wire(r.kind) as f32,
+    );
     ctx.value("/3/reverbPredelay".into(), r.pre_delay_ms as f32 / 999.0);
     ctx.value("/3/reverbLowcut".into(), hz_freq(r.low_cut_hz as f32, 20.0, 500.0));
     ctx.value("/3/reverbHighcut".into(), hz_freq(r.high_cut_hz as f32, 5000.0, 20_000.0));

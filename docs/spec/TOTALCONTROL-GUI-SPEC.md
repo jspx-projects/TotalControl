@@ -1744,11 +1744,14 @@ The lower band holds the type-specific parameters, in the same knobs:
 
 | Type | Controls |
 |---|---|
-| Envelope (12) | attack 5..400 ms, hold 5..400 ms, release 5..500 ms |
-| Gated (13) | hold 5..400 ms, release 5..500 ms |
-| Space (14) | reverb time 0.1..9.9 s, high damp 200..20000 Hz |
+| Envelope | attack 5..400 ms, hold 5..400 ms, release 5..500 ms |
+| Gated | hold 5..400 ms, release 5..500 ms |
 
 Other types leave the band empty.
+Envelope and Gated hide Room Scale in the main rows.
+Their Room Scale slots stay empty.
+Space shows Time in place of Room Scale.
+Space shows High Damp in place of High Cut.
 
 ### 6.2 Echo
 
@@ -2557,10 +2560,10 @@ policy also covers it. The startup settings set both groups' policies.
   No DSP-load percentage is shown.
   No load value is decoded from the protocol.
 - The Options panel rows are `rows` (`3`/`2`), `names`
-  (`cust.`/`orig.`) and `routing` (`submix`/`free`).
-  In `cust.` mode a strip shows its custom label where one exists.
+  (`user`/`orig.`) and `routing` (`submix`/`free`).
+  In `user` mode a strip shows its custom label where one exists.
   In `orig.` mode a strip shows its factory profile name.
-  The `cust.`/`orig.` choice is always selectable.
+  The `user`/`orig.` choice is always selectable.
 - The device chip names the proprietary transport in full:
   `Interrupt` or `Isochronous`.
 - The snapshot, group and mixer-layout slot buttons share one

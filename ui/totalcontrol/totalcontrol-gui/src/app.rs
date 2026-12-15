@@ -9274,7 +9274,11 @@ fn notify_rme_page2(state: &mut TotalControl) {
 fn notify_rme_page3(state: &mut TotalControl) {
     let r = state.device.settings().reverb.unwrap_or_default();
     rme_bool(state, "/3/reverbEnable".into(), r.on);
-    rme_value(state, "/3/reverbType".into(), r.kind as f32);
+    rme_value(
+        state,
+        "/3/reverbType".into(),
+        totalcontrol_core::presets::algorithm_leaf_to_wire(r.kind) as f32,
+    );
     rme_value(
         state,
         "/3/reverbPredelay".into(),
@@ -12671,7 +12675,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let mut r = state.device.settings().reverb.unwrap_or_default();
                 match field {
                     "on" => r.on = value >= 0.5,
-                    "type" => r.kind = value.round().clamp(0.0, 9.0) as u8,
+                    "type" => {
+                        r.kind = totalcontrol_core::presets::algorithm_wire_to_leaf(
+                            value.round().clamp(0.0, 14.0) as u8,
+                        )
+                    }
                     "predelay" => r.pre_delay_ms = (value * 999.0).round() as u16,
                     "lowcut" => {
                         r.low_cut_hz = (20.0 * 25.0f32.powf(value.clamp(0.0, 1.0))).round() as u16
@@ -15610,7 +15618,32 @@ const REVERB_TYPES: [&str; 15] = [
 ];
 
 fn reverb_type_name(kind: u8) -> &'static str {
-    REVERB_TYPES[(kind as usize) % REVERB_TYPES.len()]
+    // `kind` is the model-leaf algorithm index. The pick list uses
+    // the UI/wire ordering, so the name comes through the same
+    // permutation the device register uses.
+    let ui = totalcontrol_core::presets::algorithm_leaf_to_wire(kind) as usize;
+    REVERB_TYPES[ui % REVERB_TYPES.len()]
+}
+
+/// The parameter set an algorithm shows, by leaf index. Leaf 4 is
+/// Envelope and leaf 5 is Gated in both generations; leaf 6 is Space
+/// in the 15-name generation and Classic in the 7-name generation,
+/// with the same parameter set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReverbKindClass {
+    Rooms,
+    Envelope,
+    Gated,
+    Space,
+}
+
+fn reverb_kind_class(kind: u8) -> ReverbKindClass {
+    match kind {
+        4 => ReverbKindClass::Envelope,
+        5 => ReverbKindClass::Gated,
+        6 => ReverbKindClass::Space,
+        _ => ReverbKindClass::Rooms,
+    }
 }
 
 const ECHO_TYPES: [&str; 3] = ["Stereo Echo", "Stereo Cross", "Pong Echo"];
@@ -22274,6 +22307,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let r = state.device.settings().reverb.unwrap_or_default();
     let modifiers = state.modifiers;
     let colour = theme::KNOB_BLUE;
+    let class = reverb_kind_class(r.kind);
 
     let header = fx_header_row(
         "reverb",
@@ -22289,7 +22323,8 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 .collect::<Vec<_>>(),
             Some(reverb_type_name(r.kind).to_string()),
             move |name| {
-                let kind = REVERB_TYPES.iter().position(|n| *n == name).unwrap_or(0) as u8;
+                let ui = REVERB_TYPES.iter().position(|n| *n == name).unwrap_or(0) as u8;
+                let kind = totalcontrol_core::presets::algorithm_wire_to_leaf(ui);
                 Message::ReverbChanged(Reverb { kind, ..r })
             },
         )
@@ -22317,20 +22352,45 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             modifiers,
             scale,
         ),
-        fx_knob_cell(
-            "room scale",
-            r.room_scale,
-            (0.5, 3.0),
-            format!("{:.2}", r.room_scale),
-            colour,
-            false,
-            1.5,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.room_scale = v,
-            modifiers,
-            scale,
-        ),
+        // Room scale shows for the room algorithms. Envelope and
+        // Gated hide it and keep its slot. Space shows reverb time
+        // in its place.
+        match class {
+            ReverbKindClass::Rooms => fx_knob_cell(
+                "room scale",
+                r.room_scale,
+                (0.5, 3.0),
+                format!("{:.2}", r.room_scale),
+                colour,
+                false,
+                1.5,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.room_scale = v,
+                modifiers,
+                scale,
+            ),
+            ReverbKindClass::Space => fx_knob_cell(
+                "time",
+                r.reverb_time_ds as f32 / 10.0,
+                (0.1, 5.0),
+                format!("{:.1}", r.reverb_time_ds as f32 / 10.0),
+                colour,
+                false,
+                3.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.reverb_time_ds = (v * 10.0).round().clamp(1.0, 50.0) as u16,
+                modifiers,
+                scale,
+            ),
+            ReverbKindClass::Envelope | ReverbKindClass::Gated => container(
+                iced::widget::Space::new().height(Length::Fixed(FX_ROW_H * scale)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(FX_ROW_H * scale))
+            .into(),
+        },
         scale,
     );
     let row2 = fx_row(
@@ -22348,20 +22408,38 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             modifiers,
             scale,
         ),
-        fx_knob_cell(
-            "high cut",
-            r.high_cut_hz as f32,
-            (2_000.0, 20_000.0),
-            fx_hz_label(r.high_cut_hz as f32),
-            colour,
-            true,
-            11_900.0,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.high_cut_hz = v.round() as u16,
-            modifiers,
-            scale,
-        ),
+        // Space shows high damp in place of high cut.
+        if class == ReverbKindClass::Space {
+            fx_knob_cell(
+                "high damp",
+                r.high_damp_hz as f32,
+                (2_000.0, 20_000.0),
+                fx_hz_label(r.high_damp_hz as f32),
+                colour,
+                true,
+                18_000.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.high_damp_hz = v.round().clamp(2_000.0, 20_000.0) as u16,
+                modifiers,
+                scale,
+            )
+        } else {
+            fx_knob_cell(
+                "high cut",
+                r.high_cut_hz as f32,
+                (2_000.0, 20_000.0),
+                fx_hz_label(r.high_cut_hz as f32),
+                colour,
+                true,
+                11_900.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.high_cut_hz = v.round() as u16,
+                modifiers,
+                scale,
+            )
+        },
         scale,
     );
     let row3 = fx_row(
@@ -22420,11 +22498,11 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     );
 
     // The band under the knob rows carries the selected type's own
-    // parameters: Attack/Hold/Release for Envelope (`0x3c05..0x3c07`),
-    // Hold/Release for Gated, Reverb Time/High Damp for Space
-    // (`0x3c09`, `0x3c0a`).
-    let tail: Element<'static, Message> = match r.kind {
-        12 => fx_param_row(
+    // parameters: Attack/Hold/Release for Envelope (`0x3c05..0x3c07`)
+    // and Hold/Release for Gated. Space/Classic carries its time and
+    // high damp in the main rows instead, so its band stays empty.
+    let tail: Element<'static, Message> = match class {
+        ReverbKindClass::Envelope => fx_param_row(
             vec![
                 fx_knob_cell(
                     "attack",
@@ -22471,7 +22549,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             ],
             scale,
         ),
-        13 => fx_param_row(
+        ReverbKindClass::Gated => fx_param_row(
             vec![
                 fx_knob_cell(
                     "hold",
@@ -22498,39 +22576,6 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                     r,
                     Message::ReverbChanged,
                     |r, v| r.release_ms = v.round().clamp(5.0, 500.0) as u16,
-                    modifiers,
-                    scale,
-                ),
-            ],
-            scale,
-        ),
-        14 => fx_param_row(
-            vec![
-                fx_knob_cell(
-                    "reverb time",
-                    r.reverb_time_ds as f32 / 10.0,
-                    (0.1, 5.0),
-                    format!("{:.1}", r.reverb_time_ds as f32 / 10.0),
-                    colour,
-                    false,
-                    2.0,
-                    r,
-                    Message::ReverbChanged,
-                    |r, v| r.reverb_time_ds = (v * 10.0).round().clamp(1.0, 50.0) as u16,
-                    modifiers,
-                    scale,
-                ),
-                fx_knob_cell(
-                    "high damp",
-                    r.high_damp_hz as f32,
-                    (2_000.0, 20_000.0),
-                    fx_hz_label(r.high_damp_hz as f32),
-                    colour,
-                    true,
-                    12_000.0,
-                    r,
-                    Message::ReverbChanged,
-                    |r, v| r.high_damp_hz = v.round().clamp(2_000.0, 20_000.0) as u16,
                     modifiers,
                     scale,
                 ),

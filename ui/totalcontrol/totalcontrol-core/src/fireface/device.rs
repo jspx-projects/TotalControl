@@ -3868,7 +3868,7 @@ impl Fireface {
     fn ucx_write_reverb(&self, reverb: &Reverb) -> Result<(), Error> {
         let words = [
             (0x3c00u16, reverb.on as u16),
-            (0x3c01, reverb.kind as u16),
+            (0x3c01, crate::presets::algorithm_leaf_to_wire(reverb.kind) as u16),
             (0x3c02, reverb.pre_delay_ms),
             (0x3c03, reverb.low_cut_hz),
             (
@@ -12798,7 +12798,7 @@ mod tests {
         let w = writes.lock().unwrap();
         assert!(w.contains(&Write::Words(vec![
             (0x3c00, 1),
-            (0x3c01, reverb.kind as u16),
+            (0x3c01, crate::presets::algorithm_leaf_to_wire(reverb.kind) as u16),
             (0x3c02, 120),
             (0x3c03, reverb.low_cut_hz),
             (0x3c04, (reverb.room_scale * 100.0).round() as u16),
