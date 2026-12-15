@@ -247,7 +247,7 @@ pub fn set_reverb_property(reverb: &mut Reverb, property: u16, value: f32) -> bo
         0x36 => reverb.high_damp_hz = value.round().clamp(2000.0, 20000.0) as u16,
         0x37 => reverb.smoothness = value.round().clamp(0.0, 100.0) as u8,
         0x38 => reverb.volume_db = value.clamp(-65.0, 6.0),
-        0x39 => reverb.width = value.clamp(0.0, 1.0) * 100.0,
+        0x39 => reverb.width = value.clamp(-1.0, 1.0) * 100.0,
         _ => return false,
     }
     true
@@ -276,7 +276,7 @@ pub fn set_echo_property(echo: &mut Echo, property: u16, value: f32) -> bool {
         0x3d => echo.feedback = value.round().clamp(0.0, 100.0) as u8,
         0x3e => echo.high_cut = value.round().clamp(0.0, 5.0) as u8,
         0x3f => echo.volume_db = value.clamp(-65.0, 6.0),
-        0x40 => echo.width = value.clamp(0.0, 1.0) * 100.0,
+        0x40 => echo.width = value.clamp(-1.0, 1.0) * 100.0,
         _ => return false,
     }
     true

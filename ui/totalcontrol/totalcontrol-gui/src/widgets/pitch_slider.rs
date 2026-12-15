@@ -21,6 +21,7 @@ pub struct State {
     drag_t: Option<f32>,
     drag_pos: Option<f32>,
     last_click: Option<Instant>,
+    last_drag_move: Option<Instant>,
 }
 
 pub struct PitchSlider<Message> {
@@ -84,6 +85,7 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
+                state.last_drag_move = Some(now);
                 state.drag_pos = Some(pos.x);
                 let value = quantise(locate(pos.x), step, self.range);
                 state.drag_t = Some(value_to_t(value, self.range));
@@ -91,6 +93,18 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if !state.dragging {
+                    return None;
+                }
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
                     return None;
                 }
                 let pos = cursor.land().position()?;
@@ -102,6 +116,7 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                 let t = (base_t + delta).clamp(0.0, 1.0);
                 let value = quantise(t_to_value(t, self.range), step, self.range);
                 state.drag_pos = Some(pos.x);
+                state.last_drag_move = Some(Instant::now());
                 state.drag_t = Some(value_to_t(value, self.range));
                 Some(canvas::Action::publish((self.on_change)(value)).and_capture())
             }
@@ -112,6 +127,7 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                 state.dragging = false;
                 state.drag_t = None;
                 state.drag_pos = None;
+                state.last_drag_move = None;
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
@@ -127,7 +143,39 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                     return None;
                 }
                 let value = quantise(self.value + dy * step, step, self.range);
+                if state.dragging {
+                    state.drag_t = Some(value_to_t(value, self.range));
+                }
                 Some(canvas::Action::publish((self.on_change)(value)).and_capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+                None
+            }
+            canvas::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                }
+                None
             }
             _ => None,
         }

@@ -3885,7 +3885,7 @@ impl Fireface {
             (0x3c0a, reverb.high_damp_hz),
             (0x3c0b, reverb.smoothness as u16),
             (0x3c0c, (reverb.volume_db * 10.0).round() as i16 as u16),
-            (0x3c0d, reverb.width.round().clamp(0.0, 65535.0) as u16),
+            (0x3c0d, reverb.width.round().clamp(-100.0, 100.0) as i16 as u16),
         ];
         self.write_words(&words)
     }
@@ -3898,7 +3898,7 @@ impl Fireface {
             (0x3c23, echo.feedback as u16),
             (0x3c24, echo.high_cut as u16),
             (0x3c25, (echo.volume_db * 10.0).round() as i16 as u16),
-            (0x3c26, echo.width.round().clamp(0.0, 65535.0) as u16),
+            (0x3c26, echo.width.round().clamp(-100.0, 100.0) as i16 as u16),
         ];
         self.write_words(&words)
     }
