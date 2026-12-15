@@ -1728,7 +1728,7 @@ pair, fed by the UCX FX bus power channels.
 | Low cutoff | 20..500 Hz |
 | High cutoff | 2..20 kHz |
 | Smooth | 0..100 |
-| Width | 0..100 |
+| Width | −1.00..+1.00 |
 
 The lower band holds the type-specific parameters, in the same knobs:
 
