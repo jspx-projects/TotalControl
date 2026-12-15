@@ -3228,6 +3228,9 @@ pub struct TotalControl {
     pub group_edit: Option<GroupEdit>,
     /// Flash phase of the storage places while a session is open.
     pub group_flash: bool,
+    /// Clear mode armed by the groups card `clear` button: the next
+    /// storage-place click clears that one group.
+    pub group_clearing: bool,
     /// `None` = that slot has never been stored to.
     pub layouts: [Option<HashSet<ChannelId>>; 6],
     pub active_layout: Option<usize>,
@@ -4013,6 +4016,7 @@ fn new_with_device_handle(
         groups: Default::default(),
         group_edit: None,
         group_flash: false,
+        group_clearing: false,
         // Layout slots live inside the current workspace.
         layouts: Default::default(),
         active_layout: None,
@@ -6726,6 +6730,21 @@ fn finish_params<'a>(
             }
         }
     }
+    // Member buttons keep their group number as the label until the
+    // group is cleared (our deviation from the host's circled letter).
+    let paired = paired_channels(state, p.cid);
+    p.mute_group = state
+        .groups
+        .iter()
+        .position(|g| paired.iter().any(|c| g.members.contains(c)))
+        .map(|i| i + 1);
+    p.solo_group = p.mute_group.and_then(|_| {
+        state
+            .groups
+            .iter()
+            .position(|g| paired.iter().any(|c| g.members.contains(c)))
+            .map(|i| i + 1)
+    });
     p.renaming = p.renameable && state.renaming == Some(p.cid);
     p.mute_armed = mute_armed(state, p.cid);
     p.solo_armed = solo_armed(state, p.cid);
@@ -7555,6 +7574,49 @@ fn sync_temp_group(state: &mut TotalControl) {
         "group_set_global",
         serde_json::json!({ "members": members, "on": state.fader_ganged }),
     );
+}
+
+/// Clear one stored group (clear mode + place click): empty its
+/// membership and link everywhere.  Clearing a mute group unmutes
+/// its former members; their buttons return to plain `M`.
+fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) {
+    let former = state
+        .groups
+        .get(slot)
+        .map(|g| g.members.clone())
+        .unwrap_or_default();
+    if let Some(g) = state.groups.get_mut(slot) {
+        g.members.clear();
+        match link {
+            sidebar::GroupLink::Mute => g.mute_linked = false,
+            sidebar::GroupLink::Solo => g.solo_linked = false,
+            sidebar::GroupLink::Fader => g.fader_linked = false,
+        }
+    }
+    if state.tc_client.is_some() {
+        let kind = match link {
+            sidebar::GroupLink::Mute => "mute",
+            sidebar::GroupLink::Solo => "solo",
+            sidebar::GroupLink::Fader => "fader",
+        };
+        tc_action(
+            state,
+            "group_set_members",
+            serde_json::json!({ "kind": kind, "slot": slot, "members": [] }),
+        );
+        tc_action(
+            state,
+            "group_link",
+            serde_json::json!({ "kind": kind, "slot": slot, "on": false }),
+        );
+    }
+    if matches!(link, sidebar::GroupLink::Mute) {
+        for member in former {
+            if channel_is_muted(state, member) {
+                let _ = update(state, Message::Mute(member, false));
+            }
+        }
+    }
 }
 
 fn apply_group_edit(
@@ -12159,6 +12221,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         );
                     }
                 }
+            } else if state.group_clearing {
+                state.group_clearing = false;
             } else if state.workspace_pending.is_some() {
                 state.workspace_pending = None;
             } else if state.show_about {
@@ -14850,6 +14914,12 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         },
         Message::GroupLinkToggle(idx, link) => {
             log::debug!("groups: storage cell {idx} {link:?}");
+            if state.group_clearing && state.group_edit.is_none() {
+                state.group_clearing = false;
+                clear_group(state, idx, link);
+                notify_rme_page3(state);
+                return Task::none();
+            }
             if let Some(edit) = state.group_edit.clone() {
                 // Moving to another storage place commits the one being
                 // filled, so a session can build F1, M1 and S1 in turn.
@@ -14907,26 +14977,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             notify_rme_page3(state);
         }
         Message::GroupClear => {
-            log::debug!("groups: clear");
-            state.groups = Default::default();
+            // Arm clear mode: the next storage-place click clears that
+            // one group (pressing clear again disarms).
+            state.group_clearing = !state.group_clearing;
             state.group_edit = None;
-            if state.tc_client.is_some() {
-                for kind in ["mute", "solo", "fader"] {
-                    for slot in 0..4 {
-                        tc_action(
-                            state,
-                            "group_set_members",
-                            serde_json::json!({ "kind": kind, "slot": slot, "members": [] }),
-                        );
-                        tc_action(
-                            state,
-                            "group_link",
-                            serde_json::json!({ "kind": kind, "slot": slot, "on": false }),
-                        );
-                    }
-                }
-            }
-            notify_rme_page3(state);
         }
         Message::GroupFlash => state.group_flash = !state.group_flash,
         Message::LayoutClicked(n) => {
@@ -19595,6 +19649,8 @@ fn strip_params<'a>(
 
         cue: false,
         cue_supported: false,
+        mute_group: None,
+        solo_group: None,
         speaker_b_link: None,
         default_vol: 1.0,
         editing: state.editing == Some(cid),
@@ -27140,14 +27196,28 @@ mod tests {
     }
 
     #[test]
-    fn group_clear_removes_all_membership() {
+    fn clear_then_place_clears_one_group_and_unmutes_its_members() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
-        assert!(!state.groups[0].members.is_empty());
+        let _ = update(&mut state, Message::Mute(a, true));
+        assert!(channel_is_muted(&state, a));
 
         let _ = update(&mut state, Message::GroupClear);
-        assert!(state.groups.iter().all(|g| g.members.is_empty()));
+        assert!(
+            !state.groups[0].members.is_empty(),
+            "clear arms first; the place click clears"
+        );
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(state.groups[0].members.is_empty());
+        assert!(!state.groups[0].mute_linked);
+        assert!(
+            !channel_is_muted(&state, a),
+            "clearing a mute group unmutes its members"
+        );
         assert!(state.group_edit.is_none());
     }
 

@@ -1998,13 +1998,15 @@ To build one:
 
 Clicking another storage place stores the current one and starts the next, so
 `1`, `M1` and `S1` can be filled in one session. Esc leaves the session
-without storing what was just built.
+without storing what was just built. Member mute and solo buttons show
+their group number (`M1`, `S1`) until the group is cleared.
 
 With the fader link engaged, moving one member applies the same dB change to
 the others, so their relative balance is preserved. Do not add faders parked
 at the very top or bottom unless the whole group is there: a relative move
 cannot go further in that direction. Mute and solo propagate the same way.
-`clear` empties all four groups.
+To clear one group, press `clear` and then click its place. Clearing a
+mute group unmutes its members and returns their buttons to plain `M`.
 
 The fader groups carry red, blue, green and violet, on their cells and on the
 caps of their members; mute cells are steel blue and solo cells amber.

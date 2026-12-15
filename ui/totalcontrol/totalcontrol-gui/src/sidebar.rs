@@ -1183,8 +1183,9 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                     link: GroupLink|
          -> Element<'_, Message> {
             let is_target = target == Some((i, link));
-            let flashing = state.group_edit.is_some()
-                && (target.is_none() || is_target);
+            let flashing = (state.group_edit.is_some()
+                && (target.is_none() || is_target))
+                || state.group_clearing;
             let lit = if flashing { state.group_flash } else { linked };
             button(centered_label_wide(label, theme::TEXT_SM * scale))
                 .padding(theme::SPACE_TIGHT * scale)
@@ -1222,7 +1223,7 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 .height(SLOT_BTN_H * scale)
-                .style(theme::ghost_button)
+                .style(theme::segment_button(state.group_clearing))
                 .on_press(Message::GroupClear),
         ]
         .spacing(theme::SPACE_TIGHT * scale),

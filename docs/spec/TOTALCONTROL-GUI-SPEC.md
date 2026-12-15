@@ -96,7 +96,11 @@ inputs and software playbacks, or hardware outputs.  It never holds both.
 Clicking a channel of the other domain during mute-group editing replaces
 the membership with that channel.  A solo group holds hardware inputs and
 software playbacks only.  Clicking a hardware output during solo-group
-editing empties the group.  A fader group spans all three rows.  A linked place keeps its
+editing empties the group.  A fader group spans all three rows.  Member
+mute and solo buttons keep the group number as their label (`M1`, `S1`) until
+the group is cleared.  Clearing is per place: press `clear`, then click the
+place.  Clearing a mute group unmutes its members and returns their buttons
+to `M` and `S`.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
 colour; the global fader group tints them yellow while it is ganged.

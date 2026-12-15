@@ -313,7 +313,13 @@ pub struct StripParams<'a> {
     /// button for `Route`); `app.rs` owns the actual popover content.
     pub open_flyout: Option<FlyoutKind>,
     pub mute: bool,
+    /// First mute group (1-based) holding this channel, if any.  The
+    /// button keeps the group number as its label until the group is
+    /// cleared.  Set by `app::finish_params`.
+    pub mute_group: Option<usize>,
     pub solo: bool,
+    /// First solo group (1-based) holding this channel, if any.
+    pub solo_group: Option<usize>,
     /// PFL replaces Solo for this input or playback strip (Control Room
     /// setting).  This is the presented control, not its state.
     pub pfl: bool,
@@ -557,6 +563,28 @@ pub(crate) fn pan_text(pan: i8) -> String {
         std::cmp::Ordering::Less => format!("L{:02}", -(pan as i16)),
         std::cmp::Ordering::Greater => format!("R{:02}", pan as i16),
         std::cmp::Ordering::Equal => "C".to_string(),
+    }
+}
+
+/// Member buttons keep their group number as the label until the
+/// group is cleared (our deviation from the host's circled letter).
+fn mute_group_label(group: Option<usize>) -> &'static str {
+    match group {
+        Some(1) => "M1",
+        Some(2) => "M2",
+        Some(3) => "M3",
+        Some(4) => "M4",
+        _ => "M",
+    }
+}
+
+fn solo_group_label(group: Option<usize>) -> &'static str {
+    match group {
+        Some(1) => "S1",
+        Some(2) => "S2",
+        Some(3) => "S3",
+        Some(4) => "S4",
+        _ => "S",
     }
 }
 
@@ -898,7 +926,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
 
     let mute_btn = hint(
         button(centered_master_label(
-            "M",
+            mute_group_label(p.mute_group),
             theme::TEXT_XS * scale,
             scale,
             theme::mute_color(),
@@ -919,7 +947,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
     let solo_btn = hint(
         button(centered_master_label(
-            if p.pfl { "PFL" } else { "S" },
+            if p.pfl { "PFL" } else { solo_group_label(p.solo_group) },
             theme::TEXT_XS * scale,
             scale,
             theme::solo_color(),
@@ -1140,8 +1168,12 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
 
     let mute_btn = hint(
         button(centered_master_label(
-            "M",
-            theme::TEXT_SM * scale,
+            mute_group_label(p.mute_group),
+            if p.mute_group.is_some() {
+                theme::TEXT_XS * scale
+            } else {
+                theme::TEXT_SM * scale
+            },
             scale,
             theme::mute_color(),
             p.mute_armed,
@@ -1161,8 +1193,8 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
     let solo_btn = hint(
         button(centered_master_label(
-            if p.pfl { "PFL" } else { "S" },
-            if p.pfl || p.solo_armed {
+            if p.pfl { "PFL" } else { solo_group_label(p.solo_group) },
+            if p.pfl || p.solo_armed || p.solo_group.is_some() {
                 theme::TEXT_XS * scale
             } else {
                 theme::TEXT_SM * scale
