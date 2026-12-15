@@ -261,10 +261,20 @@ static int ff_hwdep_vendor(struct ff *chip,
 	}
 
 	mutex_lock(&chip->ctl_lock);
-	if (v.direction)
-		ret = ff_vendor_recv(chip, v.request, v.value, v.index,
-				       data, v.length);
-	else {
+	if (v.direction) {
+		/* Not ff_vendor_recv(): usb_control_msg_recv() returns 0 on
+		 * success and fails a short read.  The ioctl reports the
+		 * actual length, which only usb_control_msg() returns. */
+		if (READ_ONCE(chip->disconnected))
+			ret = -ENODEV;
+		else
+			ret = usb_control_msg(chip->dev,
+					      usb_rcvctrlpipe(chip->dev, 0),
+					      v.request, USB_DIR_IN |
+					      USB_TYPE_VENDOR | USB_RECIP_DEVICE,
+					      v.value, v.index, data, v.length,
+					      FF_CTL_TIMEOUT);
+	} else {
 		/* The pitch envelope: the ISO transport carries at most
 		 * max_frames frames per microframe packet. A DDS divisor that
 		 * programs a clock above 8000 * max_frames drives the device
@@ -291,9 +301,8 @@ static int ff_hwdep_vendor(struct ff *chip,
 	mutex_unlock(&chip->ctl_lock);
 
 	if (ret >= 0 && v.direction && v.length) {
-		/* usb_control_msg_recv returns the byte count.  A short
-		 * read reports its actual length; only that many bytes
-		 * are valid in v.data. */
+		/* A short read reports its actual length; only that many
+		 * bytes are valid in v.data. */
 		if (ret < v.length)
 			v.length = ret;
 		memcpy(v.data, data, v.length);
