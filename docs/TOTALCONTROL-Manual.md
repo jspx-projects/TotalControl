@@ -592,7 +592,9 @@ Hardware Outputs row; it holds your monitoring destinations (see
 [section 10](#10-control-room)).
 
 The right sidebar holds the device card (rate, buffer), Undo/Redo, global
-mute and solo, the FX knob, group and snapshot controls and layout. It
+mute and solo, the Show FX checkmark, group and snapshot controls and
+layout. Its face matches an unfocused output strip, and its M/S/F
+masters are normal strip buttons. It
 stays visible as the window narrows and can be collapsed.
 
 When the channels do not all fit, one slider at the lower right scrolls all

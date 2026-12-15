@@ -457,7 +457,7 @@ pub(crate) fn left_label_wide<'a>(
 
 /// `label` with the master's pause mark before or after it, centred in a
 /// button; without `paused` it is the plain centred label.
-fn centered_master_label<'a>(
+pub(crate) fn centered_master_label<'a>(
     label: &'a str,
     size: f32,
     scale: f32,

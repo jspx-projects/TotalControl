@@ -2518,8 +2518,14 @@ policy also covers it. The startup settings set both groups' policies.
   fixed or externally sized face. Structured controls that arrange several
   elements — the device card, panel headers, the brand lockup and the assign
   selector — keep their designed arrangement instead of being treated as one
-  label. The three masters and the group storage cells use the normal sidebar
-  button height.
+  label. The three masters use the normal strip-button style at a taller
+  height; the group storage cells use the normal sidebar button height.
+- The sidebar face is the unfocused output strip card colour.
+- The sidebar FX control is a checkmark with the text `Show FX`.
+  No DSP-load percentage is shown.
+  No load value is decoded from the protocol.
+- The Options panel rows are `rows` (`3`/`2`), `names`
+  (`cust.`/`orig.`) and `routing` (`submix`/`free`).
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.

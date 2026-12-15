@@ -11865,8 +11865,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // factor floors at 1, so zooming out stops at the fit size
             // and the vertical fill holds; zooming in grows the content
             // past the window and the page scrolls.
-            let ctrl = state.modifiers.contains(keyboard::Modifiers::CTRL) || x11_ctrl_down();
-            if ctrl {
+            let tracked_ctrl = state.modifiers.contains(keyboard::Modifiers::CTRL);
+            let x11_ctrl = x11_ctrl_down();
+            if log_wheel() {
+                eprintln!(
+                    "wheel zoom y={y} tracked_ctrl={tracked_ctrl} x11_ctrl={x11_ctrl} sidebar_hovered={}",
+                    state.sidebar_hovered
+                );
+            }
+            if tracked_ctrl || x11_ctrl {
                 // Over the sidebar, Ctrl+wheel zooms the sidebar only;
                 // elsewhere it zooms the mixer from its fit size. The
                 // mixer factor floors at 1, so zooming out stops at the
@@ -19667,7 +19674,9 @@ fn x11_ctrl_down() -> bool {
         std::sync::OnceLock::new();
     let cell = CELL.get_or_init(|| {
         let init = (|| {
-            let (conn, _) = x11rb::rust_connection::RustConnection::connect(None).ok()?;
+            let (conn, _) = x11rb::rust_connection::RustConnection::connect(None)
+                .or_else(|_| x11rb::rust_connection::RustConnection::connect(Some(":0")))
+                .ok()?;
             let mapping = conn.get_modifier_mapping().ok()?.reply().ok()?;
             let per = mapping.keycodes_per_modifier() as usize;
             if per == 0 || mapping.keycodes.len() < 3 * per {
@@ -19703,6 +19712,12 @@ fn x11_ctrl_down() -> bool {
 #[cfg(not(target_os = "linux"))]
 fn x11_ctrl_down() -> bool {
     false
+}
+
+/// Unfocused-wheel diagnostics, on with `TOTALCONTROL_LOG_WHEEL=1`.
+fn log_wheel() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TOTALCONTROL_LOG_WHEEL").is_some())
 }
 
 /// A strip's on-screen width at the current zoom, matching whatever

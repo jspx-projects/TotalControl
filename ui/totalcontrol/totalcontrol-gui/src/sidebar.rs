@@ -29,28 +29,21 @@
 //! * Rows inside a panel are `SPACE_TIGHT` apart, panels are twice that
 //!   (see `panel`), and the whole column is one scrollable strip.
 
-use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
-use iced::widget::{button, column, container, mouse_area, row, text};
-use iced::{
-    mouse, Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme,
-};
+use iced::widget::{button, checkbox, column, container, mouse_area, row, text};
+use iced::{Color, Element, Length};
 
 use totalcontrol_core::{ChannelId, RmeDevice};
 
 use crate::app::{Message, TotalControl};
 use crate::theme;
-use crate::widgets::strip::{centered_label_auto, centered_label_fixed, centered_label_wide};
-use crate::widgets::pause_mark::pause_mark;
+use crate::widgets::strip::{
+    centered_label_auto, centered_label_fixed, centered_label_wide, centered_master_label,
+};
 
-/// Default sidebar width (at `scale == 1.0`), used until the user drags
-/// the resize strip — wide enough for the longest label in the Options
-/// panel ("solo/pfl mode") without wrapping. Its rows act as a
-/// self-contained readout, so this is a starting point rather than
-/// something the layout negotiates with the mixer. Kept deliberately
-/// narrow: every control in it is `Fill`, so the mixer gets the space and
-/// the labels still fit.
-/// The sidebar's fixed logical width. It is not user-resizable:
-/// Ctrl+wheel over the sidebar zooms it independently instead.
+/// The sidebar's fixed logical width at scale 1. It is not
+/// user-resizable: Ctrl+wheel over the sidebar zooms it independently
+/// instead. Wide enough for the longest Options labels without
+/// wrapping; every control in it is `Fill`.
 pub const DEFAULT_WIDTH: f32 = 170.0;
 /// Width of the collapsed rail: the panel toggle plus its padding, so
 /// collapsing reclaims most of the width for the mixer while the button
@@ -232,6 +225,16 @@ fn edge_line(scale: f32) -> Element<'static, Message> {
 /// with an expand button, reclaiming the rest of the width for the mixer —
 /// the whole point being asked for ("rabattable"), not just a visual
 /// nicety.
+/// The sidebar face: the same colour as an unfocused output strip's
+/// card (`theme::surface()`), a little darker than an input row.
+fn sidebar_bg(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(iced::Background::Color(theme::surface())),
+        text_color: Some(theme::text_primary()),
+        ..container::Style::default()
+    }
+}
+
 pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     // Independent of the mixer scale (`app::sidebar_scale`): only
     // Ctrl+wheel over this column changes it, never a window resize.
@@ -276,7 +279,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
             container(row![edge_line(scale), rail])
                 .width(Length::Fixed(COLLAPSED_WIDTH * scale))
                 .height(Length::Fill)
-                .style(theme::top_bar),
+                .style(sidebar_bg),
         )
         // Double-click, like the open panel: one gesture both ways. The
         // button at the top still opens it with a single click.
@@ -333,7 +336,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         )
         .width(Length::Fixed(DEFAULT_WIDTH * scale))
         .height(Length::Fill)
-        .style(theme::top_bar),
+        .style(sidebar_bg),
     )
     .on_double_click(Message::ToggleSidebar)
     .on_enter(Message::SidebarHover(true))
@@ -545,15 +548,15 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// * `DIM` flips `RmeDevice::set_dim`, the switch the front-panel DIM
 ///   button toggles, which had no on-screen control at all. RME-protocol
 ///   only, so it is absent in Class Compliant mode.
-/// One master cell: a `Fill` button around its label content.
+/// One master cell: a normal strip button, a little taller than the
+/// strip buttons (24 px at scale 1 against their 18 px), filling the
+/// column width. The label fills it, so the letter centres in both axes.
 fn master_cell<'a>(
     content: Element<'a, Message>,
     scale: f32,
 ) -> iced::widget::Button<'a, Message> {
     button(content)
-        // The same box as the other sidebar buttons; the content fills it
-        // so the label centres in both axes.
-        .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
+        .height(24.0 * scale)
         .width(Length::Fill)
 }
 
@@ -567,52 +570,39 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let mute_pause = state.mute_master.suspended;
     let solo_applied = !state.solo_master.suspended;
     let solo_pause = !pfl && state.solo_master.suspended;
-    let mute_color = if mute_applied {
-        theme::mute_color()
-    } else {
-        theme::muted(theme::mute_color())
-    };
-    let solo_color = if solo_applied {
-        theme::solo_color()
-    } else {
-        theme::muted(theme::solo_color())
-    };
     let fader_color = theme::group_temporary();
-    let letter = |ch: &'static str| centered_label_wide(ch, theme::TEXT_XS * scale);
-    let mute_content: Element<'_, Message> = if mute_pause {
-        container(
-            row![
-                pause_mark(mute_color, scale),
-                text("M").size(theme::TEXT_XS * scale)
-            ]
-            .spacing(theme::SPACE_TIGHT * scale)
-            .align_y(Alignment::Center),
-        )
-        .center_x(Length::Fill)
-        .into()
-    } else {
-        letter("M")
-    };
-    let solo_content: Element<'_, Message> = if pfl && any_pfl {
-        centered_label_wide("F", theme::TEXT_XS * scale)
+    // The normal strip-button presentation, pause marks included.
+    let mute_content = centered_master_label(
+        "M",
+        theme::TEXT_SM * scale,
+        scale,
+        theme::mute_color(),
+        mute_pause,
+        true,
+    );
+    let (solo_label, solo_size) = if pfl && any_pfl {
+        ("F", theme::TEXT_XS * scale)
     } else if pfl || solo_pause {
-        container(
-            row![
-                text("S").size(theme::TEXT_XS * scale),
-                pause_mark(solo_color, scale)
-            ]
-            .spacing(theme::SPACE_TIGHT * scale)
-            .align_y(Alignment::Center),
-        )
-        .center_x(Length::Fill)
-        .into()
+        ("S", theme::TEXT_XS * scale)
     } else {
-        letter("S")
+        ("S", theme::TEXT_SM * scale)
     };
+    let solo_content = centered_master_label(
+        solo_label,
+        solo_size,
+        scale,
+        theme::solo_color(),
+        solo_pause,
+        false,
+    );
     let r = row![
         hint(
             master_cell(mute_content, scale)
-                .style(theme::master_button(mute_applied, theme::mute_color()))
+                .style(theme::armed_outline_toggle(
+                    mute_applied,
+                    mute_pause,
+                    theme::mute_color(),
+                ))
                 .on_press(Message::GlobalMuteToggle),
             if mute_pause {
                 "Mute master: engage the held mutes"
@@ -623,7 +613,11 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         ),
         hint(
             master_cell(solo_content, scale)
-                .style(theme::master_button(solo_applied, theme::solo_color()))
+                .style(theme::armed_outline_toggle(
+                    solo_applied,
+                    solo_pause,
+                    theme::solo_color(),
+                ))
                 .on_press(Message::GlobalSoloToggle),
             if pfl && any_pfl {
                 "PFL master: cancel the active PFL"
@@ -638,10 +632,14 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         ),
         hint(
             master_cell(
-                centered_label_wide("F", theme::TEXT_XS * scale),
+                centered_label_fixed("F", theme::TEXT_SM * scale),
                 scale,
             )
-            .style(theme::master_button(state.fader_ganged, fader_color))
+            .style(theme::armed_outline_toggle(
+                state.fader_ganged,
+                false,
+                fader_color,
+            ))
             .on_press_maybe(has_group.then_some(Message::FaderGroupToggle)),
             if state.fader_ganged {
                 "Fader master: ungang the stored group"
@@ -658,25 +656,19 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     r.into()
 }
 
-/// The FX knob on its own line under the masters, where TotalMix keeps
-/// it: the Reverb/Echo column slides out between the mixer and this panel,
-/// and the knob lights while it is there.
+/// The FX toggle on its own line under the masters, where TotalMix
+/// keeps it: the Reverb/Echo column slides out between the mixer and
+/// this panel while it is checked. No DSP-load percentage follows the
+/// label: no load value is decoded from the protocol yet.
 fn fx_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let open = state.show_fx_panel;
-    let knob = Canvas::new(FxKnob { open, scale })
-        .width(Length::Fixed(38.0 * scale))
-        .height(Length::Fixed(38.0 * scale));
-    let label = text("FX")
-        .size(theme::TEXT_XS * scale)
-        .color(if open { theme::text_primary() } else { theme::text_sec() });
     hint(
-        mouse_area(
-            column![knob, label]
-                .spacing(theme::SPACE_TIGHT * scale)
-                .align_x(Alignment::Center)
-                .width(Length::Fill),
-        )
-        .on_press(Message::ToggleFxPanel),
+        checkbox(open)
+            .label("Show FX")
+            .text_size(theme::TEXT_SM * scale)
+            .style(theme::checkbox)
+            .width(Length::Fill)
+            .on_toggle(|_| Message::ToggleFxPanel),
         if open {
             "Hide the Reverb and Echo panel"
         } else {
@@ -685,88 +677,6 @@ fn fx_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     )
     .into()
-}
-
-/// The small rotary FX toggle.  Closed points down-left, open up-right;
-/// the ring and pointer take the full accent while the column is out.
-struct FxKnob {
-    open: bool,
-    scale: f32,
-}
-
-impl canvas::Program<Message> for FxKnob {
-    type State = ();
-
-    fn update(
-        &self,
-        _state: &mut (),
-        _event: &canvas::Event,
-        _bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<Message>> {
-        None
-    }
-
-    fn mouse_interaction(
-        &self,
-        _state: &(),
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> mouse::Interaction {
-        if cursor.is_over(bounds) {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
-        }
-    }
-
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        let radius = bounds.width.min(bounds.height) / 2.0 - 1.5;
-        let ring = if self.open {
-            theme::ACCENT
-        } else {
-            Color::from_rgb8(0x4a, 0x4c, 0x53)
-        };
-        frame.fill(
-            &Path::circle(center, radius),
-            Color::from_rgb8(0x14, 0x15, 0x18),
-        );
-        frame.stroke(
-            &Path::circle(center, radius),
-            Stroke::default()
-                .with_color(ring)
-                .with_width((1.5 * self.scale).max(1.0)),
-        );
-        let angle: f32 = if self.open { -0.55 } else { 2.35 };
-        let end = Point::new(
-            center.x + angle.cos() * radius * 0.62,
-            center.y + angle.sin() * radius * 0.62,
-        );
-        frame.stroke(
-            &Path::line(center, end),
-            Stroke::default()
-                .with_color(if self.open {
-                    theme::ACCENT
-                } else {
-                    theme::text_sec()
-                })
-                .with_width((2.0 * self.scale).max(1.0)),
-        );
-        frame.fill(
-            &Path::circle(center, (2.0 * self.scale).max(1.0)),
-            Color::from_rgb8(0x6a, 0x6c, 0x74),
-        );
-        vec![frame.into_geometry()]
-    }
 }
 
 /// A short tooltip under a sidebar control, in the same chip as the panel
@@ -1029,13 +939,14 @@ fn store_row(
     .into()
 }
 
-/// TotalMix's Options panel, cut to what this app can actually do. The
-/// mixer layout ("2 Row" in TotalMix, `Message::SetRowMode`) and "names"
-/// (TotalMix's "Show Names", `Message::SetShowOriginalNames`) are real.
-/// The rest of TotalMix's panel was dropped rather than shown as dead
-/// switches: "routing: free" (editing several submixes at once) and
-/// "show: trim" have no counterpart here, "meters: post FX" is moot without an FX
-/// engine and "RMS" needs a numeric level readout the strips do not have.
+/// TotalMix's Options panel, cut to what this app can actually do:
+/// rows (TotalMix's "2 Row", `Message::SetRowMode`), names cust./orig.
+/// (TotalMix's "Show Names", `Message::SetShowOriginalNames`) and
+/// routing submix/free (`Message::SetRoutingMode`) are all real. The
+/// rest of TotalMix's panel was dropped rather than shown as dead
+/// switches: "show: trim" has no counterpart here, "meters: post FX"
+/// is moot without an FX engine and "RMS" needs a numeric level
+/// readout the strips do not have.
 fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let header = panel_header(
         "options",
@@ -1055,9 +966,7 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
     use crate::app::RowMode;
     body = body.push(options_row(
-        // "rows" as the caption keeps the three cells one word each: in
-        // a 210 px column "3 rows" / "2 rows" wrapped onto two lines.
-        Some("mixer rows"),
+        Some("rows"),
         segmented(
             &[("3", RowMode::Three), ("2", RowMode::Two)]
             .map(|(label, mode)| {
@@ -1078,8 +987,8 @@ fn options_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     // nothing.
     let has_labels = !state.labels.is_empty();
     let names = segmented_row(
-        "custom",
-        "original",
+        "cust.",
+        "orig.",
         !state.show_original_names || !has_labels,
         has_labels.then_some(Message::SetShowOriginalNames(false)),
         has_labels.then_some(Message::SetShowOriginalNames(true)),
