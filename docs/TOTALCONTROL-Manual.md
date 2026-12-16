@@ -493,7 +493,12 @@ keeps its own meter stream.
 The `groups` card on the Remote displays and uses the host groups, but it
 does not add or remove members. Groups are stored on the host, in TotalMix FX
 or the TotalControl groups card; the Remote colours the member faders from the
-served state and gangs their fader moves.  **Follow Submix of Host** shows the
+served state and gangs their fader moves. On a TotalMix FX host the
+synchronisation stops at the card: enable flags and fader masks reach the
+Remote, and fader moves arrive as ordinary level records. The Remote's
+strip buttons show individual mute and solo only. Group membership does
+not light them. A group-muted channel still looks unmuted on its Remote
+strip. The circled group mark exists only in the host's own window.  **Follow Submix of Host** shows the
 submix selected by the last output-fader click.  A click in a Remote selects
 that client's own submix view and does not move the host or another client.
 
@@ -1029,14 +1034,14 @@ adds it, even while the group is off.
 button becomes the PFL master: it shows `F` while an input or playback strip
 is listening, and pressing it cancels the active PFL rather than restoring it.
 
-`F` is different: it gangs faders and remembers the group, but has no pause
-face. Shift+click a strip to add it to the global fader group; the first
+`F` is different: it gangs faders, but has no pause face and stores
+nothing. Shift+click a strip to add it to the global fader group; the first
 member turns `F` on and gives the member's fader cap the group colour. Keep
 Shift+clicking to add or remove channels. A plain click moves the focused
 strip and leaves the group alone, so you can work on a channel in the middle
-of a group without breaking it. Press `F` off and the members stop moving
-together and lose the colour; press it on again and the same group gangs
-again. Only level is ganged, never pan.
+of a group without breaking it. Press `F` off and the group is deleted: the
+members lose the colour and the membership. Shift+click again to rebuild
+it. Only level is ganged, never pan.
 
 The group is really three groups in one: input faders gang with input faders,
 software playback faders with software playback faders, and hardware output
@@ -1169,7 +1174,8 @@ This is the same model as the host application:
 - The meter on an input or playback strip shows the channel after its trim
   and before the sends; the meter on an output shows the finished bus.
 
-The submix selector's Main entry selects the Main display instead of a
+Selecting an output is done on that output's strip, from the routing field
+at its foot. Its Main entry selects the Main display instead of a
 hardware output. Input and playback strips then show the loudest routed
 send, and moving a fader shifts every routed send of that channel together.
 The Control Room's Main Out is a hardware output like any other: selecting
@@ -1779,7 +1785,8 @@ front-panel equivalent controls of the unit.
 - **Scroll** over a fader or knob nudges it. On a knob that shows two values,
   scrolling over one value changes only that value; scrolling over the rest
   of the knob changes both.
-- **Double-click** a fader, the FX fader, a knob or an EQ handle to reset
+- **Double-click** a channel fader to toggle it between 0 dB and the
+  bottom; double-click the FX fader, a knob or an EQ handle to reset
   that control; double-click a matrix cell to toggle it between off and
   unity; double-click a channel name to rename it; double-click the dB
   readout to type a value; double-click a strip's background to collapse
@@ -1789,9 +1796,8 @@ front-panel equivalent controls of the unit.
   and is not a persistent selection; it just shows where the next click lands.
 - **Shift+click** a strip or its fader adds or removes it from the global
   fader group. The first member turns `F` on and the members' caps take the
-  group colour; Shift+drag still fine-adjusts. Press `F` to ungang the members
-  and hide the colour without forgetting them, and press it again to bring
-  both back. A plain click selects one strip for editing (the cursor keys and
+  group colour; Shift+drag still fine-adjusts. Press `F` to delete the
+  group and hide the colour. A plain click selects one strip for editing (the cursor keys and
   typed values follow it) and leaves the group untouched; there is no
   Ctrl+click.
 
@@ -1998,21 +2004,56 @@ To build one:
 
 Clicking another storage place stores the current one and starts the next, so
 `1`, `M1` and `S1` can be filled in one session. Esc leaves the session
-without storing what was just built.
+without storing what was just built. Member mute and solo buttons carry a
+circled letter: bright while any containing group is on, dimmed while none
+is. A channel can belong to two mute groups or two solo groups at once.
+The circle does not show which groups they are.
 
 With the fader link engaged, moving one member applies the same dB change to
-the others, so their relative balance is preserved. Do not add faders parked
-at the very top or bottom unless the whole group is there: a relative move
-cannot go further in that direction. Mute and solo propagate the same way.
-`clear` empties all four groups.
+the others, so their relative balance is preserved. A member parked at the
+bottom stays there until the dragged fader moves far enough to carry it
+back up. Dragging any member fully down takes the whole group fully down.
+Mute and solo propagate the same way.
+To clear one group, press `clear` and then click its place. Clearing a
+mute group unmutes its members and returns their buttons to plain `M`.
 
 The fader groups carry red, blue, green and violet, on their cells and on the
-caps of their members; mute cells are steel blue and solo cells amber.
+caps of their members; mute cells are steel blue and solo cells amber. A group
+that has members — on or off — shows a small line in its colour at the bottom
+of its cell.
 Shift+click on a strip or its fader builds the **global fader group** (the
 `F` master above the faders). While the group is ganged its members' caps take
-the group colour and their levels move together; pressing `F` off ungangs them
-and hides the colour without forgetting them. The global group outranks a
-stored colour while it is ganged.
+the group colour and their levels move together; pressing `F` off deletes
+the group. A stored group colour replaces the global colour on a cap that
+belongs to both. A channel in an engaged stored fader group does not follow
+free-group moves.
+
+Group editing works the same way in TotalControl and TotalMix FX:
+
+- Opening an edit session suspends the group being edited. The other
+  groups keep working. `end edit` stores the membership and switches the
+  edited group back on.
+- During the session a member's button shows the place number, such as
+  `M2`, instead of the circled letter, and it lights up like any pressed
+  button.
+- A click toggles membership in the chosen place only. Joining does not
+  mute, solo or move the channel. Joining is additive for mute and solo:
+  the channel keeps its other groups. A fader cap that already belongs to
+  a stored fader group cannot join another stored fader group. Click the
+  cap itself; clicks on the strip body only select it.
+- A click that does not fit the place throws every member out of the
+  pending group. The group stays switched on, now empty. This includes
+  clicking a hardware output while building a solo group. Outputs have
+  a Cue button in the Solo position, and clicking it counts as the same
+  invalid click.
+- A mute group never mixes domains. Clicking an output while building an
+  input mute group throws the inputs out and keeps only the output.
+- The strip face shows the global state first. A member whose global
+  master is on shows a plain lit button with the circle hidden
+  underneath. A suspended global member shows the pause mark instead.
+  The circle appears when a named group is the active source: bright
+  while any containing group is on, dimmed while none is. You cannot
+  always see who belongs to a group.
 
 Groups are saved in TCS-state. Loading a scene replaces the current groups
 with the stored ones.

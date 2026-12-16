@@ -729,13 +729,18 @@ member.  A member click leaves the mask at its current value; a non-member
 click leaves it at zero.  Membership changes in a host Groups card edit, and the
 free-group bit changes on a shift-click.
 
-The property-2 value is a mask:
+The property-2 value is a mask. One flag word carries every group kind:
 
-| Bits | Meaning |
-|---|---|
-| 12..15 | Fader Groups 1..4 |
-| 16 | Free (shift-click) fader group |
-| Other | The cell's other flags; bit 6 is Solo |
+| Bits | Meaning | Enable property |
+|---|---|---|
+| 0 | Mute Global membership | `0x0001` |
+| 1..4 | Mute Groups 1..4 | `0x0003`..`0x0006` |
+| 6 | Solo Global membership (the cell Solo bit) | `0x0002` |
+| 7..10 | Solo Groups 1..4 | `0x0007`..`0x000a` |
+| 12..15 | Fader Groups 1..4 | `0x000b`..`0x000e` |
+| 16 | Free (shift-click) fader group | `0x000f` |
+
+Bit 5 and bit 11 carry no group meaning. A channel can hold the global bit and named bits of the same kind at once. That is dual membership. Mute and solo memberships are additive: one channel can belong to two named groups of a kind. Stored fader membership is exclusive: one stored bit at a time. The free bit coexists with a stored bit.
 
 A cell property-2 value carries the same group bits and keeps the Solo bit.
 A host Groups card edit writes the mask to the member's cell at the selected
@@ -753,6 +758,14 @@ selector.  The block-3 `0x000f` record is the free-group enable: a host
 shift-click group that is on serves `0x000f = 1` and bit 16 on its members,
 and turning the group off serves `0x000f = 0`.
 
+A group move applies the same dB delta to every member cell. Equal dB
+deltas keep the amplitude ratio between members constant. Only level
+moves. Pan never moves. A member at the displayed bottom remains there
+until the dragged member's move carries its internal level back above
+−65. Internal levels keep their offsets below the −65 display clamp.
+Dragging a member to the bottom writes the −300 off sentinel and takes
+every member to the displayed bottom. The top clamp is +6.
+
 The host owns group membership.  The Remote's Groups card displays the host
 groups and can use them, but it does not add or remove members.  The Remote
 manual states that groups can only be stored by TotalMix FX in a Workspace on
@@ -767,10 +780,78 @@ the membership with that channel.  A solo group holds hardware inputs and
 software playbacks only.  Clicking a hardware output while building a solo
 group empties the group.  A fader group spans all three rows.
 
+**Effective mute and solo.** The cell resolver evaluates one term per
+membership bit. A term is active when the bit is set and its enable
+property reads on. Effective state is the OR of the active terms. No
+term suppresses another term. Selector 6 (mute) tests bits 1..4 only.
+Bit 0 has no resolver test. The host GUI implements the global mute set
+by writing the member channels' individual mute records, in every
+routing. Selector 13 (solo) tests bits 6..10. Bit 6 tests against
+`0x0002` like every other term. Selector 20 (fader) tests bits 12..15.
+Bit 16 has no enable test in the resolver. The free group's enable
+property `0x000f` gates the free move in the setter. Named-group
+effectiveness is per destination cell. Global mute membership acts on
+every routing of the channel. Global solo membership acts on the cells
+of the selected submix.
+
+**Host GUI faces.** The host strip button shows one face. The face
+priority is:
+
+| Priority | Condition | Face |
+|---|---|---|
+| 1 | Global-effective: global member with master on, or individual record on | Plain lit letter |
+| 2 | Named-effective: member of an engaged named group | Circled letter, bright |
+| 3 | Global member with master suspended and no active term | Plain letter with pause mark |
+| 4 | Named member with its group off | Circled letter, dimmed |
+
+Membership under a plain lit face or a pause face is not visible. The
+pause mark stands before `M` and after `S`. The global master button
+shows the same pause mark while its set is suspended. An enabled group
+with no members lights its card cell and changes no strip.
+
+**Edit sessions.** Pressing `edit` opens a session. The place cells
+flash. The `edit` button reads `end edit` and flashes. Opening a place
+suspends that place's group effect for its members. A member clicked
+during the session carries the place number as a draft label instead of
+the circle, lit like any pressed button. `end edit` stores the membership and re-engages the edited
+group. A click on a strip toggles membership in the chosen place only.
+Joining changes no mute, solo or level state. Joining is additive for
+mute and solo: the channel keeps its other memberships. A fader cap
+that already belongs to another stored fader group cannot join. A
+click that is not valid for the
+chosen place ejects every member of the pending group. The group flag
+stays lit. For a mute group, a click on a channel of the other domain
+replaces the pending membership with that channel (see domains above).
+`clear` followed by a place click empties that place and switches its
+flag off. Clearing a mute group unmutes its members. Fader-group edits
+take clicks on the fader cap. A click on the strip body selects only.
+
+**Free fader group.** Shift-clicking a fader cap toggles free
+membership. The click also sets the level to the click position. The
+first member lights the global `F` master. Member caps are gold. Stored
+F1 member caps are red. A stored tint replaces the gold tint on a dual
+member's cap. Pressing the global `F` master off deletes every free
+membership. The free group is not stored. It cannot be re-engaged until
+a shift-click creates members again.
+
+A TM Remote strip shows the channel's individual mute and solo records
+only.  Group membership does not light its Mute or Solo button.  Effective
+group mute and solo are host-side state: the host applies them to the
+device, and only the host GUI shows the member indicator (a circled
+letter, lit while its group is enabled and dimmed while it is disabled).
+The Groups card is synchronized: enable flags and fader masks reach the
+Remote.  Fader-group moves are visible in the Remote because the host
+writes the member levels as ordinary records.
+
 The Remote's Groups card writes only the block-3 enable flag and sends no
 membership record.  The client writes a fader record only when the fader value
 changes; a bare touch or click writes no record.  Group membership is
 therefore host state that the host supplies.
+
+The HTTP full-state fetch (`?t=all`) does not carry the group law. Its
+cell masks read zero or absent and several block-3 group properties are
+absent. Membership changes reach UDP session clients as deltas at edit
+moments. A fetch is not evidence for or against a membership.
 
 ### 4.8 Verified state keys
 
@@ -1471,9 +1552,9 @@ and Echo properties carry the values of the current page. Both are live
 state.
 
 A group enable flag is host state. Setting or clearing it changes only the
-flag record; the served channel mute records stay individual. The client
-renders the member channels from its own group membership. The host applies
-the mute group to the device as an override.
+flag record; the served channel mute records stay individual. The host
+applies the mute and solo groups to the device as overrides (§4.7.1). A
+Remote strip face follows the individual records only.
 
 For a fader group, the block-3 flag reports the group as enabled and excludes
 its members from the free group.  The move selector is the fader property-2
@@ -1506,7 +1587,7 @@ This section states what the host synchronizes with a Remote client and what it 
 | External-controller hide leaf `0x0031` | Never served | The Remote's Channel Layout dialog edits the MIDI/OSC controller columns | Host-stored per controller. The main hide columns are not affected. |
 | Layout presets | Transferred with Sync Channel Layouts on | Store and recall actions | Host presets. Sync Channel Layouts is a client preference (on by default). |
 | Snapshots | Names served; content absent from `?t=all` | Store and recall actions | Host content. Mixer values only (§4.12.4). |
-| Groups | Masks and block-3 flags served | Enable flags only | Membership is host-owned. |
+| Groups | Masks and block-3 flags served | Enable flags only | Membership is host-owned. Remote strips show individual mute/solo only. |
 | Submix selection | Host selection served as block-5 `0x0032` | Client selection is view-local | Follow Submix of Host is a client preference. |
 | Control Room and monitor state | Served | Ordinary sets | Synchronized in both directions. |
 | Cue/PFL target | Derived and served by the host | Cue engage on an output strip | Target derived by the host. |
@@ -1529,6 +1610,9 @@ This section states what the host synchronizes with a Remote client and what it 
 | Channel wide/narrow in snapshots | One capture: hide nothing, collapse one channel, store a snapshot, expand it, recall the snapshot, and read the served strip field set. The manual registers wide/narrow in snapshots; the field range evidence is open. |
 | External-controller hide client writes | One capture of a TM Remote Channel Layout dialog edit per controller column, with the resulting record set. |
 | Wire property `0x0010` naming | The TMFX descriptor names leaf 16 PlayChannel; captures to date label wire property `0x10` AutoSet. One TMFX GUI toggle observation (AutoSet button vs PlayChannel state) decides which name the wire property carries. |
+| Edit-session cancel | Open a Groups edit session, toggle one membership, press Esc. Screenshot and fetch decide whether the toggle was stored or reverted. |
+| Stored fader cap colours F2–F4 | F1 member caps read red in the host GUI. One screenshot per remaining stored group decides its cap colour. |
+| Linked-pair group membership | Join one channel of a linked stereo pair to a mute group. Screenshot decides whether the partner joins and shows the circle. |
 
 ## 5. Set frames
 

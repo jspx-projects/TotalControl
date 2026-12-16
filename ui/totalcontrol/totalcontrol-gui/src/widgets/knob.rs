@@ -553,9 +553,14 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 state.dragging,
                 self.interactive,
                 self.arc_from_center,
-                self.level_arc_color.is_some(),
                 state.hover,
             )
+                .hash(&mut h);
+            // The arc colour itself, not just its presence: a knob
+            // whose colour changes (FX arcs gray off, coloured on)
+            // must invalidate its cached geometry.
+            self.level_arc_color
+                .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()])
                 .hash(&mut h);
             (bounds.width.to_bits(), bounds.height.to_bits()).hash(&mut h);
             h.finish()

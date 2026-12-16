@@ -1590,7 +1590,10 @@ pub(crate) fn dispatch_action(
                 _ => return (AckOutcome::Refused, Some("unknown group kind".into()), None, None, None),
             };
             let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
-            let key = crate::state_map::channel_key(3, 0, base + num("slot").unwrap_or(0) as u16, 0);
+            // The served block-3 keys carry the parity group bit
+            // (`block3_key`); a plain channel key for block 3 always
+            // has even parity and the backend drops it silently.
+            let key = crate::serialize::block3_key(base + num("slot").unwrap_or(0) as u16);
             apply_set(vec![(key, totalcontrol_link::record::f32_value(if on { 1.0 } else { 0.0 }))])
         }
         "group_set_members" => {

@@ -321,7 +321,7 @@ Pixels at zoom 1.0; every value must be greater than zero.
 | `readout_size` | 10 | M1 readout, dB readout and submix label size. |
 | `micro_size` | 8 | VU ruler label size. |
 | `tab_glyph_size` | 13 | Trim, EQ and Dynamics glyph size. |
-| `gear_glyph_size` | 14 | Settings gear glyph size. |
+| `gear_glyph_size` | 17 | Settings gear glyph size. |
 | `knob_diameter` | 42 | Pan knob diameter. |
 | `knob_label_size` | 15 | Pan knob value label size. |
 | `fader_slot_w` | 4.34 | Fader slot width, shared by the channel and FX faders. |

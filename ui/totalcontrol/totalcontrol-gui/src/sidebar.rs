@@ -51,8 +51,8 @@ pub const DEFAULT_WIDTH: f32 = 170.0;
 pub const COLLAPSED_WIDTH: f32 = 34.0;
 /// The panel toggle's hit box, at scale 1 — the same in both states, so
 /// the button never moves when it is pressed.
-const TOGGLE_W: f32 = 26.0;
-const TOGGLE_H: f32 = 22.0;
+const TOGGLE_W: f32 = 30.0;
+const TOGGLE_H: f32 = 25.0;
 
 /// Left indent of a panel's *content*, so it sits under the panel header's
 /// label rather than under its accent tick — the one bit of inset the
@@ -93,22 +93,51 @@ pub enum GroupLink {
     Fader,
 }
 
-/// One of the 4 mute/solo/fader groups — a pure GUI-side convenience
-/// over the existing per-channel `set_mute`/`set_solo`/volume calls
-/// (not a device concept, so this lives here rather than in
-/// `totalcontrol-core`). All three link types share one membership list,
-/// matching the reference's layout (one `M1`/`S1`/`1` row per group,
-/// not three independent membership lists) — assigned via the
-/// *existing* multi-select (`TotalControl::selected`) rather than a bespoke
-/// picker UI: enter edit mode, select strips the normal Ctrl/Shift-click
-/// way, click the group cell to assign.
+/// One of the 4 storage places, one row per kind: `M<i>` mute, `S<i>`
+/// solo and `<i>` fader are three independent memberships that share
+/// only the slot index. Each kind carries its own member list and its
+/// own link flag, mirroring the served group store (bits 1..4 mute,
+/// 7..10 solo, 12..15 fader in every cell mask). A legacy workspace
+/// that stored one shared `members` list loads it as the mute list.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Group {
-    pub members: Vec<ChannelId>,
+    #[serde(alias = "members")]
+    pub mute_members: Vec<ChannelId>,
+    pub solo_members: Vec<ChannelId>,
+    pub fader_members: Vec<ChannelId>,
     pub mute_linked: bool,
     pub solo_linked: bool,
     pub fader_linked: bool,
+}
+
+impl Group {
+    /// The membership list of one kind.
+    pub fn members(&self, link: GroupLink) -> &Vec<ChannelId> {
+        match link {
+            GroupLink::Mute => &self.mute_members,
+            GroupLink::Solo => &self.solo_members,
+            GroupLink::Fader => &self.fader_members,
+        }
+    }
+
+    /// The membership list of one kind, mutably.
+    pub fn members_mut(&mut self, link: GroupLink) -> &mut Vec<ChannelId> {
+        match link {
+            GroupLink::Mute => &mut self.mute_members,
+            GroupLink::Solo => &mut self.solo_members,
+            GroupLink::Fader => &mut self.fader_members,
+        }
+    }
+
+    /// Whether this place's link of `link` kind is engaged.
+    pub fn linked(&self, link: GroupLink) -> bool {
+        match link {
+            GroupLink::Mute => self.mute_linked,
+            GroupLink::Solo => self.solo_linked,
+            GroupLink::Fader => self.fader_linked,
+        }
+    }
 }
 
 /// Which sidebar panels are expanded — every panel defaults open,
@@ -179,31 +208,6 @@ fn panel_toggle(open: bool, scale: f32) -> Element<'static, Message> {
     .into()
 }
 
-/// The panel's title row: its name on the left, the fold toggle on the
-/// right — what makes the column read as one panel with a header instead
-/// of a stack of rows that happens to sit at the window's edge.
-///
-/// Double-clicking anywhere empty on the panel folds it (see `sidebar`);
-/// the toggle button captures its own presses.
-fn title_row(scale: f32) -> Element<'static, Message> {
-    // As tall as the top bar minus the column's padding above and the
-    // spacing below it, so it sits on the bar's line and the device chip
-    // starts exactly where the views do.
-    row![
-        text("CONTROLS")
-            .size(theme::TEXT_SM * scale)
-            .color(theme::text_sec()),
-        iced::widget::Space::new().width(Length::Fill),
-        panel_toggle(true, scale),
-    ]
-    .align_y(iced::Alignment::Center)
-    .width(Length::Fill)
-    .height(Length::Fixed(
-        (theme::TOP_BAR_H - 2.0 * theme::SPACE_MD) * scale,
-    ))
-    .into()
-}
-
 /// The 1px line on the panel's inner edge, in both states.
 fn edge_line(scale: f32) -> Element<'static, Message> {
     container(
@@ -254,7 +258,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
             // The device card is folded away with the panel; its settings
             // stay one click off.
             hint(
-                button(centered_label_fixed("\u{2699}", theme::TEXT_SM * scale))
+                button(centered_label_fixed("\u{2699}", 15.0 * scale))
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
@@ -294,11 +298,17 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     // undo/redo, the global masters, Mono Mode, snapshots and groups.
     // Show FX, View Options and Mixer Layout are absent there.
     let in_matrix = matches!(state.view, crate::app::View::Matrix);
+    // A little more room above and below the masters than the column's
+    // regular rhythm gives them.
+    let masters = container(msf_row(state, scale)).padding(iced::Padding {
+        top: theme::SPACE_MD * scale,
+        bottom: theme::SPACE_MD * scale,
+        ..iced::Padding::ZERO
+    });
     let mut col = column![
-        title_row(scale),
         device_chip(state, scale),
         undo_redo_row(state, scale),
-        msf_row(state, scale),
+        masters,
     ];
     if in_matrix {
         col = col.push(mono_mode_row(state, scale));
@@ -336,17 +346,28 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
+    // The fold toggle sits fixed at the very bottom-right, below the
+    // scrollable column: always reachable without scrolling the panels.
+    let foot = row![
+        iced::widget::Space::new().width(Length::Fill),
+        panel_toggle(true, scale),
+    ];
+    let body = column![
+        content,
+        container(foot)
+            .width(Length::Fill)
+            .padding(iced::Padding {
+                right: theme::SPACE_MD * scale,
+                bottom: theme::SPACE_MD * scale,
+                ..iced::Padding::ZERO
+            }),
+    ]
+    .height(Length::Fill);
+
     // Double-click on any empty part of the column folds it. Controls
-    // capture their own presses, so only the gaps, captions and the
-    // title row reach this.
+    // capture their own presses, so only the gaps and captions reach this.
     mouse_area(
-        container(
-            row![
-                edge_line(scale),
-                content.width(Length::Fill)
-            ]
-            .height(Length::Fill),
-        )
+        container(row![edge_line(scale), body.width(Length::Fill)].height(Length::Fill))
         .width(Length::Fixed(DEFAULT_WIDTH * scale))
         .height(Length::Fill)
         .style(sidebar_bg),
@@ -457,7 +478,7 @@ fn device_chip(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
                     text("\u{2699}")
-                        .size(theme::TEXT_SM * scale)
+                        .size(15.0 * scale)
                         .color(if state.connected {
                             theme::text_sec()
                         } else {
@@ -562,9 +583,9 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// * `S` is the same for solos (`Message::GlobalSoloToggle`).
 /// * `F` is the global fader group: Shift+click a strip or its fader to add
 ///   or remove it, and the members' caps take the group colour. A press
-///   ungangs the members and hides the colour without forgetting them; the
-///   next press brings both back. With nothing selected it is disabled,
-///   since there is nothing to gang.
+///   turns it off and deletes the group; the members lose the colour and
+///   the membership. With nothing selected it is disabled, since there
+///   is nothing to gang.
 /// * `DIM` flips `RmeDevice::set_dim`, the switch the front-panel DIM
 ///   button toggles, which had no on-screen control at all. RME-protocol
 ///   only, so it is absent in Class Compliant mode.
@@ -576,6 +597,7 @@ fn master_cell<'a>(
     scale: f32,
 ) -> iced::widget::Button<'a, Message> {
     button(content)
+        .padding(0)
         .height(24.0 * scale)
         .width(Length::Fill)
 }
@@ -694,24 +716,30 @@ fn mono_mode_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
 /// The FX toggle on its own line under the masters, where TotalMix
 /// keeps it: the Reverb/Echo column slides out between the mixer and
-/// this panel while it is checked. No DSP-load percentage follows the
-/// label: no load value is decoded from the protocol yet.
+/// this panel while it is checked. The percentage after the label is
+/// a placeholder (`0%`): no FX load value is decoded yet.
 fn fx_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let open = state.show_fx_panel;
-    hint(
-        checkbox(open)
-            .label("Show FX")
-            .text_size(theme::TEXT_SM * scale)
-            .style(theme::checkbox)
-            .width(Length::Fill)
-            .on_toggle(|_| Message::ToggleFxPanel),
-        if open {
-            "Hide the Reverb and Echo panel"
-        } else {
-            "Show the Reverb and Echo panel"
-        },
-        scale,
-    )
+    row![
+        hint(
+            checkbox(open)
+                .label("Show FX")
+                .text_size(theme::TEXT_SM * scale)
+                .style(theme::checkbox)
+                .on_toggle(|_| Message::ToggleFxPanel),
+            if open {
+                "Hide the Reverb and Echo panel"
+            } else {
+                "Show the Reverb and Echo panel"
+            },
+            scale,
+        ),
+        text("0%")
+            .size(theme::TEXT_SM * scale)
+            .color(theme::text_sec()),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .align_y(iced::Alignment::Center)
     .into()
 }
 
@@ -757,7 +785,7 @@ fn panel_header(label: &str, open: bool, on_toggle: Message, scale: f32) -> Elem
             iced::widget::rule::horizontal(1),
             // No color of its own: it takes `header_button`'s, which is
             // what lights up under the cursor.
-            text(if open { "\u{25BE}" } else { "\u{25B8}" }).size(theme::TEXT_XS * scale),
+            text(if open { "\u{25BE}" } else { "\u{25B8}" }).size(theme::TEXT_MD * scale),
         ]
         .spacing(theme::SPACE_SM * scale)
         .align_y(iced::Alignment::Center)
@@ -1123,11 +1151,10 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .into()
 }
 
-/// Real — 4 groups, membership from the existing multi-select
-/// (`state.selected`), independent mute/solo/fader link toggles per
-/// group. See `Group`'s own doc comment for the membership model and
-/// `app.rs`'s propagation logic for how a linked group actually
-/// affects Mute/Solo/Volume.
+/// Real — 4 storage places per kind, each with its own membership
+/// and link toggle. See `Group`'s own doc comment for the membership
+/// model and `app.rs`'s propagation logic for how a linked group
+/// actually affects Mute/Solo/Volume.
 ///
 /// The three link cells keep the full-strength fill: a linked group is
 /// the one thing in this panel that changes what the mixer does, so it
@@ -1180,25 +1207,77 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         let cell = |linked: bool,
                     colour: iced::Color,
                     label: String,
-                    link: GroupLink|
+                    link: GroupLink,
+                    exists: bool|
          -> Element<'_, Message> {
             let is_target = target == Some((i, link));
-            let flashing = state.group_edit.is_some()
-                && (target.is_none() || is_target);
+            let flashing = (state.group_edit.is_some()
+                && (target.is_none() || is_target))
+                || state.group_clearing;
             let lit = if flashing { state.group_flash } else { linked };
-            button(centered_label_wide(label, theme::TEXT_SM * scale))
-                .padding(theme::SPACE_TIGHT * scale)
-                .width(Length::Fill)
-                .height(SLOT_BTN_H * scale)
-                .style(theme::toggle_button(lit, colour))
-                .on_press(Message::GroupLinkToggle(i, link))
-                .into()
+            // A created group carries a small line at the very bottom
+            // of its cell in the group colour, engaged or not (as on
+            // the RME Remote's Groups card), so an existing-but-off
+            // group reads differently from an empty place.  The line
+            // overlays the cell's bottom edge — it does not sit under
+            // the label — inset by the corner radius so it never
+            // crosses the rounded corners.
+            let underline = container(
+                container(iced::widget::Space::new())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(3.0 * scale))
+                    .style(move |_theme: &iced::Theme| container::Style {
+                        background: Some(iced::Background::Color(if exists {
+                            colour
+                        } else {
+                            iced::Color::TRANSPARENT
+                        })),
+                        ..container::Style::default()
+                    }),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(iced::Alignment::End)
+            .padding(iced::Padding {
+                left: theme::RADIUS_SM * scale,
+                right: theme::RADIUS_SM * scale,
+                bottom: 2.0 * scale,
+                ..iced::Padding::ZERO
+            });
+            button(iced::widget::stack![
+                centered_label_wide(label, theme::TEXT_SM * scale),
+                underline,
+            ])
+            .padding(0)
+            .width(Length::Fill)
+            .height(SLOT_BTN_H * scale)
+            .style(theme::toggle_button(lit, colour))
+            .on_press(Message::GroupLinkToggle(i, link))
+            .into()
         };
         body = body.push(
             row![
-                cell(g.mute_linked, theme::group_mute(), format!("M{}", i + 1), GroupLink::Mute),
-                cell(g.solo_linked, theme::group_solo(), format!("S{}", i + 1), GroupLink::Solo),
-                cell(g.fader_linked, theme::group_fader(i), format!("{}", i + 1), GroupLink::Fader),
+                cell(
+                    g.mute_linked,
+                    theme::group_mute(),
+                    format!("M{}", i + 1),
+                    GroupLink::Mute,
+                    !g.mute_members.is_empty(),
+                ),
+                cell(
+                    g.solo_linked,
+                    theme::group_solo(),
+                    format!("S{}", i + 1),
+                    GroupLink::Solo,
+                    !g.solo_members.is_empty(),
+                ),
+                cell(
+                    g.fader_linked,
+                    theme::group_fader(i),
+                    format!("{}", i + 1),
+                    GroupLink::Fader,
+                    !g.fader_members.is_empty(),
+                ),
             ]
             .spacing(theme::SPACE_TIGHT * scale),
         );
@@ -1222,7 +1301,7 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
                 .width(Length::Fill)
                 .height(SLOT_BTN_H * scale)
-                .style(theme::ghost_button)
+                .style(theme::segment_button(state.group_clearing))
                 .on_press(Message::GroupClear),
         ]
         .spacing(theme::SPACE_TIGHT * scale),

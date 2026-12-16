@@ -391,6 +391,10 @@ pub struct Fader<Message> {
     /// While a group session is open, any click picks the strip, not only
     /// Shift+click.
     pub click_selects: bool,
+    /// Fader-link edit session: only a click on the cap itself picks
+    /// the strip.  A click elsewhere on the track falls through to the
+    /// normal press/drag handling.
+    pub cap_select_only: bool,
     /// The storage-group colour this fader's cap carries, if any.
     pub cap_tint: Option<Color>,
 }
@@ -588,6 +592,11 @@ pub struct State {
     /// (the pointer moves) or a group click (it is released in place):
     /// `(press y, value under the press)`.
     pending_shift: Option<(f32, f32, Instant)>,
+    /// A second press inside the double-click window, held until it
+    /// either becomes a drag (the pointer moves) or a reset (released
+    /// in place): `(press y, press instant)`.  Firing the reset on
+    /// the press itself made a quick re-grab to drag jump the fader.
+    pending_double: Option<(f32, Instant)>,
     /// Last cursor Y seen during an active drag. Each move applies the
     /// delta since this point (scaled by `FINE_SENSITIVITY` while Shift is
     /// held) rather than an absolute cursor-to-value mapping, and is
@@ -662,13 +671,33 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     // the strip.  The bounds check is essential: without it
                     // the first fader in the tree would capture every press
                     // in the window and no other control could be clicked.
-                    if cursor.position_over(bounds).is_none() {
+                    // In a fader-link session only a click on the cap
+                    // itself picks the strip; elsewhere the press falls
+                    // through to the normal drag handling below.
+                    let pos = cursor.position_over(bounds);
+                    if pos.is_none() {
                         return None;
                     }
-                    log::debug!("fader: click selects the strip");
-                    return self.on_select.as_ref().map(|on_select| {
-                        canvas::Action::publish(on_select()).and_capture()
-                    });
+                    let on_cap = if self.cap_select_only {
+                        let pos = pos.unwrap();
+                        let (lo, hi) = self.range;
+                        let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
+                        let screen_t = if (t_hi - t_lo).abs() > f32::EPSILON {
+                            ((vol_to_t(self.value) - t_lo) / (t_hi - t_lo)).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let cap_y = bounds.y + track_top + (1.0 - screen_t) * track_height;
+                        (pos.y - cap_y).abs() <= 14.0 * self.scale
+                    } else {
+                        true
+                    };
+                    if on_cap {
+                        log::debug!("fader: click selects the strip");
+                        return self.on_select.as_ref().map(|on_select| {
+                            canvas::Action::publish(on_select()).and_capture()
+                        });
+                    }
                 }
                 if self.modifiers.shift() {
                     // Deferred: a Shift+click groups the strip, a
@@ -695,12 +724,12 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     .is_some_and(|t| now.duration_since(t) < DOUBLE_CLICK);
 
                 if is_double {
-                    state.dragging = false;
+                    // Held, not fired: a re-grab that turns into a
+                    // drag must not jump.  The reset publishes only
+                    // if the press is released in place (below).
                     state.last_click = None;
-                    state.drag_pos = None;
-                    state.drag_t = None;
-                    state.last_drag_move = None;
-                    return Some(canvas::Action::publish((self.on_reset)()).and_capture());
+                    state.pending_double = Some((pos.y, now));
+                    return Some(canvas::Action::capture());
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
@@ -716,6 +745,24 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let Some((press_y, press_at)) = state.pending_double {
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_double = None;
+                        return Some(canvas::Action::capture());
+                    }
+                    let pos = cursor.land().position()?;
+                    if (pos.y - press_y).abs() < SHIFT_DRAG_PX * self.scale {
+                        return Some(canvas::Action::capture());
+                    }
+                    // The pointer moved: a re-grab to drag, starting
+                    // from the value under the press.  Fall through to
+                    // the ordinary drag handling below.
+                    state.pending_double = None;
+                    state.dragging = true;
+                    state.last_drag_move = Some(Instant::now());
+                    state.drag_pos = Some(press_y);
+                    state.drag_t = Some(vol_to_t(self.value));
+                }
                 if let Some((press_y, press_value, press_at)) = state.pending_shift {
                     // A shift press whose release was lost must not
                     // convert a later plain hover into a fine drag from
@@ -780,6 +827,14 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 Some(canvas::Action::publish((self.on_drag)(t_to_vol(t))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.pending_double.take().is_some() {
+                    // Released in place: the double-click reset.
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::publish((self.on_reset)()).and_capture());
+                }
                 if state.pending_shift.take().is_some() {
                     // Released in place: a Shift+click, the group gesture.
                     // Clear any drag state too: a release that ends a
@@ -900,6 +955,11 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 if let Some((_, _, press_at)) = state.pending_shift {
                     if press_at.elapsed() > Duration::from_millis(400) {
                         state.pending_shift = None;
+                    }
+                }
+                if let Some((_, press_at)) = state.pending_double {
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_double = None;
                     }
                 }
                 let mut bus_live = false;
@@ -1125,6 +1185,15 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 self.cap_tint
                     .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()])
                     .hash(h);
+                // The level fill colour likewise (FX faders gray out
+                // while their effect is off).
+                [
+                    self.fill.r.to_bits(),
+                    self.fill.g.to_bits(),
+                    self.fill.b.to_bits(),
+                    self.fill.a.to_bits(),
+                ]
+                .hash(h);
             });
             if state.track_key.replace(key) != key {
                 state.track_cache.clear();
@@ -1624,10 +1693,12 @@ fn draw_track(
             cap_radius.into(),
         )
     });
-    let body_color = if dragging {
-        Color::from_rgb8(0xf0, 0xf1, 0xf4)
-    } else {
-        cap_tint.unwrap_or(theme::FADER)
+    // A group-tinted cap keeps its colour while dragging; only the
+    // plain cap flashes white under the pointer.
+    let body_color = match cap_tint {
+        Some(tint) => tint,
+        None if dragging => Color::from_rgb8(0xf0, 0xf1, 0xf4),
+        None => theme::FADER,
     };
     frame.fill(&body, body_color);
 
@@ -1862,28 +1933,45 @@ pub fn vu_meter<'a, Message: 'a>(
 }
 
 
-/// The two-bar FX meter.  Like `Fader`, it reads the device-service bus
-/// from its own canvas so the FX column stays live at the slow housekeeping
-/// tick.
+/// The FX bus meter: the standard VU drawing (zones, peak-hold line,
+/// OVR segment, ruler) for the send (`In`) and return (`Out`) bars,
+/// with the value scale in the column between them and generous room
+/// between the bars.  It reads the device-service bus from its own
+/// canvas so the FX column stays live at the slow housekeeping tick;
+/// without a bus it draws the view-fed anim values captured at build.
 pub struct FxMeter {
-    bus: Option<(Arc<Mutex<MeterSnapshot>>, FxSide)>,
+    bus: Option<Arc<Mutex<MeterSnapshot>>>,
+    fallback: Option<([f32; 2], [f32; 2], [bool; 2])>,
     height: f32,
     scale: f32,
 }
 
-/// Which of the two FX meter bars this canvas draws (`In` or `Out`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FxSide {
-    In,
-    Out,
+/// Peak-hold state for the FX meter canvas (the bus snapshot carries
+/// levels and overload only, so the hold line lives here).  Cells,
+/// because the canvas draws with a shared state reference.
+pub struct FxMeterState {
+    peak: [std::cell::Cell<f32>; 2],
+    peak_at: [std::cell::Cell<Option<Instant>>; 2],
 }
 
+impl Default for FxMeterState {
+    fn default() -> Self {
+        Self {
+            peak: [std::cell::Cell::new(0.0), std::cell::Cell::new(0.0)],
+            peak_at: [std::cell::Cell::new(None), std::cell::Cell::new(None)],
+        }
+    }
+}
+
+/// How long a peak stays held before it falls back to the level.
+const FX_PEAK_HOLD: Duration = Duration::from_millis(1200);
+
 impl<Message> canvas::Program<Message> for FxMeter {
-    type State = ();
+    type State = FxMeterState;
 
     fn update(
         &self,
-        _state: &mut (),
+        _state: &mut FxMeterState,
         event: &canvas::Event,
         _bounds: Rectangle,
         _cursor: mouse::Cursor,
@@ -1893,11 +1981,9 @@ impl<Message> canvas::Program<Message> for FxMeter {
                 let active = self
                     .bus
                     .as_ref()
-                    .is_some_and(|(bus, _)| bus.lock().unwrap().active);
+                    .is_some_and(|bus| bus.lock().unwrap().active);
                 active.then(|| {
-                    canvas::Action::request_redraw_at(
-                        *now + Duration::from_millis(METER_FRAME_MS),
-                    )
+                    canvas::Action::request_redraw_at(*now + Duration::from_millis(METER_FRAME_MS))
                 })
             }
             _ => None,
@@ -1906,67 +1992,96 @@ impl<Message> canvas::Program<Message> for FxMeter {
 
     fn draw(
         &self,
-        _state: &(),
+        state: &FxMeterState,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let (level, overload) = match &self.bus {
-            Some((bus, side)) => {
+        let (levels, hint_peaks, overloads) = match &self.bus {
+            Some(bus) => {
                 let snapshot = *bus.lock().unwrap();
-                let i = (*side == FxSide::Out) as usize;
-                (snapshot.fx[i], snapshot.fx_overload[i])
+                (snapshot.fx, snapshot.fx, snapshot.fx_overload)
             }
-            None => (0.0, false),
+            None => self
+                .fallback
+                .unwrap_or(([0.0, 0.0], [0.0, 0.0], [false, false])),
         };
-        let radius = (3.0 * self.scale).into();
-        let well = Path::rounded_rectangle(
+        let now = Instant::now();
+        let scale = self.scale;
+        // In bar, ruler column, Out bar — the scale sits between the
+        // bars with room on both sides, as drawn on the strip VU.
+        let bar_w = 14.0 * scale;
+        let gap = 4.0 * scale;
+        let ruler_w = 18.0 * scale;
+        let in_rect = Rectangle::new(
             Point::new(0.0, 0.0),
-            Size::new(bounds.width, bounds.height),
-            radius,
+            Size::new(bar_w, bounds.height),
         );
-        frame.fill(&well, theme::bg_deep());
-        frame.stroke(
-            &well,
-            Stroke::default()
-                .with_color(theme::border())
-                .with_width(1.0),
+        let ruler_rect = Rectangle::new(
+            Point::new(bar_w + gap, 0.0),
+            Size::new(ruler_w, bounds.height),
         );
-        let t = vol_to_t(level).clamp(0.0, 1.0);
-        let fill_h = bounds.height * t;
-        if fill_h > 0.0 {
-            let fill = Path::rounded_rectangle(
-                Point::new(0.0, bounds.height - fill_h),
-                Size::new(bounds.width, fill_h),
-                radius,
+        let out_rect = Rectangle::new(
+            Point::new(bar_w + gap + ruler_w + gap, 0.0),
+            Size::new(bar_w, bounds.height),
+        );
+        for (rect, i) in [(in_rect, 0usize), (out_rect, 1usize)] {
+            draw_meter_bar_chrome(
+                &mut frame,
+                rect,
+                scale,
+                theme::METER_WELL_ACTIVE,
+                true,
             );
-            frame.fill(&fill, theme::mgreen());
-        }
-        if overload {
-            let over = Path::rectangle(
-                Point::new(0.0, 0.0),
-                Size::new(bounds.width, 4.0 * self.scale),
+            if levels[i] >= state.peak[i].get() {
+                state.peak[i].set(levels[i]);
+                state.peak_at[i].set(Some(now));
+            } else if state
+                .peak_at[i]
+                .get()
+                .is_some_and(|t| now.duration_since(t) >= FX_PEAK_HOLD)
+            {
+                state.peak[i].set(levels[i]);
+                state.peak_at[i].set(Some(now));
+            }
+            let peak = state.peak[i].get().max(hint_peaks[i]);
+            draw_meter_bar(
+                &mut frame,
+                rect,
+                levels[i],
+                peak,
+                scale,
+                true,
+                Some(overloads[i]),
             );
-            frame.fill(&over, theme::mred());
         }
+        draw_level_text(&mut frame, ruler_rect, scale);
         let _ = self.height;
         vec![frame.into_geometry()]
     }
 }
 
-/// One bar of the FX meter column: fixed width, full-height canvas.
+/// The FX meter column's canvas: both bars and the scale between
+/// them, at the fixed total width the layout below captions.
+pub const FX_METER_W: f32 = 54.0;
+
 pub fn fx_meter<'a, Message: 'a>(
-    bus: Option<(Arc<Mutex<MeterSnapshot>>, FxSide)>,
+    bus: Option<Arc<Mutex<MeterSnapshot>>>,
+    fallback: Option<([f32; 2], [f32; 2], [bool; 2])>,
     height: f32,
     scale: f32,
 ) -> Element<'a, Message> {
-    let bar_w = 14.0 * scale;
-    Canvas::new(FxMeter { bus, height, scale })
-        .width(Length::Fixed(bar_w))
-        .height(Length::Fixed(height))
-        .into()
+    Canvas::new(FxMeter {
+        bus,
+        fallback,
+        height,
+        scale,
+    })
+    .width(Length::Fixed(FX_METER_W * scale))
+    .height(Length::Fixed(height))
+    .into()
 }
 
 #[cfg(test)]
