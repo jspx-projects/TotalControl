@@ -784,12 +784,14 @@ group empties the group.  A fader group spans all three rows.
 membership bit. A term is active when the bit is set and its enable
 property reads on. Effective state is the OR of the active terms. No
 term suppresses another term. Selector 6 (mute) tests bits 1..4 only.
-Bit 0 has no resolver test. The host GUI implements the global mute set
-by writing the member channels' individual mute records, in every
-routing. Selector 13 (solo) tests bits 6..10. Bit 6 tests against
-`0x0002` like every other term. Selector 20 (fader) tests bits 12..15.
-Bit 16 has no enable test in the resolver. The free group's enable
-property `0x000f` gates the free move in the setter. Named-group
+Bit 0 has no resolver test. How the host GUI implements the global mute
+set is unresolved in the binary evidence: no decoded path tests bit 0,
+and whether the strip-mutewrite, the flush group word, or a table
+selector carries it is not settled. Selector 13 (solo) tests bits 6..10.
+Bit 6 tests against `0x0002` like every other term. Selector 20 (fader)
+tests bits 12..15. Bit 16 has no enable test in the resolver, and no
+read of `0x000f` exists in the decoded setter or follow-up: the free
+move is gated only by bit 16 being present in the leaves. Named-group
 effectiveness is per destination cell. Global mute membership acts on
 every routing of the channel. Global solo membership acts on the cells
 of the selected submix.
@@ -834,11 +836,12 @@ member's cap. Pressing the global `F` master off deletes every free
 membership. The free group is not stored. It cannot be re-engaged until
 a shift-click creates members again.
 
-A TM Remote strip shows the channel's individual mute and solo records
-only.  Group membership does not light its Mute or Solo button.  Effective
-group mute and solo are host-side state: the host applies them to the
-device, and only the host GUI shows the member indicator (a circled
-letter, lit while its group is enabled and dimmed while it is disabled).
+A TM Remote strip computes effective mute and solo itself: the client
+carries the same resolver as the host and lights its Mute and Solo
+buttons from the effective values (selectors 6 and 13), except while
+that button's group family is the active edit group, when it shows the
+raw stored word. The served records are the stored leaves verbatim in
+both cases.
 The Groups card is synchronized: enable flags and fader masks reach the
 Remote.  Fader-group moves are visible in the Remote because the host
 writes the member levels as ordinary records.
@@ -848,10 +851,10 @@ membership record.  The client writes a fader record only when the fader value
 changes; a bare touch or click writes no record.  Group membership is
 therefore host state that the host supplies.
 
-The HTTP full-state fetch (`?t=all`) does not carry the group law. Its
-cell masks read zero or absent and several block-3 group properties are
-absent. Membership changes reach UDP session clients as deltas at edit
-moments. A fetch is not evidence for or against a membership.
+The HTTP full-state fetch (`?t=all`) carries the stored cell masks and
+the block-3 group properties: the state builder serves every cell field
+including the flag word, and the full block-3 table. Membership changes
+reach UDP session clients as deltas at edit moments.
 
 ### 4.8 Verified state keys
 
@@ -904,7 +907,7 @@ TCS-state that is `out 6 volume` (`00 00 06 c2`).
 |---|---|
 | Fader, send level, gain | dB, `-300` means off, quantised by the device |
 | Pan | `-1 … 1`, `0` is centre |
-| Balance (`balpan`) | `-100 … 100` in OSC; `-1 … 1` in the state |
+| Balance (`balpan`) | `-1 … 1` in the state and in Global OSC both ways |
 | Switch | `0` or `1` |
 
 A send level write of -12.3 dB stores -12.5 dB. An output volume write of

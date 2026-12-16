@@ -107,10 +107,10 @@ Shift+click a strip adds or removes it; the first member turns `F` on. A plain
 click moves the focus and leaves the group untouched. While `F` is on, the
 members of each row gang level moves and their caps carry the group colour. A
 press turns it off and deletes the group: the members lose the colour and
-the membership. Pan never gangs. An input fader gangs input
-members only, and a software-playback fader gangs playback members
-only. A hardware-output fader gangs input, playback and output
-members together. It never affects the stored fader groups `1`–`4`; an empty
+the membership. Pan never gangs. The group is per family: input
+faders gang with input faders, software-playback faders with
+playback faders, and hardware-output faders with hardware-output
+faders. It never affects the stored fader groups `1`–`4`; an empty
 group leaves `F` off.
 
 The three masters are outline switches in the colour of the channel control
@@ -157,6 +157,10 @@ differently from an empty place.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
 colour; the global fader group tints them yellow while it is ganged.
+Joining writes the membership bit at the strip's active submix
+destination cell (at Main for the free group; a stored-group join at
+Main writes no record for an input or playback strip). A linked pair
+joins and leaves together, whichever half was clicked.
 
 The Control Room closes the Hardware Outputs row, flush with the mixer's right
 edge. When the row cannot hold both, the Control Room stays on top and covers

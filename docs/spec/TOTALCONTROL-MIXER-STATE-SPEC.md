@@ -1075,16 +1075,24 @@ enable a group; `0x000f` is the Free FaderGroup flag. The flags are served
 records. Membership rides the served cell and fader masks (bits 1..4 mute,
 7..10 solo, 12..15 fader, 16 free).
 
-Membership is carried by the leaf flag bits themselves. A source channel
-carries its bits on its cells at every destination. An output channel
-carries its bits on its fader property. Assigning a channel writes the bit
-on all of its cells. Removing a channel clears the bit on all of them.
-While a source pair is linked, a flag write to either half is mirrored to
-the partner half at the same destination, so both halves carry the same
-bits. The host membership sets are a projection of the leaves: a channel
-is a member exactly when its leaves carry the bit. Every write path that
-changes a leaf — a Groups-card assignment, a client property-2 write, a
-shift-click — refreshes the projection, so the two stores cannot diverge.
+Membership is carried by the leaf flag bits themselves, and the served
+records carry the stored leaves verbatim. No served record carries an
+effective value: clients compute effective mute, solo and fader
+membership from the stored bits and the block-3 enable leaves, exactly
+as the reference resolver does. A source channel carries its bits on
+individual destination cells. Assigning a channel writes the bit on the
+one cell at the strip's active submix destination. A stored-group
+assignment with Main as the active submix writes no record for an input
+or playback strip. A free-group assignment with Main active writes the
+destination-0 cell. An output channel carries its bits on its fader
+property. Removing a channel clears the bit on all of its cells. While a
+source pair is linked, a flag write to either half is mirrored to the
+partner half at the same destination, so both halves carry the same
+bits there. The host membership sets are a projection of the leaves: a
+channel is a member exactly when any of its leaves carries the bit.
+Every write path that changes a leaf refreshes the projection and the
+served typed state in the same transaction, so the stores cannot
+diverge.
 
 A mute group is a host override. The channel's stored and served Mute field is
 the individual value. The device holds the OR of the individual value and
@@ -1094,23 +1102,32 @@ unchanged. An individual mute write while the group is enabled stores the
 individual value and writes the OR. A device read-back that contradicts the OR
 is `Divergent`; the individual value is retained.
 
-A fader group moves relatively. The moved channel's own leaf mask selects
-the group. When an enabled stored-group member's fader moves by `Δ` dB,
-every other cell whose leaf shares an enabled stored bit moves by `Δ` dB,
-at every destination, across all rows. An output member moves its output
-fader level. The moved channel's linked partner never moves as a
-candidate; the pair mirror carries it. Levels clamp for display at −65
-and +6. Internal offsets below −65 are retained, so a member parked at the
-bottom leaves it only when the move carries it back above −65. Dragging a
-member to the bottom takes every member to the displayed bottom. Enabling
-a stored fader group re-applies each member cell's clamped level.
+A fader group moves relatively. The addressed cell's own leaf mask
+selects the group, read before linked-pair normalization substitutes the
+even base cell. A stored bit selects only while its block-3 enable leaf
+is on. The scan covers every source cell at every hardware destination
+and every output fader whose leaf shares a selected bit. The right
+destination row of a linked output pair is skipped; the pair mirror
+carries it. The written cell and its linked partner cell at the written
+destination are skipped as candidates. Output members move their output
+fader level. The delta is the written cell's level change in dB, applied
+verbatim with no clamp at any point: a silent member at −300 lands at
+−300−Δ, a routed member can land above +6 or below −65 in the leaf, and
+the device clamp applies only at the hardware write. One exception: when
+the written cell rises by more than 130 dB and the member's old level is
+above −130, the member lands at `old − (−65 − written_new)` instead of
+`old + Δ`. Enabling a stored fader group re-applies each member cell's
+level as `min(level, +6)`, with any result at or below −200 rewritten to
+−300, at every destination row including Main; unchanged levels emit no
+record. A Main-row write enters the same fan-out through its
+destination-0 leaf.
 
 The shift-click global fader group is a host selection. Shift-click toggles a
 channel's membership. The first member turns the global `F` master on; `F`
 off deletes the memberships; removing the last member turns
-`F` off. It is level-only. An input move gangs input members only. A
-playback move gangs playback members only. An output move gangs input,
-playback and output members together. A candidate cell carrying any
+`F` off. It is level-only and strictly per family: an input move gangs
+input members only, a playback move gangs playback members only, and an
+output move gangs output members only. A candidate cell carrying any
 enabled stored bit is excluded from free moves. Stored moves apply
 regardless of free membership. It is independent of the stored fader
 groups 1..4. The host store carries `global_fader_members` and
@@ -1130,10 +1147,15 @@ it as host state and serves it back without deriving the mixer from it.
 
 A solo group is a resolver override, per cell. A cell's effective solo is
 its individual solo bit OR any enabled solo-group bit on its own leaf.
-Individual solo records stay individual. Effective solo drives the device
-send and the served solo state. Enabling, disabling or assigning a solo
-group rewrites the effective solo of the affected cells. No solo flag is
-copied between cells.
+Individual solo records stay individual, and the served records carry
+the stored leaves verbatim: bit 6 in a served flag word is the
+individual bit, never the effective value. Clients compute the effective
+solo for display from the stored bits and the served enable leaves.
+Effective solo drives the device send. Enabling, disabling or assigning
+a solo group rewrites the device effective solo of the affected cells.
+No solo flag is copied between cells. While the solo-exclusive host
+preference is on, toggling solo group 1 clears the individual solo bit
+on every cell at the written destination.
 
 ### 7.6 Reset
 
