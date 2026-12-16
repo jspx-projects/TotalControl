@@ -350,9 +350,40 @@ The dump decoder converts the dump unit before the comparison.
 
 The reverb algorithm field stores the model-leaf index.
 The device register `0x3c01` stores the UI/wire index.
+
+Two reverb generations exist.
+The **current generation** has a 15-entry picker table.
+The current generation applies the leaf↔wire permutation.
 Leaf to wire: 4..6 gain 8, 7..14 lose 3, all other values are unchanged.
 Wire to leaf is the inverse permutation.
-The permutation applies on the UCX at DSP software 25 and above.
+The **legacy generation** has a 7-entry picker table.
+Leaf and wire indices coincide in the legacy generation.
+
+The generation is selected by TMFX product id and DSP-software version word.
+
+| Product id | Model | Current generation from version |
+|---|---|---|
+| 4 | UFX | ≥ 160 |
+| 6 | UCX | ≥ 25 |
+| 7 | HDSPe MADI FX | ≥ 24 |
+| 8 | MADIface XT | ≥ 36 |
+| 10 | FF802 | ≥ 8 |
+| any other | — | always |
+
+On the UCX the version word is the high byte of dump word `0x3f00`.
+Before any dump arrives, the version word holds the host constructor default 1000.
+The default selects the current generation on every product.
+The server serves the version word at block-5 property `0x0002`.
+The served value occupies the low 16 bits of the record word.
+Remote clients select the same generation from that record.
+The GUI picker keys on the same product and version word.
+
+No other effect list varies by product or version.
+Echo type and echo high cut are fixed tables with no permutation.
+EQ band types, low-cut slopes, reference-level names, sample-rate indices and cue targets are fixed tables.
+Preset slot counts are protocol constants.
+Room EQ field presence is per device class.
+Room EQ band-type code meanings remain open.
 
 Selecting an algorithm restores the remembered room scale and high
 cut for that algorithm.
@@ -360,7 +391,8 @@ Writing room scale updates the current algorithm's remembered room
 scale.
 Writing high cut updates the current algorithm's remembered high cut.
 
-Initial remembered values on the UCX, by leaf algorithm 0..14:
+Initial remembered values on the UCX, by leaf algorithm 0..14.
+The legacy generation reaches leaves 0..6 only.
 
 | Algorithm | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -369,7 +401,8 @@ Initial remembered values on the UCX, by leaf algorithm 0..14:
 
 Leaf 4 is Envelope.
 Leaf 5 is Gated.
-Leaf 6 is Space.
+Leaf 6 is Space in the current generation.
+The legacy picker names leaf 6 Classic.
 Every other leaf is a room algorithm.
 
 The UC has no effect block and no field in this table.

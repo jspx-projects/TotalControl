@@ -206,11 +206,51 @@ pub const PRESET_FAMILIES: &[PresetFamily] = &[
     },
 ];
 
-/// Reverb algorithm, model leaf to device-wire index (UCX, DSP
-/// software >= 25). Leaf and wire orderings differ above index 3:
-/// leaf 4..6 (Envelope, Gated, Space) are wire 12..14, and leaf
-/// 7..14 are wire 4..11. Indices 0..3 coincide.
-pub fn algorithm_leaf_to_wire(leaf: u8) -> u8 {
+/// The TMFX product id of a device model name, for the reverb
+/// generation law below. Products without a threshold rule
+/// return 0 ("any other product").
+pub fn reverb_product_id(model_name: &str) -> u32 {
+    match model_name {
+        "Fireface UCX" => 6,
+        "Fireface UC" => 3,
+        name if name.starts_with("Babyface") => 5,
+        _ => 0,
+    }
+}
+
+/// Whether the unit speaks the current (15-name) reverb
+/// generation: the 15-entry picker table and the leaf↔wire
+/// permutation. Decoded from the TMFX/TM Remote patch function
+/// (host `1400d8b30`, client `14008b690`; `fx_kind_law.c`):
+/// the flag is set per (product, version word) — product 4
+/// (UFX) at version ≥ 160, product 6 (UCX) at ≥ 25, product 7
+/// (HDSPe MADI FX) at ≥ 24, product 8 (MADIface XT) at ≥ 36,
+/// product 10 (FF802) at ≥ 8, every other product always.
+/// Below the threshold the unit speaks the legacy 7-name
+/// generation and leaf and wire indices coincide.
+/// The version word defaults to 1000 before any device-info
+/// reply arrives (the TMFX host constructor preset), which
+/// selects the current generation on every product.
+pub fn reverb_fifteen_name_generation(product: u32, version: u16) -> bool {
+    match product {
+        4 => version >= 160,
+        6 => version >= 25,
+        7 => version >= 24,
+        8 => version >= 36,
+        10 => version >= 8,
+        _ => true,
+    }
+}
+
+/// Reverb algorithm, model leaf to device-wire index, for one
+/// generation. Current generation: leaf and wire orderings
+/// differ above index 3 — leaf 4..6 (Envelope, Gated, Space)
+/// are wire 12..14, and leaf 7..14 are wire 4..11; indices
+/// 0..3 coincide. Legacy generation: identity.
+pub fn algorithm_leaf_to_wire_gen(leaf: u8, fifteen_name: bool) -> u8 {
+    if !fifteen_name {
+        return leaf;
+    }
     match leaf {
         4..=6 => leaf + 8,
         7..=14 => leaf - 3,
@@ -218,14 +258,27 @@ pub fn algorithm_leaf_to_wire(leaf: u8) -> u8 {
     }
 }
 
-/// Reverb algorithm, device-wire index to model leaf. Inverse of
-/// `algorithm_leaf_to_wire`.
-pub fn algorithm_wire_to_leaf(wire: u8) -> u8 {
+/// Reverb algorithm, device-wire index to model leaf, for one
+/// generation. Inverse of [`algorithm_leaf_to_wire_gen`].
+pub fn algorithm_wire_to_leaf_gen(wire: u8, fifteen_name: bool) -> u8 {
+    if !fifteen_name {
+        return wire;
+    }
     match wire {
         4..=11 => wire + 3,
         12..=14 => wire - 8,
         other => other,
     }
+}
+
+/// [`algorithm_leaf_to_wire_gen`] for the current generation.
+pub fn algorithm_leaf_to_wire(leaf: u8) -> u8 {
+    algorithm_leaf_to_wire_gen(leaf, true)
+}
+
+/// [`algorithm_wire_to_leaf_gen`] for the current generation.
+pub fn algorithm_wire_to_leaf(wire: u8) -> u8 {
+    algorithm_wire_to_leaf_gen(wire, true)
 }
 
 /// Read one block-3 Reverb property in state units.
@@ -360,6 +413,51 @@ mod tests {
         for leaf in 0..=14u8 {
             assert_eq!(algorithm_wire_to_leaf(algorithm_leaf_to_wire(leaf)), leaf);
         }
+    }
+
+    #[test]
+    fn reverb_generation_thresholds_match_the_patch_function() {
+        // UCX (product 6): DSP 24 legacy, DSP 25 current.
+        assert!(!reverb_fifteen_name_generation(6, 24));
+        assert!(reverb_fifteen_name_generation(6, 25));
+        assert!(reverb_fifteen_name_generation(6, 26));
+        // UFX (4), MADI FX (7), MADIface XT (8), FF802 (10).
+        assert!(!reverb_fifteen_name_generation(4, 159));
+        assert!(reverb_fifteen_name_generation(4, 160));
+        assert!(!reverb_fifteen_name_generation(7, 23));
+        assert!(reverb_fifteen_name_generation(7, 24));
+        assert!(!reverb_fifteen_name_generation(8, 35));
+        assert!(reverb_fifteen_name_generation(8, 36));
+        assert!(!reverb_fifteen_name_generation(10, 7));
+        assert!(reverb_fifteen_name_generation(10, 8));
+        // Any other product (UC=3, Babyface=5, unknown) is always current.
+        assert!(reverb_fifteen_name_generation(3, 0));
+        assert!(reverb_fifteen_name_generation(5, 0));
+        assert!(reverb_fifteen_name_generation(0, 0));
+        // The pre-info default word (1000) selects current everywhere.
+        assert!(reverb_fifteen_name_generation(6, 1000));
+    }
+
+    #[test]
+    fn legacy_generation_permutation_is_identity() {
+        for leaf in 0..=14u8 {
+            assert_eq!(algorithm_leaf_to_wire_gen(leaf, false), leaf);
+            assert_eq!(algorithm_wire_to_leaf_gen(leaf, false), leaf);
+        }
+        for leaf in 0..=14u8 {
+            assert_eq!(
+                algorithm_wire_to_leaf_gen(algorithm_leaf_to_wire_gen(leaf, true), true),
+                leaf
+            );
+        }
+    }
+
+    #[test]
+    fn reverb_product_ids_match_tmfx_catalog() {
+        assert_eq!(reverb_product_id("Fireface UCX"), 6);
+        assert_eq!(reverb_product_id("Fireface UC"), 3);
+        assert_eq!(reverb_product_id("Babyface Classic"), 5);
+        assert_eq!(reverb_product_id(""), 0);
     }
 
     #[test]

@@ -104,6 +104,15 @@ fn block_of(element: u16) -> u16 {
 pub fn records_to_scene(model: &str, records: &[Record]) -> Scene {
     let (mut scene, order) = base_scene_and_order(model);
     scene.model = model.to_string();
+    // Block-5 property 0x0002 carries the TMFX version word in its
+    // low 16 bits. It selects the reverb algorithm generation.
+    let version_key = crate::payload::block5_record(0x0002, [0u8; 4]).0;
+    for (key, value) in records {
+        if *key == version_key {
+            scene.settings.dsp_software_version =
+                u16::from_le_bytes([value[0], value[1]]);
+        }
+    }
 
     let mut faders: BTreeMap<(usize, u8), f32> = BTreeMap::new();
     let mut names: BTreeMap<(u16, usize), [u8; 16]> = BTreeMap::new();
@@ -856,6 +865,14 @@ mod tests {
         assert!((scene.outputs[2].volume - 1.0).abs() < 1e-6, "internal AN1 volume {:?}", scene.outputs[2].volume);
         assert_eq!(scene.settings.output_link.get(1), Some(&true), "internal pair 1 link");
         assert!(!scene.outputs[0].mute, "internal Phones pair must stay untouched");
+    }
+
+    #[test]
+    fn dsp_version_word_record_stamps_settings() {
+        let (key, _) = crate::payload::block5_record(0x0002, [0u8; 4]);
+        let records = vec![(key, f32_value(f32::from_bits(26)))];
+        let scene = records_to_scene("Fireface UCX", &records);
+        assert_eq!(scene.settings.dsp_software_version, 26);
     }
 
     #[test]

@@ -1515,6 +1515,7 @@ pub fn spawn(
                 let (scene, words, seq, model) = project_scene(&backend);
                 let group_flags = backend.lock().unwrap().group_flags();
                 let active_snapshot = backend.lock().unwrap().active_snapshot();
+                let reverb_fifteen = backend.lock().unwrap().reverb_fifteen_name();
                 match w.cfg.dialect {
                     OscDialect::Classic => {
                         let nav = w.rme.nav();
@@ -1528,6 +1529,7 @@ pub fn spawn(
                             let mut ctx = crate::osc_feedback::FbCtx {
                                 scene: &scene,
                                 rme: &w.rme,
+                                reverb_fifteen,
                                 talkback_on: w.surf.talkback_on,
                                 meters_in: &mi,
                                 meters_pb: &mp,
@@ -1545,6 +1547,7 @@ pub fn spawn(
                             let mut ctx = crate::osc_feedback::FbCtx {
                                 scene: &scene,
                                 rme: &w.rme,
+                                reverb_fifteen,
                                 talkback_on: w.surf.talkback_on,
                                 meters_in: &mi,
                                 meters_pb: &mp,

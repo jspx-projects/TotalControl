@@ -171,6 +171,7 @@ impl Scene {
             settings: DeviceSettings {
                 clock_source: "Internal".into(),
                 clock_sources: Vec::new(),
+                dsp_software_version: 0,
                 spdif_optical: false,
                 spdif_emphasis: false,
                 spdif_professional: false,

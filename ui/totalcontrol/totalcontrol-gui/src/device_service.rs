@@ -795,6 +795,18 @@ impl RmeDevice for Mirror {
         &mut self.scene.settings
     }
 
+    fn reverb_generation_key(&self) -> (u32, u16) {
+        let version = if self.scene.settings.dsp_software_version == 0 {
+            1000
+        } else {
+            self.scene.settings.dsp_software_version
+        };
+        (
+            totalcontrol_core::presets::reverb_product_id(self.model_name()),
+            version,
+        )
+    }
+
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
         self.commands
             .send(Command::SetVolume(channel, output, volume))
@@ -1631,6 +1643,7 @@ fn live_scene(device: &DeviceHandle) -> Scene {
     let mut scene = device.capture_scene();
     scene.settings.dim = device.settings().dim;
     scene.settings.speaker_b = device.settings().speaker_b;
+    scene.settings.dsp_software_version = device.reverb_generation_key().1;
     scene
 }
 

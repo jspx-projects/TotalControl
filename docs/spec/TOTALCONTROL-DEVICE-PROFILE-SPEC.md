@@ -126,6 +126,44 @@ first-generation UCX both lack.
 A startup mismatch candidate requires an on-request read path. A live-only
 field is reconciled when its event arrives; it is not a startup difference.
 
+### 4.2 Reverb generation
+
+The reverb algorithm generation is selected by product id and
+DSP-software version word.
+The threshold table is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §5.6.
+
+The profile owns the product id interpretation for its model.
+The UCX profile maps to product 6.
+The UC profile maps to product 3.
+The Babyface-classic profile maps to product 5.
+An unmapped model name maps to product 0.
+Product 0 takes the current generation on every version word.
+
+The version word is a reported fact, not profile data.
+The driver and device own the value.
+The protocol specification owns its source.
+The UCX source is the high byte of dump word `0x3f00`.
+
+The generation is derived at runtime from product id and version word.
+The generation is never a static profile constant.
+A profile whose device has no reverb block declares the generation moot.
+The UC has no effect block.
+The Babyface-classic reverb returns are host-side.
+
+A new device profile must state three things.
+It states its TMFX product id.
+It states its version-word source, or that none exists.
+It states its threshold evidence, or that the default-current rule applies.
+
+No other picker list is generation-selected.
+Echo, EQ band types, low-cut slopes, reference levels, sample rates and
+cue targets use fixed tables on every profile.
+Preset slot counts are protocol constants.
+Room EQ presence is a profile capability.
+Room EQ band-type code meanings remain open in
+[`TOTALMIX-REMOTE-PROTOCOL-SPEC.md`](TOTALMIX-REMOTE-PROTOCOL-SPEC.md) §4.5.4.
+
 ## 5. Schema
 
 | Field | Contents |

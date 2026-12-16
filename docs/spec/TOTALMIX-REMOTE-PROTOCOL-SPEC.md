@@ -519,6 +519,12 @@ Every pair in the UFX III and UCX II states matches the table defaults.
 
 Room EQ presets are the `0x00e0` name table of §4.12.1.
 
+The type selector uses the shared EQ type name pool on every model.
+No product or version variant of the pool exists.
+Field presence is per device class.
+The UFX III and UCX II classes carry the range.
+The UCX and UFX classes do not.
+
 Open item: the meaning of the type codes 1, 2 and 3.
 
 #### 4.5.5 Channel Layout hide state and layout mask
@@ -1036,6 +1042,13 @@ Property `0x0000` with element `0xd000` is the protocol sequence counter. A
 client set to this key is the undo command.
 Property `0x0032` is the current submix destination, the last fader click's
 selection byte (§4.7.1).
+Property `0x0002` is the DSP-software version word status record.
+The value's low 16 bits carry the word.
+The value is not a float.
+The client stores the word in its model version field.
+The client derives the reverb algorithm generation from that word (§4.13).
+The host sources the word from the device.
+On the UCX the word is the high byte of dump word `0x3f00`.
 Properties `0x001e`..`0x0029` are Control Room records written by the server
 state builder.
 
@@ -1506,6 +1519,19 @@ copied to `this+0x11444`.
 The default is the third float of an entry. A captured offline state matches
 the template default for every transmitted property, except the phone channel
 assignments `0x0013` and `0x0014`, which carry the workspace assignment.
+
+The `Algorithm` selector carries the model-leaf index.
+The descriptor range is 0..14 in both binaries.
+Kind names are never served.
+Each binary renders names from its own compiled-in tables.
+The served version word (block-5 property `0x0002`) and the product id select
+the generation.
+The current generation shows the 15-entry table and applies the leaf↔wire
+permutation at the device boundary.
+The legacy generation shows the 7-entry table and uses identity indices.
+The product×version threshold table is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §5.6.
+No other selector in this table varies by product or version.
 
 `CueToChannel` is a switch, not an output channel. Value 0 selects the
 current Main Out assignment; values 1..4 select the Phones 1..4 assignments.
