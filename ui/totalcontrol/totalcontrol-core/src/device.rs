@@ -164,6 +164,13 @@ pub struct DeviceSettings {
     /// been attached; `#[serde(default)]` for old Scene JSON.
     #[serde(default, skip_serializing)]
     pub clock_sources: Vec<String>,
+    /// The unit's DSP-software version word (UCX dump word `0x3f00`
+    /// high byte), stamped from served records or the device by the
+    /// GUI mirror paths. Zero means not yet observed; consumers map
+    /// it to the host constructor default (1000) before applying
+    /// the reverb generation law. Device-owned, never serialized.
+    #[serde(default, skip_serializing)]
+    pub dsp_software_version: u16,
     /// SPDIF optical mode (true = optical, false = coaxial). No
     /// matching ALSA control was found on the Babyface Pro FS (its
     /// SPDIF I/O appears to be optical-only, with no toggle) — this
@@ -474,6 +481,16 @@ pub trait RmeDevice {
     /// The unit's firmware revision, when the transport reports one.
     fn firmware_version(&self) -> Option<u32> {
         None
+    }
+
+    /// The (TMFX product id, DSP-software version word) pair that
+    /// selects the reverb algorithm generation; see
+    /// [`crate::presets::reverb_fifteen_name_generation`]. The
+    /// default is the TMFX host constructor state — an
+    /// unthresholded product at version 1000, i.e. the current
+    /// generation — for backends with no device reverb block.
+    fn reverb_generation_key(&self) -> (u32, u16) {
+        (0, 1000)
     }
 
     /// ALSA card id of the unit, when the transport is a card.

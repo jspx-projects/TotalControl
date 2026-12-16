@@ -158,6 +158,16 @@ pub fn translate(
     submix: usize,
 ) -> Vec<(String, serde_json::Value)> {
     use totalcontrol_core::RmeDevice as _;
+    // `/3/reverbType` carries the wire index; convert through the
+    // generation this unit speaks (scene model + stamped DSP word).
+    let reverb_fifteen = totalcontrol_core::presets::reverb_fifteen_name_generation(
+        totalcontrol_core::presets::reverb_product_id(&scene.model),
+        if scene.settings.dsp_software_version == 0 {
+            1000
+        } else {
+            scene.settings.dsp_software_version
+        },
+    );
     let mut actions: Vec<(String, serde_json::Value)> = Vec::new();
     macro_rules! act {
         ($name:expr, $params:expr) => {
@@ -330,8 +340,9 @@ pub fn translate(
                 match *field {
                     "on" => r.on = *value >= 0.5,
                     "type" => {
-                        r.kind = totalcontrol_core::presets::algorithm_wire_to_leaf(
+                        r.kind = totalcontrol_core::presets::algorithm_wire_to_leaf_gen(
                             value.round().clamp(0.0, 14.0) as u8,
+                            reverb_fifteen,
                         )
                     }
                     "predelay" => r.pre_delay_ms = (*value * 999.0).round() as u16,

@@ -1861,7 +1861,7 @@ effect colour appears only while the effect is on.
 | Control | Range |
 |---|---|
 | On | on/off |
-| Type | Small Room, Medium Room, Large Room, Walls, Shorty, Attack, Swagger, Old School, Echoistic, 8plus9, Grand Wide, Thicker, Envelope, Gated, Space |
+| Type | Generation-dependent (see below) |
 | PreDelay | 0..999 ms |
 | Room scale | 0.50..3.00 |
 | Volume | −30..+6 dB, vertical fader |
@@ -1869,6 +1869,20 @@ effect colour appears only while the effect is on.
 | High cutoff | 2..20 kHz |
 | Smooth | 0..100 |
 | Width | 0.00..1.00 |
+
+The Type picker list depends on the reverb generation.
+The generation law is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §5.6.
+The current generation lists fifteen entries in wire order.
+The entries are Small Room, Medium Room, Large Room, Walls, Shorty, Attack,
+Swagger, Old School, Echoistic, 8plus9, Grand Wide, Thicker, Envelope, Gated,
+Space.
+Selecting a current-generation entry converts the wire index to the leaf index.
+The legacy generation lists seven entries in leaf order.
+The entries are Room 1, Room 2, Room 3, Room 4, Envelope, Gated, Classic.
+Selecting a legacy entry sets the leaf index directly.
+Leaf 6 is named Space in the current generation.
+Leaf 6 is named Classic in the legacy generation.
 
 The lower band holds the type-specific parameters, in the same knobs:
 
@@ -1880,8 +1894,8 @@ The lower band holds the type-specific parameters, in the same knobs:
 Other types leave the band empty.
 Envelope and Gated hide Room Scale in the main rows.
 Their Room Scale slots stay empty.
-Space shows Time in place of Room Scale.
-Space shows High Damp in place of High Cut.
+Leaf 6 shows Time in place of Room Scale.
+Leaf 6 shows High Damp in place of High Cut.
 
 ### 6.2 Echo
 

@@ -436,6 +436,9 @@ impl RmeDevice for DeviceHandle {
     fn model_name(&self) -> &str {
         delegate!(self, model_name)
     }
+    fn reverb_generation_key(&self) -> (u32, u16) {
+        delegate!(self, reverb_generation_key)
+    }
     fn sample_rates(&self) -> &'static [u32] {
         delegate!(self, sample_rates)
     }
@@ -9661,7 +9664,10 @@ fn notify_rme_page3(state: &mut TotalControl) {
     rme_value(
         state,
         "/3/reverbType".into(),
-        totalcontrol_core::presets::algorithm_leaf_to_wire(r.kind) as f32,
+        totalcontrol_core::presets::algorithm_leaf_to_wire_gen(
+            r.kind,
+            reverb_fifteen_name(state),
+        ) as f32,
     );
     rme_value(
         state,
@@ -13201,8 +13207,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 match field {
                     "on" => r.on = value >= 0.5,
                     "type" => {
-                        r.kind = totalcontrol_core::presets::algorithm_wire_to_leaf(
+                        r.kind = totalcontrol_core::presets::algorithm_wire_to_leaf_gen(
                             value.round().clamp(0.0, 14.0) as u8,
+                            reverb_fifteen_name(state),
                         )
                     }
                     "predelay" => r.pre_delay_ms = (value * 999.0).round() as u16,
@@ -16303,12 +16310,44 @@ const REVERB_TYPES: [&str; 15] = [
     "Space",
 ];
 
-fn reverb_type_name(kind: u8) -> &'static str {
-    // `kind` is the model-leaf algorithm index. The pick list uses
-    // the UI/wire ordering, so the name comes through the same
-    // permutation the device register uses.
-    let ui = totalcontrol_core::presets::algorithm_leaf_to_wire(kind) as usize;
-    REVERB_TYPES[ui % REVERB_TYPES.len()]
+/// The legacy 7-entry table (flag-0 path, decoded in
+/// fx_kind_law.c): leaf ids directly — 0..3 rooms, 4 Envelope,
+/// 5 Gated, 6 Classic. Shown only on units whose (product,
+/// DSP-software version) selects the legacy generation.
+const REVERB_TYPES_7: [&str; 7] = [
+    "Room 1",
+    "Room 2",
+    "Room 3",
+    "Room 4",
+    "Envelope",
+    "Gated",
+    "Classic",
+];
+
+/// Whether this unit speaks the current (15-name) reverb
+/// generation. The key comes from the device; see
+/// `totalcontrol_core::presets::reverb_fifteen_name_generation`.
+fn reverb_fifteen_name(state: &TotalControl) -> bool {
+    let (product, version) = state.device.reverb_generation_key();
+    totalcontrol_core::presets::reverb_fifteen_name_generation(product, version)
+}
+
+fn reverb_type_name(kind: u8, fifteen_name: bool) -> &'static str {
+    // `kind` is the model-leaf algorithm index.
+    if fifteen_name {
+        let ui =
+            totalcontrol_core::presets::algorithm_leaf_to_wire_gen(kind, true) as usize;
+        REVERB_TYPES[ui % REVERB_TYPES.len()]
+    } else if let Some(name) = REVERB_TYPES_7.get(kind as usize) {
+        name
+    } else {
+        // A leaf above 6 cannot exist on a legacy unit; name it
+        // through the current-generation table rather than
+        // indexing out of range.
+        let ui =
+            totalcontrol_core::presets::algorithm_leaf_to_wire_gen(kind, true) as usize;
+        REVERB_TYPES[ui % REVERB_TYPES.len()]
+    }
 }
 
 /// The parameter set an algorithm shows, by leaf index. Leaf 4 is
@@ -23015,16 +23054,28 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         Message::ReverbChanged(Reverb { on: !r.on, ..r }),
         scale,
     );
+    let fifteen_name = reverb_fifteen_name(state);
+    let type_names: Vec<String> = if fifteen_name {
+        REVERB_TYPES.iter().map(|n| n.to_string()).collect()
+    } else {
+        REVERB_TYPES_7.iter().map(|n| n.to_string()).collect()
+    };
     let type_row = fx_type_row(
         pick_list(
-            REVERB_TYPES
-                .iter()
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>(),
-            Some(reverb_type_name(r.kind).to_string()),
+            type_names,
+            Some(reverb_type_name(r.kind, fifteen_name).to_string()),
             move |name| {
-                let ui = REVERB_TYPES.iter().position(|n| *n == name).unwrap_or(0) as u8;
-                let kind = totalcontrol_core::presets::algorithm_wire_to_leaf(ui);
+                let kind = if fifteen_name {
+                    // Wire-order table: convert through the permutation.
+                    let ui = REVERB_TYPES.iter().position(|n| *n == name).unwrap_or(0) as u8;
+                    totalcontrol_core::presets::algorithm_wire_to_leaf_gen(ui, true)
+                } else {
+                    // Legacy table ids are leaf ids directly.
+                    REVERB_TYPES_7
+                        .iter()
+                        .position(|n| *n == name)
+                        .unwrap_or(0) as u8
+                };
                 Message::ReverbChanged(Reverb { kind, ..r })
             },
         )

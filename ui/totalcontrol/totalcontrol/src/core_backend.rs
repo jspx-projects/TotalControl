@@ -7551,6 +7551,11 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         self.journal_redo_inner()
     }
 
+    fn reverb_fifteen_name(&self) -> bool {
+        let (product, version) = self.device.as_device().reverb_generation_key();
+        totalcontrol_core::presets::reverb_fifteen_name_generation(product, version)
+    }
+
     fn surround_flags(&self) -> (bool, bool) {
         (self.surround_51, self.surround_71)
     }
@@ -8065,6 +8070,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // Block-5 subcommand 5 is the host flag: the Remote client shows
         // "(disconnected)" from it.  A served state always holds a unit.
         records.push((serialize::block5_key(0x0005), f32_value(1.0)));
+        // Block-5 property 0x0002 carries the DSP-software version
+        // word in its low 16 bits.  TM Remote clients select their
+        // reverb algorithm generation (and sibling descriptor
+        // patches) from it; serving 0 would pin a current unit to
+        // the legacy 7-name list.  The value rides in the low bits
+        // of the record word, not as a float.
+        let (_, version_word) = self.device.as_device().reverb_generation_key();
+        records.push((
+            serialize::block5_key(0x0002),
+            f32_value(f32::from_bits(version_word as u32)),
+        ));
         records.push((SEQUENCE_KEY, f32_value(self.sequence as f32)));
         // The state-session id belongs to the HTTP fetch, not the model.  The
         // HTTP handler replaces this placeholder with the fetch's id.
@@ -23996,6 +24012,20 @@ mod tests {
                 "empty slot {slot}"
             );
         }
+    }
+
+    #[test]
+    fn served_state_carries_the_dsp_version_word() {
+        use crate::serialize::block5_key;
+        let backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let blob: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        // Block-5 property 0x0002: version word in the low 16 bits
+        // of the record word.  The mock device has no dump word, so
+        // the served word is the host constructor default (1000).
+        let value = blob[&block5_key(0x0002)];
+        assert_eq!(u16::from_le_bytes([value[0], value[1]]), 1000);
+        assert_eq!(&value[2..], &[0, 0]);
     }
 
     #[test]

@@ -13,6 +13,9 @@ use crate::osc_rme::{gain_to_fader, hz_freq, pan_norm, Bus, RmeState};
 pub struct FbCtx<'a> {
     pub scene: &'a Scene,
     pub rme: &'a RmeState,
+    /// Whether the unit speaks the current (15-name) reverb
+    /// generation; `/3/reverbType` carries the wire index.
+    pub reverb_fifteen: bool,
     pub talkback_on: bool,
     pub meters_in: &'a [f32],
     pub meters_pb: &'a [f32],
@@ -261,7 +264,7 @@ pub fn page3(
     ctx.boolean("/3/reverbEnable".into(), r.on);
     ctx.value(
         "/3/reverbType".into(),
-        totalcontrol_core::presets::algorithm_leaf_to_wire(r.kind) as f32,
+        totalcontrol_core::presets::algorithm_leaf_to_wire_gen(r.kind, ctx.reverb_fifteen) as f32,
     );
     ctx.value("/3/reverbPredelay".into(), r.pre_delay_ms as f32 / 999.0);
     ctx.value("/3/reverbLowcut".into(), hz_freq(r.low_cut_hz as f32, 20.0, 500.0));

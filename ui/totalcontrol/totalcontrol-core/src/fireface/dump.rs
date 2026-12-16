@@ -934,7 +934,12 @@ fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb, out: &mut Vec<St
         }
     }
     if let Some(w) = get(0x3c01) {
-        let kind = crate::presets::algorithm_wire_to_leaf(w as u8);
+        // UCX (product 6): the permutation applies only at DSP
+        // SW >= 25; the version word is this dump's 0x3f00 high
+        // byte, defaulting to the host constructor word (1000).
+        let version = get(0x3f00).map(|word| (word >> 8) as u16).unwrap_or(1000);
+        let fifteen = crate::presets::reverb_fifteen_name_generation(6, version);
+        let kind = crate::presets::algorithm_wire_to_leaf_gen(w as u8, fifteen);
         if reverb.kind != kind {
             out.push(format!("Reverb type: device {kind}, TotalControl {}", reverb.kind));
             reverb.kind = kind;

@@ -267,6 +267,7 @@ impl MockDevice {
                     .iter()
                     .map(|s| (*s).to_string())
                     .collect(),
+                dsp_software_version: 0,
                 spdif_optical: false,
                 spdif_emphasis: false,
                 spdif_professional: false,

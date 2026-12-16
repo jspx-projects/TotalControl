@@ -53,6 +53,13 @@ pub trait Backend: Send {
     /// still receive the derived values.
     fn refresh_derived(&mut self) {}
 
+    /// Whether the unit speaks the current (15-name) reverb
+    /// generation. See
+    /// `totalcontrol_core::presets::reverb_fifteen_name_generation`.
+    fn reverb_fifteen_name(&self) -> bool {
+        true
+    }
+
     /// Seed model levels from the pre-connect dump (output fader
     /// levels, input gains) before a saved-state load.  The dump is
     /// the ground truth at connect for fields the load does not

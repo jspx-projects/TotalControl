@@ -3920,7 +3920,11 @@ impl Fireface {
     fn ucx_write_reverb(&self, reverb: &Reverb) -> Result<(), Error> {
         let words = [
             (0x3c00u16, reverb.on as u16),
-            (0x3c01, crate::presets::algorithm_leaf_to_wire(reverb.kind) as u16),
+            (
+                0x3c01,
+                crate::presets::algorithm_leaf_to_wire_gen(reverb.kind, self.reverb_fifteen_name())
+                    as u16,
+            ),
             (0x3c02, reverb.pre_delay_ms),
             (0x3c03, reverb.low_cut_hz),
             (
@@ -4043,6 +4047,31 @@ impl Fireface {
 
     pub fn firmware(&self) -> u32 {
         self.info.firmware
+    }
+
+    /// The (TMFX product id, DSP-software version word) pair for
+    /// the reverb generation law. On the UCX the version word is
+    /// the high byte of dump word `0x3f00` (the unit reports DSP
+    /// SW 26 as `0x3f00 = 0x1a00`); before any dump arrives it
+    /// holds the TMFX host constructor default 1000.
+    pub fn reverb_product_and_version(&self) -> (u32, u16) {
+        let product = match self.model {
+            Model::Ucx => 6,
+            Model::Uc => 3,
+        };
+        let version = self
+            .state_words
+            .get(&0x3f00)
+            .map(|word| (word >> 8) as u16)
+            .unwrap_or(1000);
+        (product, version)
+    }
+
+    /// Whether this unit speaks the current (15-name) reverb
+    /// generation. See [`crate::presets::reverb_fifteen_name_generation`].
+    pub fn reverb_fifteen_name(&self) -> bool {
+        let (product, version) = self.reverb_product_and_version();
+        crate::presets::reverb_fifteen_name_generation(product, version)
     }
 
     pub fn serial(&self) -> &str {
@@ -6867,6 +6896,10 @@ impl RmeDevice for Fireface {
 
     fn firmware_version(&self) -> Option<u32> {
         Some(self.firmware())
+    }
+
+    fn reverb_generation_key(&self) -> (u32, u16) {
+        self.reverb_product_and_version()
     }
 
     fn card_id(&self) -> Option<String> {
@@ -12919,6 +12952,29 @@ mod tests {
         assert_eq!(dev.outputs()[2].fx_return_db, -12.0);
         assert_eq!(dev.settings().reverb, Some(reverb));
         assert_eq!(dev.settings().echo, Some(echo));
+    }
+
+    #[test]
+    fn ucx_legacy_dsp_writes_reverb_type_unpermuted() {
+        let (mut dev, writes) = open(Model::Ucx);
+        // DSP SW 23 (dump word 0x3f00 = 0x1700): legacy generation.
+        dev.state_words.insert(0x3f00, 0x1700);
+        assert!(!dev.reverb_fifteen_name());
+        let mut reverb = Reverb::default();
+        reverb.kind = 4; // Envelope leaf; wire 12 in the current generation.
+        writes.lock().unwrap().clear();
+        dev.set_reverb(&reverb).unwrap();
+        {
+            let w = writes.lock().unwrap();
+            assert!(w.iter().any(|write| matches!(write, Write::Words(words) if words.contains(&(0x3c01, 4)))));
+        }
+        // DSP SW 25 flips the same leaf to wire 12.
+        dev.state_words.insert(0x3f00, 0x1900);
+        assert!(dev.reverb_fifteen_name());
+        writes.lock().unwrap().clear();
+        dev.set_reverb(&reverb).unwrap();
+        let w = writes.lock().unwrap();
+        assert!(w.iter().any(|write| matches!(write, Write::Words(words) if words.contains(&(0x3c01, 12)))));
     }
 
     #[test]
