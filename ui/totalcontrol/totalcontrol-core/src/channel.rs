@@ -111,7 +111,7 @@ pub struct InputChannel {
     /// Record-enable flag stored in the Remote channel block.
     #[serde(default)]
     pub record: bool,
-    /// Trim (T), dB on the master curve (-65..+6, see
+    /// Trim (T), dB on the master curve (-65..0, see
     /// `RmeDevice::set_trim`) — every hardware input has one (TotalMix
     /// shows a "T" button on all of them, analog and digital alike),
     /// unlike `gain` which only applies to Mic/Instrument. `set_trim`'s

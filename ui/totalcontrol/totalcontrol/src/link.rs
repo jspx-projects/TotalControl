@@ -1546,7 +1546,7 @@ pub(crate) fn dispatch_action(
         },
         "group_set_global" => {
             let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
-            let members: Vec<(u8, u16)> = request
+            let members: Vec<(u8, u16, i32)> = request
                 .params
                 .get("members")
                 .and_then(|v| v.as_array())
@@ -1557,6 +1557,7 @@ pub(crate) fn dispatch_action(
                             Some((
                                 a.first()?.as_u64()? as u8,
                                 a.get(1)?.as_u64()? as u16,
+                                a.get(2).and_then(|v| v.as_i64()).unwrap_or(-1) as i32,
                             ))
                         })
                         .collect()
@@ -1614,7 +1615,13 @@ pub(crate) fn dispatch_action(
                         .collect()
                 })
                 .unwrap_or_default();
-            match backend.lock().unwrap().group_set_members(text("kind"), slot, &members) {
+            let dest = request
+                .params
+                .get("dest")
+                .and_then(|v| v.as_i64())
+                .filter(|d| *d >= 0)
+                .map(|d| d as usize);
+            match backend.lock().unwrap().group_set_members(text("kind"), slot, &members, dest) {
                 Ok(changed) => {
                     applied_records(changed, Vec::new());
                     (AckOutcome::Applied, None, None, None, None)

@@ -973,6 +973,25 @@ impl DeviceHandle {
         }
     }
 
+    /// Set one Control Room Phones assignment (slot 1..4) by
+    /// internal pair. In TC mode the Mirror queues the Recorder
+    /// record on the service thread; direct backends keep the
+    /// assignment GUI-local.
+    pub fn set_phones_assignment(
+        &mut self,
+        slot: usize,
+        pair: Option<usize>,
+    ) -> Result<(), totalcontrol_core::Error> {
+        match self {
+            DeviceHandle::Mirror(m) => {
+                m.set_phones_assignment(slot, pair);
+                Ok(())
+            }
+            DeviceHandle::Recorder(rec) => rec.set_phones_assignment(slot, pair),
+            _ => Ok(()),
+        }
+    }
+
     /// Opens the first real hwdep device: a Fireface UC/UCX or a
     /// Babyface-classic.
     pub fn open_real() -> Option<Self> {
@@ -2349,7 +2368,7 @@ pub enum Message {
     GainKnobPosition(usize, u32),
     /// `true` = +4dBu, `false` = -10dBV.
     Sensitivity(usize, bool),
-    /// Trim in dB (-65..+6, see `RmeDevice::set_trim`) — `usize` is the
+    /// Trim in dB (-65..0, see `RmeDevice::set_trim`) — `usize` is the
     /// input index, same scale as every other Hardware Input, unlike
     /// `Gain` which is raw per-model hardware units.
     TrimChanged(ChannelId, f32),
@@ -5592,10 +5611,8 @@ pub fn apply_control_room_assignments(
     let phones: Vec<Option<usize>> = (1..=4)
         .map(|slot| state.assign.get(1 + slot).copied().flatten())
         .collect();
-    if let DeviceHandle::Recorder(rec) = &mut state.device {
-        for (i, pair) in phones.into_iter().enumerate() {
-            rec.set_phones_assignment(i + 1, pair)?;
-        }
+    for (i, pair) in phones.into_iter().enumerate() {
+        state.device.set_phones_assignment(i + 1, pair)?;
     }
     state
         .device
@@ -7322,9 +7339,10 @@ fn set_channel_solo(state: &mut TotalControl, cid: ChannelId, s: bool) {
     }
     if state.tc_client.is_some() {
         // Solo rides the cell flags of the destination this strip
-        // shows (the selected submix, or Main).  A linked pair
-        // flags both members, like Mute flags both.
-        let dest = effective_output(state);
+        // shows: its own target in Free mode, the selected submix
+        // (or Main) in Submix mode.  A linked pair flags both
+        // members, like Mute flags both.
+        let dest = strip_target_pair(state, cid).unwrap_or_else(|| effective_output(state));
         let _ = match cid {
             ChannelId::Input(ch) => {
                 let pair = ch / 2;
@@ -7561,6 +7579,16 @@ fn propagation_set(
         }
     }
     set.remove(&cid);
+    if link == sidebar::GroupLink::Fader {
+        // A linked partner moves with the origin's pair write;
+        // including it would apply the delta twice (pre-fix
+        // local double-move when both halves were members).
+        for partner in paired_channels(state, cid) {
+            if partner != cid {
+                set.remove(&partner);
+            }
+        }
+    }
     set
 }
 
@@ -7612,7 +7640,9 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
     // only to the mute/solo state a join sets.
     let joining = {
         let edit = state.group_edit.as_mut().unwrap();
-        let already = edit.pending.contains(&cid);
+        // Membership is pair-closed: a linked pair joins and
+        // leaves together, whichever half was clicked.
+        let already = paired.iter().any(|c| edit.pending.contains(c));
         let joining = !already;
         match link {
             sidebar::GroupLink::Solo if matches!(cid, ChannelId::Output(_)) => {
@@ -7649,20 +7679,24 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
         });
         if blocked {
             state.group_edit.as_mut().unwrap().pending.clear();
-            apply_group_edit(state, group, link, Vec::new(), false);
+            apply_group_edit(state, group, link, Vec::new(), false, None);
             return true;
         }
     }
     let pending = {
         let edit = state.group_edit.as_mut().unwrap();
         if joining {
-            edit.pending.push(cid);
+            for c in &paired {
+                if !edit.pending.contains(c) {
+                    edit.pending.push(*c);
+                }
+            }
         } else {
-            edit.pending.retain(|c| *c != cid);
+            edit.pending.retain(|c| !paired.contains(c));
         }
         edit.pending.clone()
     };
-    apply_group_edit(state, group, link, pending, false);
+    apply_group_edit(state, group, link, pending, false, Some(assignment_wire_dest(state, cid)));
     // Membership only: joining changes no mute/solo state (verified
     // against the TMFX host GUI: an edit click adds the membership,
     // the channel keeps its current mute state).  The global master
@@ -7681,10 +7715,13 @@ fn sync_temp_group(state: &mut TotalControl) {
     let members: Vec<serde_json::Value> = state
         .selected
         .iter()
-        .map(|c| match c {
-            ChannelId::Input(i) => serde_json::json!([0, i]),
-            ChannelId::Playback(i) => serde_json::json!([1, i]),
-            ChannelId::Output(i) => serde_json::json!([2, i]),
+        .map(|c| {
+            let dest = assignment_wire_dest(state, *c);
+            match c {
+                ChannelId::Input(i) => serde_json::json!([0, i, dest]),
+                ChannelId::Playback(i) => serde_json::json!([1, i, dest]),
+                ChannelId::Output(i) => serde_json::json!([2, i, dest]),
+            }
         })
         .collect();
     tc_action(
@@ -7746,12 +7783,34 @@ fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) 
 /// (`linked=true`): members take the group state, channels that left
 /// the membership lose it.  Suspending mid-session never rewrites a
 /// channel's individual record.
+/// The wire destination row a group assignment writes to: the
+/// strip's active submix destination (the reference producer
+/// writes the one cell at the strip's followed dest; Main is
+/// dest 0). Outputs ignore it server-side (fader property).
+fn assignment_wire_dest(state: &TotalControl, cid: ChannelId) -> i32 {
+    let pair = match cid {
+        ChannelId::Output(i) => i / 2,
+        _ => strip_target_pair(state, cid).unwrap_or(state.sel_out),
+    };
+    if pair == totalcontrol_link::addressing::MAIN_PAIR {
+        return 0;
+    }
+    let disp = state
+        .device
+        .output_display_order()
+        .iter()
+        .position(|&candidate| candidate == pair)
+        .unwrap_or(pair);
+    (2 + disp * 2) as i32
+}
+
 fn apply_group_edit(
     state: &mut TotalControl,
     group: usize,
     link: sidebar::GroupLink,
     members: Vec<ChannelId>,
     linked: bool,
+    dest: Option<i32>,
 ) {
     let kind = match link {
         sidebar::GroupLink::Mute => "mute",
@@ -7767,11 +7826,11 @@ fn apply_group_edit(
                 ChannelId::Output(i) => serde_json::json!([2, i]),
             })
             .collect();
-        tc_action(
-            state,
-            "group_set_members",
-            serde_json::json!({ "kind": kind, "slot": group, "members": members_json }),
-        );
+        let mut params = serde_json::json!({ "kind": kind, "slot": group, "members": members_json });
+        if let Some(dest) = dest {
+            params["dest"] = serde_json::json!(dest);
+        }
+        tc_action(state, "group_set_members", params);
         tc_action(
             state,
             "group_link",
@@ -7826,9 +7885,12 @@ fn apply_grouped_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v:
     }
     let old = channel_level(state, cid, out) * trim_factor(channel_trim(state, cid));
     let delta_db = vol_to_db(v) - vol_to_db(old);
-    set_channel_volume(state, cid, out, v);
-    notify_osc(state, OscOutbound::Volume(cid, out, v));
-    for sel in others {
+    // Compute every peer's target from the pre-move levels first:
+    // a peer write can move its linked partner's level through
+    // the pair write, and reading it back mid-loop would apply
+    // the delta twice.
+    let mut writes: Vec<(ChannelId, usize, f32)> = Vec::new();
+    for &sel in &others {
         // Hardware outputs carry their own index instead of a submix.
         // In Free mode every channel keeps its own target; in Submix the
         // one selected output is the shared target.
@@ -7837,10 +7899,18 @@ fn apply_grouped_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v:
             _ if state.routing_mode == RoutingMode::Free => {
                 strip_target_pair(state, sel).unwrap_or(out)
             }
+            // An output origin carries its channel index in `out`;
+            // source peers move at that output's pair.
+            _ if matches!(cid, ChannelId::Output(_)) => out / 2,
             _ => out,
         };
         let cur = channel_level(state, sel, peer_out) * trim_factor(channel_trim(state, sel));
         let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
+        writes.push((sel, peer_out, new_vol));
+    }
+    set_channel_volume(state, cid, out, v);
+    notify_osc(state, OscOutbound::Volume(cid, out, v));
+    for (sel, peer_out, new_vol) in writes {
         set_channel_volume(state, sel, peer_out, new_vol);
         notify_osc(state, OscOutbound::Volume(sel, peer_out, new_vol));
     }
@@ -8221,7 +8291,7 @@ fn global_eq_messages(cid: ChannelId, control: &crate::osc_global::EqControl) ->
             )]
         }
         crate::osc_global::EqControl::BandQ { band, q } if (1..=3).contains(band) => {
-            vec![Message::EqBandQ(cid, band - 1, q.clamp(0.05, 10.0))]
+            vec![Message::EqBandQ(cid, band - 1, q.clamp(0.7, 5.0))]
         }
         crate::osc_global::EqControl::BandType { band, kind } if (1..=3).contains(band) => {
             global_eq_type(band - 1, *kind)
@@ -12403,6 +12473,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         link,
                         edit.before.clone(),
                         edit.before_linked,
+                        None,
                     );
                 }
             } else if state.group_clearing {
@@ -12509,6 +12580,34 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
                 select_strip(state, cid);
                 return Task::none();
+            }
+            // Exclusive solo (host preference): soloing a strip
+            // clears every other strip's individual solo at the
+            // same destination, the reference setter's selector-7
+            // walk.  Group-propagated members of this press keep
+            // theirs (they are part of this solo action).
+            if s
+                && state.control_room.exclusive_solo_pfl
+                && !state.control_room.pfl_replaces_solo
+            {
+                let dest_pair =
+                    strip_target_pair(state, cid).unwrap_or_else(|| effective_output(state));
+                let keep = paired_channels(state, cid);
+                for other in all_channel_ids(state) {
+                    if matches!(other, ChannelId::Input(_) | ChannelId::Playback(_))
+                        && !keep.contains(&other)
+                        && strip_target_pair(state, other) == Some(dest_pair)
+                        && channel_is_soloed(state, other)
+                    {
+                        set_channel_solo(state, other, false);
+                        notify_osc(state, OscOutbound::Solo(other, false));
+                        let cleared = paired_channels(state, other);
+                        state
+                            .solo_master
+                            .members
+                            .retain(|c| !cleared.contains(c));
+                    }
+                }
             }
             // Same automatic group as mute, with the same pair handling.
             let targets = paired_channels(state, cid);
@@ -13472,23 +13571,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.last_activity = Instant::now();
         }
         Message::NudgeVolume(delta_db) => {
-            let targets: Vec<ChannelId> = match state.focus_channel {
-                Some(cid) => {
-                    let mut targets = vec![cid];
-                    targets.extend(temporary_group_peers(state, cid));
-                    targets
-                }
-                None => Vec::new(),
-            };
-            for cid in targets {
+            if let Some(cid) = state.focus_channel {
                 let out = match cid {
                     ChannelId::Output(_) => 0,
                     _ => state.sel_out,
                 };
                 let cur = channel_level(state, cid, out) * trim_factor(channel_trim(state, cid));
                 let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
-                set_channel_volume(state, cid, out, new_vol);
-                notify_osc(state, OscOutbound::Volume(cid, out, new_vol));
+                apply_grouped_volume(state, cid, out, new_vol);
             }
             state.last_activity = Instant::now();
         }
@@ -13508,25 +13598,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::Reset(cid, out, _default_vol) => {
             select_strip(state, cid);
-            let peers = temporary_group_peers(state, cid);
             // Double-click toggles between 0 dB (unity) and the bottom:
             // a fader already at unity goes all the way down, any other
-            // position returns to 0 dB.  Like a reset, every ganged peer
-            // snaps to the same absolute value, unlike a drag which
-            // preserves balance.
+            // position returns to 0 dB.  Like a drag it is a level
+            // write on the origin, so ganged peers (stored and
+            // temporary alike) follow by the same delta.
             let target = if (channel_level(state, cid, out) - 1.0).abs() < 1e-4 {
                 0.0
             } else {
                 1.0
             };
-            for sel in std::iter::once(cid).chain(peers) {
-                let peer_out = match sel {
-                    ChannelId::Output(i) => i,
-                    _ => out,
-                };
-                set_channel_volume(state, sel, peer_out, target);
-                notify_osc(state, OscOutbound::Volume(sel, peer_out, target));
-            }
+            apply_grouped_volume(state, cid, out, target);
             if state.drag_range.is_some_and(|(dc, _, _)| dc == cid) {
                 state.drag_range = None;
             }
@@ -13708,7 +13790,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         ChannelId::Output(i) => i,
                         _ => strip_target_pair(state, cid).unwrap_or(state.sel_out),
                     };
-                    set_channel_volume(state, cid, out, v);
+                    apply_grouped_volume(state, cid, out, v);
                 }
                 state.editing = None;
             }
@@ -15096,7 +15178,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             Some(edit) => {
                 log::debug!("groups: end edit, target {:?}", edit.target);
                 if let Some((group, link)) = edit.target {
-                    apply_group_edit(state, group, link, edit.pending, true);
+                    apply_group_edit(state, group, link, edit.pending, true, None);
                 }
             }
             None => {
@@ -15116,7 +15198,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // Moving to another storage place commits the one being
                 // filled, so a session can build F1, M1 and S1 in turn.
                 if let Some((group, previous)) = edit.target {
-                    apply_group_edit(state, group, previous, edit.pending, true);
+                    apply_group_edit(state, group, previous, edit.pending, true, None);
                 }
                 let seeded = state
                     .groups
@@ -15145,7 +15227,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     .get(idx)
                     .map(|g| g.members(link).clone())
                     .unwrap_or_default();
-                apply_group_edit(state, idx, link, current, false);
+                apply_group_edit(state, idx, link, current, false, None);
             } else if let Some(g) = state.groups.get_mut(idx) {
                 let on = match link {
                     sidebar::GroupLink::Mute => {
@@ -21232,8 +21314,9 @@ fn settings_popover(
         });
         col = col.push(settings_slot(gain, SETTINGS_ROW_KNOB, scale));
 
-        // Row 6 — width.  A mono input pair has no stereo image to widen.
-        let is_stereo = idx >= 4 || p.stereo_linked;
+        // Row 6 — width.  A mono input pair has no stereo image to widen;
+        // the device rejects width on unlinked inputs.
+        let is_stereo = p.stereo_linked;
         let width_knob = (caps.channel_width && is_stereo).then(|| {
             let modifiers = state.modifiers;
             let value = state.device.inputs()[idx].width;
@@ -21967,7 +22050,7 @@ fn dynamics_popover(
     )
 }
 
-/// The Trim flyout's content: a single knob, -65..+6 dB on the fader's
+/// The Trim flyout's content: a single knob, -65..0 dB on the fader's
 /// own master curve (see `RmeDevice::set_trim`). Every hardware input
 /// gets this trigger (`StripParams::has_trim`, unconditional — unlike
 /// Gain, which is Mic/Instrument-only), so unlike `eq_popover` there's
@@ -22842,7 +22925,7 @@ fn fx_param_row<'a>(cells: Vec<Element<'a, Message>>, scale: f32) -> Element<'a,
 
 /// A vertical volume slider for an FX section, spanning the first
 /// two knob rows: track, then the dB value and `volume` caption below
-/// it, as in TotalMix. `db` is in -30..+6 dB; the fader runs on linear
+/// it, as in TotalMix. `db` is in -65..+6 dB; the fader runs on linear
 /// amplitude 0..2 like the strip FX fader, at the trim fader's smaller
 /// body scale. The channel is orange only while the effect is on.
 /// Double-click does nothing: knob-style reset does not apply here.
@@ -22855,11 +22938,13 @@ fn fx_volume_slider<'a>(
     on_change: impl Fn(f32) -> Message + 'static,
 ) -> Element<'a, Message> {
     let on_change: std::rc::Rc<dyn Fn(f32) -> Message> = std::rc::Rc::new(on_change);
+    // The wire descriptor range is -65..+6 dB (step 0.5); the
+    // slider bottom is -65, not -30.
     let to_db = |v: f32| {
         if v <= 0.0 {
-            -30.0
+            -65.0
         } else {
-            (20.0 * v.log10()).clamp(-30.0, 6.0)
+            (20.0 * v.log10()).clamp(-65.0, 6.0)
         }
     };
     let press = on_change.clone();
@@ -27416,7 +27501,9 @@ mod tests {
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a, b]);
-        assert_eq!(state.groups[0].mute_members.len(), 2);
+        // Membership is pair-closed: both halves of each linked
+        // pair are members.
+        assert_eq!(state.groups[0].mute_members.len(), 4);
         assert!(state.groups[0].mute_linked);
 
         let _ = update(&mut state, Message::Mute(a, true));
@@ -27795,8 +27882,8 @@ mod tests {
         let _ = update(&mut state, Message::GroupEditToggle);
         assert_eq!(
             state.groups[0].mute_members,
-            vec![ChannelId::Output(0)],
-            "membership replaced by the output"
+            vec![ChannelId::Output(0), ChannelId::Output(1)],
+            "membership replaced by the output pair"
         );
     }
 
@@ -27929,9 +28016,13 @@ mod tests {
         );
         let _ = update(&mut state, Message::StripClicked(b));
         let _ = update(&mut state, Message::GroupEditToggle);
-        assert_eq!(state.groups[0].fader_members, vec![a]);
+        assert_eq!(
+            state.groups[0].fader_members,
+            vec![a, ChannelId::Input(1)],
+            "fader membership is pair-closed"
+        );
         assert!(state.groups[0].fader_linked);
-        assert_eq!(state.groups[1].mute_members, vec![b]);
+        assert_eq!(state.groups[1].mute_members, vec![b, ChannelId::Input(5)]);
         assert!(state.groups[1].mute_linked);
     }
 

@@ -202,12 +202,16 @@ pub trait Backend: Send {
     }
 
     /// Replace one group's membership.  Members are (family, mono index)
-    /// with family 0 input, 1 playback, 2 output.  Returns changed records.
+    /// with family 0 input, 1 playback, 2 output.  `dest` is the wire
+    /// destination row added source members' bits are written to
+    /// (None = backend's current submix destination).  Returns changed
+    /// records.
     fn group_set_members(
         &mut self,
         _kind: &str,
         _slot: u8,
         _members: &[(u8, u16)],
+        _dest: Option<usize>,
     ) -> Result<Vec<Record>, String> {
         Err("group membership is not supported by this backend".into())
     }
@@ -219,10 +223,12 @@ pub trait Backend: Send {
     }
 
     /// Replace the free (shift-click) fader group membership and gate;
-    /// the returned records are the served-state diff.
+    /// members are (family, mono index, wire dest or -1 for the
+    /// backend's current submix dest).  The returned records are the
+    /// served-state diff.
     fn set_global_fader_group(
         &mut self,
-        _members: &[(u8, u16)],
+        _members: &[(u8, u16, i32)],
         _on: bool,
     ) -> Result<Vec<Record>, String> {
         Err("global fader group is not supported by this backend".into())
