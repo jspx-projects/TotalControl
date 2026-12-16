@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use crate::backend::Backend;
 use crate::mismatch::{Answer, Slot as MismatchSlot};
 use crate::remote_session::RemoteSessions;
-use crate::tcs_settings::{Settings as TcsSettings, StartupSync};
+use crate::tcs_settings::Settings as TcsSettings;
 use totalcontrol_core::audio_path::{self, PcmOwner};
 use totalcontrol_core::pw_clock;
 
@@ -690,29 +690,20 @@ fn respond(
             .unwrap_or("");
         match Answer::parse(choice) {
             Some(answer) => {
-                let always_policy = match answer {
-                    Answer::AlwaysTotalControl => Some(StartupSync::TotalControl),
-                    _ => None,
-                };
-                if let Some(policy) = always_policy {
-                    if let Some(pending) = &pending {
-                        if let Ok(mut settings) = settings.lock() {
-                            // The always choice persists for the pending
-                            // question's group.
-                            match pending.group {
-                                Some(crate::mismatch::Group::Mixer) => {
-                                    settings.set_policy_mixer(&pending.unit_key, policy)
-                                }
-                                _ => settings.set_policy(&pending.unit_key, policy),
-                            }
-                            if let Err(error) = settings.save() {
-                                log::warn!("tcs settings write failed: {error}");
-                            }
-                        }
-                    }
-                }
-                match mismatch.answer(answer) {
-                    Ok(()) => json!({"ok": true}),
+                // The answer names the question instance read above. The
+                // slot refuses a stale generation, and the open transition
+                // persists an accepted `always` policy only after applying
+                // it, so a refused answer changes no policy.
+                let generation = pending.as_ref().map(|pending| pending.generation);
+                let accepted = generation
+                    .map(|generation| mismatch.answer(answer, generation))
+                    .transpose();
+                match accepted {
+                    Ok(Some(())) => json!({"ok": true}),
+                    Ok(None) => json!({
+                        "ok": false,
+                        "error": "no startup mismatch is pending",
+                    }),
                     Err(error) => json!({"ok": false, "error": error}),
                 }
             }
@@ -1142,7 +1133,10 @@ mod tests {
     }
 
     #[test]
-    fn an_always_answer_stores_the_per_unit_policy() {
+    fn a_settings_answer_is_accepted_without_storing_the_policy() {
+        // The settings socket only delivers the answer. The open
+        // transition persists an accepted `always` policy when it applies
+        // the answer, so a refused or superseded answer stores nothing.
         let _config = TempConfig::new("always");
         use crate::mismatch::{Pending};
         let slot = mismatch();
@@ -1169,8 +1163,12 @@ mod tests {
         );
         assert_eq!(answer["ok"], serde_json::json!(true));
         assert_eq!(
+            slot.wait_answer(std::time::Duration::from_millis(1)),
+            Some(crate::mismatch::Answer::AlwaysTotalControl)
+        );
+        assert_eq!(
             settings.lock().unwrap().policy("Fireface-UCX-unit"),
-            StartupSync::TotalControl
+            StartupSync::Ask
         );
     }
 
