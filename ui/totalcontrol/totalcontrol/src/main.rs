@@ -1005,15 +1005,17 @@ fn open_core_unit(
     // The pre-connect capture is the first thing after the open and before
     // any state write.  The UCX is asked for its stored state here.
     let pre_connect = device.capture_pre_connect()?;
-    let pre_connect = match pre_connect {
-        Some((words, true)) => Some(words),
+    // An attempted-but-incomplete dump differs from an unsupported
+    // capture (mock backend): only the former may abort a default write.
+    let (pre_connect, dump_incomplete) = match pre_connect {
+        Some((words, true)) => (Some(words), false),
         Some((_, false)) => {
             log::warn!(
                 "the startup state dump was incomplete; the startup comparison is skipped"
             );
-            None
+            (None, true)
         }
-        None => None,
+        None => (None, false),
     };
     if let Some(words) = &pre_connect {
         let dump = totalcontrol_core::fireface::UcxDump::new(words.clone());
@@ -1101,6 +1103,10 @@ fn open_core_unit(
     let mut recovered = false;
     let mut adopted = false;
     let mut sync_error = None;
+    // A device write that was not confirmed. The persisted TCS-state
+    // would then hold requested rather than actual device state, so the
+    // startup save is skipped while the difference stays visible.
+    let mut write_failed = false;
     let changed = if unit_model == totalcontrol_core::fireface::device::Model::Ucx {
         loop {
             let comparison = match pre_connect.clone() {
@@ -1143,8 +1149,17 @@ fn open_core_unit(
                         load_clean(&*backend)?;
                         break changed;
                     }
-                    // No dump: the unit has no readable state.  Write the
-                    // loaded TCS-state, as the UC path does.
+                    // No dump: the unit has no readable state to compare.
+                    // A loaded TCS-state is written, as the UC path does.
+                    // The default state is never written without a
+                    // comparison: abort and let the retry capture again.
+                    if dump_incomplete && matches!(source, StateSource::Default) {
+                        return Err(format!(
+                            "the startup dump for {opened_name} is incomplete \
+                             and no TCS-state exists; refusing to write the \
+                             default state without a comparison"
+                        ));
+                    }
                     backend.reseed_dump_volumes();
                     let changed = backend.load_live_state(&blob)?;
                     load_clean(&*backend)?;
@@ -1182,19 +1197,16 @@ fn open_core_unit(
                 load_clean(&*backend)?;
                 changed
             }
-            Err(error) if seed.is_none() => {
-                log::warn!(
-                    "state: {} could not be loaded: {error}; using the default TCS-state",
-                    source.label()
-                );
-                apply_default_state(&mut *backend);
-                recovered = true;
-                Vec::new()
-            }
             Err(error) => {
+                // A load failure aborts the open. Falling back to the
+                // default TCS-state here would write Total Reset to the
+                // unit and replace the saved state file after what may
+                // be a transient device read error (for example a short
+                // 0x17 read). The file stays untouched; the supervisor
+                // retries the open.
                 return Err(format!(
-                    "cannot load state {}: {error}",
-                    seed.expect("seed is present").display()
+                    "cannot load state from {}: {error}",
+                    source.label()
                 ));
             }
         }
@@ -1210,6 +1222,7 @@ fn open_core_unit(
         totalcontrol::mixer_model::WriteOutcome::Acked
             | totalcontrol::mixer_model::WriteOutcome::Confirmed
     ) {
+        write_failed = true;
         sync_error = Some(format!(
             "the full mixer write was not acknowledged: {write_outcome:?}"
         ));
@@ -1217,6 +1230,7 @@ fn open_core_unit(
     // The control-I/O writer is asynchronous.  Confirm the device holds the
     // queued state before comparing it or advertising it.
     if let Err(error) = backend.flush_writes() {
+        write_failed = true;
         let text = format!("control-I/O writes did not drain: {error}");
         log::warn!("{text}");
         if sync_error.is_none() {
@@ -1226,6 +1240,10 @@ fn open_core_unit(
     // The driver no longer writes the device-owned options or reference
     // levels.  Re-apply the TCS device section after the driver has connected.
     if let Err(error) = apply_device_settings(&mut *backend) {
+        // Not a save blocker: this writes back the values read from the
+        // device at open, so the persisted device section stays truthful
+        // even when a backend rejects the write-back. A following flush
+        // failure (writes queued but not drained) does block the save.
         let text = format!("device settings re-apply failed: {error}");
         warn!("{text}");
         if sync_error.is_none() {
@@ -1233,6 +1251,7 @@ fn open_core_unit(
         }
     }
     if let Err(error) = backend.flush_writes() {
+        write_failed = true;
         let text = format!("device settings writes did not drain: {error}");
         warn!("{text}");
         if sync_error.is_none() {
@@ -1251,7 +1270,12 @@ fn open_core_unit(
             sync_error = Some(text);
         }
     }
-    if source.needs_write()
+    if write_failed {
+        log::warn!(
+            "state: not saving {} because device writes were not confirmed",
+            state_path.display()
+        );
+    } else if source.needs_write()
         || recovered
         || adopted
         || unit_model == totalcontrol_core::fireface::device::Model::Ucx
@@ -3049,8 +3073,10 @@ mod presence_tests {
         let waiting = Arc::new(slot);
         let answers = Arc::clone(&waiting);
         let answer = std::thread::spawn(move || loop {
-            if answers.current().is_some() {
-                answers.answer(Answer::Device).expect("answer");
+            if let Some(pending) = answers.current() {
+                answers
+                    .answer(Answer::Device, pending.generation)
+                    .expect("answer");
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
@@ -3071,6 +3097,45 @@ mod presence_tests {
         let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
         restored.load_live_state(&document).expect("load");
         assert_eq!(restored.device().inputs()[0].gain, Some(0));
+    }
+
+    #[test]
+    fn an_always_answer_stores_the_policy_only_when_applied() {
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        source.device_mut().set_gain(0, 12).expect("set gain");
+        let state = source.persist_live_state();
+        let mut words = std::collections::HashMap::new();
+        words.insert(0x0007, 0);
+        let mut comparison =
+            UcxComparison::new_with_dump(Model::Ucx, &state, words).expect("comparison");
+        let waiting = Arc::new(MismatchSlot::new());
+        let answers = Arc::clone(&waiting);
+        let settings = Arc::new(Mutex::new(TcsSettings::default()));
+        let answer = std::thread::spawn(move || loop {
+            if let Some(pending) = answers.current() {
+                answers
+                    .answer(Answer::AlwaysTotalControl, pending.generation)
+                    .expect("answer");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+        apply_ucx_choice(
+            &mut comparison,
+            &waiting,
+            None,
+            StartupSync::Ask,
+            "key",
+            "Fireface UCX",
+            "unit",
+            &settings,
+        )
+        .expect("choice");
+        answer.join().expect("answer thread");
+        assert_eq!(
+            settings.lock().unwrap().policy("key"),
+            StartupSync::TotalControl
+        );
     }
 
     #[test]

@@ -826,7 +826,7 @@ impl Device {
                 }
                 let words = device.connect_capture_words();
                 let complete =
-                    words.len() > 1500 && words.contains_key(&0x3d46);
+                    totalcontrol_core::fireface::device::dump_is_complete(&words);
                 Ok(Some((words, complete)))
             }
         }
@@ -7861,7 +7861,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             std::thread::sleep(Duration::from_millis(5));
         }
         let words = self.device.connect_capture_words();
-        let complete = words.len() > 1500 && words.contains_key(&0x3d46);
+        let complete =
+            totalcontrol_core::fireface::device::dump_is_complete(&words);
         Ok(Some((words, complete)))
     }
 
