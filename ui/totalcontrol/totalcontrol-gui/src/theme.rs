@@ -1414,7 +1414,13 @@ pub fn scrollable(
         background: Some(Background::Color(Color::TRANSPARENT)),
         border: Border::default(),
         scroller: Scroller {
-            background: Background::Color(if active { FADER } else { border() }),
+            background: Background::Color(if active {
+                FADER
+            } else {
+                // Visible at rest: the window scrollbars stand at the
+                // border between the windows and must read there.
+                blend(border(), FADER, 0.45)
+            }),
             border: Border {
                 radius: RADIUS_SM.into(),
                 ..Border::default()

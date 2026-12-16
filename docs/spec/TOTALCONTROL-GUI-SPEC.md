@@ -50,6 +50,24 @@ the window narrows. Its default width is 140 px; it accepts resizing and has
 its own collapse toggle at the bottom-right corner, below the panels. The
 column carries no title.
 
+The window has two regions with separate scales, scrollbars and resizing.
+The left window holds the top bar, the mixer rows, the FX slideout and the
+Control Room; one scale drives all of it. The right window is the control
+strip alone, at its own scale. The left window's vertical scrollbar stands
+at its right border, between the two windows, over the window's full height
+below the top bar. Its horizontal scrollbar appears only when the mixer
+content is wider than the window, and it scrolls the mixer channels only:
+the FX column and the Control Room stay right-aligned in the left window at
+every horizontal scroll position, sliding over the strips when the window
+is too narrow for both. Vertically, the FX column and the Control Room
+ride the left window's vertical scroll: the FX column stays over the two
+source rows and the Control Room stays in the hardware outputs row,
+sliding up out of view when the mixer scrolls past them. The
+`Quick` view follows the same arrangement with its single input and output
+strips. The control strip never scrolls horizontally; it scrolls
+vertically, with its scrollbar at its right edge, only while expanded and
+only when its content is taller than the window.
+
 The global row is `M`, `S`/`F`, `F`.
 
 The left button is the **Mute master**. Membership is automatic: every channel
@@ -127,7 +145,8 @@ colour; the global fader group tints them yellow while it is ganged.
 The Control Room closes the Hardware Outputs row, flush with the mixer's right
 edge. When the row cannot hold both, the Control Room stays on top and covers
 the right-hand output strips and the `HARDWARE OUTPUTS` title; the page does
-not widen to push the Control Room out of view.
+not widen to push the Control Room out of view. Vertically it rides the left
+window's scroll, always in its output row.
 
 The device card reads:
 

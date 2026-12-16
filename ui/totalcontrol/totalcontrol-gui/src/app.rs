@@ -15824,7 +15824,7 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     let now = Instant::now();
     let fx_width = fx_slot(state, now);
     let (content, fx_cr_block) = match state.view {
-        View::Quick => (quick_view(state), None),
+        View::Quick => quick_view(state, fx_width),
         View::Mixer => mixer_view(state, fx_width),
         View::Matrix => (matrix_view(state), None),
     };
@@ -15848,7 +15848,14 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     // to the control strip: stacked over the content's right edge, it
     // slides over the strips when the window is too narrow for both,
     // and its parts never overlap each other. The block's background
-    // is opaque, so no strip shows through its empty parts.
+    // is opaque, so no strip shows through its empty parts. It is
+    // right-aligned in the left window at every horizontal scroll
+    // position (the horizontal scrollbar moves the strips under it),
+    // and it rides the vertical scroll: offset by the page's scroll
+    // offset so the Control Room stays in its output row and the FX
+    // column stays over the two source rows, sliding up out of view
+    // when the mixer scrolls past them. The wrapper clips at the
+    // left window's bounds.
     let content: Element<'_, Message> = match fx_cr_block {
         Some(block) => stack![
             content,
@@ -15857,6 +15864,11 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
                 .height(Length::Fill)
                 .align_x(iced::Alignment::End)
                 .align_y(iced::Alignment::Start)
+                .padding(iced::Padding {
+                    top: -state.workspace_scroll.1,
+                    ..iced::Padding::ZERO
+                })
+                .clip(true)
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -15872,16 +15884,10 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     let main = main.width(Length::Fill).height(Length::Fill);
     // TotalMix's own order across the window: mixer, FX column, control
-    // strip. The mixer view stacks its right block over the content;
-    // the quick view keeps the standalone FX column beside the view.
-    // The matrix view shows neither FX nor Control Room.
-    let mut parts = row![main];
-    if state.view == View::Quick {
-        if let Some(width) = fx_width {
-            let top_offset = theme::TOP_BAR_H * state.ui_scale + theme::SPACE_LG;
-            parts = parts.push(fx_column(state, width, top_offset));
-        }
-    }
+    // strip. Both the mixer and quick views stack their right block
+    // (FX, and the Control Room in the mixer) over the content; the
+    // matrix view shows neither FX nor Control Room.
+    let parts = row![main];
     let mut base: Element<'_, Message> = parts
         .push(sidebar::sidebar(state))
         .width(Length::Fill)
@@ -24891,12 +24897,15 @@ fn mixer_view(
                 .into()
         })
     } else if cr_in_block {
-        // The Control Room layer never moves: it sits at its aligned
-        // place (below the FX column's height) at a constant block
-        // width.  The FX column is an overlay layer above it,
-        // right-aligned, sliding out towards the left on open and
-        // back in towards the control strip on close.  Backgrounds
-        // stay behind each layer's own contents only.
+        // The Control Room layer sits at its aligned place (below
+        // the FX column's height) at a constant block width; the
+        // whole block rides the page's vertical scroll in
+        // `view_inner`, so the Control Room stays in its output row
+        // and the FX column over the source rows.  The FX column is
+        // an overlay layer above it, right-aligned, sliding out
+        // towards the left on open and back in towards the control
+        // strip on close.  Backgrounds stay behind each layer's own
+        // contents only.
         let cr_header = container(section_header("CONTROL ROOM", scale))
             .width(Length::Fixed(cr_w));
         let cr_col = column![cr_header, control_room_panel(state, scale, anim_now)]
@@ -25264,7 +25273,10 @@ fn quick_block<'a>(
     column![head, body].spacing(gap).into()
 }
 
-fn quick_view(state: &TotalControl) -> Element<'_, Message> {
+fn quick_view(
+    state: &TotalControl,
+    fx_width: Option<f32>,
+) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
     let scale = state.ui_scale;
     let options = quick_channel_options(state);
     let labels: Vec<String> = options.iter().map(|(_, l)| l.clone()).collect();
@@ -25435,15 +25447,30 @@ fn quick_view(state: &TotalControl) -> Element<'_, Message> {
         }
     });
 
-    mouse_area(
-        container(content)
-            .style(theme::root)
-            .padding([theme::SPACE_LG, theme::SPACE_XL])
-            .width(Length::Fill)
-            .height(Length::Fill),
+    // The FX column rides over the quick page's right edge exactly
+    // as in the mixer view (same block, same scroll tracking in
+    // `view_inner`); the quick page's own scrollable does not report
+    // the workspace offset, so the block stays at the top here.
+    let fx_block = fx_width
+        .filter(|w| *w > 0.5 && state.device.capabilities().fx)
+        .map(|width| {
+            container(fx_column(state, width, theme::SPACE_LG))
+                .clip(true)
+                .style(theme::root)
+                .into()
+        });
+    (
+        mouse_area(
+            container(content)
+                .style(theme::root)
+                .padding([theme::SPACE_LG, theme::SPACE_XL])
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .on_press(Message::ClearSelection)
+        .into(),
+        fx_block,
     )
-    .on_press(Message::ClearSelection)
-    .into()
 }
 
 #[cfg(test)]
@@ -30265,7 +30292,7 @@ mod tests {
         assert_eq!(state.pending_flyout, None);
         assert!(state.flyout_open.is_empty());
         assert!(state.sel_out < state.device.output_pair_count());
-        let _ = super::quick_view(&state);
+        let _ = super::quick_view(&state, None);
     }
 
     #[test]
