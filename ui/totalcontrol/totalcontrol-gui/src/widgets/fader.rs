@@ -592,6 +592,11 @@ pub struct State {
     /// (the pointer moves) or a group click (it is released in place):
     /// `(press y, value under the press)`.
     pending_shift: Option<(f32, f32, Instant)>,
+    /// A second press inside the double-click window, held until it
+    /// either becomes a drag (the pointer moves) or a reset (released
+    /// in place): `(press y, press instant)`.  Firing the reset on
+    /// the press itself made a quick re-grab to drag jump the fader.
+    pending_double: Option<(f32, Instant)>,
     /// Last cursor Y seen during an active drag. Each move applies the
     /// delta since this point (scaled by `FINE_SENSITIVITY` while Shift is
     /// held) rather than an absolute cursor-to-value mapping, and is
@@ -719,12 +724,12 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     .is_some_and(|t| now.duration_since(t) < DOUBLE_CLICK);
 
                 if is_double {
-                    state.dragging = false;
+                    // Held, not fired: a re-grab that turns into a
+                    // drag must not jump.  The reset publishes only
+                    // if the press is released in place (below).
                     state.last_click = None;
-                    state.drag_pos = None;
-                    state.drag_t = None;
-                    state.last_drag_move = None;
-                    return Some(canvas::Action::publish((self.on_reset)()).and_capture());
+                    state.pending_double = Some((pos.y, now));
+                    return Some(canvas::Action::capture());
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
@@ -740,6 +745,24 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let Some((press_y, press_at)) = state.pending_double {
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_double = None;
+                        return Some(canvas::Action::capture());
+                    }
+                    let pos = cursor.land().position()?;
+                    if (pos.y - press_y).abs() < SHIFT_DRAG_PX * self.scale {
+                        return Some(canvas::Action::capture());
+                    }
+                    // The pointer moved: a re-grab to drag, starting
+                    // from the value under the press.  Fall through to
+                    // the ordinary drag handling below.
+                    state.pending_double = None;
+                    state.dragging = true;
+                    state.last_drag_move = Some(Instant::now());
+                    state.drag_pos = Some(press_y);
+                    state.drag_t = Some(vol_to_t(self.value));
+                }
                 if let Some((press_y, press_value, press_at)) = state.pending_shift {
                     // A shift press whose release was lost must not
                     // convert a later plain hover into a fine drag from
@@ -804,6 +827,14 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 Some(canvas::Action::publish((self.on_drag)(t_to_vol(t))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if state.pending_double.take().is_some() {
+                    // Released in place: the double-click reset.
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::publish((self.on_reset)()).and_capture());
+                }
                 if state.pending_shift.take().is_some() {
                     // Released in place: a Shift+click, the group gesture.
                     // Clear any drag state too: a release that ends a
@@ -924,6 +955,11 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 if let Some((_, _, press_at)) = state.pending_shift {
                     if press_at.elapsed() > Duration::from_millis(400) {
                         state.pending_shift = None;
+                    }
+                }
+                if let Some((_, press_at)) = state.pending_double {
+                    if press_at.elapsed() > Duration::from_millis(400) {
+                        state.pending_double = None;
                     }
                 }
                 let mut bus_live = false;
@@ -1657,10 +1693,12 @@ fn draw_track(
             cap_radius.into(),
         )
     });
-    let body_color = if dragging {
-        Color::from_rgb8(0xf0, 0xf1, 0xf4)
-    } else {
-        cap_tint.unwrap_or(theme::FADER)
+    // A group-tinted cap keeps its colour while dragging; only the
+    // plain cap flashes white under the pointer.
+    let body_color = match cap_tint {
+        Some(tint) => tint,
+        None if dragging => Color::from_rgb8(0xf0, 0xf1, 0xf4),
+        None => theme::FADER,
     };
     frame.fill(&body, body_color);
 

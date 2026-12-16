@@ -31,7 +31,10 @@ use crate::widgets::pause_mark::pause_mark;
 /// use the same value, so a slideout always matches the channel beside it.
 pub(crate) const STRIP_H: f32 = 350.0;
 
-const SETTINGS_GLYPH: f32 = 16.0;
+const SETTINGS_GLYPH: f32 = 17.0;
+/// Tab glyph size for the Trim/EQ/Dynamics slideout tabs, just under
+/// the gear, at `scale == 1.0`.
+const TAB_GLYPH: f32 = 15.0;
 /// Width of a full channel strip at `scale == 1.0`.
 ///
 /// The 78 px content box splits into a 55 px fader canvas and a 20 px tab
@@ -1495,7 +1498,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[0].width,
             faces[0].width,
             tabs[0].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[0].width, tabs[0].height)
@@ -1533,7 +1536,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[2].width,
             faces[2].width,
             tabs[2].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[2].width, tabs[2].height)
@@ -1554,7 +1557,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[3].width,
             faces[3].width,
             tabs[3].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[3].width, tabs[3].height)

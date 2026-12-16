@@ -51,8 +51,8 @@ pub const DEFAULT_WIDTH: f32 = 170.0;
 pub const COLLAPSED_WIDTH: f32 = 34.0;
 /// The panel toggle's hit box, at scale 1 — the same in both states, so
 /// the button never moves when it is pressed.
-const TOGGLE_W: f32 = 26.0;
-const TOGGLE_H: f32 = 22.0;
+const TOGGLE_W: f32 = 30.0;
+const TOGGLE_H: f32 = 25.0;
 
 /// Left indent of a panel's *content*, so it sits under the panel header's
 /// label rather than under its accent tick — the one bit of inset the
@@ -258,7 +258,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
             // The device card is folded away with the panel; its settings
             // stay one click off.
             hint(
-                button(centered_label_fixed("\u{2699}", theme::TEXT_MD * scale))
+                button(centered_label_fixed("\u{2699}", 15.0 * scale))
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
@@ -306,9 +306,6 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     if in_matrix {
         col = col.push(mono_mode_row(state, scale));
     }
-    if state.device.capabilities().fx && !in_matrix {
-        col = col.push(fx_row(state, scale));
-    }
     if !in_matrix {
         col = col.push(panel(options_panel(state, scale), scale));
     }
@@ -339,19 +336,25 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    // The fold toggle sits fixed at the very bottom-right, below the
-    // scrollable column: always reachable without scrolling the panels.
+    // Show FX and the fold toggle sit fixed at the very bottom, below
+    // the scrollable column: always reachable without scrolling the
+    // panels, the toggle at the bottom-right corner.
+    let mut foot = row![];
+    if state.device.capabilities().fx && !in_matrix {
+        foot = foot.push(fx_row(state, scale));
+    }
+    let foot = foot
+        .push(iced::widget::Space::new().width(Length::Fill))
+        .push(panel_toggle(true, scale));
     let body = column![
         content,
-        row![
-            iced::widget::Space::new().width(Length::Fill),
-            panel_toggle(true, scale),
-        ]
-        .padding(iced::Padding {
-            right: theme::SPACE_MD * scale,
-            bottom: theme::SPACE_MD * scale,
-            ..iced::Padding::ZERO
-        }),
+        container(foot)
+            .width(Length::Fill)
+            .padding(iced::Padding {
+                right: theme::SPACE_MD * scale,
+                bottom: theme::SPACE_MD * scale,
+                ..iced::Padding::ZERO
+            }),
     ]
     .height(Length::Fill);
 
@@ -469,7 +472,7 @@ fn device_chip(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
                     text("\u{2699}")
-                        .size(theme::TEXT_MD * scale)
+                        .size(15.0 * scale)
                         .color(if state.connected {
                             theme::text_sec()
                         } else {
@@ -716,7 +719,6 @@ fn fx_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             .label("Show FX")
             .text_size(theme::TEXT_SM * scale)
             .style(theme::checkbox)
-            .width(Length::Fill)
             .on_toggle(|_| Message::ToggleFxPanel),
         if open {
             "Hide the Reverb and Echo panel"
@@ -770,7 +772,7 @@ fn panel_header(label: &str, open: bool, on_toggle: Message, scale: f32) -> Elem
             iced::widget::rule::horizontal(1),
             // No color of its own: it takes `header_button`'s, which is
             // what lights up under the cursor.
-            text(if open { "\u{25BE}" } else { "\u{25B8}" }).size(theme::TEXT_XS * scale),
+            text(if open { "\u{25BE}" } else { "\u{25B8}" }).size(theme::TEXT_MD * scale),
         ]
         .spacing(theme::SPACE_SM * scale)
         .align_y(iced::Alignment::Center)
@@ -1192,26 +1194,63 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         let cell = |linked: bool,
                     colour: iced::Color,
                     label: String,
-                    link: GroupLink|
+                    link: GroupLink,
+                    exists: bool|
          -> Element<'_, Message> {
             let is_target = target == Some((i, link));
             let flashing = (state.group_edit.is_some()
                 && (target.is_none() || is_target))
                 || state.group_clearing;
             let lit = if flashing { state.group_flash } else { linked };
-            button(centered_label_wide(label, theme::TEXT_SM * scale))
-                .padding(theme::SPACE_TIGHT * scale)
+            // A created group carries a small line at the foot of its
+            // cell in the group colour, engaged or not (as on the
+            // RME Remote's Groups card), so an existing-but-off group
+            // reads differently from an empty place.
+            let underline = container(iced::widget::Space::new())
                 .width(Length::Fill)
-                .height(SLOT_BTN_H * scale)
-                .style(theme::toggle_button(lit, colour))
-                .on_press(Message::GroupLinkToggle(i, link))
-                .into()
+                .height(Length::Fixed(2.0 * scale))
+                .style(move |_theme: &iced::Theme| container::Style {
+                    background: Some(iced::Background::Color(if exists {
+                        colour
+                    } else {
+                        iced::Color::TRANSPARENT
+                    })),
+                    ..container::Style::default()
+                });
+            button(column![
+                centered_label_wide(label, theme::TEXT_SM * scale),
+                underline,
+            ])
+            .padding(theme::SPACE_TIGHT * scale)
+            .width(Length::Fill)
+            .height(SLOT_BTN_H * scale)
+            .style(theme::toggle_button(lit, colour))
+            .on_press(Message::GroupLinkToggle(i, link))
+            .into()
         };
         body = body.push(
             row![
-                cell(g.mute_linked, theme::group_mute(), format!("M{}", i + 1), GroupLink::Mute),
-                cell(g.solo_linked, theme::group_solo(), format!("S{}", i + 1), GroupLink::Solo),
-                cell(g.fader_linked, theme::group_fader(i), format!("{}", i + 1), GroupLink::Fader),
+                cell(
+                    g.mute_linked,
+                    theme::group_mute(),
+                    format!("M{}", i + 1),
+                    GroupLink::Mute,
+                    !g.mute_members.is_empty(),
+                ),
+                cell(
+                    g.solo_linked,
+                    theme::group_solo(),
+                    format!("S{}", i + 1),
+                    GroupLink::Solo,
+                    !g.solo_members.is_empty(),
+                ),
+                cell(
+                    g.fader_linked,
+                    theme::group_fader(i),
+                    format!("{}", i + 1),
+                    GroupLink::Fader,
+                    !g.fader_members.is_empty(),
+                ),
             ]
             .spacing(theme::SPACE_TIGHT * scale),
         );
