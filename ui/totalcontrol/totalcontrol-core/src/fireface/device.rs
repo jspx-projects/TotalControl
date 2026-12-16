@@ -4149,7 +4149,7 @@ impl Fireface {
     }
 
     fn apply_ucx_dump_links(&mut self) {
-        if self.model != Model::Ucx || self.pre_connect_words.len() < 1500 {
+        if self.model != Model::Ucx || !dump_is_complete(&self.pre_connect_words) {
             return;
         }
         for pair in 0..9 {
@@ -5379,7 +5379,7 @@ impl Fireface {
                 self.settings.speaker_b = value != 0;
             }
             self.record_ucx_readable_word(addr, value);
-            if addr == 0x3d46 && self.state_words.len() > 1500 {
+            if addr == 0x3d46 && dump_is_complete(&self.state_words) {
                 self.finish_startup_dump();
             }
             return;
@@ -6878,6 +6878,18 @@ impl Fireface {
     }
 }
 
+/// Whether a captured UCX state dump is complete enough to compare
+/// and seed from. One criterion for every startup consumer.
+///
+/// Heuristic, not a protocol law: complete dumps observed on the
+/// unit carry over 1500 words and end with the global word `0x3d46`
+/// present. The exact terminal rule is an open item (E12); until it
+/// is decoded, a dump failing this test is treated as absent rather
+/// than partially trusted.
+pub fn dump_is_complete(words: &std::collections::HashMap<u16, u16>) -> bool {
+    words.len() > 1500 && words.contains_key(&0x3d46)
+}
+
 impl RmeDevice for Fireface {
     fn flush_control_writes(&self) -> Result<(), Error> {
         match &self.async_writer {
@@ -7026,7 +7038,7 @@ impl RmeDevice for Fireface {
         // default: silence.  Reporting only the present words
         // would leave absent outputs at whatever the persisted
         // state seeded them with (0 dB), so fill the gaps.
-        if self.pre_connect_words.len() < 1500 {
+        if !dump_is_complete(&self.pre_connect_words) {
             return Vec::new();
         }
         let present: std::collections::HashMap<usize, f32> = self
@@ -7039,7 +7051,7 @@ impl RmeDevice for Fireface {
     }
 
     fn dump_input_gains(&self) -> Vec<(usize, u32)> {
-        if self.pre_connect_words.len() < 1500 {
+        if !dump_is_complete(&self.pre_connect_words) {
             return Vec::new();
         }
         self.readable_state()
@@ -10653,6 +10665,7 @@ mod tests {
         for word in 0..1501u16 {
             dev.pre_connect_words.insert(word, 1);
         }
+        dev.pre_connect_words.insert(0x3d46, 1);
         dev.pre_connect_words.insert(0x1804, 0); // phones output split
         dev.pre_connect_words.insert(0x0002, 0); // input 1/2 split
         dev.apply_ucx_dump_links();
@@ -12308,6 +12321,18 @@ mod tests {
         assert!(!dev.startup_dump_pending);
         assert!(dev.pre_connect_words.contains_key(&0x3d46));
         assert_eq!(dev.inputs()[0].gain, before);
+    }
+
+    #[test]
+    fn a_dump_is_complete_only_with_the_sentinel_and_enough_words() {
+        let mut words: std::collections::HashMap<u16, u16> =
+            (0..1600).map(|addr| (addr, 0)).collect();
+        assert!(!dump_is_complete(&words));
+        words.insert(0x3d46, 0);
+        assert!(dump_is_complete(&words));
+        let short: std::collections::HashMap<u16, u16> =
+            [(0x3d46, 0)].into_iter().collect();
+        assert!(!dump_is_complete(&short));
     }
 
     #[test]
