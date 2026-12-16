@@ -2266,8 +2266,16 @@ pub enum Message {
     /// The window gained or lost focus; background-disable remotes
     /// suspend while it is unfocused.
     WindowFocus(bool),
-    /// The page's scroll offset changed.
-    WorkspaceScrolled(f32, f32),
+    /// The page's scroll offset changed, with viewport and content
+    /// sizes for the overlay scrollbars: offset x/y, viewport
+    /// width/height, content width/height.
+    WorkspaceScrolled(f32, f32, f32, f32, f32, f32),
+    /// Scroll the mixer page to an absolute vertical offset (the
+    /// overlay scrollbar thumb drags and track clicks land here).
+    WorkspaceScrollToY(f32),
+    /// Scroll the mixer page to an absolute horizontal offset (the
+    /// horizontal overlay bar's thumb drags and track clicks here).
+    WorkspaceScrollToX(f32),
     /// Apply the offset restored from the workspace after the window opens.
     RestoreWorkspaceScroll,
 
@@ -2982,6 +2990,14 @@ pub struct TotalControl {
     pub window_position: Option<(i32, i32)>,
     /// The page scroll offset, in logical pixels.
     pub workspace_scroll: (f32, f32),
+    /// The page viewport and content heights behind the overlay
+    /// scrollbar's thumb, as last reported by the page scrollable.
+    pub workspace_view_h: f32,
+    pub workspace_content_h: f32,
+    /// The page viewport and content widths behind the horizontal
+    /// overlay bar's thumb, same source.
+    pub workspace_view_w: f32,
+    pub workspace_content_w: f32,
     /// The last time anything on screen changed or the user acted: while
     /// it is recent the UI ticks at `TICK_ACTIVE`, afterwards at
     /// `TICK_IDLE` (see `tick_interval`). An idle mixer used to redraw 20
@@ -3914,6 +3930,10 @@ fn new_with_device_handle(
         window_size: None,
         window_position: None,
         workspace_scroll: (0.0, 0.0),
+        workspace_view_h: 0.0,
+        workspace_content_h: 0.0,
+        workspace_view_w: 0.0,
+        workspace_content_w: 0.0,
         last_activity: Instant::now(),
         last_hw_volume: None,
         pending_device_rate: None,
@@ -12324,7 +12344,31 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return update(state, Message::WindowResized(w));
         }
         Message::WindowMoved(x, y) => state.window_position = Some((x, y)),
-        Message::WorkspaceScrolled(x, y) => state.workspace_scroll = (x, y),
+        Message::WorkspaceScrolled(x, y, view_w, content_w, view_h, content_h) => {
+            state.workspace_scroll = (x, y);
+            state.workspace_view_w = view_w;
+            state.workspace_content_w = content_w;
+            state.workspace_view_h = view_h;
+            state.workspace_content_h = content_h;
+        }
+        Message::WorkspaceScrollToY(y) => {
+            return iced::widget::operation::scroll_to(
+                WORKSPACE_SCROLL_ID,
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: state.workspace_scroll.0,
+                    y,
+                },
+            );
+        }
+        Message::WorkspaceScrollToX(x) => {
+            return iced::widget::operation::scroll_to(
+                WORKSPACE_SCROLL_ID,
+                iced::widget::scrollable::AbsoluteOffset {
+                    x,
+                    y: state.workspace_scroll.1,
+                },
+            );
+        }
         Message::RestoreWorkspaceScroll => {
             let (x, y) = state.workspace_scroll;
             if x > 0.0 || y > 0.0 {
@@ -15824,7 +15868,7 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     let now = Instant::now();
     let fx_width = fx_slot(state, now);
     let (content, fx_cr_block) = match state.view {
-        View::Quick => (quick_view(state), None),
+        View::Quick => quick_view(state, fx_width),
         View::Mixer => mixer_view(state, fx_width),
         View::Matrix => (matrix_view(state), None),
     };
@@ -15848,21 +15892,95 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     // to the control strip: stacked over the content's right edge, it
     // slides over the strips when the window is too narrow for both,
     // and its parts never overlap each other. The block's background
-    // is opaque, so no strip shows through its empty parts.
-    let content: Element<'_, Message> = match fx_cr_block {
-        Some(block) => stack![
-            content,
+    // is opaque, so no strip shows through its empty parts. It is
+    // right-aligned in the left window at every horizontal scroll
+    // position (the horizontal scrollbar moves the strips under it),
+    // and it rides the vertical scroll: offset by the page's scroll
+    // offset so the Control Room stays in its output row and the FX
+    // column stays over the two source rows, sliding up out of view
+    // when the mixer scrolls past them. The wrapper clips at the
+    // left window's bounds.
+    // The block right-aligns to the left window's vertical
+    // scrollbar, which this stack draws as its top layer at the
+    // window's right edge (Mixer view only; the metrics come from
+    // the page scrollable, which the other views do not report).
+    // One condition for the bar and for the block's right inset, so
+    // the Control Room right-aligns to the bar exactly when the bar
+    // is drawn and nowhere else.
+    let show_vscrollbar = state.view == View::Mixer
+        && state.workspace_view_h > 0.0
+        && state.workspace_content_h > state.workspace_view_h;
+    let mut layers = iced::widget::Stack::new().push(content);
+    if let Some(block) = fx_cr_block {
+        layers = layers.push(
             container(block)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(iced::Alignment::End)
                 .align_y(iced::Alignment::Start)
-        ]
+                .padding(iced::Padding {
+                    top: -state.workspace_scroll.1,
+                    right: if show_vscrollbar {
+                        theme::THIN_SCROLLBAR_WIDTH
+                    } else {
+                        0.0
+                    },
+                    ..iced::Padding::ZERO
+                })
+                .clip(true),
+        );
+    }
+    if show_vscrollbar {
+        layers = layers.push(
+            container(crate::widgets::scrollbar::vscrollbar(
+                state.workspace_scroll.1,
+                state.workspace_view_h,
+                state.workspace_content_h,
+                state.ui_scale,
+                state.modifiers,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::Alignment::End)
+            .align_y(iced::Alignment::Start)
+            .clip(true),
+        );
+    }
+    // The horizontal overlay bar, in the reserved strip at the top
+    // of the page's bottom padding: always drawn (track included)
+    // once the page scrollable has reported its width, so the
+    // output row's bottom edge is never under a bar. Its canvas
+    // bottom sits the bottom padding's remainder above the window
+    // bottom, putting the drawn track in the padding's top
+    // `THIN_SCROLLBAR_WIDTH`, directly below the scrollable.
+    if state.view == View::Mixer && state.workspace_view_w > 0.0 {
+        layers = layers.push(
+            container(crate::widgets::scrollbar::hscrollbar(
+                state.workspace_scroll.0,
+                state.workspace_view_w,
+                state.workspace_content_w,
+                state.workspace_scroll.1,
+                state.workspace_view_h,
+                state.workspace_content_h,
+                state.ui_scale,
+                state.modifiers,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::Alignment::Start)
+            .align_y(iced::Alignment::End)
+            .padding(iced::Padding {
+                left: theme::SPACE_XL,
+                bottom: theme::SPACE_LG * 2.0 - theme::THIN_SCROLLBAR_WIDTH,
+                ..iced::Padding::ZERO
+            })
+            .clip(true),
+        );
+    }
+    let content: Element<'_, Message> = layers
         .width(Length::Fill)
         .height(Length::Fill)
-        .into(),
-        None => content,
-    };
+        .into();
     main = main.push(content);
     if state.show_osc_log {
         main = main.push(osc_log_panel(state));
@@ -15872,16 +15990,10 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     let main = main.width(Length::Fill).height(Length::Fill);
     // TotalMix's own order across the window: mixer, FX column, control
-    // strip. The mixer view stacks its right block over the content;
-    // the quick view keeps the standalone FX column beside the view.
-    // The matrix view shows neither FX nor Control Room.
-    let mut parts = row![main];
-    if state.view == View::Quick {
-        if let Some(width) = fx_width {
-            let top_offset = theme::TOP_BAR_H * state.ui_scale + theme::SPACE_LG;
-            parts = parts.push(fx_column(state, width, top_offset));
-        }
-    }
+    // strip. Both the mixer and quick views stack their right block
+    // (FX, and the Control Room in the mixer) over the content; the
+    // matrix view shows neither FX nor Control Room.
+    let parts = row![main];
     let mut base: Element<'_, Message> = parts
         .push(sidebar::sidebar(state))
         .width(Length::Fill)
@@ -19305,27 +19417,34 @@ fn header3(label: &str, scale: f32) -> Element<'static, Message> {
 /// Widget id of the page scrollable, used to restore its saved offset.
 const WORKSPACE_SCROLL_ID: &str = "workspace-page";
 
+/// The page container's top padding. One name for every consumer:
+/// `page()` pads by it, and the FX/Control Room block's aligned tops
+/// in `mixer_view`/`quick_view` start from it, so the block and the
+/// page stay aligned by construction.
+const PAGE_TOP_PAD: f32 = theme::SPACE_LG;
+
 /// Wraps a view's body in the root background, filling the window, with a
 /// vertical scrollbar for when the stacked sections (or the matrix grid)
 /// don't fit the window height.
-fn page<'a>(
-    body: impl Into<Element<'a, Message>>,
-    show_h_scroll: bool,
-    right_pad: f32,
-) -> Element<'a, Message> {
+fn page<'a>(body: impl Into<Element<'a, Message>>, right_pad: f32) -> Element<'a, Message> {
     // One scroll area for the whole view.  A narrow window must not
     // squeeze any row out of the layout: the three mixer rows scroll
     // horizontally together, with the scrollbar at the bottom, and
-    // vertically when the content is taller than the window. The
-    // horizontal bar exists only when the body is wider than the
-    // viewport; the extra bottom padding keeps it off the strips.
-    let direction = if show_h_scroll {
-        scrollable::Direction::Both {
-            vertical: theme::thin_scrollbar(),
-            horizontal: theme::thin_scrollbar(),
-        }
-    } else {
-        scrollable::Direction::Vertical(theme::thin_scrollbar())
+    // vertically when the content is taller than the window.
+    //
+    // Both built-in bars are hidden. A two-axis scrollable reserves
+    // no room for its bars (iced lays a `Both` scrollable out with
+    // zero bar padding), so a built-in horizontal bar would paint
+    // over the output row's bottom edge. Instead both bars are
+    // overlays drawn in `view_inner`: the vertical bar at the
+    // window's right edge, and the horizontal bar's track in the
+    // top `THIN_SCROLLBAR_WIDTH` of this container's always-present
+    // bottom padding — painted at every window size, its thumb
+    // only while the body is wider than the viewport. Content
+    // therefore never extends under either bar.
+    let direction = scrollable::Direction::Both {
+        vertical: theme::hidden_scrollbar(),
+        horizontal: theme::hidden_scrollbar(),
     };
     mouse_area(
         container(
@@ -19333,7 +19452,16 @@ fn page<'a>(
                 .id(WORKSPACE_SCROLL_ID)
                 .on_scroll(|viewport| {
                     let offset = viewport.absolute_offset();
-                    Message::WorkspaceScrolled(offset.x, offset.y)
+                    let bounds = viewport.bounds();
+                    let content = viewport.content_bounds();
+                    Message::WorkspaceScrolled(
+                        offset.x,
+                        offset.y,
+                        bounds.width,
+                        content.width,
+                        bounds.height,
+                        content.height,
+                    )
                 })
                 .direction(direction)
                 .width(Length::Fill)
@@ -19345,7 +19473,7 @@ fn page<'a>(
         )
         .style(theme::root)
         .padding(iced::Padding {
-            top: theme::SPACE_LG,
+            top: PAGE_TOP_PAD,
             bottom: theme::SPACE_LG * 2.0,
             left: theme::SPACE_XL,
             right: right_pad,
@@ -20174,12 +20302,15 @@ fn apply_pending_resize(state: &mut TotalControl) {
 
 // ── Scale: initial zoom, fit, sidebar ────────────────────────────
 
-/// The smallest window the app opens at (logical px). Width: a strip row at
-/// the minimum zoom plus the always-visible right sidebar and the top bar's
-/// tools; height: one row of strips under the top bar (the rest scrolls).
-/// It was 960x600, a round number rather than a measured one, and it kept a
-/// window that fits everything at 80 % from being any smaller.
-pub(crate) const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
+/// The smallest window the app opens at (logical px). Width: the
+/// Control Room section (the FX block width) plus the always-visible
+/// right sidebar and the margins, so the Control Room never
+/// disappears: it is the last thing the shrinking window gives up,
+/// and below this width nothing shrinks further. Height: one row of
+/// strips under the top bar (the rest scrolls). It was 960x600, a
+/// round number rather than a measured one, and it kept a window
+/// that fits everything at 80 % from being any smaller.
+pub(crate) const MIN_WINDOW: (f32, f32) = (368.0, 420.0);
 
 /// The section-header line height at scale 1: the larger of its text
 /// box (`TEXT_MD` at the default 1.3 line height) and its 12 px tick
@@ -22350,7 +22481,12 @@ fn fx_column(state: &TotalControl, width: f32, top_offset: f32) -> Element<'_, M
     // band absorbs the remainder); the scrollable is the safety net.
     let column = container(
         scrollable(body)
-            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+            // No visible bar here: the FX column's right edge is
+            // where the mixer page's overlay vertical bar stands,
+            // and two adjacent bars read as one broken bar (both
+            // brighten on hover). The column still wheel-scrolls;
+            // the overlay bar is the one visible vertical bar.
+            .direction(scrollable::Direction::Vertical(theme::hidden_scrollbar()))
             .style(theme::scrollable)
             .width(Length::Fixed(full))
             .height(Length::Fill),
@@ -22742,8 +22878,8 @@ fn fx_volume_slider<'a>(
         top_inset: 0.0,
         show_meter: false,
         // The effect colour lights only while the effect is on; off
-        // reads in the standard fader gray.
-        fill: if on { colour } else { theme::FADER },
+        // rests in the muted secondary gray, like every thin fader.
+        fill: if on { colour } else { theme::text_sec() },
         slot_w: fader::FX_SLOT_W,
         meter_bg: if on {
             theme::PHANTOM
@@ -24666,98 +24802,66 @@ fn mixer_view(
     // after the last output strip.
     let scale = state.ui_scale;
     let cr_w = control_room_visual_width(state, scale, anim_now);
-    let natural_out = if control_room_available(state) {
-        out_width + theme::SPACE_MD + cr_w
-    } else {
-        out_width
-    };
     let side = sidebar_px(state);
     let fx_panel = fx_width.unwrap_or(0.0);
     let fx_open = fx_width.is_some() && state.device.capabilities().fx && fx_panel > 0.5;
     let fx_two_rows = matches!(state.row_mode, RowMode::Two);
     // The fixed right block beside the scrolling strips: the FX
-    // column, with the Control Room under it in three-row mode. In
-    // two-row mode the Control Room stays in the outputs row and the
-    // block is the FX column alone. The block never scrolls and
-    // never overlaps itself; the strips slide under it when the
-    // window is too narrow for both.
-    let cr_in_block = !fx_two_rows && control_room_available(state);
-    // Width the block reserves beside the strips: the FX column
-    // alone. The Control Room panel can be wider than the FX column
-    // (one strip per assigned destination); it rides right-aligned
-    // over the outputs row instead of pushing the strips out of the
-    // window. The block's own width is the FX width while FX shows,
-    // and the Control Room width while it does not.
+    // column with the Control Room in its output row (under the FX
+    // column in three-row mode, against its left edge in two-row
+    // mode, where the FX column spans the full height). The block
+    // never scrolls horizontally and never overlaps itself; the
+    // strips slide under it when the window is too narrow for both.
+    let cr_in_block = control_room_available(state);
+    // The FX column's showing width reserves beside the strips
+    // (see `block_reserve_w` below). The block element itself keeps
+    // a constant width while the Control Room shows — the FX width
+    // and the Control Room width, whichever is wider — so the FX
+    // column slides over it instead of resizing it.
     let fx_reserve_w = if fx_open { fx_panel } else { 0.0 };
-    let fx_block_w = if fx_two_rows {
-        fx_reserve_w
-    } else if cr_in_block {
+    let fx_block_w = if cr_in_block {
         // Constant while the Control Room shows: the FX column slides
         // over the block instead of resizing it (see fx_cr_block).
-        (FX_W * scale).max(cr_w)
+        // In two-row mode the Control Room stands against the FX
+        // column's left edge, so the block is both widths summed.
+        if fx_two_rows {
+            cr_w + FX_W * scale
+        } else {
+            (FX_W * scale).max(cr_w)
+        }
     } else if fx_open {
         fx_panel
     } else {
         0.0
     };
+    // Beside the strips, the page reserves only the FX column's
+    // animated width while it shows. The Control Room never
+    // reserves: it occludes by its own opaque paint as the stack's
+    // top layer, right-aligned to the left window's vertical
+    // scrollbar (drawn in `view_inner`), so the scrollbar stays
+    // visible beside it without the viewport ending at its top.
+    // A viewport inset is rectangular and cannot reserve the
+    // Control Room's rows while leaving the FX area above it
+    // free; reserving the Control Room's width would occlude the
+    // source rows above it with empty background whenever FX is
+    // hidden. With FX hidden the reserve is zero and the source
+    // rows stay visible up to the window's right edge.
+    let block_reserve_w = fx_reserve_w;
     let strips_space =
-        (state.window_width - side - fx_reserve_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
+        (state.window_width - side - block_reserve_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
     let side_gap = theme::SPACE_XXL * scale;
     let fx_sources_width = if fx_two_rows {
         input_width + side_gap + pb_width
     } else {
         input_width.max(pb_width)
     };
-    let body_width = fx_sources_width
-        .max(if fx_two_rows && control_room_available(state) {
-            natural_out
-        } else {
-            out_width
-        })
-        .max(strips_space);
-    // The Hardware Outputs indicator marks only the channel strips themselves.
-    // The row below is widened so the Control Room can overlap it, but the
-    // indicator must not stretch into that overlap.
-    let hw_out_width = out_width;
-    let out_row: Element<'_, Message> = if control_room_available(state) && fx_two_rows {
-        // Two-row mode: the Control Room rides in the outputs row at
-        // its right edge, attached to the output strips.
-        out_width = body_width.max(cr_w);
-        // The strips are the row; the Control Room rides above them, pinned
-        // to the right edge, so a slideout widening the panel eats into the
-        // channel row instead of pushing it.
-        let row = iced::widget::Stack::new()
-            .push(
-                row![out_strips]
-                    .width(Length::Fixed(out_width))
-                    .height(Length::Fixed(strip::STRIP_H * scale)),
-            )
-            .push(
-                container(control_room_panel(state, scale, anim_now))
-                    .width(Length::Fill)
-                    .height(Length::Fixed(strip::STRIP_H * scale))
-                    .align_x(iced::Alignment::End)
-                    .align_y(iced::Alignment::Start),
-            );
-        let row = row.width(Length::Fixed(out_width));
-        // The Assign menu opens inside this row, so it stays anchored to
-        // the Control Room panel whatever the window size or scroll is.
-        if matches!(state.assign_menu, AssignMenu::Closed) {
-            row.into()
-        } else {
-            iced::widget::Stack::new()
-                .push(row)
-                .push(assign_menu_layer(state))
-                .into()
-        }
-    } else {
-        // Three-row mode (and no Control Room): the row is the strips
-        // alone. The Control Room sits in the right block below.
-        row![out_strips]
-            .width(Length::Fixed(out_width))
-            .height(Length::Fixed(strip::STRIP_H * scale))
-            .into()
-    };
+    let body_width = fx_sources_width.max(out_width).max(strips_space);
+    // The outputs row is the strips alone in both row modes: the
+    // Control Room sits in the right block beside it (see below).
+    let out_row: Element<'_, Message> = row![out_strips]
+        .width(Length::Fixed(out_width))
+        .height(Length::Fixed(strip::STRIP_H * scale))
+        .into();
     // TotalMix's "2 Row" (Options panel): inputs and playbacks side by
     // side, outputs underneath. Always honored once chosen: when the two
     // blocks are wider than the window, the top row scrolls sideways like
@@ -24801,42 +24905,7 @@ fn mixer_view(
         .spacing(theme::SPACE_LG)
         .into()
     };
-    // Two section titles share this line: HARDWARE OUTPUTS over the channel
-    // strips, `control room` starting at the section's leftmost channel.
-    let outputs_header: Element<'_, Message> =
-        if control_room_available(state) && fx_two_rows {
-        let cr_w = control_room_visual_width(state, scale, anim_now);
-        // Keep the two titles on their own sections.  The Control Room title
-        // is the top layer, so it covers part of the HARDWARE OUTPUTS title
-        // when the row is too narrow, matching the strip overlay below.
-        iced::widget::Stack::new()
-            .push(
-                container(
-                    container(section_header("HARDWARE OUTPUTS", scale))
-                        .width(Length::Fixed(hw_out_width.min(out_width))),
-                )
-                .width(Length::Fill)
-                .align_x(iced::Alignment::Start),
-            )
-            .push(
-                container(
-                    container(section_header("CONTROL ROOM", scale))
-                        .width(Length::Fixed(cr_w)),
-                )
-                // Opaque: when the row is too narrow this title rides
-                // over the HARDWARE OUTPUTS title behind it.
-                .style(|_theme: &iced::Theme| container::Style {
-                    background: Some(Background::Color(theme::bg_deep())),
-                    ..container::Style::default()
-                })
-                .width(Length::Fill)
-                .align_x(iced::Alignment::End),
-            )
-            .width(Length::Fixed(out_width))
-            .into()
-    } else {
-        section_header("HARDWARE OUTPUTS", scale)
-    };
+    let outputs_header: Element<'_, Message> = section_header("HARDWARE OUTPUTS", scale);
     // Give the page's bidirectional scrollable the real row width, so a
     // row wider than the window scrolls instead of clipping its right-hand
     // strips or making the last visible strip look narrower.
@@ -24845,63 +24914,42 @@ fn mixer_view(
         .width(Length::Fixed(body_width))
         .into();
 
-    // Two-row mode: the Control Room settings ride over the whole mixer
-    // body, not the output row: a Stack layer is capped at the base
-    // layer's height, and the row is too short for the form. Over the
-    // body the panel can be as tall as it needs, its bottom edge lands
-    // on the Control Room's top (one row height up from the body
-    // bottom) and its right edge on the Control Room's right, and it
-    // scrolls with the mixer so it stays anchored. In three-row mode
-    // the settings ride over the right block instead (below).
-    let page_body: Element<'_, Message> = if state.control_room_settings_open && two_rows {
-        let right_pad = (body_width - out_width).max(0.0);
-        iced::widget::Stack::new()
-            .push(body)
-            .push(
-                container(control_room_settings_panel(state))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(iced::Alignment::End)
-                    .align_y(iced::Alignment::End)
-                    .padding(iced::Padding {
-                        bottom: strip::STRIP_H * scale,
-                        right: right_pad,
-                        left: 0.0,
-                        top: 0.0,
-                    }),
-            )
-            .width(Length::Fixed(body_width))
-            .into()
-    } else {
-        body.into()
-    };
+    let page_body: Element<'_, Message> = body.into();
 
-    let show_h_scroll = body_width > strips_space;
+    // (No horizontal-bar visibility flag: the overlay bar's track
+    // is always reserved and painted; only its thumb comes and
+    // goes with the overflow, from the reported metrics.)
 
-    // The fixed right block beside the scrolling strips. In three-row
-    // mode the Control Room sits under the FX column, aligned with the
-    // outputs row. In two-row mode the block is the FX column alone;
-    // the Control Room stays in the outputs row. With FX hidden in
-    // three-row mode the Control Room keeps its aligned place.
-    let fx_cr_block: Option<Element<'_, Message>> = if fx_two_rows {
-        fx_open.then(|| {
-            container(fx_column(state, fx_panel, theme::SPACE_LG))
-                .clip(true)
-                .style(theme::root)
-                .into()
-        })
-    } else if cr_in_block {
-        // The Control Room layer never moves: it sits at its aligned
-        // place (below the FX column's height) at a constant block
-        // width.  The FX column is an overlay layer above it,
-        // right-aligned, sliding out towards the left on open and
-        // back in towards the control strip on close.  Backgrounds
-        // stay behind each layer's own contents only.
+    // The fixed right block beside the scrolling strips: the FX
+    // column with the Control Room in its output row — under the FX
+    // column in three-row mode, against its left edge in two-row
+    // mode (where the FX column spans the full height). With FX
+    // hidden the Control Room keeps its aligned place.
+    let fx_cr_block: Option<Element<'_, Message>> = if cr_in_block {
+        // The Control Room layer sits at its aligned place (below
+        // the FX column's height) at a constant block width; the
+        // whole block rides the page's vertical scroll in
+        // `view_inner`, so the Control Room stays in its output row
+        // and the FX column over the source rows.  The FX column is
+        // an overlay layer above it, right-aligned, sliding out
+        // towards the left on open and back in towards the control
+        // strip on close.  Backgrounds stay behind each layer's own
+        // contents only.
         let cr_header = container(section_header("CONTROL ROOM", scale))
             .width(Length::Fixed(cr_w));
         let cr_col = column![cr_header, control_room_panel(state, scale, anim_now)]
             .spacing(theme::SPACE_LG)
             .width(Length::Fixed(cr_w));
+        // The Control Room's top in content coordinates: page top
+        // pad, the sources above the outputs row, column spacing.
+        // In two-row mode its right edge stops at the FX column.
+        let cr_top = if fx_two_rows {
+            PAGE_TOP_PAD
+                + (SECTION_HEADER_H * scale + theme::SPACE_LG + strip::STRIP_H * scale)
+                + theme::SPACE_LG
+        } else {
+            PAGE_TOP_PAD + fx_panel_height(scale) + theme::SPACE_LG
+        };
         let mut stack = iced::widget::Stack::new().push(
             container(
                 container(cr_col)
@@ -24911,13 +24959,14 @@ fn mixer_view(
             .width(Length::Fill)
             .align_x(iced::Alignment::End)
             .padding(iced::Padding {
-                top: theme::SPACE_LG + fx_panel_height(scale) + theme::SPACE_LG,
+                top: cr_top,
+                right: if fx_two_rows { fx_panel } else { 0.0 },
                 ..iced::Padding::ZERO
             }),
         );
         if fx_open {
             stack = stack.push(
-                container(fx_column(state, fx_panel, theme::SPACE_LG))
+                container(fx_column(state, fx_panel, PAGE_TOP_PAD))
                     .width(Length::Fill)
                     .align_x(iced::Alignment::End)
                     .clip(true)
@@ -24955,7 +25004,7 @@ fn mixer_view(
         Some(block_el)
     } else if fx_open {
         let inner = container(
-            container(fx_column(state, fx_panel, theme::SPACE_LG))
+            container(fx_column(state, fx_panel, PAGE_TOP_PAD))
                 .width(Length::Fill)
                 .align_x(iced::Alignment::End),
         )
@@ -24966,15 +25015,21 @@ fn mixer_view(
         None
     };
 
-    // The page's right inset clears the fixed block when the window
-    // allows, but never eats the whole strips area: on a narrow
-    // window the block slides over the strips instead.
-    let min_viewport = 2.0 * (strip::STRIP_W + theme::SPACE_MD) * scale;
+    // The page's right inset is the FX column's showing width
+    // (see `block_reserve_w`): the viewport — and with it the
+    // horizontal overlay bar's track — stops at the FX column
+    // while it shows and otherwise runs the viewport's full
+    // width, under the Control Room. At the minimum window width
+    // the block fills the rest of the left window and the
+    // channels scroll behind it.
     let main_w = state.window_width - side;
-    let right_pad = (fx_reserve_w + theme::SPACE_XL)
-        .min((main_w - theme::SPACE_XL - min_viewport).max(theme::SPACE_XL));
+    // Never let the inset eat the page's own left padding: on a
+    // window narrower than the block the block slides over the
+    // strips instead of crushing the scrollable to nothing.
+    let right_pad = (block_reserve_w + theme::SPACE_XL)
+        .min((main_w - theme::SPACE_XL).max(0.0));
     (
-        page(page_body, show_h_scroll, right_pad),
+        page(page_body, right_pad),
         fx_cr_block,
     )
 }
@@ -25264,7 +25319,10 @@ fn quick_block<'a>(
     column![head, body].spacing(gap).into()
 }
 
-fn quick_view(state: &TotalControl) -> Element<'_, Message> {
+fn quick_view(
+    state: &TotalControl,
+    fx_width: Option<f32>,
+) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
     let scale = state.ui_scale;
     let options = quick_channel_options(state);
     let labels: Vec<String> = options.iter().map(|(_, l)| l.clone()).collect();
@@ -25435,15 +25493,30 @@ fn quick_view(state: &TotalControl) -> Element<'_, Message> {
         }
     });
 
-    mouse_area(
-        container(content)
-            .style(theme::root)
-            .padding([theme::SPACE_LG, theme::SPACE_XL])
-            .width(Length::Fill)
-            .height(Length::Fill),
+    // The FX column rides over the quick page's right edge exactly
+    // as in the mixer view (same block, same scroll tracking in
+    // `view_inner`); the quick page's own scrollable does not report
+    // the workspace offset, so the block stays at the top here.
+    let fx_block = fx_width
+        .filter(|w| *w > 0.5 && state.device.capabilities().fx)
+        .map(|width| {
+            container(fx_column(state, width, PAGE_TOP_PAD))
+                .clip(true)
+                .style(theme::root)
+                .into()
+        });
+    (
+        mouse_area(
+            container(content)
+                .style(theme::root)
+                .padding([theme::SPACE_LG, theme::SPACE_XL])
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .on_press(Message::ClearSelection)
+        .into(),
+        fx_block,
     )
-    .on_press(Message::ClearSelection)
-    .into()
 }
 
 #[cfg(test)]
@@ -28619,6 +28692,40 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_fader_group_gangs_across_rows() {
+        // Unlike the temporary group above, a stored fader group
+        // spans rows: an input move carries its output member, and
+        // an output move carries the input member back.
+        let mut state = new(true, None, None);
+        let input = ChannelId::Input(0);
+        let output = ChannelId::Output(0);
+        // Both members start at unity, before the group exists.
+        let _ = update(&mut state, Message::VolumeChanged(input, 0, 1.0));
+        let _ = update(&mut state, Message::VolumeChanged(output, 0, 1.0));
+        assign_group(
+            &mut state,
+            1,
+            sidebar::GroupLink::Fader,
+            &[input, output],
+        );
+        assert!(state.groups[1].fader_linked);
+
+        let _ = update(&mut state, Message::VolumeChanged(input, 0, 0.5));
+        assert!(
+            (state.device.outputs()[0].volume - 0.5).abs() < 1e-4,
+            "the output member follows an input move: {}",
+            state.device.outputs()[0].volume
+        );
+
+        let _ = update(&mut state, Message::VolumeChanged(output, 0, 0.25));
+        assert!(
+            (state.device.inputs()[0].volumes[0] - 0.25).abs() < 1e-4,
+            "the input member follows an output move: {}",
+            state.device.inputs()[0].volumes[0]
+        );
+    }
+
+    #[test]
     fn the_fader_master_gangs_one_member_and_ignores_an_empty_group() {
         let mut state = new(true, None, None);
         state.selected.insert(ChannelId::Input(0));
@@ -30265,7 +30372,7 @@ mod tests {
         assert_eq!(state.pending_flyout, None);
         assert!(state.flyout_open.is_empty());
         assert!(state.sel_out < state.device.output_pair_count());
-        let _ = super::quick_view(&state);
+        let _ = super::quick_view(&state, None);
     }
 
     #[test]

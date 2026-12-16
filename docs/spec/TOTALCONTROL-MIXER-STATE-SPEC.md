@@ -1075,6 +1075,17 @@ enable a group; `0x000f` is the Free FaderGroup flag. The flags are served
 records. Membership rides the served cell and fader masks (bits 1..4 mute,
 7..10 solo, 12..15 fader, 16 free).
 
+Membership is carried by the leaf flag bits themselves. A source channel
+carries its bits on its cells at every destination. An output channel
+carries its bits on its fader property. Assigning a channel writes the bit
+on all of its cells. Removing a channel clears the bit on all of them.
+While a source pair is linked, a flag write to either half is mirrored to
+the partner half at the same destination, so both halves carry the same
+bits. The host membership sets are a projection of the leaves: a channel
+is a member exactly when its leaves carry the bit. Every write path that
+changes a leaf — a Groups-card assignment, a client property-2 write, a
+shift-click — refreshes the projection, so the two stores cannot diverge.
+
 A mute group is a host override. The channel's stored and served Mute field is
 the individual value. The device holds the OR of the individual value and
 every enabled mute group that contains the channel. Turning a group on or off
@@ -1083,29 +1094,33 @@ unchanged. An individual mute write while the group is enabled stores the
 individual value and writes the OR. A device read-back that contradicts the OR
 is `Divergent`; the individual value is retained.
 
-A fader group moves relatively. When an enabled group member's fader moves by
-`Δ` dB, every other member of the same family in the group moves by `Δ` dB.
-An input or playback member moves its cell at the written destination; an
-output member moves its output fader level. The action is family-scoped, so a
-group spanning families moves only the family that moved. Levels clamp for
-display at −65 and +6. Internal offsets below −65 are retained, so a member
-parked at the bottom leaves it only when the move carries it back above
-−65. Dragging a member to the bottom takes every member to the displayed
-bottom. A member of an enabled stored fader group is excluded from free
-moves; stored moves apply regardless of free membership.
+A fader group moves relatively. The moved channel's own leaf mask selects
+the group. When an enabled stored-group member's fader moves by `Δ` dB,
+every other cell whose leaf shares an enabled stored bit moves by `Δ` dB,
+at every destination, across all rows. An output member moves its output
+fader level. The moved channel's linked partner never moves as a
+candidate; the pair mirror carries it. Levels clamp for display at −65
+and +6. Internal offsets below −65 are retained, so a member parked at the
+bottom leaves it only when the move carries it back above −65. Dragging a
+member to the bottom takes every member to the displayed bottom. Enabling
+a stored fader group re-applies each member cell's clamped level.
 
 The shift-click global fader group is a host selection. Shift-click toggles a
 channel's membership. The first member turns the global `F` master on; `F`
 off deletes the memberships; removing the last member turns
-`F` off. It is level-only and per row: input faders gang with input faders,
-playback faders with playback faders and output faders with output faders. It
-is independent of the stored fader groups 1..4. The host store carries
-`global_fader_members` and `global_fader_enabled`.
+`F` off. It is level-only. An input move gangs input members only. A
+playback move gangs playback members only. An output move gangs input,
+playback and output members together. A candidate cell carrying any
+enabled stored bit is excluded from free moves. Stored moves apply
+regardless of free membership. It is independent of the stored fader
+groups 1..4. The host store carries `global_fader_members` and
+`global_fader_enabled`.
 
 The global fader master is the free-group enable. It is one state: the host
 master and the served block-3 `0x000f` record. Enabling the master serves
 `0x000f = 1`; disabling it serves `0x000f = 0`. A member's fader property-2
-mask carries bit 16 only while the master is on.
+mask carries bit 16 only while the master is on. Turning the master off
+clears bit 16 from every leaf.
 
 A client sends the fader group mask in fader property 2. Bits 12..15 are
 Fader Groups 1..4; bit 16 is the free (quick) group. The server stores the
@@ -1113,11 +1128,12 @@ membership, serves the full mask back and gangs an enabled stored group. A
 fader click also updates block-5 `0x0032`, the page scalar; the server keeps
 it as host state and serves it back without deriving the mixer from it.
 
-A solo group fans the solo flag from a written cell to the other members of
-each enabled solo group containing that cell, same family, at the same
-destination. The written cell supplies the current submix. The group flag
-enables the fan-out; a disabled group does not fan out. A flag or membership
-change alone writes no solo cell.
+A solo group is a resolver override, per cell. A cell's effective solo is
+its individual solo bit OR any enabled solo-group bit on its own leaf.
+Individual solo records stay individual. Effective solo drives the device
+send and the served solo state. Enabling, disabling or assigning a solo
+group rewrites the effective solo of the affected cells. No solo flag is
+copied between cells.
 
 ### 7.6 Reset
 

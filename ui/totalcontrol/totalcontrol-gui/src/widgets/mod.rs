@@ -9,3 +9,4 @@ pub mod panel_icon;
 pub mod pause_mark;
 pub mod pitch_slider;
 pub mod strip;
+pub mod scrollbar;

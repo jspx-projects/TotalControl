@@ -173,11 +173,13 @@ impl PanelsOpen {
     }
 }
 
-/// The fold control, part of the panel itself: the "toggle sidebar"
-/// icon (`widgets::panel_icon`) at the right end of the panel's title row
-/// when open, and at the top of the rail when collapsed — the same spot
-/// and size either way, the way editors and design tools do it. It
-/// replaced a capsule tab that hung over the mixer/sidebar boundary as an
+/// The fold control: the "toggle sidebar" icon
+/// (`widgets::panel_icon`) in a fixed foot row at the bottom-right
+/// when open (below the scrolling panels, beside the last one) and
+/// at the bottom of the rail when collapsed — the same corner in
+/// both states, so the button that hides the strip and the button
+/// that brings it back sit in one place (GUI spec §1). It replaced
+/// a capsule tab that hung over the mixer/sidebar boundary as an
 /// overlay: findable, but it belonged to neither side and read as a
 /// scrollbar fragment.
 fn panel_toggle(open: bool, scale: f32) -> Element<'static, Message> {
@@ -247,13 +249,17 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
 
     // Collapsed, the rail is exactly the tab plus its own padding — the
     // one control that brings the column back *is* the whole rail, and
-    // the tab is centered so it doesn't move height between states.
+    // the toggle sits at its bottom, the same corner as in the open
+    // panel's foot row.
     if !state.sidebar_open {
-        // The rail keeps the device's status dot under the toggle, so a
+        // The rail keeps the device's status dot at its top, so a
         // card that drops out is still visible with the panel folded.
+        // The fold toggle itself sits at the rail's bottom — the
+        // same bottom-right corner it occupies in the open panel's
+        // foot row, so showing and hiding are one gesture in one
+        // place (GUI spec §1).
         let (status_color, _) = device_state(state);
         let rail = column![
-            panel_toggle(false, scale),
             text("●").size(theme::TEXT_XS * scale).color(status_color),
             // The device card is folded away with the panel; its settings
             // stay one click off.
@@ -267,16 +273,18 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
                 "Settings",
                 scale,
             ),
+            iced::widget::Space::new().height(Length::Fill),
+            panel_toggle(false, scale),
         ]
         .spacing(theme::SPACE_LG * scale)
-        // The toggle centered on the top bar's line, where it sits when
-        // the panel is open.
         .padding(iced::Padding {
             top: (theme::TOP_BAR_H - TOGGLE_H) / 2.0 * scale,
+            bottom: theme::SPACE_MD * scale,
             ..iced::Padding::ZERO
         })
         .align_x(iced::Alignment::Center)
-        .width(Length::Fill);
+        .width(Length::Fill)
+        .height(Length::Fill);
         // The whole rail is the way back: one click anywhere on it opens
         // the panel, not just on the 26px button at its top. The button
         // captures its own press, so a click on it is not counted twice.
@@ -287,7 +295,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
                 .style(sidebar_bg),
         )
         // Double-click, like the open panel: one gesture both ways. The
-        // button at the top still opens it with a single click.
+        // button at the bottom still opens it with a single click.
         .on_double_click(Message::ToggleSidebar)
         .on_enter(Message::SidebarHover(true))
         .on_exit(Message::SidebarHover(false))

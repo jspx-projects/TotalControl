@@ -954,7 +954,8 @@ Ctrl+wheel over the right sidebar zooms the sidebar alone, in finer
 steps.
 The sidebar width is fixed and cannot be dragged wider or narrower.
 At very small window heights the lowest rows scroll instead of
-shrinking further.
+shrinking further. The mouse wheel over the scrollbar at the right
+edge scrolls the mixer page too.
 
 ## 2. Views
 
@@ -2010,7 +2011,9 @@ is. A channel can belong to two mute groups or two solo groups at once.
 The circle does not show which groups they are.
 
 With the fader link engaged, moving one member applies the same dB change to
-the others, so their relative balance is preserved. A member parked at the
+the others, so their relative balance is preserved. A fader group can
+hold channels from any row — inputs, playbacks and outputs together —
+unlike the mute and solo groups, which keep their own domains. A member parked at the
 bottom stays there until the dragged fader moves far enough to carry it
 back up. Dragging any member fully down takes the whole group fully down.
 Mute and solo propagate the same way.

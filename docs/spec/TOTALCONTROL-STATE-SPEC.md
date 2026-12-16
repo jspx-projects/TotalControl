@@ -285,7 +285,8 @@ TCS-state. The typed host store carries `groups` and `free_fader`. Each of the
 four mute, four solo and four fader groups stores its own set of stable
 channel identities and its enable flag. The shift-click global fader group is
 carried as `global_fader_members` and `global_fader_enabled`. The block-3
-group flags are served records; the membership is never served.
+group flags are served records. Membership is served in the cell and
+fader masks (§7.5 of the mixer-state specification).
 
 ## 6. GUI config
 

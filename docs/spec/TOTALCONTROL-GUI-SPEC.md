@@ -50,6 +50,40 @@ the window narrows. Its default width is 140 px; it accepts resizing and has
 its own collapse toggle at the bottom-right corner, below the panels. The
 column carries no title.
 
+The window has two regions with separate scales, scrollbars and resizing.
+The left window holds the top bar, the mixer rows, the FX slideout and the
+Control Room; one scale drives all of it. The right window is the control
+strip alone, at its own scale. The left window's vertical scrollbar stands
+at its right border, between the two windows, over its full height below the
+top bar — beside the Control Room too, which right-aligns to that scrollbar,
+not to the window edge. The mouse wheel over that scrollbar scrolls the
+mixer page. The horizontal scrollbar's track is always reserved:
+a strip the height of the bar at the top of the page's bottom
+padding, painted in the border colour at every window
+size. Its thumb rests in the mid-gray blend, brightening only on
+hover or drag like the vertical bar's. The thumb appears only when the mixer content is wider than
+the viewport, and a thumb shorter than the track is the sign that
+the page scrolls sideways. The mouse wheel over that bar scrolls
+sideways likewise. The bar paints below the scrollable,
+in space the page always reserves, and never over the output
+row. It scrolls
+the mixer channels only and runs the viewport's width, stopping
+at the FX column while the column shows. The FX column and the Control Room stay right-aligned
+in the left window at every horizontal scroll position, sliding over
+the strips when the window is too narrow for both. Each occludes
+the rows behind its own painted area only. With the FX column
+hidden, no part of the block occludes the source rows above the
+Control Room. Vertically, the FX column and the Control Room
+ride the left window's vertical scroll: the FX column stays over the two
+source rows and the Control Room stays in the hardware outputs row,
+sliding up out of view when the mixer scrolls past them. The
+`Quick` view follows the same arrangement with its single input and output
+strips. The control strip never scrolls horizontally; it scrolls
+vertically, with its scrollbar at its right edge, only while expanded and
+only when its content is taller than the window. The window's minimum
+width is the Control Room section plus the control strip, so the Control
+Room never disappears however far the window shrinks.
+
 The global row is `M`, `S`/`F`, `F`.
 
 The left button is the **Mute master**. Membership is automatic: every channel
@@ -73,10 +107,10 @@ Shift+click a strip adds or removes it; the first member turns `F` on. A plain
 click moves the focus and leaves the group untouched. While `F` is on, the
 members of each row gang level moves and their caps carry the group colour. A
 press turns it off and deletes the group: the members lose the colour and
-the membership. Pan never gangs. The group is
-per row: input faders gang with input faders, software-playback faders with
-their own, hardware-output faders with theirs, so a group spanning rows moves
-one row at a time. It never affects the stored fader groups `1`–`4`; an empty
+the membership. Pan never gangs. An input fader gangs input
+members only, and a software-playback fader gangs playback members
+only. A hardware-output fader gangs input, playback and output
+members together. It never affects the stored fader groups `1`–`4`; an empty
 group leaves `F` off.
 
 The three masters are outline switches in the colour of the channel control
@@ -127,7 +161,8 @@ colour; the global fader group tints them yellow while it is ganged.
 The Control Room closes the Hardware Outputs row, flush with the mixer's right
 edge. When the row cannot hold both, the Control Room stays on top and covers
 the right-hand output strips and the `HARDWARE OUTPUTS` title; the page does
-not widen to push the Control Room out of view.
+not widen to push the Control Room out of view. Vertically it rides the left
+window's scroll, always in its output row.
 
 The device card reads:
 
@@ -473,7 +508,14 @@ Both faders slide in a dark fader slot of the same width.  The slot fill
 carries the send/return colour as it is raised, so an untouched control shows
 no colour at all.  The thin FX fader has no level marks and no ruler: no tick
 marks, no 0 dB reference tick; only its coloured slot fill and cap are
-drawn.
+drawn.  The thin FX fader's track is centred on the centre of the tab
+stack's face below it (§2.4), not on the narrower glyph box.  Every thin,
+scale-less fader is muted in one manner: its cap rests in the secondary
+text gray, and its coloured fill is the send/return colour blended
+toward that same gray.  This holds for the strip FX faders and for
+the FX panel's volume sliders alike.  The muted cap reads on both
+the normal and the active channel surface (§2.7.2 keeps the main
+fader's light cap).
 
 The main fader's value sits in the strip's bottom row, centred on the fader
 track; the collapse button sits at the right edge of that row.

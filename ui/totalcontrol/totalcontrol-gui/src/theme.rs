@@ -217,6 +217,15 @@ pub const ACCENT_DIM: Color = Color::from_rgb8(0x37, 0x38, 0x3e);
 /// neutral in the chrome.
 pub const FADER: Color = Color::from_rgb8(0xc9, 0xcb, 0xd1);
 
+/// The muted form of a thin (scale-less) fader's coloured fill: the
+/// colour blended toward the secondary text gray by one fixed step,
+/// so every thin fader — strip FX sends and returns, the FX panel's
+/// volume sliders — is muted in the same manner, whatever hue it
+/// carries. The main channel fader's fill keeps `fader_fill`.
+pub fn muted_fader_fill(color: Color) -> Color {
+    blend(color, text_sec(), 0.45)
+}
+
 /// The filled part of a channel fader slot: the card blended a step toward
 /// the cap, so it stays visible on both the normal and the active surface.
 pub fn fader_fill(active_surface: bool) -> Color {
@@ -1359,7 +1368,7 @@ pub fn grayed_field(_theme: &iced::Theme) -> container::Style {
 /// The width of the thin scrollbar's rail and scroller. A scrollable reserves
 /// this much horizontal space when the scrollbar appears, so a fixed-width
 /// panel must add it to its width to keep the content's right edge clear.
-pub const THIN_SCROLLBAR_WIDTH: f32 = 4.0;
+pub const THIN_SCROLLBAR_WIDTH: f32 = 6.0;
 
 /// The default 10px scrollbar/scroller reads chunky next to everything
 /// else we've thinned down — 4px is still comfortably grabbable but looks
@@ -1414,7 +1423,13 @@ pub fn scrollable(
         background: Some(Background::Color(Color::TRANSPARENT)),
         border: Border::default(),
         scroller: Scroller {
-            background: Background::Color(if active { FADER } else { border() }),
+            background: Background::Color(if active {
+                FADER
+            } else {
+                // Visible at rest: the window scrollbars stand at the
+                // border between the windows and must read there.
+                blend(border(), FADER, 0.45)
+            }),
             border: Border {
                 radius: RADIUS_SM.into(),
                 ..Border::default()

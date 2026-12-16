@@ -711,19 +711,47 @@ fn draw_fx(
         fx_slot.width,
         fx_slot.bottom() - fx_cap_centre,
     );
-    let fx_color = if matches!(kind, ChannelKind::Output) {
-        c.accent.cue.as_str()
-    } else {
-        "#ff9f43"
-    };
-    fill_rect(svg, fx_fill, fx_color, fx_color, 0.0);
+    // Thin faders are muted in the runtime: the fill is the
+    // send/return colour blended toward the secondary text gray,
+    // and the cap rests in that gray. The preview draws the same.
+    let fx_color = muted_hex(
+        if matches!(kind, ChannelKind::Output) {
+            c.accent.cue.as_str()
+        } else {
+            "#ff9f43"
+        },
+        &c.text.secondary,
+    );
+    fill_rect(svg, fx_fill, &fx_color, &fx_color, 0.0);
     let fx_cap = Rect::new(
         fx.centre_x() - fx_cap_w / 2.0,
         fx_cap_centre - fx_cap_h / 2.0,
         fx_cap_w,
         fx_cap_h,
     );
-    fill_rect(svg, fx_cap, "#c9cbd1", "#8b8e96", 1.0 * scale);
+    fill_rect(svg, fx_cap, &c.text.secondary, "#8b8e96", 1.0 * scale);
+}
+
+/// Blend one `#rrggbb` colour toward another by the runtime's muted
+/// thin-fader step (0.45 toward the secondary text gray).
+fn muted_hex(color: &str, gray: &str) -> String {
+    let parse = |value: &str| {
+        let value = value.trim_start_matches('#');
+        (
+            u8::from_str_radix(&value[0..2], 16).unwrap_or(0) as f32,
+            u8::from_str_radix(&value[2..4], 16).unwrap_or(0) as f32,
+            u8::from_str_radix(&value[4..6], 16).unwrap_or(0) as f32,
+        )
+    };
+    let (r, g, b) = parse(color);
+    let (gr, gg, gb) = parse(gray);
+    let blend = |base: f32, tint: f32| (base + (tint - base) * 0.45).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        blend(r, gr),
+        blend(g, gg),
+        blend(b, gb)
+    )
 }
 
 fn draw_tab(

@@ -28,6 +28,21 @@ pub const fn fader_group_bit(group: usize) -> u32 {
     FADER_GROUP_BIT << group
 }
 
+/// Every group-membership bit of the leaf flag word: mute bits
+/// 1..4, solo bits 7..10, fader bits 12..15 and the free bit 16.
+/// Bit 0 (individual mute), bit 6 (individual solo) and the
+/// monitor/cue bits are not membership.
+pub const GROUP_LEAF_MASK: u32 = 0x1e | 0x780 | 0xf000 | 0x1_0000;
+
+/// The leaf flag bit of one group membership.
+pub const fn group_bit(kind: GroupKind, group: usize) -> u32 {
+    match kind {
+        GroupKind::Mute => 1u32 << (group + 1),
+        GroupKind::Solo => 1u32 << (group + 7),
+        GroupKind::Fader => fader_group_bit(group),
+    }
+}
+
 /// One group kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GroupKind {
@@ -136,15 +151,20 @@ impl Groups {
         self.override_on(GroupKind::Solo, channel)
     }
 
+    /// The leaf bits of every enabled group of one kind.
+    pub fn enabled_mask(&self, kind: GroupKind) -> u32 {
+        let index = kind.index();
+        (0..GROUP_COUNT)
+            .filter(|&group| self.flags[index][group])
+            .fold(0, |mask, group| mask | group_bit(kind, group))
+    }
+
     /// The fader property-2 mask of every enabled stored fader group.
     ///
     /// The host excludes a cell from the free group while it belongs to an
     /// enabled stored group.
     pub fn enabled_fader_mask(&self) -> u32 {
-        let index = GroupKind::Fader.index();
-        (0..GROUP_COUNT)
-            .filter(|&group| self.flags[index][group])
-            .fold(0, |mask, group| mask | fader_group_bit(group))
+        self.enabled_mask(GroupKind::Fader)
     }
 
     /// Set one channel's membership from a fader property-2 mask.
@@ -250,6 +270,9 @@ impl Groups {
         } else if self.global_members.remove(&channel) && self.global_members.is_empty() {
             self.global_enabled = false;
         }
+        // The served free flag follows the master on every path, so
+        // a property-2 write and a shift-click serve the same state.
+        self.free_fader = self.global_enabled;
     }
 
     /// The other global members in the same row as `channel`.
