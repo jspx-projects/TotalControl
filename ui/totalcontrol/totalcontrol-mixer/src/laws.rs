@@ -1007,7 +1007,7 @@ pub static LAW_MATRIX: &[LawRow] = &[
                     &[AddressPattern::Cell(FieldId::CellFlags)],
                     &[AddressPattern::Cell(FieldId::CellFlags)],
                     &[LawId::MirrorLinkedSource, LawId::CellReconcile],
-                    "an enabled solo group receives the written solo bit",
+                    "effective solo is the resolver OR over the cell leaf (no flag copying between cells)",
                 ),
             LawDescriptor::new(
                 LawId::MirrorLinkedSource,
@@ -1192,13 +1192,17 @@ pub static LAW_MATRIX: &[LawRow] = &[
             LawDescriptor::new(LawId::GroupFlag, LawKind::Event, &[], &[])
                 .with_patterns(
                     &[AddressPattern::AllChannels],
-                    &[AddressPattern::AllChannels],
+                    &[
+                        AddressPattern::AllChannels,
+                        AddressPattern::Cell(FieldId::CellLevel),
+                        AddressPattern::Main(FieldId::CellLevel),
+                    ],
                     &[
                         LawId::GroupMute,
                         LawId::GroupMembership,
                         LawId::GroupGlobal,
                     ],
-                    "an enabled mute group re-applies its override",
+                    "an enabled mute group re-applies its override; enabling a fader group re-applies member levels",
                 ),
             LawDescriptor::new(LawId::GroupMute, LawKind::Event, &[], &[])
                 .with_patterns(
@@ -1210,14 +1214,20 @@ pub static LAW_MATRIX: &[LawRow] = &[
             LawDescriptor::new(LawId::GroupMembership, LawKind::Event, &[], &[])
                 .with_patterns(
                     &[AddressPattern::AllChannels],
-                    &[AddressPattern::AllChannels],
+                    &[
+                        AddressPattern::AllChannels,
+                        AddressPattern::Cell(FieldId::CellFlags),
+                    ],
                     &[LawId::GroupGlobal],
-                    "membership changes re-apply the enabled group",
+                    "membership changes write the member leaves and re-apply the enabled group",
                 ),
             LawDescriptor::new(LawId::GroupGlobal, LawKind::Event, &[], &[])
                 .with_patterns(
                     &[AddressPattern::AllChannels],
-                    &[AddressPattern::AllChannels],
+                    &[
+                        AddressPattern::AllChannels,
+                        AddressPattern::Cell(FieldId::CellFlags),
+                    ],
                     &[],
                     "the shift-click group survives a stored-group reset",
                 ),
