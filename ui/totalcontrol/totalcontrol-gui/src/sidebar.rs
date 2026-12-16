@@ -208,31 +208,6 @@ fn panel_toggle(open: bool, scale: f32) -> Element<'static, Message> {
     .into()
 }
 
-/// The panel's title row: its name on the left, the fold toggle on the
-/// right — what makes the column read as one panel with a header instead
-/// of a stack of rows that happens to sit at the window's edge.
-///
-/// Double-clicking anywhere empty on the panel folds it (see `sidebar`);
-/// the toggle button captures its own presses.
-fn title_row(scale: f32) -> Element<'static, Message> {
-    // As tall as the top bar minus the column's padding above and the
-    // spacing below it, so it sits on the bar's line and the device chip
-    // starts exactly where the views do.
-    row![
-        text("CONTROLS")
-            .size(theme::TEXT_SM * scale)
-            .color(theme::text_sec()),
-        iced::widget::Space::new().width(Length::Fill),
-        panel_toggle(true, scale),
-    ]
-    .align_y(iced::Alignment::Center)
-    .width(Length::Fill)
-    .height(Length::Fixed(
-        (theme::TOP_BAR_H - 2.0 * theme::SPACE_MD) * scale,
-    ))
-    .into()
-}
-
 /// The 1px line on the panel's inner edge, in both states.
 fn edge_line(scale: f32) -> Element<'static, Message> {
     container(
@@ -283,7 +258,7 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
             // The device card is folded away with the panel; its settings
             // stay one click off.
             hint(
-                button(centered_label_fixed("\u{2699}", theme::TEXT_SM * scale))
+                button(centered_label_fixed("\u{2699}", theme::TEXT_MD * scale))
                     .padding(0)
                     .width(Length::Fixed(TOGGLE_W * scale))
                     .height(Length::Fixed(TOGGLE_H * scale))
@@ -324,7 +299,6 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     // Show FX, View Options and Mixer Layout are absent there.
     let in_matrix = matches!(state.view, crate::app::View::Matrix);
     let mut col = column![
-        title_row(scale),
         device_chip(state, scale),
         undo_redo_row(state, scale),
         msf_row(state, scale),
@@ -365,17 +339,26 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
+    // The fold toggle sits fixed at the very bottom-right, below the
+    // scrollable column: always reachable without scrolling the panels.
+    let body = column![
+        content,
+        row![
+            iced::widget::Space::new().width(Length::Fill),
+            panel_toggle(true, scale),
+        ]
+        .padding(iced::Padding {
+            right: theme::SPACE_MD * scale,
+            bottom: theme::SPACE_MD * scale,
+            ..iced::Padding::ZERO
+        }),
+    ]
+    .height(Length::Fill);
+
     // Double-click on any empty part of the column folds it. Controls
-    // capture their own presses, so only the gaps, captions and the
-    // title row reach this.
+    // capture their own presses, so only the gaps and captions reach this.
     mouse_area(
-        container(
-            row![
-                edge_line(scale),
-                content.width(Length::Fill)
-            ]
-            .height(Length::Fill),
-        )
+        container(row![edge_line(scale), body.width(Length::Fill)].height(Length::Fill))
         .width(Length::Fixed(DEFAULT_WIDTH * scale))
         .height(Length::Fill)
         .style(sidebar_bg),
@@ -486,7 +469,7 @@ fn device_chip(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                         .wrapping(iced::advanced::text::Wrapping::None),
                     iced::widget::Space::new().width(Length::Fill),
                     text("\u{2699}")
-                        .size(theme::TEXT_SM * scale)
+                        .size(theme::TEXT_MD * scale)
                         .color(if state.connected {
                             theme::text_sec()
                         } else {
@@ -605,6 +588,7 @@ fn master_cell<'a>(
     scale: f32,
 ) -> iced::widget::Button<'a, Message> {
     button(content)
+        .padding(0)
         .height(24.0 * scale)
         .width(Length::Fill)
 }

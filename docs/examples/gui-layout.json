@@ -43,7 +43,7 @@
     "readout_size": 10.0,
     "micro_size": 8.0,
     "tab_glyph_size": 13.0,
-    "gear_glyph_size": 14.0,
+    "gear_glyph_size": 16.0,
     "knob_diameter": 42.0,
     "knob_label_size": 15.0,
     "fader_slot_w": 4.34,

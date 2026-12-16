@@ -1174,7 +1174,8 @@ This is the same model as the host application:
 - The meter on an input or playback strip shows the channel after its trim
   and before the sends; the meter on an output shows the finished bus.
 
-The submix selector's Main entry selects the Main display instead of a
+Selecting an output is done on that output's strip, from the routing field
+at its foot. Its Main entry selects the Main display instead of a
 hardware output. Input and playback strips then show the loudest routed
 send, and moving a fader shifts every routed send of that channel together.
 The Control Room's Main Out is a hardware output like any other: selecting
@@ -1784,7 +1785,8 @@ front-panel equivalent controls of the unit.
 - **Scroll** over a fader or knob nudges it. On a knob that shows two values,
   scrolling over one value changes only that value; scrolling over the rest
   of the knob changes both.
-- **Double-click** a fader, the FX fader, a knob or an EQ handle to reset
+- **Double-click** a channel fader to toggle it between 0 dB and the
+  bottom; double-click the FX fader, a knob or an EQ handle to reset
   that control; double-click a matrix cell to toggle it between off and
   unity; double-click a channel name to rename it; double-click the dB
   readout to type a value; double-click a strip's background to collapse
@@ -2030,7 +2032,8 @@ Group editing works the same way in TotalControl and TotalMix FX:
   groups keep working. `end edit` stores the membership and switches the
   edited group back on.
 - During the session a member's button shows the place number, such as
-  `M2`, instead of the circled letter.
+  `M2`, instead of the circled letter, and it lights up like any pressed
+  button.
 - A click toggles membership in the chosen place only. Joining does not
   mute, solo or move the channel. Joining is additive for mute and solo:
   the channel keeps its other groups. A fader cap that already belongs to

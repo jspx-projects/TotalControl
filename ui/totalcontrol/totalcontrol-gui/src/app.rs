@@ -13462,19 +13462,26 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.drag_range = None;
             }
         }
-        Message::Reset(cid, out, default_vol) => {
+        Message::Reset(cid, out, _default_vol) => {
             select_strip(state, cid);
             let peers = temporary_group_peers(state, cid);
-            // Reset means "back to default" for the whole ganged row, not a
-            // relative move — every member snaps to the same absolute value,
-            // unlike a drag which preserves balance.
+            // Double-click toggles between 0 dB (unity) and the bottom:
+            // a fader already at unity goes all the way down, any other
+            // position returns to 0 dB.  Like a reset, every ganged peer
+            // snaps to the same absolute value, unlike a drag which
+            // preserves balance.
+            let target = if (channel_level(state, cid, out) - 1.0).abs() < 1e-4 {
+                0.0
+            } else {
+                1.0
+            };
             for sel in std::iter::once(cid).chain(peers) {
                 let peer_out = match sel {
                     ChannelId::Output(i) => i,
                     _ => out,
                 };
-                set_channel_volume(state, sel, peer_out, default_vol);
-                notify_osc(state, OscOutbound::Volume(sel, peer_out, default_vol));
+                set_channel_volume(state, sel, peer_out, target);
+                notify_osc(state, OscOutbound::Volume(sel, peer_out, target));
             }
             if state.drag_range.is_some_and(|(dc, _, _)| dc == cid) {
                 state.drag_range = None;
@@ -19383,26 +19390,11 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     ]
     .spacing(theme::SPACE_TIGHT);
 
-    // Secondary session tools: submix / clock. Scene save/load lives in
+    // Secondary session tool: the device picker. Scene save/load lives in
     // the sidebar's Snapshots panel (see `sidebar::snapshots_panel`'s own
     // comment); the slots are part of the current workspace.
     // Flat fields, like everything else in the bar: this was the bar's
     // only boxed element (a `chip`), and read as dropped into the corner.
-    let mut out_labels = state.display_pair_labels();
-    if state.tc_has_main {
-        out_labels.push("Main".to_string());
-    }
-    let out_labels_pick = out_labels.clone();
-    let display_to_internal = state.device.output_display_order();
-    let selected_pair_label = if state.show_main {
-        "Main".to_string()
-    } else {
-        state
-            .pair_labels()
-            .get(state.sel_out)
-            .cloned()
-            .unwrap_or_default()
-    };
     let current_target = state
         .device_target
         .clone()
@@ -19496,38 +19488,8 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     ]
     .spacing(theme::SPACE_SM * scale)
     .align_y(iced::Alignment::Center);
-    // Free routing has no selected submix, so the selector is meaningless
-    // there (GUI spec 8.1).
-    if state.routing_mode == RoutingMode::Submix {
-        session = session
-            .push(
-                text("Submix")
-                    .color(theme::text_sec())
-                    .size(theme::TEXT_XS * scale),
-            )
-            .push(
-                pick_list(
-                    out_labels,
-                    Some(selected_pair_label.clone()),
-                    move |label| {
-                        if label == "Main" {
-                            return Message::SelectMainSubmix(true);
-                        }
-                        let display = out_labels_pick
-                            .iter()
-                            .position(|l| *l == label)
-                            .unwrap_or(0);
-                        Message::SelectOutput(
-                            display_to_internal.get(display).copied().unwrap_or(display),
-                        )
-                    },
-                )
-                .style(theme::pick_list)
-                .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * menu_scale(state), theme::SPACE_MD * menu_scale(state)])
-                .text_size(theme::TEXT_MD * menu_scale(state)),
-            );
-    }
+    // No submix selector in the bar: the selected submix is chosen on
+    // the output strips themselves (their bottom label), in every view.
 
     // The knob/T mark without its tile, beside the wordmark and sized off
     // the wordmark's own height. A missing asset just falls back to the
@@ -19610,7 +19572,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     .spacing(theme::SPACE_XXL)
     .align_y(iced::Alignment::Center);
 
-    // The session chip hugs its own content (Submix + Clock) at the right
+    // The session chip hugs its own content (the device picker) at the right
     // edge: it used to be stretched across `FillPortion(20)` inside a
     // scrollable, which painted a mostly-empty recessed pill across the
     // middle of the window. Content-sized, it reads as the bar's
@@ -22609,48 +22571,40 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
 
 fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message> {
     let bar_h = (FX_ECHO_CONTROLS_H - 44.0) * scale;
-    let bar_w = 14.0 * scale;
     let bus = state.meter_bus.clone();
-    let bar = move |i: usize| -> Element<'static, Message> {
-        // Service path: the canvas reads the shared bus at display rate.
-        // Direct path: keep the view-fed progress bar.
-        if let Some(bus) = &bus {
-            let side = if i == 0 {
-                fader::FxSide::In
-            } else {
-                fader::FxSide::Out
-            };
-            return fader::fx_meter(Some((bus.clone(), side)), bar_h, scale);
-        }
-        let meter = progress_bar(0.0..=1.0, state.fx_meters[i].frame().value)
-            .vertical()
-            .length(Length::Fixed(bar_h))
-            .girth(Length::Fixed(bar_w))
-            .style(theme::fx_meter);
-        if state.fx_overload[i] {
-            iced::widget::stack![
-                meter,
-                container(iced::widget::Space::new().height(Length::Fixed(4.0 * scale)))
-                    .width(Length::Fixed(bar_w))
-                    .style(theme::overload)
-            ]
-            .into()
-        } else {
-            meter.into()
-        }
+    // Service path: the canvas reads the shared bus at display rate.
+    // Direct path: the view-fed anim values captured at build.
+    let fallback = bus.is_none().then(|| {
+        (
+            [
+                state.fx_meters[0].frame().value,
+                state.fx_meters[1].frame().value,
+            ],
+            [
+                state.fx_meters[0].frame().peak,
+                state.fx_meters[1].frame().peak,
+            ],
+            state.fx_overload,
+        )
+    });
+    let bars = fader::fx_meter(bus, fallback, bar_h, scale);
+    // Captions centred over their bars, with the scale column between.
+    let bar_w = 14.0 * scale;
+    let mid_w = (fader::FX_METER_W - 2.0 * 14.0) * scale;
+    let caption = |label: &'static str| {
+        container(
+            text(label)
+                .size(theme::TEXT_XS * scale)
+                .color(theme::text_sec()),
+        )
+        .width(Length::Fixed(bar_w))
+        .align_x(iced::Alignment::Center)
     };
-    let bars = row![bar(0), bar(1)]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::End);
     let captions = row![
-        text("In")
-            .size(theme::TEXT_XS * scale)
-            .color(theme::text_sec()),
-        text("Out")
-            .size(theme::TEXT_XS * scale)
-            .color(theme::text_sec()),
-    ]
-    .spacing(theme::SPACE_MD * scale);
+        caption("In"),
+        iced::widget::Space::new().width(Length::Fixed(mid_w)),
+        caption("Out"),
+    ];
     container(
         column![
             text("FX")
@@ -22787,7 +22741,9 @@ fn fx_volume_slider<'a>(
         height: (2.0 * FX_ROW_H - 34.0) * scale,
         top_inset: 0.0,
         show_meter: false,
-        fill: colour,
+        // The effect colour lights only while the effect is on; off
+        // reads in the standard fader gray.
+        fill: if on { colour } else { theme::FADER },
         slot_w: fader::FX_SLOT_W,
         meter_bg: if on {
             theme::PHANTOM
@@ -22829,7 +22785,7 @@ fn fx_volume_slider<'a>(
 fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let r = state.device.settings().reverb.unwrap_or_default();
     let modifiers = state.modifiers;
-    let colour = theme::KNOB_BLUE;
+    let colour = if r.on { theme::KNOB_BLUE } else { theme::FX_OFF_ARC };
     let class = reverb_kind_class(r.kind);
 
     let header = fx_header_row(
@@ -23125,7 +23081,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let e = state.device.settings().echo.unwrap_or_default();
     let modifiers = state.modifiers;
-    let colour = theme::KNOB_GREEN;
+    let colour = if e.on { theme::KNOB_GREEN } else { theme::FX_OFF_ARC };
 
     let header = fx_header_row(
         "echo",
@@ -23276,7 +23232,7 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         move |db| Message::EchoChanged(Echo { volume_db: db, ..e }),
     ))
     .width(Length::Fixed(32.0 * scale));
-    let meters = container(fx_meter_column(state, scale)).width(Length::Fixed(50.0 * scale));
+    let meters = container(fx_meter_column(state, scale)).width(Length::Fixed(54.0 * scale));
     let controls = container(
         row![knobs, slider, meters]
             .spacing(theme::SPACE_SM * scale)
@@ -27604,6 +27560,56 @@ mod tests {
         let _ = update(&mut state, Message::GroupEditToggle);
         assert!(state.groups[0].solo_members.is_empty());
         assert!(state.groups[0].solo_linked, "the group stays engaged");
+    }
+
+    #[test]
+    fn draft_members_light_their_mute_and_solo_buttons() {
+        // A pending edit member's button is pressed, hence active:
+        // it lights even with its record off and its group suspended.
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::Mute(a, true));
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(p.mute_draft, Some(1));
+        assert!(!p.mute && !p.mute_group_on);
+        assert!(strip::mute_button_lit(&p), "draft mute button lights");
+
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
+        );
+        let _ = update(&mut state, Message::Solo(a, true));
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(p.solo_draft, Some(1));
+        assert!(!p.solo && !p.solo_group_on);
+        assert!(strip::solo_button_lit(&p), "draft solo button lights");
+    }
+
+    #[test]
+    fn a_fader_double_click_toggles_between_unity_and_bottom() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::VolumeChanged(a, 0, 0.5));
+        let _ = update(&mut state, Message::Reset(a, 0, 1.0));
+        assert!(
+            (state.device.inputs()[0].volumes[0] - 1.0).abs() < 1e-4,
+            "first double-click returns to 0 dB"
+        );
+        let _ = update(&mut state, Message::Reset(a, 0, 1.0));
+        assert_eq!(
+            state.device.inputs()[0].volumes[0], 0.0,
+            "second double-click goes to the bottom"
+        );
+        let _ = update(&mut state, Message::Reset(a, 0, 1.0));
+        assert!(
+            (state.device.inputs()[0].volumes[0] - 1.0).abs() < 1e-4,
+            "third double-click returns to 0 dB"
+        );
     }
 
     #[test]

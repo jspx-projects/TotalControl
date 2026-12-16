@@ -31,7 +31,7 @@ use crate::widgets::pause_mark::pause_mark;
 /// use the same value, so a slideout always matches the channel beside it.
 pub(crate) const STRIP_H: f32 = 350.0;
 
-const SETTINGS_GLYPH: f32 = 14.0;
+const SETTINGS_GLYPH: f32 = 16.0;
 /// Width of a full channel strip at `scale == 1.0`.
 ///
 /// The 78 px content box splits into a 55 px fader canvas and a 20 px tab
@@ -639,6 +639,21 @@ pub(crate) fn solo_circled_bright(p: &StripParams) -> bool {
     !p.solo && p.solo_draft.is_none() && p.solo_group.is_some() && p.solo_group_on
 }
 
+/// Whether the Mute button renders lit (active) for `p`: the record
+/// is on, a named group is the effective source, or the channel is a
+/// pending member of the place being edited — a pressed edit button
+/// is active, so it lights like any other pressed button.
+pub(crate) fn mute_button_lit(p: &StripParams) -> bool {
+    p.mute || mute_circled_bright(p) || p.mute_draft.is_some()
+}
+
+/// The Solo button's lit state, with the same edit-session rule.
+/// In PFL mode the button presents PFL, never the solo draft.
+pub(crate) fn solo_button_lit(p: &StripParams) -> bool {
+    let solo_active = if p.pfl { p.pfl_active } else { p.solo };
+    solo_active || solo_circled_bright(p) || (!p.pfl && p.solo_draft.is_some())
+}
+
 /// One of the two numerical strength readouts.  Text only, in a
 /// fixed-width field centred on the cell (the button above).
 fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<'a, Message> {
@@ -976,7 +991,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let btn_h = ICON_BTN_H * scale;
 
     let mute_bright = mute_circled_bright(&p);
-    let mute_paused = p.mute_armed && !mute_bright;
+    let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
             mute_face_label(&p),
@@ -988,8 +1003,9 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         ))
             .width(Length::Fill)
             .height(btn_h)
+            .padding(0)
             .style(theme::armed_outline_toggle(
-                p.mute || mute_bright,
+                mute_button_lit(&p),
                 mute_paused,
                 theme::mute_color(),
             ))
@@ -1003,7 +1019,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     );
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
     let solo_bright = !p.pfl && solo_circled_bright(&p);
-    let solo_paused = !p.pfl && p.solo_armed && !solo_bright;
+    let solo_paused = !p.pfl && p.solo_armed && !solo_bright && p.solo_draft.is_none();
     let solo_btn = hint(
         button(centered_master_label(
             if p.pfl { "PFL" } else { solo_face_label(&p) },
@@ -1015,8 +1031,9 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         ))
         .width(Length::Fill)
         .height(btn_h)
+        .padding(0)
         .style(theme::armed_outline_toggle(
-            solo_active || solo_bright,
+            solo_button_lit(&p),
             solo_paused,
             theme::solo_color(),
         ))
@@ -1053,6 +1070,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         button(centered_label_fixed("CUE", theme::TEXT_XS * scale))
             .width(Length::Fill)
             .height(btn_h)
+            .padding(0)
             .style(theme::cue_button(p.cue))
             .on_press(Message::CueChanged(cid, !p.cue)),
         "CUE — exclusively monitor this output's submix through the Cue/PFL target",
@@ -1064,6 +1082,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 button(centered_label_fixed("LINK", theme::TEXT_XS * scale))
                     .width(Length::Fill)
                     .height(btn_h)
+                    .padding(0)
                     .style(theme::stereo_button(linked))
                     .on_press(Message::SpeakerBLinked(!linked)),
                 "LINK — gang this Speaker B fader to Main, keeping the relative offset",
@@ -1230,7 +1249,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     );
 
     let mute_bright = mute_circled_bright(&p);
-    let mute_paused = p.mute_armed && !mute_bright;
+    let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
             mute_face_label(&p),
@@ -1246,8 +1265,9 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         ))
             .width(Length::Fill)
             .height(btn_h)
+            .padding(0)
             .style(theme::armed_outline_toggle(
-                p.mute || mute_bright,
+                mute_button_lit(&p),
                 mute_paused,
                 theme::mute_color(),
             ))
@@ -1261,7 +1281,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     );
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
     let solo_bright = !p.pfl && solo_circled_bright(&p);
-    let solo_paused = !p.pfl && p.solo_armed && !solo_bright;
+    let solo_paused = !p.pfl && p.solo_armed && !solo_bright && p.solo_draft.is_none();
     let solo_btn = hint(
         button(centered_master_label(
             if p.pfl { "PFL" } else { solo_face_label(&p) },
@@ -1277,8 +1297,9 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         ))
         .width(Length::Fill)
         .height(btn_h)
+        .padding(0)
         .style(theme::armed_outline_toggle(
-            solo_active || solo_bright,
+            solo_button_lit(&p),
             solo_paused,
             theme::solo_color(),
         ))
@@ -1296,6 +1317,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         button(centered_label_fixed("CUE", theme::TEXT_SM * scale))
             .width(Length::Fill)
             .height(btn_h)
+            .padding(0)
             .style(theme::cue_button(p.cue))
             .on_press(Message::CueChanged(cid, !p.cue)),
         "CUE — exclusively monitor this output's submix through the Cue/PFL target",
@@ -1310,6 +1332,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
                 button(centered_label_fixed("LINK", theme::TEXT_SM * scale))
                     .width(Length::Fill)
                     .height(btn_h)
+                    .padding(0)
                     .style(theme::stereo_button(linked))
                     .on_press(Message::SpeakerBLinked(!linked)),
                 "LINK — gang this Speaker B fader to Main, keeping the relative offset",

@@ -236,6 +236,10 @@ pub const GCONN: Color = Color::from_rgb8(0x3d, 0xd6, 0x8c);
 /// colour against a dark strip instead of washing out next to the value text.
 pub const KNOB_BLUE: Color = Color::from_rgb8(0x2f, 0x7a, 0xc4);
 pub const KNOB_GREEN: Color = Color::from_rgb8(0x2f, 0xa8, 0x6e);
+/// FX knob arcs while their effect is off: a lighter gray that still
+/// shows the value, so the blue/green colour appears only when the
+/// effect is selected.
+pub const FX_OFF_ARC: Color = Color::from_rgb8(0x8f, 0x95, 0xa1);
 /// Text on an engaged (white) toggle and on the active nav pill: the
 /// near-black of the tile behind the mark.
 pub const ON_ACTIVE: Color = Color::from_rgb8(0x10, 0x10, 0x12);

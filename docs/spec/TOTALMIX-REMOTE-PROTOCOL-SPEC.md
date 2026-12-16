@@ -813,7 +813,7 @@ with no members lights its card cell and changes no strip.
 flash. The `edit` button reads `end edit` and flashes. Opening a place
 suspends that place's group effect for its members. A member clicked
 during the session carries the place number as a draft label instead of
-the circle. `end edit` stores the membership and re-engages the edited
+the circle, lit like any pressed button. `end edit` stores the membership and re-engages the edited
 group. A click on a strip toggles membership in the chosen place only.
 Joining changes no mute, solo or level state. Joining is additive for
 mute and solo: the channel keeps its other memberships. A fader cap

@@ -1149,6 +1149,15 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 self.cap_tint
                     .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()])
                     .hash(h);
+                // The level fill colour likewise (FX faders gray out
+                // while their effect is off).
+                [
+                    self.fill.r.to_bits(),
+                    self.fill.g.to_bits(),
+                    self.fill.b.to_bits(),
+                    self.fill.a.to_bits(),
+                ]
+                .hash(h);
             });
             if state.track_key.replace(key) != key {
                 state.track_cache.clear();
@@ -1886,28 +1895,45 @@ pub fn vu_meter<'a, Message: 'a>(
 }
 
 
-/// The two-bar FX meter.  Like `Fader`, it reads the device-service bus
-/// from its own canvas so the FX column stays live at the slow housekeeping
-/// tick.
+/// The FX bus meter: the standard VU drawing (zones, peak-hold line,
+/// OVR segment, ruler) for the send (`In`) and return (`Out`) bars,
+/// with the value scale in the column between them and generous room
+/// between the bars.  It reads the device-service bus from its own
+/// canvas so the FX column stays live at the slow housekeeping tick;
+/// without a bus it draws the view-fed anim values captured at build.
 pub struct FxMeter {
-    bus: Option<(Arc<Mutex<MeterSnapshot>>, FxSide)>,
+    bus: Option<Arc<Mutex<MeterSnapshot>>>,
+    fallback: Option<([f32; 2], [f32; 2], [bool; 2])>,
     height: f32,
     scale: f32,
 }
 
-/// Which of the two FX meter bars this canvas draws (`In` or `Out`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FxSide {
-    In,
-    Out,
+/// Peak-hold state for the FX meter canvas (the bus snapshot carries
+/// levels and overload only, so the hold line lives here).  Cells,
+/// because the canvas draws with a shared state reference.
+pub struct FxMeterState {
+    peak: [std::cell::Cell<f32>; 2],
+    peak_at: [std::cell::Cell<Option<Instant>>; 2],
 }
 
+impl Default for FxMeterState {
+    fn default() -> Self {
+        Self {
+            peak: [std::cell::Cell::new(0.0), std::cell::Cell::new(0.0)],
+            peak_at: [std::cell::Cell::new(None), std::cell::Cell::new(None)],
+        }
+    }
+}
+
+/// How long a peak stays held before it falls back to the level.
+const FX_PEAK_HOLD: Duration = Duration::from_millis(1200);
+
 impl<Message> canvas::Program<Message> for FxMeter {
-    type State = ();
+    type State = FxMeterState;
 
     fn update(
         &self,
-        _state: &mut (),
+        _state: &mut FxMeterState,
         event: &canvas::Event,
         _bounds: Rectangle,
         _cursor: mouse::Cursor,
@@ -1917,11 +1943,9 @@ impl<Message> canvas::Program<Message> for FxMeter {
                 let active = self
                     .bus
                     .as_ref()
-                    .is_some_and(|(bus, _)| bus.lock().unwrap().active);
+                    .is_some_and(|bus| bus.lock().unwrap().active);
                 active.then(|| {
-                    canvas::Action::request_redraw_at(
-                        *now + Duration::from_millis(METER_FRAME_MS),
-                    )
+                    canvas::Action::request_redraw_at(*now + Duration::from_millis(METER_FRAME_MS))
                 })
             }
             _ => None,
@@ -1930,67 +1954,96 @@ impl<Message> canvas::Program<Message> for FxMeter {
 
     fn draw(
         &self,
-        _state: &(),
+        state: &FxMeterState,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let (level, overload) = match &self.bus {
-            Some((bus, side)) => {
+        let (levels, hint_peaks, overloads) = match &self.bus {
+            Some(bus) => {
                 let snapshot = *bus.lock().unwrap();
-                let i = (*side == FxSide::Out) as usize;
-                (snapshot.fx[i], snapshot.fx_overload[i])
+                (snapshot.fx, snapshot.fx, snapshot.fx_overload)
             }
-            None => (0.0, false),
+            None => self
+                .fallback
+                .unwrap_or(([0.0, 0.0], [0.0, 0.0], [false, false])),
         };
-        let radius = (3.0 * self.scale).into();
-        let well = Path::rounded_rectangle(
+        let now = Instant::now();
+        let scale = self.scale;
+        // In bar, ruler column, Out bar — the scale sits between the
+        // bars with room on both sides, as drawn on the strip VU.
+        let bar_w = 14.0 * scale;
+        let gap = 4.0 * scale;
+        let ruler_w = 18.0 * scale;
+        let in_rect = Rectangle::new(
             Point::new(0.0, 0.0),
-            Size::new(bounds.width, bounds.height),
-            radius,
+            Size::new(bar_w, bounds.height),
         );
-        frame.fill(&well, theme::bg_deep());
-        frame.stroke(
-            &well,
-            Stroke::default()
-                .with_color(theme::border())
-                .with_width(1.0),
+        let ruler_rect = Rectangle::new(
+            Point::new(bar_w + gap, 0.0),
+            Size::new(ruler_w, bounds.height),
         );
-        let t = vol_to_t(level).clamp(0.0, 1.0);
-        let fill_h = bounds.height * t;
-        if fill_h > 0.0 {
-            let fill = Path::rounded_rectangle(
-                Point::new(0.0, bounds.height - fill_h),
-                Size::new(bounds.width, fill_h),
-                radius,
+        let out_rect = Rectangle::new(
+            Point::new(bar_w + gap + ruler_w + gap, 0.0),
+            Size::new(bar_w, bounds.height),
+        );
+        for (rect, i) in [(in_rect, 0usize), (out_rect, 1usize)] {
+            draw_meter_bar_chrome(
+                &mut frame,
+                rect,
+                scale,
+                theme::METER_WELL_ACTIVE,
+                true,
             );
-            frame.fill(&fill, theme::mgreen());
-        }
-        if overload {
-            let over = Path::rectangle(
-                Point::new(0.0, 0.0),
-                Size::new(bounds.width, 4.0 * self.scale),
+            if levels[i] >= state.peak[i].get() {
+                state.peak[i].set(levels[i]);
+                state.peak_at[i].set(Some(now));
+            } else if state
+                .peak_at[i]
+                .get()
+                .is_some_and(|t| now.duration_since(t) >= FX_PEAK_HOLD)
+            {
+                state.peak[i].set(levels[i]);
+                state.peak_at[i].set(Some(now));
+            }
+            let peak = state.peak[i].get().max(hint_peaks[i]);
+            draw_meter_bar(
+                &mut frame,
+                rect,
+                levels[i],
+                peak,
+                scale,
+                true,
+                Some(overloads[i]),
             );
-            frame.fill(&over, theme::mred());
         }
+        draw_level_text(&mut frame, ruler_rect, scale);
         let _ = self.height;
         vec![frame.into_geometry()]
     }
 }
 
-/// One bar of the FX meter column: fixed width, full-height canvas.
+/// The FX meter column's canvas: both bars and the scale between
+/// them, at the fixed total width the layout below captions.
+pub const FX_METER_W: f32 = 54.0;
+
 pub fn fx_meter<'a, Message: 'a>(
-    bus: Option<(Arc<Mutex<MeterSnapshot>>, FxSide)>,
+    bus: Option<Arc<Mutex<MeterSnapshot>>>,
+    fallback: Option<([f32; 2], [f32; 2], [bool; 2])>,
     height: f32,
     scale: f32,
 ) -> Element<'a, Message> {
-    let bar_w = 14.0 * scale;
-    Canvas::new(FxMeter { bus, height, scale })
-        .width(Length::Fixed(bar_w))
-        .height(Length::Fixed(height))
-        .into()
+    Canvas::new(FxMeter {
+        bus,
+        fallback,
+        height,
+        scale,
+    })
+    .width(Length::Fixed(FX_METER_W * scale))
+    .height(Length::Fixed(height))
+    .into()
 }
 
 #[cfg(test)]

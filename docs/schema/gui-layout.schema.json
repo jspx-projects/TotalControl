@@ -263,7 +263,7 @@
         "gear_glyph_size": {
           "type": "number",
           "exclusiveMinimum": 0,
-          "default": 14.0,
+          "default": 16.0,
           "description": "Settings gear glyph size."
         },
         "knob_diameter": {
