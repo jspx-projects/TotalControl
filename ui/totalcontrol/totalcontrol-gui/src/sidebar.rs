@@ -298,10 +298,17 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     // undo/redo, the global masters, Mono Mode, snapshots and groups.
     // Show FX, View Options and Mixer Layout are absent there.
     let in_matrix = matches!(state.view, crate::app::View::Matrix);
+    // A little more room above and below the masters than the column's
+    // regular rhythm gives them.
+    let masters = container(msf_row(state, scale)).padding(iced::Padding {
+        top: theme::SPACE_MD * scale,
+        bottom: theme::SPACE_MD * scale,
+        ..iced::Padding::ZERO
+    });
     let mut col = column![
         device_chip(state, scale),
         undo_redo_row(state, scale),
-        msf_row(state, scale),
+        masters,
     ];
     if in_matrix {
         col = col.push(mono_mode_row(state, scale));
@@ -1218,7 +1225,7 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             let underline = container(
                 container(iced::widget::Space::new())
                     .width(Length::Fill)
-                    .height(Length::Fixed(2.0 * scale))
+                    .height(Length::Fixed(3.0 * scale))
                     .style(move |_theme: &iced::Theme| container::Style {
                         background: Some(iced::Background::Color(if exists {
                             colour
