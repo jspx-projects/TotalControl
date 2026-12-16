@@ -54,9 +54,11 @@ The window has two regions with separate scales, scrollbars and resizing.
 The left window holds the top bar, the mixer rows, the FX slideout and the
 Control Room; one scale drives all of it. The right window is the control
 strip alone, at its own scale. The left window's vertical scrollbar stands
-at its right border, between the two windows, over the window's full height
-below the top bar. Its horizontal scrollbar appears only when the mixer
-content is wider than the window, and it scrolls the mixer channels only:
+at its right border, between the two windows, over its full height below the
+top bar — beside the Control Room too, which right-aligns to that scrollbar,
+not to the window edge. Its horizontal scrollbar appears only when the mixer
+content is wider than the window, spans the left window's full width under
+the Control Room as well, and scrolls the mixer channels only:
 the FX column and the Control Room stay right-aligned in the left window at
 every horizontal scroll position, sliding over the strips when the window
 is too narrow for both. Vertically, the FX column and the Control Room
@@ -66,7 +68,9 @@ sliding up out of view when the mixer scrolls past them. The
 `Quick` view follows the same arrangement with its single input and output
 strips. The control strip never scrolls horizontally; it scrolls
 vertically, with its scrollbar at its right edge, only while expanded and
-only when its content is taller than the window.
+only when its content is taller than the window. The window's minimum
+width is the Control Room section plus the control strip, so the Control
+Room never disappears however far the window shrinks.
 
 The global row is `M`, `S`/`F`, `F`.
 

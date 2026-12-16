@@ -20180,12 +20180,15 @@ fn apply_pending_resize(state: &mut TotalControl) {
 
 // ── Scale: initial zoom, fit, sidebar ────────────────────────────
 
-/// The smallest window the app opens at (logical px). Width: a strip row at
-/// the minimum zoom plus the always-visible right sidebar and the top bar's
-/// tools; height: one row of strips under the top bar (the rest scrolls).
-/// It was 960x600, a round number rather than a measured one, and it kept a
-/// window that fits everything at 80 % from being any smaller.
-pub(crate) const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
+/// The smallest window the app opens at (logical px). Width: the
+/// Control Room section (the FX block width) plus the always-visible
+/// right sidebar and the margins, so the Control Room never
+/// disappears: it is the last thing the shrinking window gives up,
+/// and below this width nothing shrinks further. Height: one row of
+/// strips under the top bar (the rest scrolls). It was 960x600, a
+/// round number rather than a measured one, and it kept a window
+/// that fits everything at 80 % from being any smaller.
+pub(crate) const MIN_WINDOW: (f32, f32) = (368.0, 420.0);
 
 /// The section-header line height at scale 1: the larger of its text
 /// box (`TEXT_MD` at the default 1.3 line height) and its 12 px tick
@@ -24706,8 +24709,15 @@ fn mixer_view(
     } else {
         0.0
     };
+    // Beside the strips, the page reserves the whole right block's
+    // width whenever the block shows — the Control Room included,
+    // not only the FX column — so the left window's vertical
+    // scrollbar stays visible beside the Control Room instead of
+    // stopping at its top, and the Control Room right-aligns to
+    // that scrollbar rather than to the window edge.
+    let block_reserve_w = if cr_in_block { fx_block_w } else { fx_reserve_w };
     let strips_space =
-        (state.window_width - side - fx_reserve_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
+        (state.window_width - side - block_reserve_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
     let side_gap = theme::SPACE_XXL * scale;
     let fx_sources_width = if fx_two_rows {
         input_width + side_gap + pb_width
@@ -24980,8 +24990,26 @@ fn mixer_view(
     // window the block slides over the strips instead.
     let min_viewport = 2.0 * (strip::STRIP_W + theme::SPACE_MD) * scale;
     let main_w = state.window_width - side;
-    let right_pad = (fx_reserve_w + theme::SPACE_XL)
+    let right_pad = (block_reserve_w + theme::SPACE_XL)
         .min((main_w - theme::SPACE_XL - min_viewport).max(theme::SPACE_XL));
+    // The horizontal scrollbar spans the left window's full width,
+    // under the Control Room too: the block keeps the same bottom
+    // reserve the page keeps for it, so neither FX nor CR covers it
+    // and the Control Room's foot stays level with the output row's.
+    let fx_cr_block = fx_cr_block.map(|block| {
+        if show_h_scroll {
+            container(block)
+                .height(Length::Fill)
+                .align_y(iced::Alignment::Start)
+                .padding(iced::Padding {
+                    bottom: theme::SPACE_LG * 2.0,
+                    ..iced::Padding::ZERO
+                })
+                .into()
+        } else {
+            block
+        }
+    });
     (
         page(page_body, show_h_scroll, right_pad),
         fx_cr_block,
