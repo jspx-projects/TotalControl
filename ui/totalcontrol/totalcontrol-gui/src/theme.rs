@@ -1359,7 +1359,7 @@ pub fn grayed_field(_theme: &iced::Theme) -> container::Style {
 /// The width of the thin scrollbar's rail and scroller. A scrollable reserves
 /// this much horizontal space when the scrollbar appears, so a fixed-width
 /// panel must add it to its width to keep the content's right edge clear.
-pub const THIN_SCROLLBAR_WIDTH: f32 = 4.0;
+pub const THIN_SCROLLBAR_WIDTH: f32 = 6.0;
 
 /// The default 10px scrollbar/scroller reads chunky next to everything
 /// else we've thinned down — 4px is still comfortably grabbable but looks
