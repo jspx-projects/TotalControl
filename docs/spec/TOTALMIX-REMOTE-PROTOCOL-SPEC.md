@@ -519,6 +519,12 @@ Every pair in the UFX III and UCX II states matches the table defaults.
 
 Room EQ presets are the `0x00e0` name table of §4.12.1.
 
+The type selector uses the shared EQ type name pool on every model.
+No product or version variant of the pool exists.
+Field presence is per device class.
+The UFX III and UCX II classes carry the range.
+The UCX and UFX classes do not.
+
 Open item: the meaning of the type codes 1, 2 and 3.
 
 #### 4.5.5 Channel Layout hide state and layout mask
@@ -541,10 +547,10 @@ channels of a linked pair, including the hidden side.  A channel that belongs
 to Layout 1 and Layout 2 carries `3`.  The builder computes `0x0033` per
 channel from the channel's six layout sub-values of its cell (the six
 floats behind `0x0030`); it does not store `0x0033` as an independent
-field.
+field.  A client set of `0x0033` stores no leaf and changes no mask.
 
 The layout name slots are `0x2014`..`0x2019` (§4.12.1).  The store and recall
-actions are `0x000f` and `0x000e` (§4.12.3).  The Remote applies the served
+actions are `0x000e` and `0x000f` (§4.12.3).  The Remote applies the served
 hide state to its channel view, so the host and Remote keep the same mixer
 layout.
 
@@ -582,6 +588,9 @@ A linked pair is addressed by its even base channel and stands for both
 channels. An unlinked pair is addressed per channel. A linked output pair is
 addressed by its even base channel; a split output pair has one destination
 channel per record.
+A per-channel cell value written for one member of a linked pair is
+stored as a per-cell override for that member.
+The override is served for that member's own cell.
 
 | Property low byte | Meaning | Value |
 |---|---|---|
@@ -726,13 +735,18 @@ member.  A member click leaves the mask at its current value; a non-member
 click leaves it at zero.  Membership changes in a host Groups card edit, and the
 free-group bit changes on a shift-click.
 
-The property-2 value is a mask:
+The property-2 value is a mask. One flag word carries every group kind:
 
-| Bits | Meaning |
-|---|---|
-| 12..15 | Fader Groups 1..4 |
-| 16 | Free (shift-click) fader group |
-| Other | The cell's other flags; bit 6 is Solo |
+| Bits | Meaning | Enable property |
+|---|---|---|
+| 0 | Mute Global membership | `0x0001` |
+| 1..4 | Mute Groups 1..4 | `0x0003`..`0x0006` |
+| 6 | Solo Global membership (the cell Solo bit) | `0x0002` |
+| 7..10 | Solo Groups 1..4 | `0x0007`..`0x000a` |
+| 12..15 | Fader Groups 1..4 | `0x000b`..`0x000e` |
+| 16 | Free (shift-click) fader group | `0x000f` |
+
+Bit 5 and bit 11 carry no group meaning. A channel can hold the global bit and named bits of the same kind at once. That is dual membership. Mute and solo memberships are additive: one channel can belong to two named groups of a kind. Stored fader membership is exclusive: one stored bit at a time. The free bit coexists with a stored bit.
 
 A cell property-2 value carries the same group bits and keeps the Solo bit.
 A host Groups card edit writes the mask to the member's cell at the selected
@@ -750,6 +764,14 @@ selector.  The block-3 `0x000f` record is the free-group enable: a host
 shift-click group that is on serves `0x000f = 1` and bit 16 on its members,
 and turning the group off serves `0x000f = 0`.
 
+A group move applies the same dB delta to every member cell. Equal dB
+deltas keep the amplitude ratio between members constant. Only level
+moves. Pan never moves. A member at the displayed bottom remains there
+until the dragged member's move carries its internal level back above
+−65. Internal levels keep their offsets below the −65 display clamp.
+Dragging a member to the bottom writes the −300 off sentinel and takes
+every member to the displayed bottom. The top clamp is +6.
+
 The host owns group membership.  The Remote's Groups card displays the host
 groups and can use them, but it does not add or remove members.  The Remote
 manual states that groups can only be stored by TotalMix FX in a Workspace on
@@ -757,10 +779,88 @@ the host computer.  The host writes the mask; the server stores the membership,
 serves the mask and moves the members.  The Remote colours the member faders
 from the served mask and the block-3 flags.
 
+Group domains follow the host Groups card.  A mute group holds hardware
+inputs and software playbacks, or hardware outputs.  It never holds both.
+Clicking a channel of the other domain while building a mute group replaces
+the membership with that channel.  A solo group holds hardware inputs and
+software playbacks only.  Clicking a hardware output while building a solo
+group empties the group.  A fader group spans all three rows.
+
+**Effective mute and solo.** The cell resolver evaluates one term per
+membership bit. A term is active when the bit is set and its enable
+property reads on. Effective state is the OR of the active terms. No
+term suppresses another term. Selector 6 (mute) tests bits 1..4 only.
+Bit 0 has no resolver test. How the host GUI implements the global mute
+set is unresolved in the binary evidence: no decoded path tests bit 0,
+and whether the strip-mutewrite, the flush group word, or a table
+selector carries it is not settled. Selector 13 (solo) tests bits 6..10.
+Bit 6 tests against `0x0002` like every other term. Selector 20 (fader)
+tests bits 12..15. Bit 16 has no enable test in the resolver, and no
+read of `0x000f` exists in the decoded setter or follow-up: the free
+move is gated only by bit 16 being present in the leaves. Named-group
+effectiveness is per destination cell. Global mute membership acts on
+every routing of the channel. Global solo membership acts on the cells
+of the selected submix.
+
+**Host GUI faces.** The host strip button shows one face. The face
+priority is:
+
+| Priority | Condition | Face |
+|---|---|---|
+| 1 | Global-effective: global member with master on, or individual record on | Plain lit letter |
+| 2 | Named-effective: member of an engaged named group | Circled letter, bright |
+| 3 | Global member with master suspended and no active term | Plain letter with pause mark |
+| 4 | Named member with its group off | Circled letter, dimmed |
+
+Membership under a plain lit face or a pause face is not visible. The
+pause mark stands before `M` and after `S`. The global master button
+shows the same pause mark while its set is suspended. An enabled group
+with no members lights its card cell and changes no strip.
+
+**Edit sessions.** Pressing `edit` opens a session. The place cells
+flash. The `edit` button reads `end edit` and flashes. Opening a place
+suspends that place's group effect for its members. A member clicked
+during the session carries the place number as a draft label instead of
+the circle, lit like any pressed button. `end edit` stores the membership and re-engages the edited
+group. A click on a strip toggles membership in the chosen place only.
+Joining changes no mute, solo or level state. Joining is additive for
+mute and solo: the channel keeps its other memberships. A fader cap
+that already belongs to another stored fader group cannot join. A
+click that is not valid for the
+chosen place ejects every member of the pending group. The group flag
+stays lit. For a mute group, a click on a channel of the other domain
+replaces the pending membership with that channel (see domains above).
+`clear` followed by a place click empties that place and switches its
+flag off. Clearing a mute group unmutes its members. Fader-group edits
+take clicks on the fader cap. A click on the strip body selects only.
+
+**Free fader group.** Shift-clicking a fader cap toggles free
+membership. The click also sets the level to the click position. The
+first member lights the global `F` master. Member caps are gold. Stored
+F1 member caps are red. A stored tint replaces the gold tint on a dual
+member's cap. Pressing the global `F` master off deletes every free
+membership. The free group is not stored. It cannot be re-engaged until
+a shift-click creates members again.
+
+A TM Remote strip computes effective mute and solo itself: the client
+carries the same resolver as the host and lights its Mute and Solo
+buttons from the effective values (selectors 6 and 13), except while
+that button's group family is the active edit group, when it shows the
+raw stored word. The served records are the stored leaves verbatim in
+both cases.
+The Groups card is synchronized: enable flags and fader masks reach the
+Remote.  Fader-group moves are visible in the Remote because the host
+writes the member levels as ordinary records.
+
 The Remote's Groups card writes only the block-3 enable flag and sends no
 membership record.  The client writes a fader record only when the fader value
 changes; a bare touch or click writes no record.  Group membership is
 therefore host state that the host supplies.
+
+The HTTP full-state fetch (`?t=all`) carries the stored cell masks and
+the block-3 group properties: the state builder serves every cell field
+including the flag word, and the full block-3 table. Membership changes
+reach UDP session clients as deltas at edit moments.
 
 ### 4.8 Verified state keys
 
@@ -813,7 +913,7 @@ TCS-state that is `out 6 volume` (`00 00 06 c2`).
 |---|---|
 | Fader, send level, gain | dB, `-300` means off, quantised by the device |
 | Pan | `-1 … 1`, `0` is centre |
-| Balance (`balpan`) | `-100 … 100` in OSC; `-1 … 1` in the state |
+| Balance (`balpan`) | `-1 … 1` in the state and in Global OSC both ways |
 | Switch | `0` or `1` |
 
 A send level write of -12.3 dB stores -12.5 dB. An output volume write of
@@ -942,6 +1042,13 @@ Property `0x0000` with element `0xd000` is the protocol sequence counter. A
 client set to this key is the undo command.
 Property `0x0032` is the current submix destination, the last fader click's
 selection byte (§4.7.1).
+Property `0x0002` is the DSP-software version word status record.
+The value's low 16 bits carry the word.
+The value is not a float.
+The client stores the word in its model version field.
+The client derives the reverb algorithm generation from that word (§4.13).
+The host sources the word from the device.
+On the UCX the word is the high byte of dump word `0x3f00`.
 Properties `0x001e`..`0x0029` are Control Room records written by the server
 state builder.
 
@@ -1049,8 +1156,8 @@ ordinary set records in a `05` frame and are not stored as state.
 | `0x0006` | Reset channel names / total-reset flag | `06 00 00 d0` | 0.0 |
 | `0x0007` | Snapshot store | `07 00 00 50` | Zero-based snapshot slot `0`..`7` |
 | `0x0008` | Snapshot recall | `08 00 00 50` | Zero-based snapshot slot `0`..`7` |
-| `0x000e` | Layout recall | `0e 00 00 50` | Zero-based layout index `0`..`5` |
-| `0x000f` | Layout store | `0f 00 00 d0` | Layout index `1`..`6`; observed 1, 2 and 5 |
+| `0x000e` | Layout store | `0e 00 00 50` | Zero-based layout index `0`..`5` |
+| `0x000f` | Layout recall | `0f 00 00 d0` | Zero-based layout index `0`..`5` |
 | `0x000a` | Preset recall | `0a 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000b` | Preset store | `0b 00 00 50` | `group*1_000_000 + channel*1000 + family*100 + slot` (§4.12.5) |
 | `0x000c` | Factory preset apply | `0c 00 00 d0` | `group*1_000_000 + channel*1000 + family*100 + factory index` (one-based) |
@@ -1075,7 +1182,8 @@ The redo command is not captured.
 The actions are consumed. A snapshot recall sets block 3 property `0x0000`
 to the one-based slot and changes TCS-state; the `0x0008` record itself
 stays at its previous value. The store action captures the current state into
-the slot without changing the mixer.
+the slot and also sets block 3 property `0x0000` to the one-based slot.
+A snapshot recall leaves strip name records unchanged.
 
 Properties `0x0001`..`0x0003`, `0x0009`, `0x000d`, `0x0010`..`0x0014`
 and the remaining scalars are not yet classified. They are not the DUREC
@@ -1095,9 +1203,22 @@ The snapshot and Channel Layout commands use the action scalars above. The
 snapshot content and Channel Layout content are host state. They are absent from `?t=all`,
 which carries only the slot names.
 
-A Channel Layout store (`0x000f`) captures the current `0x0030` hide state into
+Snapshot content is mixer values only. It covers strip fields `0x00` through
+`0x2f`, matrix cells, output Room EQ fields `0x34` through `0x54` when present,
+and block-3 settings. It excludes hide state (`0x0030`), layout masks
+(`0x0033`), layout presets, group memberships and flags, presets, snapshot
+names, and the current submix selection. A snapshot recall leaves hide state
+and layout masks unchanged.
+
+A snapshot recall applies strip fields `0x0f` (RecordEnable) and `0x10`
+(PlayChannel) on input and output channels only when the host preference
+LoadRecPlaywSnap ("Load Record/Play with Snapshot") is set.  It defaults to
+0, so a default recall leaves those two fields unchanged.  Playback
+channels apply unconditionally.
+
+A Channel Layout store (`0x000e`) captures the current `0x0030` hide state into
 the layout slot and sets the slot's bit in `0x0033` on every member channel.  A
-Channel Layout recall (`0x000e`) writes the stored hide state into `0x0030`.
+Channel Layout recall (`0x000f`) writes the stored hide state into `0x0030`.
 Channel Layout state is not part of the mixer undo stack; undo restores the
 mixer, not the channel layout.
 
@@ -1378,14 +1499,14 @@ mismatch.
 | `0x0036` | Reverb Damp Frq | Hz |
 | `0x0037` | Smoothness | Amount |
 | `0x0038` | Reverb Volume | dB |
-| `0x0039` | Reverb Stereo Width | Width |
+| `0x0039` | Reverb Stereo Width | 0..1, default 0.6 |
 | `0x003a` | Echo Enable | 1 = on |
 | `0x003b` | Echo Type | Selector |
-| `0x003c` | Echo Delay Time | Milliseconds |
+| `0x003c` | Echo Delay Time | Seconds |
 | `0x003d` | Echo Feedback | Amount |
-| `0x003e` | Echo HighCut | Hz |
+| `0x003e` | Echo HighCut | Selector (0 Off, 1 16k, 2 12k, 3 8k, 4 4k, 5 2k) |
 | `0x003f` | Echo Volume | dB |
-| `0x0040` | Echo Stereo Width | Width |
+| `0x0040` | Echo Stereo Width | 0..1, default 0.6 |
 | `0x0041` | PFL Solo Exlusive | 1 = exclusive |
 
 The property names and ranges come from the server descriptor template at
@@ -1398,6 +1519,19 @@ copied to `this+0x11444`.
 The default is the third float of an entry. A captured offline state matches
 the template default for every transmitted property, except the phone channel
 assignments `0x0013` and `0x0014`, which carry the workspace assignment.
+
+The `Algorithm` selector carries the model-leaf index.
+The descriptor range is 0..14 in both binaries.
+Kind names are never served.
+Each binary renders names from its own compiled-in tables.
+The served version word (block-5 property `0x0002`) and the product id select
+the generation.
+The current generation shows the 15-entry table and applies the leaf↔wire
+permutation at the device boundary.
+The legacy generation shows the 7-entry table and uses identity indices.
+The product×version threshold table is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §5.6.
+No other selector in this table varies by product or version.
 
 `CueToChannel` is a switch, not an output channel. Value 0 selects the
 current Main Out assignment; values 1..4 select the Phones 1..4 assignments.
@@ -1438,7 +1572,8 @@ channel of the cued output, or `-1` when no output is cued. A linked pair
 serves its base channel; a split pair serves the cued side. The output strip's
 Cue record (`0x000a`) runs the shared Cue action: the device copies the
 output's submix into the Cue/PFL target and restores it on release. Cueing the
-target itself is refused. A settings pass that resets the block-3 table writes
+target itself forces the cue channel to `-1`: the active cue is released and
+nothing engages. A settings pass that resets the block-3 table writes
 `0x0018 = -1`; it releases the active cue and clears the served channel.
 
 Group actions set the MuteGroup, SoloGroup and FaderGroup flags. The Reverb
@@ -1446,9 +1581,9 @@ and Echo properties carry the values of the current page. Both are live
 state.
 
 A group enable flag is host state. Setting or clearing it changes only the
-flag record; the served channel mute records stay individual. The client
-renders the member channels from its own group membership. The host applies
-the mute group to the device as an override.
+flag record; the served channel mute records stay individual. The host
+applies the mute and solo groups to the device as overrides (§4.7.1). A
+Remote strip face follows the individual records only.
 
 For a fader group, the block-3 flag reports the group as enabled and excludes
 its members from the free group.  The move selector is the fader property-2
@@ -1466,6 +1601,47 @@ index into the nine-rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
 rate; a rate change is an ordinary state delta. A saved status record is not
 reused. Clock source and pitch belong to the driver and are not records of
 this protocol.
+
+### 4.14 Synchronization scope
+
+This section states what the host synchronizes with a Remote client and what it does not. The host is TotalMix FX or a compatible server. The client is a TM Remote client.
+
+| Element | Host to Remote | Remote to host | Rule |
+|---|---|---|---|
+| Mixer strip and cell values | Live | Live | Synchronized in both directions. |
+| Main display row | Derived by the host and served | Never sent by the client as Main state | Host-derived. |
+| Link state | Live | Live | Synchronized in both directions. |
+| Device names | Served; empty means the client default name | Name chunk writes | Synchronized in both directions. |
+| Hide state `0x0030` and layout masks `0x0033` | Served live | No main-column writes | Host-owned. The Remote applies the served hide state to its view. |
+| External-controller hide leaf `0x0031` | Never served | The Remote's Channel Layout dialog edits the MIDI/OSC controller columns | Host-stored per controller. The main hide columns are not affected. |
+| Layout presets | Transferred with Sync Channel Layouts on | Store and recall actions | Host presets. Sync Channel Layouts is a client preference (on by default). |
+| Snapshots | Names served; content absent from `?t=all` | Store and recall actions | Host content. Mixer values only (§4.12.4). |
+| Groups | Masks and block-3 flags served | Enable flags only | Membership is host-owned. Remote strips show individual mute/solo only. |
+| Submix selection | Host selection served as block-5 `0x0032` | Client selection is view-local | Follow Submix of Host is a client preference. |
+| Control Room and monitor state | Served | Ordinary sets | Synchronized in both directions. |
+| Cue/PFL target | Derived and served by the host | Cue engage on an output strip | Target derived by the host. |
+| Presets (EQ, dynamics, effects) | Recall writes channel records | Store and recall actions | Payloads are host state. Block-5 slots carry names and selectors. |
+| Workspaces and scenes | Host loads serve as ordinary state sets | The Remote cannot save complete workspaces | Host GUI files. |
+| Meters | Per-session frames | Heartbeat only | Live telemetry. Ballistics are client-side. |
+| Window, panel, row-mode and scroll state | Not served | Not sent | Per-client local. |
+| Channel wide/narrow (collapsed) state | Not served as view state | Not sent as view state | Per-client local. See the open item in §4.14.1. |
+
+**Never synced.** The following state is local to each client. It is never written to host state by a client click: the selected submix in the client's view; window position and size; panel open and closed states; FX panel visibility; two-row and three-row mode; scroll position. A bare output-fader click sends only its property-2 record. The selection it displays stays local.
+
+**Host-owned.** Group membership is host state. The Remote displays host groups and writes only block-3 enable flags. Snapshot contents, layout preset contents, and preset payloads are host state. Only their names and selectors are served.
+
+**Why.** Total visual mirroring does not serve a remote operator. It would interfere with another operator, or with the same operator's second view. Sync Channel Layouts (on by default) transfers the layout presets and the current channel layout state from host to remote for a mirror-style setup. Switching it off gives the client independent layout presets. Snapshots carry mixer state only. They do not switch the channel layout; layout presets exist for that. User-management rights (viewing only, one submix, full access) scope what a remote user may change on a shared monitor mix. They are not part of a snapshot.
+
+### 4.14.1 Open items
+
+| Item | Condition |
+|---|---|
+| Channel wide/narrow in snapshots | One capture: hide nothing, collapse one channel, store a snapshot, expand it, recall the snapshot, and read the served strip field set. The manual registers wide/narrow in snapshots; the field range evidence is open. |
+| External-controller hide client writes | One capture of a TM Remote Channel Layout dialog edit per controller column, with the resulting record set. |
+| Wire property `0x0010` naming | The TMFX descriptor names leaf 16 PlayChannel; captures to date label wire property `0x10` AutoSet. One TMFX GUI toggle observation (AutoSet button vs PlayChannel state) decides which name the wire property carries. |
+| Edit-session cancel | Open a Groups edit session, toggle one membership, press Esc. Screenshot and fetch decide whether the toggle was stored or reverted. |
+| Stored fader cap colours F2–F4 | F1 member caps read red in the host GUI. One screenshot per remaining stored group decides its cap colour. |
+| Linked-pair group membership | Join one channel of a linked stereo pair to a mute group. Screenshot decides whether the partner joins and shows the circle. |
 
 ## 5. Set frames
 
@@ -2240,7 +2416,7 @@ block-3 rows above.
 | State blob key layout, record order and group rules | Yes | Yes |
 | Fader click and current submix | Partial: client-side selection decoded; the host update of block-5 `0x0032` from a property-2 set is not in the binary evidence set | Yes |
 | Fader group mask and gang law | Yes: mask bits 12..15 and 16, the moved cell's mask selects the groups | Yes |
-| Channel Layout state | Partial: `0x0030` hide state, computed `0x0033` mask and store/recall actions `0x000f`/`0x000e` decoded; the six mask source fields are open (§6.8) | Yes |
+| Channel Layout state | Partial: `0x0030` hide state, computed `0x0033` mask and store/recall actions `0x000e`/`0x000f` decoded; the six mask source fields are open (§6.8) | Yes |
 | Client set vocabulary | Yes: state map plus registration | Yes |
 | Channel property table | Mapped controls and status records | Payload semantics, not framing |
 | Block 3 field table | Control Room fields plus static settings | Payload semantics, not framing |

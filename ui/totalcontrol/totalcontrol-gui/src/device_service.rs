@@ -426,6 +426,26 @@ impl Mirror {
         });
     }
 
+    /// Set the cue target by wire slot code (0 = Main Out, 1..4 =
+    /// Phones slots). The Recorder emits the code directly; other
+    /// backends resolve it to a pair from their own assignments.
+    pub fn set_cue_target_code(&self, code: Option<usize>, pair: Option<usize>) {
+        self.run_checked(move |d| match d {
+            crate::app::DeviceHandle::Recorder(rec) => rec.set_cue_target_code(code),
+            other => other.set_cue_target(pair),
+        });
+    }
+
+    /// Set one Control Room Phones assignment (slot 1..4) by
+    /// internal pair. The Recorder emits the block-3 record; other
+    /// backends keep assignments GUI-local (no device call).
+    pub fn set_phones_assignment(&self, slot: usize, pair: Option<usize>) {
+        self.run_checked(move |d| match d {
+            crate::app::DeviceHandle::Recorder(rec) => rec.set_phones_assignment(slot, pair),
+            _ => Ok(()),
+        });
+    }
+
     /// The server-free idle device-rate write (the JACK / direct-ALSA pro
     /// path). Updates the local scene rate at once — the rate-change reapply
     /// captures the mirror scene immediately after this call — and queues the
@@ -613,6 +633,10 @@ impl RmeDevice for Mirror {
         self.info.capabilities
     }
 
+    fn talkback_active(&self) -> Option<bool> {
+        Some(self.scene.settings.talkback_active)
+    }
+
     fn protocol_features(&self) -> bool {
         self.info.protocol_features
     }
@@ -769,6 +793,18 @@ impl RmeDevice for Mirror {
 
     fn settings_mut(&mut self) -> &mut DeviceSettings {
         &mut self.scene.settings
+    }
+
+    fn reverb_generation_key(&self) -> (u32, u16) {
+        let version = if self.scene.settings.dsp_software_version == 0 {
+            1000
+        } else {
+            self.scene.settings.dsp_software_version
+        };
+        (
+            totalcontrol_core::presets::reverb_product_id(self.model_name()),
+            version,
+        )
     }
 
     fn set_volume(&mut self, channel: ChannelId, output: usize, volume: f32) -> Result<(), Error> {
@@ -1301,6 +1337,15 @@ impl RmeDevice for Mirror {
         self.run_checked(move |d| d.set_main_recall(db));
         Ok(())
     }
+    fn set_recall_amount(&mut self, db: f32) -> Result<(), Error> {
+        self.run_checked(move |d| d.set_recall_amount(db));
+        Ok(())
+    }
+    fn set_channel_name(&mut self, channel: ChannelId, name: &str) -> Result<(), Error> {
+        let name = name.to_string();
+        self.run_checked(move |d| d.set_channel_name(channel, &name));
+        Ok(())
+    }
 
     fn set_main_out(&mut self, pair: Option<usize>) -> Result<(), Error> {
         self.run_checked(move |d| d.set_main_out(pair));
@@ -1598,6 +1643,7 @@ fn live_scene(device: &DeviceHandle) -> Scene {
     let mut scene = device.capture_scene();
     scene.settings.dim = device.settings().dim;
     scene.settings.speaker_b = device.settings().speaker_b;
+    scene.settings.dsp_software_version = device.reverb_generation_key().1;
     scene
 }
 

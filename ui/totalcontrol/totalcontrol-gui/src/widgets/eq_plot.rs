@@ -81,11 +81,13 @@ pub fn eq_plot<'a, Message: 'a>(
 #[derive(Default)]
 pub struct State {
     drag: Option<Drag>,
+    last_drag_move: Option<Instant>,
     last_click: Option<(Drag, Instant)>,
     last_band: Option<(u16, f32)>,
     last_low_cut: Option<u16>,
     scroll_q: Option<f32>,
     scroll_band: Option<usize>,
+    scroll_low_cut: Option<f32>,
     last_scroll: Option<Instant>,
 }
 
@@ -205,14 +207,29 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
 
                 state.last_click = Some((target, now));
                 state.drag = Some(target);
+                state.last_drag_move = Some(now);
                 state.last_band = None;
                 state.last_low_cut = None;
                 state.scroll_q = None;
                 state.scroll_band = None;
+                state.scroll_low_cut = None;
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let target = state.drag?;
+                if crate::widgets::fader::lost_release(
+                    true,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.drag = None;
+                    state.last_band = None;
+                    state.last_low_cut = None;
+                    state.last_drag_move = None;
+                    return None;
+                }
+                state.last_drag_move = Some(Instant::now());
                 let pos = local_point(bounds, cursor.land().position()?);
                 match target {
                     Drag::Band(band) => {
@@ -242,13 +259,39 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 }
                 state.last_band = None;
                 state.last_low_cut = None;
+                state.last_drag_move = None;
                 Some(canvas::Action::capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.drag.is_some(),
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.drag = None;
+                    state.last_band = None;
+                    state.last_low_cut = None;
+                    state.last_drag_move = None;
+                }
+                None
+            }
+            canvas::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.drag.is_some(),
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.drag = None;
+                    state.last_band = None;
+                    state.last_low_cut = None;
+                    state.last_drag_move = None;
+                }
+                None
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let pos = local_point(bounds, cursor.position_over(bounds)?);
-                let Drag::Band(band) = self.hit(plot, pos)? else {
-                    return None;
-                };
                 if self.modifiers.control() {
                     return None;
                 }
@@ -261,23 +304,58 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                 }
                 let mult = if self.modifiers.shift() { 0.25 } else { 1.0 };
                 let now = Instant::now();
-                let fresh_gesture = state
-                    .last_scroll
-                    .is_none_or(|last| now.duration_since(last) > SCROLL_IDLE)
-                    || state.scroll_band != Some(band);
-                let base = if fresh_gesture {
-                    self.eq.bands[band].q
-                } else {
-                    state.scroll_q.unwrap_or(self.eq.bands[band].q)
-                };
-                let q = (base * 2f32.powf(dy * base_step * mult)).clamp(0.05, 10.0);
-                state.scroll_q = Some(q);
-                state.scroll_band = Some(band);
-                state.last_scroll = Some(now);
-                if (q - self.eq.bands[band].q).abs() < 0.001 {
-                    return None;
+                match self.hit(plot, pos) {
+                    Some(Drag::Band(band)) => {
+                        let fresh_gesture = state
+                            .last_scroll
+                            .is_none_or(|last| now.duration_since(last) > SCROLL_IDLE)
+                            || state.scroll_band != Some(band);
+                        let base = if fresh_gesture {
+                            self.eq.bands[band].q
+                        } else {
+                            state.scroll_q.unwrap_or(self.eq.bands[band].q)
+                        };
+                        let q = (base * 2f32.powf(dy * base_step * mult)).clamp(0.7, 5.0);
+                        state.scroll_q = Some(q);
+                        state.scroll_band = Some(band);
+                        state.scroll_low_cut = None;
+                        state.last_scroll = Some(now);
+                        if (q - self.eq.bands[band].q).abs() < 0.001 {
+                            return None;
+                        }
+                        Some(
+                            canvas::Action::publish((self.actions.on_band_q)(band, q))
+                                .and_capture(),
+                        )
+                    }
+                    Some(Drag::LowCut) => {
+                        let fresh_gesture = state
+                            .last_scroll
+                            .is_none_or(|last| now.duration_since(last) > SCROLL_IDLE)
+                            || state.scroll_low_cut.is_none()
+                            || state.scroll_band.is_some();
+                        let base = if fresh_gesture {
+                            self.eq.low_cut_freq_hz as f32
+                        } else {
+                            state
+                                .scroll_low_cut
+                                .unwrap_or(self.eq.low_cut_freq_hz as f32)
+                        };
+                        let freq = (base * 2f32.powf(dy * base_step * mult)).clamp(F_MIN, F_MAX);
+                        state.scroll_low_cut = Some(freq);
+                        state.scroll_band = None;
+                        state.last_scroll = Some(now);
+                        let freq = freq.round() as u16;
+                        if freq == self.eq.low_cut_freq_hz {
+                            return None;
+                        }
+                        Some(
+                            canvas::Action::publish((self.actions.on_low_cut)(freq))
+                                .and_capture(),
+                        )
+                    }
+                    None => None,
                 }
-                Some(canvas::Action::publish((self.actions.on_band_q)(band, q)).and_capture())
             }
             _ => None,
         }
@@ -554,7 +632,9 @@ fn band_at(plot: Rectangle, pos: Point) -> (u16, f32) {
     let db = if db.abs() < 0.15 { 0.0 } else { db };
     (
         freq.round().clamp(F_MIN, F_MAX) as u16,
-        db.clamp(DB_MIN, DB_MAX),
+        // The device register range is +-20 dB; the plot axis runs
+        // wider for readability, but handles clamp to the device.
+        db.clamp(-20.0, 20.0),
     )
 }
 

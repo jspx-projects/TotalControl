@@ -78,6 +78,7 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
         Operation::NoTrim,
         Operation::Loopback,
         Operation::TalkbackReceive,
+        Operation::Cue,
     ],
     &[Operation::Volume, Operation::Balance],
 );

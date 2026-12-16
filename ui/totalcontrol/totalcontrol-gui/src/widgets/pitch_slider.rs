@@ -4,6 +4,7 @@
 //! finer), double-click to reset. The interaction matches the rotary knobs
 //! and faders; only the drawing is a horizontal track.
 
+use iced::keyboard::Modifiers;
 use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
 use iced::{mouse, Color, Element, Length, Point, Rectangle, Size};
 use std::time::Instant;
@@ -20,6 +21,7 @@ pub struct State {
     drag_t: Option<f32>,
     drag_pos: Option<f32>,
     last_click: Option<Instant>,
+    last_drag_move: Option<Instant>,
 }
 
 pub struct PitchSlider<Message> {
@@ -27,6 +29,7 @@ pub struct PitchSlider<Message> {
     pub range: (f32, f32),
     pub step: f32,
     pub scale: f32,
+    pub modifiers: Modifiers,
     pub enabled: bool,
     pub on_change: Box<dyn Fn(f32) -> Message>,
     pub on_reset: Box<dyn Fn() -> Message>,
@@ -82,6 +85,7 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
+                state.last_drag_move = Some(now);
                 state.drag_pos = Some(pos.x);
                 let value = quantise(locate(pos.x), step, self.range);
                 state.drag_t = Some(value_to_t(value, self.range));
@@ -89,6 +93,18 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 if !state.dragging {
+                    return None;
+                }
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
                     return None;
                 }
                 let pos = cursor.land().position()?;
@@ -100,6 +116,7 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                 let t = (base_t + delta).clamp(0.0, 1.0);
                 let value = quantise(t_to_value(t, self.range), step, self.range);
                 state.drag_pos = Some(pos.x);
+                state.last_drag_move = Some(Instant::now());
                 state.drag_t = Some(value_to_t(value, self.range));
                 Some(canvas::Action::publish((self.on_change)(value)).and_capture())
             }
@@ -110,9 +127,13 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                 state.dragging = false;
                 state.drag_t = None;
                 state.drag_pos = None;
+                state.last_drag_move = None;
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if self.modifiers.control() {
+                    return None;
+                }
                 let _ = cursor.position_over(bounds)?;
                 let dy = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
@@ -122,7 +143,39 @@ impl<Message> canvas::Program<Message> for PitchSlider<Message> {
                     return None;
                 }
                 let value = quantise(self.value + dy * step, step, self.range);
+                if state.dragging {
+                    state.drag_t = Some(value_to_t(value, self.range));
+                }
                 Some(canvas::Action::publish((self.on_change)(value)).and_capture())
+            }
+            canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+                None
+            }
+            canvas::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                }
+                None
             }
             _ => None,
         }
@@ -189,6 +242,7 @@ pub fn pitch_slider(
     scale: f32,
     range: (f32, f32),
     enabled: bool,
+    modifiers: Modifiers,
     on_change: impl Fn(f32) -> crate::app::Message + 'static,
     on_reset: impl Fn() -> crate::app::Message + 'static,
 ) -> Element<'static, crate::app::Message> {
@@ -197,6 +251,7 @@ pub fn pitch_slider(
         range,
         step: 0.1,
         scale,
+        modifiers,
         enabled,
         on_change: Box::new(on_change),
         on_reset: Box::new(on_reset),

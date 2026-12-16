@@ -152,9 +152,6 @@ fn main() -> iced::Result {
     };
     // Screenshot/automation overrides.  These are applied after the saved
     // layout, so one launch can open exactly the panels a check needs.
-    let start_scale = arg_value(&args, "--scale")
-        .and_then(|v| v.parse::<f32>().ok())
-        .map(|scale| scale.clamp(theme::SCALE_MIN, theme::SCALE_MAX));
     let start_out = arg_value(&args, "--select-out").and_then(|v| v.parse::<usize>().ok());
     let start_flyouts = arg_value(&args, "--flyouts");
     // Open the device sheet before the first frame, for screenshots.
@@ -214,9 +211,6 @@ fn main() -> iced::Result {
             if let Some(view) = start_view {
                 state.view = view;
             }
-            if let Some(scale) = start_scale {
-                state.ui_scale = scale;
-            }
             if let Some(out) = start_out {
                 let pairs = state.device.output_pair_count().max(1);
                 state.sel_out = out.min(pairs - 1);
@@ -244,14 +238,7 @@ fn main() -> iced::Result {
                 state.window_position,
             ));
             state.window_id = Some(id);
-            // First launch only (no saved zoom): ask the monitor's size to
-            // pick a starting zoom.
-            let task = if state.initial_zoom_pending {
-                open.then(move |_| window::monitor_size(id))
-                    .map(|size| app::Message::MonitorSize(size))
-            } else {
-                open.discard()
-            };
+            let task = open.discard();
             let scroll = iced::Task::perform(
                 async {
                     tokio::time::sleep(std::time::Duration::from_millis(60)).await;

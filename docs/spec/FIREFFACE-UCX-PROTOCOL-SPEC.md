@@ -438,7 +438,7 @@ change the audio.
 | Address | Meaning | Encoding |
 |---|---|---|
 | `0x3c00` | Reverb enable | 0/1 |
-| `0x3c01` | Reverb type | algorithm index |
+| `0x3c01` | Reverb type | algorithm index; wire numbering per DSP generation (see §4.4 note) |
 | `0x3c02` | Reverb pre-delay | ms |
 | `0x3c03` | Reverb low cut | Hz |
 | `0x3c04` | Reverb room scale | 0.01 |
@@ -449,14 +449,14 @@ change the audio.
 | `0x3c0a` | Reverb high damp | Hz |
 | `0x3c0b` | Reverb smoothness | 0..100 |
 | `0x3c0c` | Reverb volume | 0.1 dB, signed |
-| `0x3c0d` | Reverb width | 0..100 |
+| `0x3c0d` | Reverb width | 0..100 (0 = mono, 100 = stereo) |
 | `0x3c20` | Echo enable | 0/1 |
 | `0x3c21` | Echo type | 0 Stereo Echo, 1 Stereo Cross, 2 Pong Echo |
 | `0x3c22` | Echo delay | 0.01 s |
 | `0x3c23` | Echo feedback | % |
 | `0x3c24` | Echo high cut | 0 Off, 1 16k, 2 12k, 3 8k, 4 4k, 5 2k |
 | `0x3c25` | Echo volume | 0.1 dB, signed |
-| `0x3c26` | Echo width | 0..100 |
+| `0x3c26` | Echo width | 0..100 (0 = mono, 100 = stereo) |
 | `NN02` | output mode word | bit 0 mute; bit 1 monitor-muted (the inactive Main/Speaker B pair) |
 | `0x3d00` | Speaker B pair index | DSP output pair 0–8 while Speaker B is active; 0 while off |
 | `0x3d01` | Output mute enable | 0 = the unit ignores every output mute; 1 = output mutes act |
@@ -472,7 +472,7 @@ change the audio.
 | `0x3d43` | unknown boolean | writable 0/1 |
 | `0x3d44` | unknown index/sentinel | writable; −1, 0 and 2 accepted |
 | `0x3d45`, `0x3d46` | unknown | writable words |
-| `0x3f00` | heartbeat / window | sequence |
+| `0x3f00` | heartbeat / window | write: sequence; read (live upload): DSP-software version in the high byte |
 | `0x3f98` | monitor mask; `0x83ff` with Mono, Cue `0xfc40 \| target \| channel`, `0xffff` idle | — |
 | `0x3f9e` | monitor flags; bit 0 Talkback, bit 1 Mono Main Out, bit 2 Main Out mute, bit 5 External Input | — |
 
@@ -480,6 +480,16 @@ The requested dump emits only `0x3d00`–`0x3d04`, `0x3d20`–`0x3d22` and
 `0x3d40`–`0x3d46`. `0x3d05`–`0x3d1f` and `0x3d23`–`0x3d3f` are not present.
 The unknown words are preserved in the raw dump and are not written by the
 backend.
+
+The live upload carries word `0x3f00`.
+The high byte is the DSP-software version word.
+A measured value is `0x1a00` on a DSP software 26 unit.
+The low byte identity is open.
+The host reads the high byte as the version word for the reverb generation law.
+The thresholds are in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §5.6.
+Register `0x3c01` uses the current-generation wire numbering at DSP 25 and above.
+Register `0x3c01` uses identity numbering below DSP 25.
 
 Echo BPM is a host-side field: changing it rewrites `0x3c22`.
 

@@ -348,6 +348,63 @@ The block-3 value and the dump word use different units for reverb time,
 reverb width, echo delay and echo width. The field stores the block-3 unit.
 The dump decoder converts the dump unit before the comparison.
 
+The reverb algorithm field stores the model-leaf index.
+The device register `0x3c01` stores the UI/wire index.
+
+Two reverb generations exist.
+The **current generation** has a 15-entry picker table.
+The current generation applies the leaf↔wire permutation.
+Leaf to wire: 4..6 gain 8, 7..14 lose 3, all other values are unchanged.
+Wire to leaf is the inverse permutation.
+The **legacy generation** has a 7-entry picker table.
+Leaf and wire indices coincide in the legacy generation.
+
+The generation is selected by TMFX product id and DSP-software version word.
+
+| Product id | Model | Current generation from version |
+|---|---|---|
+| 4 | UFX | ≥ 160 |
+| 6 | UCX | ≥ 25 |
+| 7 | HDSPe MADI FX | ≥ 24 |
+| 8 | MADIface XT | ≥ 36 |
+| 10 | FF802 | ≥ 8 |
+| any other | — | always |
+
+On the UCX the version word is the high byte of dump word `0x3f00`.
+Before any dump arrives, the version word holds the host constructor default 1000.
+The default selects the current generation on every product.
+The server serves the version word at block-5 property `0x0002`.
+The served value occupies the low 16 bits of the record word.
+Remote clients select the same generation from that record.
+The GUI picker keys on the same product and version word.
+
+No other effect list varies by product or version.
+Echo type and echo high cut are fixed tables with no permutation.
+EQ band types, low-cut slopes, reference-level names, sample-rate indices and cue targets are fixed tables.
+Preset slot counts are protocol constants.
+Room EQ field presence is per device class.
+Room EQ band-type code meanings remain open.
+
+Selecting an algorithm restores the remembered room scale and high
+cut for that algorithm.
+Writing room scale updates the current algorithm's remembered room
+scale.
+Writing high cut updates the current algorithm's remembered high cut.
+
+Initial remembered values on the UCX, by leaf algorithm 0..14.
+The legacy generation reaches leaves 0..6 only.
+
+| Algorithm | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Room scale | 1.5 | 2.0 | 2.0 | 1.5 | 2.0 | 1.5 | 1.7 | 2.0 | 2.0 | 1.0 | 1.0 | 2.0 | 3.0 | 1.5 | 2.0 |
+| High cut (Hz) | 8000 | 8000 | 6000 | 10000 | 10000 | 8000 | 12000 | 12000 | 16000 | 18000 | 18000 | 18000 | 10000 | 14000 | 12000 |
+
+Leaf 4 is Envelope.
+Leaf 5 is Gated.
+Leaf 6 is Space in the current generation.
+The legacy picker names leaf 6 Classic.
+Every other leaf is a room algorithm.
+
 The UC has no effect block and no field in this table.
 
 ### 5.6.1 Reference group projection
@@ -1048,7 +1105,27 @@ Group membership and enable flags are host control state outside `MixerState`.
 The store carries four independent memberships for each kind: Mute, Solo and
 Fader. A member is a stable `ChannelId`. The block-3 flags `0x0003..0x000e`
 enable a group; `0x000f` is the Free FaderGroup flag. The flags are served
-records; the membership is not served.
+records. Membership rides the served cell and fader masks (bits 1..4 mute,
+7..10 solo, 12..15 fader, 16 free).
+
+Membership is carried by the leaf flag bits themselves, and the served
+records carry the stored leaves verbatim. No served record carries an
+effective value: clients compute effective mute, solo and fader
+membership from the stored bits and the block-3 enable leaves, exactly
+as the reference resolver does. A source channel carries its bits on
+individual destination cells. Assigning a channel writes the bit on the
+one cell at the strip's active submix destination. A stored-group
+assignment with Main as the active submix writes no record for an input
+or playback strip. A free-group assignment with Main active writes the
+destination-0 cell. An output channel carries its bits on its fader
+property. Removing a channel clears the bit on all of its cells. While a
+source pair is linked, a flag write to either half is mirrored to the
+partner half at the same destination, so both halves carry the same
+bits there. The host membership sets are a projection of the leaves: a
+channel is a member exactly when any of its leaves carries the bit.
+Every write path that changes a leaf refreshes the projection and the
+served typed state in the same transaction, so the stores cannot
+diverge.
 
 A mute group is a host override. The channel's stored and served Mute field is
 the individual value. The device holds the OR of the individual value and
@@ -1058,24 +1135,42 @@ unchanged. An individual mute write while the group is enabled stores the
 individual value and writes the OR. A device read-back that contradicts the OR
 is `Divergent`; the individual value is retained.
 
-A fader group moves relatively. When an enabled group member's fader moves by
-`Δ` dB, every other member of the same family in the group moves by `Δ` dB.
-An input or playback member moves its cell at the written destination; an
-output member moves its output fader level. The action is family-scoped, so a
-group spanning families moves only the family that moved.
+A fader group moves relatively. The addressed cell's own leaf mask
+selects the group, read before linked-pair normalization substitutes the
+even base cell. A stored bit selects only while its block-3 enable leaf
+is on. The scan covers every source cell at every hardware destination
+and every output fader whose leaf shares a selected bit. The right
+destination row of a linked output pair is skipped; the pair mirror
+carries it. The written cell and its linked partner cell at the written
+destination are skipped as candidates. Output members move their output
+fader level. The delta is the written cell's level change in dB, applied
+verbatim with no clamp at any point: a silent member at −300 lands at
+−300−Δ, a routed member can land above +6 or below −65 in the leaf, and
+the device clamp applies only at the hardware write. One exception: when
+the written cell rises by more than 130 dB and the member's old level is
+above −130, the member lands at `old − (−65 − written_new)` instead of
+`old + Δ`. Enabling a stored fader group re-applies each member cell's
+level as `min(level, +6)`, with any result at or below −200 rewritten to
+−300, at every destination row including Main; unchanged levels emit no
+record. A Main-row write enters the same fan-out through its
+destination-0 leaf.
 
 The shift-click global fader group is a host selection. Shift-click toggles a
 channel's membership. The first member turns the global `F` master on; `F`
-toggles ganging without losing the membership; removing the last member turns
-`F` off. It is level-only and per row: input faders gang with input faders,
-playback faders with playback faders and output faders with output faders. It
-is independent of the stored fader groups 1..4. The host store carries
-`global_fader_members` and `global_fader_enabled`.
+off deletes the memberships; removing the last member turns
+`F` off. It is level-only and strictly per family: an input move gangs
+input members only, a playback move gangs playback members only, and an
+output move gangs output members only. A candidate cell carrying any
+enabled stored bit is excluded from free moves. Stored moves apply
+regardless of free membership. It is independent of the stored fader
+groups 1..4. The host store carries `global_fader_members` and
+`global_fader_enabled`.
 
 The global fader master is the free-group enable. It is one state: the host
 master and the served block-3 `0x000f` record. Enabling the master serves
 `0x000f = 1`; disabling it serves `0x000f = 0`. A member's fader property-2
-mask carries bit 16 only while the master is on.
+mask carries bit 16 only while the master is on. Turning the master off
+clears bit 16 from every leaf.
 
 A client sends the fader group mask in fader property 2. Bits 12..15 are
 Fader Groups 1..4; bit 16 is the free (quick) group. The server stores the
@@ -1083,10 +1178,17 @@ membership, serves the full mask back and gangs an enabled stored group. A
 fader click also updates block-5 `0x0032`, the page scalar; the server keeps
 it as host state and serves it back without deriving the mixer from it.
 
-A solo group fans the solo flag from a written cell to the other members of
-the same family at the same destination. The written cell supplies the
-current submix. The group flag enables the fan-out; a disabled group does not
-fan out.
+A solo group is a resolver override, per cell. A cell's effective solo is
+its individual solo bit OR any enabled solo-group bit on its own leaf.
+Individual solo records stay individual, and the served records carry
+the stored leaves verbatim: bit 6 in a served flag word is the
+individual bit, never the effective value. Clients compute the effective
+solo for display from the stored bits and the served enable leaves.
+Effective solo drives the device send. Enabling, disabling or assigning
+a solo group rewrites the device effective solo of the affected cells.
+No solo flag is copied between cells. While the solo-exclusive host
+preference is on, toggling solo group 1 clears the individual solo bit
+on every cell at the written destination.
 
 ### 7.6 Reset
 
@@ -1821,9 +1923,9 @@ is not a reason to start another pass.
 | Group | Law ids | Evidence |
 |---|---|---|
 | Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | link rebuild; typed change-set validation |
-| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | separate store, mirror, exclusive Solo, Main and reconcile laws; group fan-out membership semantics open (§14.1); typed change-set validation |
+| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | separate store, mirror, exclusive Solo, Main and reconcile laws; typed change-set validation |
 | Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | factory Main Out fallback |
-| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5; group fan-out membership semantics open (§14.1); `GroupSolo` and `GroupFader` are Cell-row laws |
+| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5; `GroupSolo` and `GroupFader` are Cell-row laws |
 | Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
@@ -2102,7 +2204,7 @@ same identities.
 | `MonitorLink` | Event | assigned pair link | a Monitor output pair is linked | monitor tests |
 | `MonitorCueTarget` | Event | cue target code and pair | the cue target follows the assignment code | cue tests |
 | `MonitorProtection` | Validation | none | a Monitor pair is not split | factory Main Out test |
-| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group tests; membership semantics open (§14.1) |
+| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group tests; §7.5 |
 | `GroupMute` | Event | member mute leaves | the device holds the OR of the individual mute and the group override | group tests |
 | `GroupMembership` | Event | one group member set | membership changes re-apply the enabled group | group tests |
 | `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests; Cell row |

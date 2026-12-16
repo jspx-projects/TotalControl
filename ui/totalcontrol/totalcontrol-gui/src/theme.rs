@@ -165,8 +165,8 @@ pub fn group_solo() -> Color {
     Color::from_rgb8(0xb0, 0x95, 0x4f)
 }
 
-/// The temporary fader group: RME marks its faders yellow, and it outranks
-/// a stored group colour while it exists.
+/// The temporary fader group: RME marks its faders yellow. A stored
+/// group tint replaces the gold on a channel that belongs to both.
 pub fn group_temporary() -> Color {
     Color::from_rgb8(0xc2, 0xae, 0x57)
 }
@@ -217,6 +217,15 @@ pub const ACCENT_DIM: Color = Color::from_rgb8(0x37, 0x38, 0x3e);
 /// neutral in the chrome.
 pub const FADER: Color = Color::from_rgb8(0xc9, 0xcb, 0xd1);
 
+/// The muted form of a thin (scale-less) fader's coloured fill: the
+/// colour blended toward the secondary text gray by one fixed step,
+/// so every thin fader — strip FX sends and returns, the FX panel's
+/// volume sliders — is muted in the same manner, whatever hue it
+/// carries. The main channel fader's fill keeps `fader_fill`.
+pub fn muted_fader_fill(color: Color) -> Color {
+    blend(color, text_sec(), 0.45)
+}
+
 /// The filled part of a channel fader slot: the card blended a step toward
 /// the cap, so it stays visible on both the normal and the active surface.
 pub fn fader_fill(active_surface: bool) -> Color {
@@ -236,6 +245,10 @@ pub const GCONN: Color = Color::from_rgb8(0x3d, 0xd6, 0x8c);
 /// colour against a dark strip instead of washing out next to the value text.
 pub const KNOB_BLUE: Color = Color::from_rgb8(0x2f, 0x7a, 0xc4);
 pub const KNOB_GREEN: Color = Color::from_rgb8(0x2f, 0xa8, 0x6e);
+/// FX knob arcs while their effect is off: a lighter gray that still
+/// shows the value, so the blue/green colour appears only when the
+/// effect is selected.
+pub const FX_OFF_ARC: Color = Color::from_rgb8(0x8f, 0x95, 0xa1);
 /// Text on an engaged (white) toggle and on the active nav pill: the
 /// near-black of the tile behind the mark.
 pub const ON_ACTIVE: Color = Color::from_rgb8(0x10, 0x10, 0x12);
@@ -273,20 +286,18 @@ pub const TEXT_DIALOG: f32 = 16.0;
 /// The "TotalControl" wordmark.
 pub const TEXT_XL: f32 = 22.0;
 
-/// Adaptive UI scale — recomputed on every window resize (see
-/// `recompute_ui_scale`) so the widest strip row always fits the window
-/// without horizontal scrolling, TotalMix-2.0-style; not a manual zoom
-/// control. Multiplied into every text size and widget dimension in the
-/// mixer/matrix views — see `TotalControl::ui_scale`. `SCALE_DEFAULT` is the
-/// fallback when there's nothing to size against yet (no channels); `MIN`/
-/// `MAX` bound how far the auto-fit math is allowed to shrink/grow it.
+/// Adaptive UI scale — derived from the window height and the mixer
+/// row mode (see `mixer_fit_scale`) so the mixer always fills the
+/// available vertical space. There is no manual zoom. Multiplied into
+/// every text size and widget dimension — see `TotalControl::ui_scale`.
+/// `SCALE_DEFAULT` is the fallback before the first window-size event;
+/// `MIN`/`MAX` bound how far the fit math is allowed to shrink/grow it.
 pub const SCALE_DEFAULT: f32 = 1.0;
-/// Bounds for the *manual* UI zoom (Ctrl+molette / Ctrl+= / Ctrl+-). The
-/// scale is no longer tied to window size at all — window resizing just
-/// shows more or less via scroll, so these only constrain how far the user
-/// can zoom by hand (a readability floor and a sane ceiling).
-pub const SCALE_MIN: f32 = 0.75;
-pub const SCALE_MAX: f32 = 1.75;
+/// Bounds for the derived UI scale: a readability floor (below it the
+/// mixer rows scroll vertically) and a ceiling at the layout preview's
+/// maximum, where the strips are already very large.
+pub const SCALE_MIN: f32 = 0.375;
+pub const SCALE_MAX: f32 = 3.0;
 
 // ── Corner radius scale ─────────────────────────────────────────────
 // Same idea as the type scale: before this, `panel` used 7 and `chip`
@@ -1357,7 +1368,7 @@ pub fn grayed_field(_theme: &iced::Theme) -> container::Style {
 /// The width of the thin scrollbar's rail and scroller. A scrollable reserves
 /// this much horizontal space when the scrollbar appears, so a fixed-width
 /// panel must add it to its width to keep the content's right edge clear.
-pub const THIN_SCROLLBAR_WIDTH: f32 = 4.0;
+pub const THIN_SCROLLBAR_WIDTH: f32 = 6.0;
 
 /// The default 10px scrollbar/scroller reads chunky next to everything
 /// else we've thinned down — 4px is still comfortably grabbable but looks
@@ -1412,7 +1423,13 @@ pub fn scrollable(
         background: Some(Background::Color(Color::TRANSPARENT)),
         border: Border::default(),
         scroller: Scroller {
-            background: Background::Color(if active { FADER } else { border() }),
+            background: Background::Color(if active {
+                FADER
+            } else {
+                // Visible at rest: the window scrollbars stand at the
+                // border between the windows and must read there.
+                blend(border(), FADER, 0.45)
+            }),
             border: Border {
                 radius: RADIUS_SM.into(),
                 ..Border::default()

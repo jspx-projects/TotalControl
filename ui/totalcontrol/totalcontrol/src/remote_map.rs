@@ -109,7 +109,7 @@ static CHANNEL_FIELDS: &[ChannelField] = &[
     ChannelField { field: FieldId::Reserved1, kind: RemoteKind::Channel { property: 0x0033 }, writable: true, families: ALL_FAMILIES },
     ChannelField { field: FieldId::OutputStripLevel, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
     ChannelField { field: FieldId::OutputStripBalance, kind: RemoteKind::Internal, writable: false, families: OUTPUT_FAMILY },
-    ChannelField { field: FieldId::ChannelTrim, kind: RemoteKind::Internal, writable: false, families: ALL_FAMILIES },
+    ChannelField { field: FieldId::ChannelTrim, kind: RemoteKind::Channel { property: 0x0031 }, writable: true, families: INPUT_PLAYBACK },
 ];
 
 /// One channel Remote row.
@@ -381,9 +381,9 @@ mod tests {
     #[test]
     fn served_properties_match_the_decoded_order_table() {
         let mut input = range(0x0002, 0x0030);
-        input.extend([0x0032, 0x0033]);
+        input.extend([0x0031, 0x0032, 0x0033]);
         let mut playback = range(0x0002, 0x0014);
-        playback.extend([0x0030, 0x0033]);
+        playback.extend([0x0030, 0x0031, 0x0033]);
         let mut output = range(0x0002, 0x0030);
         output.push(0x0033);
 

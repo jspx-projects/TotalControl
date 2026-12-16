@@ -1132,15 +1132,21 @@ fn open_core_unit(
                             settings,
                         )?;
                         let document = comparison.document()?;
-                        let changed = backend.load_live_state(&document)?;
+                        // Seed from the dump before the load: the chosen
+                        // document establishes the postcondition over the
+                        // seeded model. Seeding after the load would
+                        // overwrite the chosen levels with pre-write dump
+                        // values in the model, the comparison and the
+                        // persisted TCS-state.
                         backend.reseed_dump_volumes();
+                        let changed = backend.load_live_state(&document)?;
                         load_clean(&*backend)?;
                         break changed;
                     }
                     // No dump: the unit has no readable state.  Write the
                     // loaded TCS-state, as the UC path does.
-                    let changed = backend.load_live_state(&blob)?;
                     backend.reseed_dump_volumes();
+                    let changed = backend.load_live_state(&blob)?;
                     load_clean(&*backend)?;
                     break changed;
                 }
@@ -1170,9 +1176,9 @@ fn open_core_unit(
         apply_default_state(&mut *backend);
         Vec::new()
     } else {
+        backend.reseed_dump_volumes();
         match backend.load_live_state(&blob) {
             Ok(changed) => {
-                backend.reseed_dump_volumes();
                 load_clean(&*backend)?;
                 changed
             }

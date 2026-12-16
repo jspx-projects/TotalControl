@@ -47,7 +47,42 @@ sits in the main area, immediately left of the right sidebar.
 The right sidebar contains the device card, Undo/Redo, global mute/solo, the
 FX knob, group and snapshot controls, and layout. It stays in the layout as
 the window narrows. Its default width is 140 px; it accepts resizing and has
-its own collapse toggle.
+its own collapse toggle at the bottom-right corner, below the panels. The
+column carries no title.
+
+The window has two regions with separate scales, scrollbars and resizing.
+The left window holds the top bar, the mixer rows, the FX slideout and the
+Control Room; one scale drives all of it. The right window is the control
+strip alone, at its own scale. The left window's vertical scrollbar stands
+at its right border, between the two windows, over its full height below the
+top bar — beside the Control Room too, which right-aligns to that scrollbar,
+not to the window edge. The mouse wheel over that scrollbar scrolls the
+mixer page. The horizontal scrollbar's track is always reserved:
+a strip the height of the bar at the top of the page's bottom
+padding, painted in the border colour at every window
+size. Its thumb rests in the mid-gray blend, brightening only on
+hover or drag like the vertical bar's. The thumb appears only when the mixer content is wider than
+the viewport, and a thumb shorter than the track is the sign that
+the page scrolls sideways. The mouse wheel over that bar scrolls
+sideways likewise. The bar paints below the scrollable,
+in space the page always reserves, and never over the output
+row. It scrolls
+the mixer channels only and runs the viewport's width, stopping
+at the FX column while the column shows. The FX column and the Control Room stay right-aligned
+in the left window at every horizontal scroll position, sliding over
+the strips when the window is too narrow for both. Each occludes
+the rows behind its own painted area only. With the FX column
+hidden, no part of the block occludes the source rows above the
+Control Room. Vertically, the FX column and the Control Room
+ride the left window's vertical scroll: the FX column stays over the two
+source rows and the Control Room stays in the hardware outputs row,
+sliding up out of view when the mixer scrolls past them. The
+`Quick` view follows the same arrangement with its single input and output
+strips. The control strip never scrolls horizontally; it scrolls
+vertically, with its scrollbar at its right edge, only while expanded and
+only when its content is taller than the window. The window's minimum
+width is the Control Room section plus the control strip, so the Control
+Room never disappears however far the window shrinks.
 
 The global row is `M`, `S`/`F`, `F`.
 
@@ -62,7 +97,8 @@ is empty. The set is global: it silences the channel on every routing.
 
 The middle button is the **Solo master**, the same machine with the pause mark
 after the letter, over the current submix; it is also lit from the first frame
-and its membership is automatic. In PFL mode it shows `F` while an input or
+and its membership is automatic. While it is suspended, an `S` click toggles
+membership only and never solos the channel. In PFL mode it shows `F` while an input or
 playback strip is listening; a press then cancels the active PFL and does not
 restore it.
 
@@ -70,11 +106,11 @@ The right `F` is the **global fader group** master, not the FX panel.
 Shift+click a strip adds or removes it; the first member turns `F` on. A plain
 click moves the focus and leaves the group untouched. While `F` is on, the
 members of each row gang level moves and their caps carry the group colour. A
-press turns it off: the members stop ganging and lose the colour but keep
-their membership; another press restores both. Pan never gangs. The group is
-per row: input faders gang with input faders, software-playback faders with
-their own, hardware-output faders with theirs, so a group spanning rows moves
-one row at a time. It never affects the stored fader groups `1`–`4`; an empty
+press turns it off and deletes the group: the members lose the colour and
+the membership. Pan never gangs. The group is per family: input
+faders gang with input faders, software-playback faders with
+playback faders, and hardware-output faders with hardware-output
+faders. It never affects the stored fader groups `1`–`4`; an empty
 group leaves `F` off.
 
 The three masters are outline switches in the colour of the channel control
@@ -88,18 +124,49 @@ The `groups` card has four rows of storage places: `M1`–`M4` for the mute
 link, `S1`–`S4` for the solo link and `1`–`4` for the fader link, with `edit`
 and `clear` below.  `edit` opens a group-assignment session and every storage
 place flashes.  Choosing a place keeps only it flashing, seeds it with the
-group's current members and turns the button into `end edit`; clicks on
+group's current members, suspends that group until the session commits,
+and turns the button into `end edit`; clicks on
 strips then add or remove members.  `end edit` stores the membership and
 engages the chosen link, choosing another place stores the current one and
-starts the next, and Esc cancels the session.  A linked place keeps its
+starts the next, and Esc cancels the session.  A mute group holds hardware
+inputs and software playbacks, or hardware outputs.  It never holds both.
+Clicking a channel of the other domain during mute-group editing replaces
+the membership with that channel.  A solo group holds hardware inputs and
+software playbacks only.  Clicking a hardware output during solo-group
+editing empties the group.  A fader group spans all three rows.  Member
+mute and solo buttons carry the host's circled letter: bright while any
+containing group is engaged, dimmed while none is.  A plain lit face
+(global or individual mute on) and the pause face hide the circle.  During
+an edit session a pending member shows the place number instead, and its
+button is lit: the pressed edit button is active, so it lights like any
+other pressed button.
+Clearing is per place: press `clear`, then click the
+place.  Clearing a mute group unmutes its members and returns their buttons
+to `M` and `S`.  Clicking a strip's M or S button during editing toggles
+membership instead of muting or soloing.  Joining changes membership only.
+It does not change the channel's mute or solo state.  Joining is additive:
+a channel can belong to two named groups of the mute or solo kind.  A fader
+cap already in a stored fader group cannot join another stored fader
+group; free-group membership coexists with a stored one.  An invalid click
+empties the pending membership and the group stays engaged.  A channel
+that was already in the global mute or solo master set stays in that set as
+well as joining the group.  A created place — one with members, engaged
+or not — carries a small line at the very bottom of its cell in the group
+colour, inset from the rounded corners, so an existing-but-off group reads
+differently from an empty place.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
 colour; the global fader group tints them yellow while it is ganged.
+Joining writes the membership bit at the strip's active submix
+destination cell (at Main for the free group; a stored-group join at
+Main writes no record for an input or playback strip). A linked pair
+joins and leaves together, whichever half was clicked.
 
 The Control Room closes the Hardware Outputs row, flush with the mixer's right
 edge. When the row cannot hold both, the Control Room stays on top and covers
 the right-hand output strips and the `HARDWARE OUTPUTS` title; the page does
-not widen to push the Control Room out of view.
+not widen to push the Control Room out of view. Vertically it rides the left
+window's scroll, always in its output row.
 
 The device card reads:
 
@@ -426,7 +493,10 @@ fader; the column is anchored to it, below the FX fader when the unit has an
 FX bus and directly below the fader top otherwise.  The column holds the
 symbols the channel can have, in the fixed order `T`, settings gear, `EQ`,
 `D`.  The UC has `T` and the gear; the UCX adds `EQ` and `D` on inputs and
-outputs.  Software playback has `T` and the gear.  A hardware output without
+outputs.  Software playback has `T` and the gear.  The `T` tab opens
+TotalControl's stored trim on inputs and playbacks.  The host
+application's `T` is its Trim Gain mode, which synchronises all routings
+of one channel.  TotalControl has no equivalent mode.  A hardware output without
 `T` keeps an empty `T` slot so the gear, `EQ` and `D` stay on the shared
 grid.  The gap below the FX fader is `theme::SPACE_LG` plus the column's own
 spacing (12 px at scale 1) and the symbols are `theme::SPACE_MD` (6 px)
@@ -442,7 +512,14 @@ Both faders slide in a dark fader slot of the same width.  The slot fill
 carries the send/return colour as it is raised, so an untouched control shows
 no colour at all.  The thin FX fader has no level marks and no ruler: no tick
 marks, no 0 dB reference tick; only its coloured slot fill and cap are
-drawn.
+drawn.  The thin FX fader's track is centred on the centre of the tab
+stack's face below it (§2.4), not on the narrower glyph box.  Every thin,
+scale-less fader is muted in one manner: its cap rests in the secondary
+text gray, and its coloured fill is the send/return colour blended
+toward that same gray.  This holds for the strip FX faders and for
+the FX panel's volume sliders alike.  The muted cap reads on both
+the normal and the active channel surface (§2.7.2 keeps the main
+fader's light cap).
 
 The main fader's value sits in the strip's bottom row, centred on the fader
 track; the collapse button sits at the right edge of that row.
@@ -479,8 +556,9 @@ left) one. The primary value is the default knob position. A knob with two
 readouts keeps both values visible at every value, including when the values
 are equal or both at a range limit.
 
-Hovering a knob brightens its rim to the strip hover silver. The value arc and
-tick keep their functional colour. With two readouts, each printed line is its
+Hovering a knob brightens its rim only slightly, by a blend toward the
+secondary text gray. The value arc and tick keep their functional colour
+and stay fully visible over the rim. With two readouts, each printed line is its
 own hover target: the line under the pointer is drawn at full opacity and the
 other line is dimmed. The highlight follows the pointer and is not a
 selection.
@@ -570,7 +648,8 @@ channels) shares the strip's control width; an output never shows `M` alone.
 
 - The strip's submix box spans the strip width at the strip height, with the
   bus name vertically centred at the left and the arrow at the right.
-- The dB readout under the main fader is centred on the fader track and has
+- The dB readout under the main fader has its decimal point on the fader
+  track centre line for every value and has
   no unit suffix; the numeric scale is printed inside the VU element, and
   the level marks run from its right edge to the track. The collapse button
   sits at the right edge of the readout row.
@@ -582,7 +661,9 @@ reduces the movement for fine adjustment; this applies to faders, knobs,
 matrix cells and EQ handles. A press captures the pointer until release, so a
 drag continues when the pointer leaves the control or the window.
 
-A double click on a fader, knob, FX fader or EQ handle resets that control to
+A double click on a channel fader toggles it between 0 dB and the bottom: a
+fader already at 0 dB goes all the way down, any other position returns to
+0 dB. A double click on a knob, FX fader or EQ handle resets that control to
 its default. A double click on the dB readout opens a numeric entry field. A
 double click on a channel name starts a rename, on the strip background
 collapses the strip, and on a Matrix cell toggles the cell between off and
@@ -762,8 +843,40 @@ slideout-tab and minimize faces are the right-hand exception: their glyphs
 stay in the content box, but the face extends through the right padding to
 the card edge.  The collapsed strip is a separate narrow layout.
 
-Every dimension, font size and gap is multiplied by the UI zoom
-(`0.75..1.75`); the aspect ratio is invariant.
+Every dimension, font size and gap is multiplied by the UI scale;
+the aspect ratio is invariant.
+The UI scale is derived from the window height and the row mode.
+The derived scale makes the mixer rows fill the available vertical
+space exactly.
+The derivation is clamped to `0.375..3.0`.
+Below the clamped minimum the mixer page scrolls vertically.
+There is no manual zoom control.
+Ctrl+wheel multiplies the derived scale by a factor of at least 1.
+Zooming out by Ctrl+wheel stops at the derived scale.
+The Ctrl state is read from the X server keymap when one answers.
+Wheel zoom therefore also works while the window is unfocused.
+The vertical fill therefore holds at every window size, and a
+zoomed-in mixer scrolls instead of overflowing silently.
+The right sidebar draws at its own scale.
+Only Ctrl+wheel over the sidebar changes the sidebar scale.
+A window resize never changes the sidebar scale.
+The sidebar width is fixed at 170 logical pixels times its scale.
+It has no resize drag.
+The workspace, Options and Assign popup menus draw at the fit
+scale without any Ctrl+wheel factor.
+Wheel over a fader track, a knob, the pitch slider, a matrix cell
+or an EQ handle adjusts that control.
+Wheel over the strip dB readout adjusts nothing.
+The readout is display only.
+A drag whose release was lost clears itself when no input arrives
+for over 400 ms and the pointer is gone from the widget.
+Wheel input during a stuck drag moves the cap with the wheel.
+The recovery applies to faders, the pitch slider and matrix cells.
+The horizontal scrollbar appears only when the mixer body is wider
+than the viewport.
+The page keeps a bottom padding below the last row.
+The Control Room section title has an opaque face where it rides
+over the outputs title.
 
 Rows are separated by a gap.  The Centre column is the reference centre line
 for the Top rows and the Bottom readout.  Columns are centred on their own
@@ -840,8 +953,12 @@ centred in the element in both cases.  The OVR segment occupies the top of
 the VU element, inside its bounds; the level scale runs the full element
 height behind it.
 
-M1 is drawn as text only, right-aligned inside each cell with a small inset
-so the values sit inside the edges of the T3 buttons above.  The left cell is
+M1 is drawn as text only.  Each readout has a fixed-width text field.  The
+field width is the rendered width of the widest reachable readout string in
+the readout font.  The field is centred on the T3 button above it.  The text
+is left-aligned in the field, with the minus slot reserved for positive
+values.  Every readout string starts at the same horizontal position.  The
+left cell is
 the left channel and the right cell is the right channel; no `L` or `R`
 prefix is printed.  The cell width accommodates `-99.9`.  Values of magnitude
 100 and above omit the fractional part (`100`, `120`, `-150`).  Silence, and
@@ -966,7 +1083,8 @@ value by the same delta.
 
 The collapsed strip is a separate narrow layout: rotated name, `M`, `S` or
 `CUE`, a VU element, a `+` expand button and a dark bottom display face.  It
-does not use the T/M/B grid.  The face is short, spans the collapsed card
+does not use the T/M/B grid.  Collapsed state is per-GUI presentation.  It is
+never synchronized between clients.  The face is short, spans the collapsed card
 width, and uses the normal button face shape and colour; it carries no
 control yet.  It puts the `+` button on the B1 line.  The VU element keeps
 the normal well colour: a linked pair shows two bars, a mono or split
@@ -1028,8 +1146,9 @@ runtime, so a difference in geometry or composition is a defect.
 | each bar's meter well, colour zones and the level labels behind them | sample names, readouts and levels |
 
 The preview reads no runtime state: names, readouts and levels are samples.
-Its zoom range is `0.75..3.0`; the runtime uses `0.75..1.75`.  Approve
-structure in the preview and pixels in the window.
+Its scale range is `0.75..3.0`.
+The runtime range is `0.375..3.0`.
+Approve structure in the preview and pixels in the window.
 
 ## 3. Runtime reference
 
@@ -1652,50 +1771,131 @@ the FX bus.  The knob lights while the column is out.
 Reverb sits above Echo in one 180 px column.
 
 The column opens and closes with the same constant-speed width tween as the
-strip panels. It first reduces the mixer area until the widest row reaches its
-natural width. If that still leaves no room for the column, it slides over
-the rightmost part of the rows instead of forcing them to scroll further.
-The overlap grows continuously as the window narrows; an open slideout keeps
-its position and is covered from the right. Widening the window moves the
-column back into the layout; closing FX removes it.
+strip panels.
+On open it slides out towards the left.
+On close it slides in towards the control strip.
+
+The FX column and the Control Room form one fixed block with the
+control strip.
+The block sits at the window's right edge.
+It never scrolls.
+The block adjoins the control strip.
+The column and the Control Room move with the control strip.
+Without the control strip they sit at the window's right edge.
+The FX column slides over the upper area of the block.
+The Control Room does not move while the FX column slides.
+The block width does not change while the Control Room shows.
+The control strip never slides over the FX column or the Control
+Room.
+Closing FX removes the column.
+Closing FX keeps the Control Room in the block in three-row mode.
+No area below the column is left empty while it shows.
+With FX hidden, no rectangle shows where the column was.
+
+Zone widths at scale 1 (ui_scale and sidebar_zoom apply as noted):
+
+| Zone | Width |
+|---|---|
+| FX column | 180 × ui_scale, tweened 0..full |
+| Control Room panel | 90 + assigned × 96 + 8, × ui_scale |
+| Control strip | 170 × sidebar_zoom |
+| Collapsed control strip | 34 × sidebar_zoom |
+| Strips viewport | window − control strip − FX reserve − page pads |
+
+Only the FX column reserves width beside the strips.
+The Control Room panel is wider than the FX column whenever more
+than one destination is assigned.
+The Control Room rides right-aligned over the outputs row.
+It never dictates block width.
+It never pushes the strips out of the window.
+The block's background is opaque behind its own contents only.
+Transparent padding outside the opaque wrapper positions the
+Control Room while FX is hidden.
+
+In three-row mode the Control Room sits beneath the FX column.
+In two-row mode the Control Room stays in the outputs row at its
+right edge, and the block is the FX column alone.
+The column is exactly two strip rows high in every row mode, with
+their section headers and gaps.
+In three-row mode it sits beside the hardware-input and
+software-playback rows.
+The hardware-outputs row runs beneath it in three-row mode.
+In two-row mode it sits beside the sources and outputs rows together.
+
+When the window is too narrow for the strips and the block, the
+block slides over the rightmost strips.
+The strips viewport keeps at least two strips of width.
+The page right inset never consumes the whole strips area.
+Initial frames with no window size yet keep the same minimum.
+Its content scrolls inside that height when the panels are taller.
+An open slideout keeps its position and is covered from the right.
 
 | Band | Height |
 |---|---:|
 | Header (on switch + effect name) | 36 |
 | Type row | 31.5 |
-| Reverb controls | 247.5 |
+| Reverb controls | 208 |
 | Reverb type-specific band | 98 |
-| Echo controls | 343 |
+| Echo controls | 300 |
 
-Knob rows are 78.75 px apart and knobs are 49.5 px across. Reverb's volume
-fader occupies the right-hand column across the first two knob rows. Echo's
-volume is a knob in the second column; its high-cut picker sits below it. The
-Echo panel's right-hand column carries the `FX` `in`/`out` meter pair, fed by
-the UCX FX bus power channels.
+Knob rows are 68 px apart and knobs are 49.5 px across. The compressed
+pitch is deliberate: both panels together fit the two-strip height
+with no scrolling.
+The echo band extends to fill the column exactly.
+No slack shows below the echo panel.
+Reverb's volume fader occupies the right-hand column across the first
+two knob rows.
+Echo's volume fader sits beside its first two knob rows.
+Echo's high-cut picker sits above its width knob.
+The Echo panel's right-hand column carries the `FX` `in`/`out` meter
+pair, fed by the UCX FX bus power channels. The meters use the standard
+VU drawing (tapered zones, peak-hold line, ruler scale from −65 dB in
+the column between the bars) with wider spacing between the bars. The
+UCX reports FX overload per bar, and each bar carries its OVR segment
+like a channel meter. While an effect is off, its knob arcs read in
+light gray and its volume fader fill in the standard fader gray; the
+effect colour appears only while the effect is on.
 
 ### 6.1 Reverb
 
 | Control | Range |
 |---|---|
 | On | on/off |
-| Type | Small Room, Medium Room, Large Room, Walls, Shorty, Attack, Swagger, Old School, Echoistic, 8plus9, Grand Wide, Thicker, Envelope, Gated, Space |
+| Type | Generation-dependent (see below) |
 | PreDelay | 0..999 ms |
 | Room scale | 0.50..3.00 |
 | Volume | −30..+6 dB, vertical fader |
 | Low cutoff | 20..500 Hz |
-| High cutoff | 5..20 kHz |
+| High cutoff | 2..20 kHz |
 | Smooth | 0..100 |
-| Width | 0..100 |
+| Width | 0.00..1.00 |
+
+The Type picker list depends on the reverb generation.
+The generation law is in
+[`TOTALCONTROL-MIXER-STATE-SPEC.md`](TOTALCONTROL-MIXER-STATE-SPEC.md) §5.6.
+The current generation lists fifteen entries in wire order.
+The entries are Small Room, Medium Room, Large Room, Walls, Shorty, Attack,
+Swagger, Old School, Echoistic, 8plus9, Grand Wide, Thicker, Envelope, Gated,
+Space.
+Selecting a current-generation entry converts the wire index to the leaf index.
+The legacy generation lists seven entries in leaf order.
+The entries are Room 1, Room 2, Room 3, Room 4, Envelope, Gated, Classic.
+Selecting a legacy entry sets the leaf index directly.
+Leaf 6 is named Space in the current generation.
+Leaf 6 is named Classic in the legacy generation.
 
 The lower band holds the type-specific parameters, in the same knobs:
 
 | Type | Controls |
 |---|---|
-| Envelope (12) | attack 5..400 ms, hold 5..400 ms, release 5..500 ms |
-| Gated (13) | hold 5..400 ms, release 5..500 ms |
-| Space (14) | reverb time 0.1..9.9 s, high damp 200..20000 Hz |
+| Envelope | attack 5..400 ms, hold 5..400 ms, release 5..500 ms |
+| Gated | hold 5..400 ms, release 5..500 ms |
 
 Other types leave the band empty.
+Envelope and Gated hide Room Scale in the main rows.
+Their Room Scale slots stay empty.
+Leaf 6 shows Time in place of Room Scale.
+Leaf 6 shows High Damp in place of High Cut.
 
 ### 6.2 Echo
 
@@ -1710,14 +1910,19 @@ overload segment at the top when the peak reaches full scale.
 |---|---|
 | On | on/off |
 | Type | Stereo Echo, Stereo Cross, Pong Echo |
-| Delay time | 10..2000 ms; second readout 30..300 BPM |
+| Delay time | 200..2000 ms |
+| Delay BPM | 30..300 BPM |
 | Feedback | 0..100 % |
 | High cutoff | Off, 16k, 12k, 8k, 4k, 2k |
-| Width | 0..100 |
-| Volume | −30..+6 dB knob |
+| Width | 0.00..1.00 |
+| Volume | −30..+6 dB, vertical fader |
 
-BPM is derived from the delay: it reads `60000 / delay` and writes the delay
-register, `60000 / bpm`.
+BPM is a knob below the delay-time knob, coupled to it in the GUI:
+it reads `60000 / delay` and writes the delay register,
+`60000 / bpm`.
+Only the delay time is sent to the device.
+The width knobs are 0.00..1.00: 0.00 is mono and 1.00 is full stereo.
+Double-click resets a width knob to 0.60.
 
 ### 6.3 FX Return
 
@@ -1757,6 +1962,9 @@ The T2 control follows the source channel and the selected submix:
 | linked stereo pair | mono output | balance knob; one side attenuated, 0 dB at centre |
 | linked stereo pair | stereo output | balance knob; 0 dB at centre |
 
+The knob prints `C` at centre.  Otherwise it prints `L01`…`L100` or
+`R01`…`R100`, zero-padded to two digits.
+
 `MONO` is drawn in the same T2 box as the knob, so the rows below it do not
 move. The rule applies to the strip's source: a mono source into a mono
 submix has no left/right pair to place. A linked stereo pair into a mono
@@ -1786,24 +1994,35 @@ and to each mono block of a split output.
 
 The Options panel carries a `routing` selector — `submix` or `free` — matching
 the host application's View Options > Routing Mode (UC manual §26.5.1). The same
-selector appears in the Matrix header.
+selector appears in the Matrix header. There is no submix selector in the top
+bar in any view: the selected submix is chosen on the hardware output strips
+themselves, from each strip's routing field at its foot.
 
-| Mode | What a channel's fader edits | Submix selector |
+| Mode | What a channel's fader edits | Submix selection |
 |---|---|---|
-| Submix (default) | The selected hardware output's routing for that channel | shown in the top bar and the Matrix |
-| Free | That channel's own routing target; channels may target different outputs | **hidden** |
+| Submix (default) | The selected hardware output's routing for that channel | on the output strips |
+| Free | That channel's own routing target; channels may target different outputs | per channel, in its routing field |
 
 The modes differ only in which routing a channel is bound to. In both, a fader
 edit changes exactly one routing.
+
+The output strip's routing field offers the Main entry, which selects the
+dest-0 Main display row instead
+of a hardware output pair. Strips then bind to that row. Its level is the
+maximum routed level and its pan is the mean contributing pan, per the mixer
+state specification. A fader or pan write to the Main display row master-shifts
+every routed send of that channel by the same delta. The Control Room Main
+hardware submix is an ordinary selectable hardware pair and binds strips to
+that pair.
 
 In Free mode each channel pair carries its own routing target, shown in its
 routing field. A linked pair selects one target for both of its channels; a
 split pair lets each side select its own. Choosing a target in Free mode
 changes only the routing field that opened the list: it never moves the global
-selected output, so no other channel's target changes with it. Clicking a
-hardware output strip does not select a submix and does not change any
-channel's target either; the output row is inert for routing. With no selected submix there is
-no submix selector anywhere: the top bar and the Matrix header hide it.
+selected output, so no other channel's target changes with it. In Free mode
+clicking a hardware output strip's routing field does not select a submix and
+does not change any channel's target either; the output row is inert for
+routing.
 
 The routing field lists the channel's routings. The entry for the routing the
 fader currently edits is in bold, and an entry carries a check mark while that
@@ -2492,8 +2711,28 @@ policy also covers it. The startup settings set both groups' policies.
   fixed or externally sized face. Structured controls that arrange several
   elements — the device card, panel headers, the brand lockup and the assign
   selector — keep their designed arrangement instead of being treated as one
-  label. The three masters and the group storage cells use the normal sidebar
-  button height.
+  label. The three masters use the normal strip-button style at a taller
+  height; the group storage cells use the normal sidebar button height.
+- The sidebar face is the unfocused output strip card colour.
+- The sidebar FX control is a checkmark with the text `Show FX`.
+  No DSP-load percentage is shown.
+  No load value is decoded from the protocol.
+- The Options panel rows are `rows` (`3`/`2`), `names`
+  (`user`/`orig.`) and `routing` (`submix`/`free`).
+  In `user` mode a strip shows its custom label where one exists.
+  In `orig.` mode a strip shows its factory profile name.
+  The `user`/`orig.` choice is always selectable.
+- Sidebar labels use `TEXT_SM`, the Options caption size.
+  Status dots, panel chevrons and the dirty dot keep their smaller
+  glyph sizes.
+- In Matrix view the control strip shows the device card,
+  Undo/Redo, the global masters, Mono Mode, Snapshots and Groups.
+  Show FX, Options and Mixer Layout are absent there.
+  The Matrix view shows no FX column and no Control Room.
+- The device chip names the proprietary transport in full:
+  `Interrupt` or `Isochronous`.
+- The snapshot, group and mixer-layout slot buttons share one
+  height: the Mix1 cell height.
 - Engaged controls use their defined style: orange outline for Stereo, Inst,
   AutoSet, FX Return and Loopback; green outline for Phase; orange arc for
   gain, pan and output balance; solo colour for Dynamics.
@@ -2501,7 +2740,8 @@ policy also covers it. The startup settings set both groups' policies.
   strip.
 - Panel and row transitions use the constant-speed width tween.
 - The right sidebar remains visible while expanded, at every window width.
-- Menu items and dialog body text use `theme::TEXT_DIALOG` (16 px at scale 1.0).
+- Menu items and dialog body text use `theme::TEXT_DIALOG` at the
+  menu scale.
 - The app settings sheet is a modal over a dimmed scrim, anchored below the top bar.
 - The three channel rows scroll together under one horizontal slider.
 - Phase, pan, output balance, dynamics, FX and loopback survive scene recall.

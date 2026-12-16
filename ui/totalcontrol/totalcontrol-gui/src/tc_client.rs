@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use totalcontrol_core::{MockDevice, Scene};
+use totalcontrol_core::{ChannelId, MockDevice, Scene};
 use totalcontrol_link::client::{ClientEvent, Session};
 use totalcontrol_link::payload::Hello;
 use totalcontrol_link::record::Record;
@@ -46,6 +46,18 @@ struct Shared {
     /// Served current-submix destination byte (block-5 0x0032):
     /// 0 = Main, else 2 + display pair * 2 + side.
     current_submix: Option<u8>,
+    /// Fader group memberships and links from served masks/flags.
+    groups_fader: ([Vec<ChannelId>; 4], [bool; 4]),
+    /// Mute group memberships and links from served masks/flags.
+    groups_mute: ([Vec<ChannelId>; 4], [bool; 4]),
+    /// Solo group memberships and links from served masks/flags.
+    groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
+    /// Free (shift-click) fader group members and gate.
+    free_group: (Vec<ChannelId>, bool),
+    /// Channels whose served hide state (0x0030) is hidden.
+    hidden_channels: Vec<ChannelId>,
+    /// Layout slots with any served mask bit (0x0033) set.
+    layout_occupied: [bool; 6],
 }
 
 pub enum Outbound {
@@ -71,6 +83,12 @@ pub struct TcClientUpdate {
     pub info: Option<crate::device_service::DeviceInfo>,
     pub endpoint: Option<String>,
     pub current_submix: Option<u8>,
+    pub groups_fader: ([Vec<ChannelId>; 4], [bool; 4]),
+    pub groups_mute: ([Vec<ChannelId>; 4], [bool; 4]),
+    pub groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
+    pub free_group: (Vec<ChannelId>, bool),
+    pub hidden_channels: Vec<ChannelId>,
+    pub layout_occupied: [bool; 6],
 }
 
 pub struct TcClientHandle {
@@ -149,6 +167,12 @@ impl TcClientHandle {
             info: shared.info.clone(),
             endpoint: shared.endpoint.clone(),
             current_submix: shared.current_submix,
+            groups_fader: shared.groups_fader.clone(),
+            groups_mute: shared.groups_mute.clone(),
+            groups_solo: shared.groups_solo.clone(),
+            free_group: shared.free_group.clone(),
+            hidden_channels: shared.hidden_channels.clone(),
+            layout_occupied: shared.layout_occupied,
         })
     }
 }
@@ -284,9 +308,18 @@ fn served_info(
         info.device_playback_meters = true;
         if !hello_ack.device.model.is_empty() {
             info.model_name = hello_ack.device.model.clone();
-        }
-        if let Some(kind) = crate::app::DeviceKind::from_canonical_model(&info.canonical_model) {
-            info.kind = kind;
+            // Identity is the served unit, not the mock topology source:
+            // keep the canonical name in step so workspace compatibility
+            // and kind selection see the real model.
+            let canonical = hello_ack
+                .device
+                .model
+                .strip_suffix(" (mock)")
+                .unwrap_or(&hello_ack.device.model);
+            if let Some(kind) = crate::app::DeviceKind::from_canonical_model(canonical) {
+                info.canonical_model = canonical.to_string();
+                info.kind = kind;
+            }
         }
         let serial = (!hello_ack.device.serial.is_empty())
             .then(|| hello_ack.device.serial.clone());
@@ -352,6 +385,12 @@ pub fn client(target: &str) -> TcClientInit {
         info: None,
         endpoint: None,
         current_submix: None,
+        groups_fader: Default::default(),
+        groups_mute: Default::default(),
+        groups_solo: Default::default(),
+        free_group: (Vec::new(), false),
+        hidden_channels: Vec::new(),
+        layout_occupied: [false; 6],
     }));
     let (commands, inbox) = crate::device_service::CommandSender::pair();
     let info = {
@@ -445,9 +484,121 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     let current_submix = records
         .get(&submix_key)
         .map(|v| totalcontrol_link::record::value_f32(v).round().clamp(0.0, 255.0) as u8);
+    // Served group masks/flags, hide state and layout occupancy, parsed
+    // from the cumulative record set for adoption by the GUI.
+    let order = totalcontrol_link::addressing::DisplayOrder::for_model(model);
+    let mut groups_fader: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+    let mut groups_mute: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+    let mut groups_solo: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+    let mut free_group: (Vec<ChannelId>, bool) = (Vec::new(), false);
+    let mut hidden_channels: Vec<ChannelId> = Vec::new();
+    let mut layout_occupied = [false; 6];
+    fn push_member(
+        groups: &mut [Vec<ChannelId>; 4],
+        slot: usize,
+        cid: ChannelId,
+        mask: u32,
+        bit: u32,
+    ) {
+        if mask & bit != 0 && !groups[slot].contains(&cid) {
+            groups[slot].push(cid);
+        }
+    }
+    for (key, value) in records {
+        let v = totalcontrol_link::record::value_f32(value);
+        let element = u16::from_le_bytes([key[2], key[3]]);
+        let block = (element >> 12) & 0x7;
+        if block == 3 {
+            let prop = u16::from_le_bytes([key[0], key[1]]);
+            match prop {
+                0x0003..=0x0006 => {
+                    groups_mute.1[(prop - 0x0003) as usize] = v != 0.0;
+                }
+                0x0007..=0x000a => {
+                    groups_solo.1[(prop - 0x0007) as usize] = v != 0.0;
+                }
+                0x000b..=0x000e => {
+                    groups_fader.1[(prop - 0x000b) as usize] = v != 0.0;
+                }
+                0x000f => free_group.1 = v != 0.0,
+                _ => {}
+            }
+            continue;
+        }
+        if block == 4 && element & 0x0200 != 0 {
+            let prop = u16::from_le_bytes([key[0], key[1]]);
+            if prop == 2 {
+                let mask = v as i32 as u32;
+                if mask != 0 {
+                    let disp = (element & 0xff) as usize;
+                    let cid = ChannelId::Output(order.internal_channel(disp));
+                    for slot in 0..4 {
+                        push_member(&mut groups_mute.0, slot, cid, mask, 0x2 << slot);
+                        push_member(&mut groups_solo.0, slot, cid, mask, 0x80 << slot);
+                        push_member(&mut groups_fader.0, slot, cid, mask, 0x1000 << slot);
+                    }
+                    if mask & 0x10000 != 0 && !free_group.0.contains(&cid) {
+                        free_group.0.push(cid);
+                    }
+                }
+            }
+            continue;
+        }
+        if key[0] == 2 && key[1] >= 2 && key[3] & 0x40 != 0 {
+            let mask = v as i32 as u32;
+            if mask != 0 {
+                let src = key[2] as usize + if key[3] & 1 == 1 { 18 } else { 0 };
+                let cid = if src >= 18 {
+                    ChannelId::Playback(src - 18)
+                } else {
+                    ChannelId::Input(src)
+                };
+                for slot in 0..4 {
+                    push_member(&mut groups_mute.0, slot, cid, mask, 0x2 << slot);
+                    push_member(&mut groups_solo.0, slot, cid, mask, 0x80 << slot);
+                    push_member(&mut groups_fader.0, slot, cid, mask, 0x1000 << slot);
+                }
+                if mask & 0x10000 != 0 && !free_group.0.contains(&cid) {
+                    free_group.0.push(cid);
+                }
+            }
+            continue;
+        }
+        if block <= 2 {
+            let prop = u16::from_le_bytes([key[0], key[1]]);
+            let ch = ((element >> 4) & 0xff) as usize;
+            let cid = match block {
+                0 => ChannelId::Input(ch),
+                1 => ChannelId::Playback(ch),
+                _ => ChannelId::Output(order.internal_channel(ch)),
+            };
+            match prop {
+                0x0030 => {
+                    if v > 0.5 && !hidden_channels.contains(&cid) {
+                        hidden_channels.push(cid);
+                    }
+                }
+                0x0033 => {
+                    let bits = v as i32 as u32;
+                    for slot in 0..6 {
+                        if bits & (1u32 << slot) != 0 {
+                            layout_occupied[slot] = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let mut shared = shared.lock().unwrap();
     shared.scene = scene;
     shared.current_submix = current_submix;
+    shared.groups_fader = groups_fader;
+    shared.groups_mute = groups_mute;
+    shared.groups_solo = groups_solo;
+    shared.free_group = free_group;
+    shared.hidden_channels = hidden_channels;
+    shared.layout_occupied = layout_occupied;
     shared.snapshot_names = names;
     shared.generation += 1;
     update_notify().notify_one();
@@ -1052,7 +1203,14 @@ fn drain_writes(
                 note_once(shared, state, "Scene apply arrives in slice 3.");
             }
             Command::Run(f) => {
-                let mut handle = DeviceHandle::Recorder(Recorder::new(model));
+                let mut rec = Recorder::new(model);
+                rec.seed_cell_flags(
+                    &confirmed
+                        .iter()
+                        .map(|(k, v)| (*k, *v))
+                        .collect::<Vec<_>>(),
+                );
+                let mut handle = DeviceHandle::Recorder(rec);
                 f(&mut handle);
                 if let DeviceHandle::Recorder(rec) = handle {
                     records.extend(rec.records);
@@ -1112,6 +1270,13 @@ fn drain_writes(
                 let _ = session.send_action(
                     "set_trim",
                     serde_json::json!({ "block": block, "index": index, "db": db }),
+                    request_id,
+                );
+            }
+            RecorderAction::RecallAmount { db } => {
+                let _ = session.send_action(
+                    "set_recall_amount",
+                    serde_json::json!({ "db": db }),
                     request_id,
                 );
             }
@@ -1253,6 +1418,24 @@ mod tests {
         assert!(rec.records.contains(
             &totalcontrol_link::payload::channel_record(2, 7, 0x0002, 1.0)
         ));
+    }
+
+    #[test]
+    fn publish_parses_served_group_flags() {
+        use totalcontrol_link::record::f32_value;
+        let init = client("/nonexistent/tcg-publish-test.sock");
+        let shared = init.handle.shared.clone();
+        let mut records = std::collections::BTreeMap::new();
+        // Served encodings (serialize::block3_key): property 3 carries
+        // the parity group bit, property 7 does not.
+        records.insert([0x03, 0x00, 0x00, 0xb0], f32_value(1.0));
+        records.insert([0x07, 0x00, 0x00, 0x30], f32_value(1.0));
+        records.insert([0x0b, 0x00, 0x00, 0x30], f32_value(1.0));
+        publish(&shared, "Fireface UCX", &records);
+        let shared = shared.lock().unwrap();
+        assert!(shared.groups_mute.1[0], "M1 flag parsed");
+        assert!(shared.groups_solo.1[0], "S1 flag parsed");
+        assert!(shared.groups_fader.1[0], "F1 flag parsed");
     }
 
     #[test]

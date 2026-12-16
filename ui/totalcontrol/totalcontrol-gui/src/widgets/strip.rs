@@ -31,7 +31,10 @@ use crate::widgets::pause_mark::pause_mark;
 /// use the same value, so a slideout always matches the channel beside it.
 pub(crate) const STRIP_H: f32 = 350.0;
 
-const SETTINGS_GLYPH: f32 = 14.0;
+const SETTINGS_GLYPH: f32 = 17.0;
+/// Tab glyph size for the Trim/EQ/Dynamics slideout tabs, just under
+/// the gear, at `scale == 1.0`.
+const TAB_GLYPH: f32 = 15.0;
 /// Width of a full channel strip at `scale == 1.0`.
 ///
 /// The 78 px content box splits into a 55 px fader canvas and a 20 px tab
@@ -246,6 +249,9 @@ pub struct StripParams<'a> {
     /// While a group-assignment session is open, a plain click on the fader
     /// picks the strip instead of dragging it.
     pub fader_select_only: bool,
+    /// A fader-link edit session is open: only clicks on the cap itself
+    /// toggle membership (the host's rule).  Set by `app::strip_params`.
+    pub fader_cap_only: bool,
     pub has_48v: bool,
     pub has_pad: bool,
     pub has_instrument: bool,
@@ -313,7 +319,23 @@ pub struct StripParams<'a> {
     /// button for `Route`); `app.rs` owns the actual popover content.
     pub open_flyout: Option<FlyoutKind>,
     pub mute: bool,
+    /// First mute group (1-based) holding this channel, if any.
+    /// Set by `app::finish_params`.
+    pub mute_group: Option<usize>,
+    /// Any mute group holding this channel is engaged.  The button
+    /// face is circled bright exactly then (unless plain-lit or draft).
+    pub mute_group_on: bool,
+    /// Draft label while an edit session for this mute place holds
+    /// the channel in its pending membership.  Shows the place number.
+    pub mute_draft: Option<usize>,
     pub solo: bool,
+    /// First solo group (1-based) holding this channel, if any.
+    pub solo_group: Option<usize>,
+    /// Any solo group holding this channel is engaged.
+    pub solo_group_on: bool,
+    /// Draft label while an edit session for this solo place holds
+    /// the channel in its pending membership.
+    pub solo_draft: Option<usize>,
     /// PFL replaces Solo for this input or playback strip (Control Room
     /// setting).  This is the presented control, not its state.
     pub pfl: bool,
@@ -324,6 +346,9 @@ pub struct StripParams<'a> {
     pub mute_armed: bool,
     pub solo_armed: bool,
     pub cue: bool,
+    /// Whether this backend can cue outputs at all.  False leaves the
+    /// right button slot empty instead of drawing a dead CUE button.
+    pub cue_supported: bool,
     /// `Some(linked)` when this output is the assigned Speaker B monitor:
     /// the strip shows a LINK button (ganged to Main) instead of CUE. `None`
     /// for every other channel, which keeps CUE.
@@ -457,7 +482,7 @@ pub(crate) fn left_label_wide<'a>(
 
 /// `label` with the master's pause mark before or after it, centred in a
 /// button; without `paused` it is the plain centred label.
-fn centered_master_label<'a>(
+pub(crate) fn centered_master_label<'a>(
     label: &'a str,
     size: f32,
     scale: f32,
@@ -540,23 +565,122 @@ fn pinned<'a>(
     .into()
 }
 
-/// One of the two numerical strength readouts.  Right-aligned, text only.
+/// Fixed width of one strength readout field at scale 1: the rendered
+/// width of the widest reachable readout string (`-99.9`) at the readout
+/// font size.  The field is centred on the M/S/CUE button above it and
+/// the text is left-aligned in the field, reserving the minus slot, so
+/// the text start never moves as the value changes length.
+const READOUT_FIELD_W: f32 = 26.0;
+
+/// Pan/balance knob text: `C` at centre, otherwise `L01`…`L100` /
+/// `R01`…`R100`, zero-padded to two digits (the host application's form).
+pub(crate) fn pan_text(pan: i8) -> String {
+    match pan.cmp(&0) {
+        std::cmp::Ordering::Less => format!("L{:02}", -(pan as i16)),
+        std::cmp::Ordering::Greater => format!("R{:02}", pan as i16),
+        std::cmp::Ordering::Equal => "C".to_string(),
+    }
+}
+
+/// Host group faces.  Priority: draft place number while an edit
+/// session holds the channel, then plain lit while the individual
+/// record is on, then the circled letter for any named membership
+/// (bright when an engaged group holds the channel, dimmed
+/// otherwise), then the plain letter.
+pub(crate) fn mute_face_label(p: &StripParams) -> &'static str {
+    match p.mute_draft {
+        Some(1) => return "M1",
+        Some(2) => return "M2",
+        Some(3) => return "M3",
+        Some(4) => return "M4",
+        _ => {}
+    }
+    if p.mute {
+        "M"
+    } else if mute_circled_bright(p) {
+        "Ⓜ"
+    } else if p.mute_armed {
+        // Pause face: plain letter, circle hidden underneath.
+        "M"
+    } else if p.mute_group.is_some() {
+        "Ⓜ"
+    } else {
+        "M"
+    }
+}
+
+pub(crate) fn solo_face_label(p: &StripParams) -> &'static str {
+    match p.solo_draft {
+        Some(1) => return "S1",
+        Some(2) => return "S2",
+        Some(3) => return "S3",
+        Some(4) => return "S4",
+        _ => {}
+    }
+    if p.solo {
+        "S"
+    } else if solo_circled_bright(p) {
+        "Ⓢ"
+    } else if p.solo_armed {
+        // Pause face: plain letter, circle hidden underneath.
+        "S"
+    } else if p.solo_group.is_some() {
+        "Ⓢ"
+    } else {
+        "S"
+    }
+}
+
+/// Circled-bright takes precedence over the pause face: while a named
+/// group is the effective source, the suspended global master's pause
+/// mark does not show on the member button.
+pub(crate) fn mute_circled_bright(p: &StripParams) -> bool {
+    !p.mute && p.mute_draft.is_none() && p.mute_group.is_some() && p.mute_group_on
+}
+
+pub(crate) fn solo_circled_bright(p: &StripParams) -> bool {
+    !p.solo && p.solo_draft.is_none() && p.solo_group.is_some() && p.solo_group_on
+}
+
+/// Whether the Mute button renders lit (active) for `p`: the record
+/// is on, a named group is the effective source, or the channel is a
+/// pending member of the place being edited — a pressed edit button
+/// is active, so it lights like any other pressed button.
+pub(crate) fn mute_button_lit(p: &StripParams) -> bool {
+    p.mute || mute_circled_bright(p) || p.mute_draft.is_some()
+}
+
+/// The Solo button's lit state, with the same edit-session rule.
+/// In PFL mode the button presents PFL, never the solo draft.
+pub(crate) fn solo_button_lit(p: &StripParams) -> bool {
+    let solo_active = if p.pfl { p.pfl_active } else { p.solo };
+    solo_active || solo_circled_bright(p) || (!p.pfl && p.solo_draft.is_some())
+}
+
+/// One of the two numerical strength readouts.  Text only, in a
+/// fixed-width field centred on the cell (the button above).
 fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<'a, Message> {
     let label = value.map(strength_text).unwrap_or_default();
-    container(
+    // Reserve the minus slot for positive values so the first digit sits
+    // where a negative value's digit sits.
+    let label = if label.is_empty() || label.starts_with('-') {
+        label
+    } else {
+        format!(" {label}")
+    };
+    let field = container(
         text(label)
             .size(theme::TEXT_XS * scale)
             .color(theme::text_primary())
             .wrapping(advanced_text::Wrapping::None),
     )
-    .width(Length::Fixed(w))
-    .height(Length::Fixed(h))
-    .padding(iced::Padding {
-        right: theme::SPACE_TIGHT * scale,
-        ..iced::Padding::ZERO
-    })
-    .align_x(iced::Alignment::End)
-    .align_y(iced::Alignment::Center)
+    .width(Length::Fixed(READOUT_FIELD_W * scale))
+    .align_x(iced::Alignment::Start);
+    container(field)
+        .width(Length::Fixed(w))
+        .height(Length::Fixed(h))
+        .align_x(iced::Alignment::Center)
+        .align_y(iced::Alignment::Center)
     .into()
 }
 
@@ -564,7 +688,7 @@ fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<
 /// power word is `power_dbfs(32)` = -150.5 dBFS (power 31 and below is
 /// "below range"), and TotalMix stops at the same place.  Anything lower is
 /// the bar's decay tail, not a measurement, and reads as silence.
-const READOUT_FLOOR_DB: f32 = -150.6;
+const READOUT_FLOOR_DB: f32 = -150.5;
 
 fn strength_text(linear: f32) -> String {
     if linear <= 0.0 {
@@ -574,10 +698,28 @@ fn strength_text(linear: f32) -> String {
     if db < READOUT_FLOOR_DB {
         return "-∞".to_string();
     }
-    if db.abs() >= 100.0 {
-        format!("{db:.0}")
+    // Branch on the rounded value so -99.97 dB prints -100, never the
+    // six-character -100.0 the unrounded branch produced.
+    let rounded = (db * 10.0).round() / 10.0;
+    if rounded.abs() >= 100.0 {
+        format!("{rounded:.0}")
     } else {
-        format!("{db:.1}")
+        format!("{rounded:.1}")
+    }
+}
+
+/// The B1 fader dB readout text.  The integer part is right-aligned in a
+/// three-character field, so the decimal point always sits at the same
+/// column, centred on the fader slot.  Silence puts the infinity glyph
+/// in the units column.
+fn db_readout_text(vol: f32) -> String {
+    if vol <= 0.0 {
+        return " -∞  ".to_string();
+    }
+    let text = format!("{:.1}", 20.0 * vol.log10());
+    match text.split_once('.') {
+        Some((int, frac)) => format!("{int:>3}.{frac}"),
+        None => format!("{text:>3}  "),
     }
 }
 
@@ -790,7 +932,7 @@ fn header_row<'a>(
             .on_input(Message::RenameChanged)
             .on_submit(Message::RenameCommit)
             .style(theme::text_input)
-            .size(theme::TEXT_SM * scale)
+            .size(theme::TEXT_MD * scale)
             .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
             .width(Length::Fill)
             .into();
@@ -851,20 +993,27 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let scale = p.scale;
     let btn_h = ICON_BTN_H * scale;
 
+    let mute_bright = mute_circled_bright(&p);
+    let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
-            "M",
+            mute_face_label(&p),
             theme::TEXT_XS * scale,
             scale,
             theme::mute_color(),
-            p.mute_armed,
+            mute_paused,
             true,
         ))
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::armed_outline_toggle(p.mute, p.mute_armed, theme::mute_color()))
+            .padding(0)
+            .style(theme::armed_outline_toggle(
+                mute_button_lit(&p),
+                mute_paused,
+                theme::mute_color(),
+            ))
             .on_press(Message::Mute(cid, !p.mute)),
-        if p.mute_armed {
+        if mute_paused {
             "Mute (held by the M master; its next press brings it back)"
         } else {
             "Mute"
@@ -872,22 +1021,29 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         scale,
     );
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
+    let solo_bright = !p.pfl && solo_circled_bright(&p);
+    let solo_paused = !p.pfl && p.solo_armed && !solo_bright && p.solo_draft.is_none();
     let solo_btn = hint(
         button(centered_master_label(
-            if p.pfl { "PFL" } else { "S" },
+            if p.pfl { "PFL" } else { solo_face_label(&p) },
             theme::TEXT_XS * scale,
             scale,
             theme::solo_color(),
-            !p.pfl && p.solo_armed,
+            solo_paused,
             false,
         ))
         .width(Length::Fill)
         .height(btn_h)
-        .style(theme::armed_outline_toggle(solo_active, p.solo_armed, theme::solo_color()))
+        .padding(0)
+        .style(theme::armed_outline_toggle(
+            solo_button_lit(&p),
+            solo_paused,
+            theme::solo_color(),
+        ))
         .on_press(Message::Solo(cid, !solo_active)),
         if p.pfl {
             "PFL (pre-fader listen) to the Cue/PFL target"
-        } else if p.solo_armed {
+        } else if solo_paused {
             "Solo (held by the S master; its next press brings it back)"
         } else {
             "Solo"
@@ -917,6 +1073,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         button(centered_label_fixed("CUE", theme::TEXT_XS * scale))
             .width(Length::Fill)
             .height(btn_h)
+            .padding(0)
             .style(theme::cue_button(p.cue))
             .on_press(Message::CueChanged(cid, !p.cue)),
         "CUE — exclusively monitor this output's submix through the Cue/PFL target",
@@ -928,12 +1085,18 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 button(centered_label_fixed("LINK", theme::TEXT_XS * scale))
                     .width(Length::Fill)
                     .height(btn_h)
+                    .padding(0)
                     .style(theme::stereo_button(linked))
                     .on_press(Message::SpeakerBLinked(!linked)),
                 "LINK — gang this Speaker B fader to Main, keeping the relative offset",
                 scale,
             )
             .into(),
+            // No cue capability on this backend: the slot stays empty.
+            None if !p.cue_supported => container(iced::widget::Space::new())
+                .width(Length::Fill)
+                .height(btn_h)
+                .into(),
             None => cue_btn.into(),
         }
     } else {
@@ -1088,20 +1251,31 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         scale,
     );
 
+    let mute_bright = mute_circled_bright(&p);
+    let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
-            "M",
-            theme::TEXT_SM * scale,
+            mute_face_label(&p),
+            if p.mute_draft.is_some() || mute_paused {
+                theme::TEXT_XS * scale
+            } else {
+                theme::TEXT_SM * scale
+            },
             scale,
             theme::mute_color(),
-            p.mute_armed,
+            mute_paused,
             true,
         ))
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::armed_outline_toggle(p.mute, p.mute_armed, theme::mute_color()))
+            .padding(0)
+            .style(theme::armed_outline_toggle(
+                mute_button_lit(&p),
+                mute_paused,
+                theme::mute_color(),
+            ))
             .on_press(Message::Mute(cid, !p.mute)),
-        if p.mute_armed {
+        if mute_paused {
             "Mute (held by the M master; its next press brings it back)"
         } else {
             "Mute"
@@ -1109,26 +1283,33 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         scale,
     );
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
+    let solo_bright = !p.pfl && solo_circled_bright(&p);
+    let solo_paused = !p.pfl && p.solo_armed && !solo_bright && p.solo_draft.is_none();
     let solo_btn = hint(
         button(centered_master_label(
-            if p.pfl { "PFL" } else { "S" },
-            if p.pfl || p.solo_armed {
+            if p.pfl { "PFL" } else { solo_face_label(&p) },
+            if p.pfl || solo_paused || p.solo_draft.is_some() {
                 theme::TEXT_XS * scale
             } else {
                 theme::TEXT_SM * scale
             },
             scale,
             theme::solo_color(),
-            !p.pfl && p.solo_armed,
+            solo_paused,
             false,
         ))
         .width(Length::Fill)
         .height(btn_h)
-        .style(theme::armed_outline_toggle(solo_active, p.solo_armed, theme::solo_color()))
+        .padding(0)
+        .style(theme::armed_outline_toggle(
+            solo_button_lit(&p),
+            solo_paused,
+            theme::solo_color(),
+        ))
         .on_press(Message::Solo(cid, !solo_active)),
         if p.pfl {
             "PFL (pre-fader listen) to the Cue/PFL target"
-        } else if p.solo_armed {
+        } else if solo_paused {
             "Solo (held by the S master; its next press brings it back)"
         } else {
             "Solo"
@@ -1139,6 +1320,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         button(centered_label_fixed("CUE", theme::TEXT_SM * scale))
             .width(Length::Fill)
             .height(btn_h)
+            .padding(0)
             .style(theme::cue_button(p.cue))
             .on_press(Message::CueChanged(cid, !p.cue)),
         "CUE — exclusively monitor this output's submix through the Cue/PFL target",
@@ -1153,11 +1335,17 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
                 button(centered_label_fixed("LINK", theme::TEXT_SM * scale))
                     .width(Length::Fill)
                     .height(btn_h)
+                    .padding(0)
                     .style(theme::stereo_button(linked))
                     .on_press(Message::SpeakerBLinked(!linked)),
                 "LINK — gang this Speaker B fader to Main, keeping the relative offset",
                 scale,
             ),
+            // No cue capability on this backend: the slot stays empty.
+            None if !p.cue_supported => container(iced::widget::Space::new())
+                .width(Length::Fill)
+                .height(btn_h)
+                .into(),
             None => cue_btn,
         }
     } else {
@@ -1171,11 +1359,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     // is derived from their difference.  Backends without a balance path
     // keep the knob dimmed (the same footprint, so every strip stays the
     // same height).
-    let pan_str = match p.pan.cmp(&0) {
-        std::cmp::Ordering::Less => format!("L{}", -p.pan),
-        std::cmp::Ordering::Greater => format!("R{}", p.pan),
-        std::cmp::Ordering::Equal => "C".to_string(),
-    };
+    let pan_str = pan_text(p.pan);
     let is_output = matches!(cid, ChannelId::Output(_));
     let balance_available = !is_output || p.output_balance_supported;
     let pan_knob = Knob {
@@ -1191,6 +1375,8 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         arc_from_center: true,
         level_arc_color: Some(theme::PHANTOM),
         interactive: balance_available,
+        // One wheel notch = one pan/balance unit.
+        wheel_step: Some(0.005),
         log_scale: false,
         modifiers: p.modifiers,
         scale,
@@ -1214,7 +1400,9 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     } else {
         "Pan — drag, scroll, Shift: fine, double-click to reset"
     };
-    let pan_element = if p.mono_placeholder {
+    // A linked output without balance support draws the MONO placeholder
+    // in the same box instead of an inert knob.
+    let pan_element = if p.mono_placeholder || (is_output && !p.output_balance_supported) {
         hint(
             container(
                 text("MONO")
@@ -1287,6 +1475,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         on_select: Some(Box::new(move || Message::StripClicked(cid))),
         cap_tint: p.fader_group,
         click_selects: p.fader_select_only,
+        cap_select_only: p.fader_cap_only,
     });
 
     // The four tab slots are fixed.  A slot with no control is still
@@ -1309,7 +1498,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[0].width,
             faces[0].width,
             tabs[0].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[0].width, tabs[0].height)
@@ -1347,7 +1536,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[2].width,
             faces[2].width,
             tabs[2].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[2].width, tabs[2].height)
@@ -1368,7 +1557,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[3].width,
             faces[3].width,
             tabs[3].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[3].width, tabs[3].height)
@@ -1380,6 +1569,11 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     // track to the right of the main fader, starting at the same height,
     // with a short line under it — orange for a send, green for a return.
     let fx_rect = layout.rect(ElementPlacement::Fx);
+    // The canvas fills the layout's FX rect exactly: its width comes
+    // from the resolved rect, never a hardcoded copy of the default
+    // geometry, so a layout document that changes `fx_w` moves the
+    // canvas with the rect instead of leaving it off-centre.
+    let fx_w = fx_rect.map_or(0.0, |r| r.width);
     let fx_fader: Option<Element<'a, Message>> = p.fx_level.map(move |db| {
         let value = 10f32.powf(db / 20.0).clamp(0.0, 2.0);
         let inner = fader(Fader {
@@ -1417,7 +1611,13 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             show_track: true,
             label: None,
             label_color: theme::text_sec(),
-            compact_width: 26.0,
+            // Width chosen so the canvas lands exactly on `fx_w`:
+            // the widget multiplies it by `scale * FX_FADER_SCALE`.
+            compact_width: if scale > 0.0 {
+                fx_w / (scale * FX_FADER_SCALE)
+            } else {
+                0.0
+            },
             on_press: Box::new(move |v, _| fx_message(cid, db_of(v))),
             on_drag: Box::new(move |v| fx_message(cid, db_of(v))),
             on_release: Box::new(move || Message::RangeCleared(cid)),
@@ -1425,10 +1625,13 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             on_select: Some(Box::new(move || Message::StripClicked(cid))),
             cap_tint: None,
             click_selects: p.fader_select_only,
+            cap_select_only: false,
         });
         // The fader's own coloured fill says everything; the dark channel
-        // behind it is what marks the slot above the cap.
-        column![container(inner).width(Length::Fixed(26.0 * 0.62 * scale))]
+        // behind it is what marks the slot above the cap. The canvas
+        // wrapper takes the rect's own width, so the track stays
+        // centred on the rect centre for any layout geometry.
+        column![container(inner).width(Length::Fixed(fx_w))]
             .align_x(iced::Alignment::Center)
             .into()
     });
@@ -1453,11 +1656,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             "-inf".into()
         };
         mouse_area(
-            text(if p.vol > 0.0 {
-                format!("{:.1}", 20.0 * p.vol.log10())
-            } else {
-                "-∞".into()
-            })
+            text(db_readout_text(p.vol))
                 .color(theme::text_primary())
                 .size(theme::TEXT_XS * scale)
                 .wrapping(advanced_text::Wrapping::None),
@@ -1598,11 +1797,41 @@ mod tests {
         assert_eq!(strength_text(10f32.powf(-150.4 / 20.0)), "-150");
         assert_eq!(strength_text(10f32.powf(-120.0 / 20.0)), "-120");
         assert_eq!(strength_text(10f32.powf(-99.9 / 20.0)), "-99.9");
+        // Rounding crosses to the integer form; never "-100.0".
+        assert_eq!(strength_text(10f32.powf(-99.97 / 20.0)), "-100");
+        assert_eq!(strength_text(10f32.powf(-150.6 / 20.0)), "-∞");
         assert_eq!(strength_text(10f32.powf(-151.0 / 20.0)), "-∞");
         assert_eq!(strength_text(1.0e-40), "-∞");
         assert_eq!(strength_text(0.0), "-∞");
         assert_eq!(strength_text(10f32.powf(-80.0 / 20.0)), "-80.0");
         assert_eq!(strength_text(10f32.powf(-6.0 / 20.0)), "-6.0");
+    }
+
+    #[test]
+    fn pan_text_pads_to_two_digits() {
+        assert_eq!(pan_text(-100), "L100");
+        assert_eq!(pan_text(-99), "L99");
+        assert_eq!(pan_text(-1), "L01");
+        assert_eq!(pan_text(0), "C");
+        assert_eq!(pan_text(1), "R01");
+        assert_eq!(pan_text(100), "R100");
+    }
+
+    #[test]
+    fn db_readout_aligns_the_decimal_point() {
+        // The decimal point sits at char index 3 for every numeric value.
+        for (vol, want) in [
+            (1.0f32, "  0.0"),
+            (10f32.powf(6.0 / 20.0), "  6.0"),
+            (10f32.powf(-6.0 / 20.0), " -6.0"),
+            (10f32.powf(-12.3 / 20.0), "-12.3"),
+            (10f32.powf(-65.0 / 20.0), "-65.0"),
+        ] {
+            let text = db_readout_text(vol);
+            assert_eq!(text, want);
+            assert_eq!(text.find('.'), Some(3), "{text}");
+        }
+        assert_eq!(db_readout_text(0.0), " -∞  ");
     }
 
     #[test]
@@ -1660,6 +1889,37 @@ mod tests {
             + theme::SPACE_HAIRLINE
             + SUBMIX_H;
         assert!((bottom - STRIP_H).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn fx_rect_centres_on_the_tab_face_for_custom_geometry() {
+        // The runtime reads the same resolved rect the preview
+        // draws: with a layout document's geometry the FX rect
+        // stays centred on the tab face below it.
+        let mut m = totalcontrol_layout::LayoutMetrics::default();
+        m.strip_w = 104.0;
+        m.content_x = 8.0;
+        m.tab_x = 64.0;
+        m.tab_w = 18.0;
+        m.fx_w = 24.0;
+        let l = StripLayout::for_metrics(
+            ChannelKind::Input,
+            2.0,
+            Features {
+                fx: true,
+                ..Features::default()
+            },
+            &m,
+        );
+        let fx = l.rect(ElementPlacement::Fx).expect("fx rect");
+        let face = l
+            .face(ElementPlacement::Stack(Panel::Trim))
+            .expect("tab face");
+        assert!((fx.centre_x() - face.centre_x()).abs() < 1e-4);
+        assert!((fx.width - 48.0).abs() < 1e-4);
+        // The canvas width derivation in `strip()` lands on the rect.
+        let compact = fx.width / (2.0 * FX_FADER_SCALE);
+        assert!((compact * (2.0 * FX_FADER_SCALE) - fx.width).abs() < 1e-4);
     }
 
     #[test]

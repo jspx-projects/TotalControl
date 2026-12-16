@@ -1133,12 +1133,25 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported("set_clock_source"))
     }
 
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.state.factory_channel_name(channel)
+    }
+
     fn capture_scene(&self) -> Scene {
-        self.state.capture_scene()
+        // The inner mock state names its model with a `(mock)` suffix;
+        // a real scene carries the canonical model name, or the GUI
+        // compatibility check rejects this backend's own scenes.
+        let mut scene = self.state.capture_scene();
+        scene.model = self.canonical_model().to_string();
+        scene
     }
 
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error> {
-        let r = self.state.apply_scene(scene);
+        // The mock compatibility check compares against its suffixed
+        // model name; present the name it expects.
+        let mut scene = scene.clone();
+        scene.model = self.state.model_name().to_string();
+        let r = self.state.apply_scene(&scene);
         for ch in self.state.inputs_mut() {
             ch.gain = ch.gain.map(mic_gain_snap);
         }

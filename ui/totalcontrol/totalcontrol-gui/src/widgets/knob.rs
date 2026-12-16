@@ -26,7 +26,7 @@ pub(crate) const DIAMETER: f32 = 42.0;
 const BORDER_WIDTH: f32 = 1.5;
 /// Every arc segment on a knob — the faint range track and both value arcs —
 /// uses this width.
-const ARC_WIDTH: f32 = 2.0;
+const ARC_WIDTH: f32 = 2.5;
 const TICK_LEN: f32 = 5.0;
 const TICK_WIDTH: f32 = 1.5;
 /// The tick extends past `DIAMETER`'s own edge (see `draw`); the canvas
@@ -94,6 +94,10 @@ pub struct Knob<Message> {
     /// clearer, more honest signal than either a working-looking fake or
     /// nothing at all.
     pub interactive: bool,
+    /// Wheel step in t-space per line notch, overriding the default
+    /// 0.03 (pixels scale by 1/20). The pan/balance knob sets this to
+    /// 1/200 of its range so one notch moves the value by exactly 1.
+    pub wheel_step: Option<f32>,
     /// `true` maps `value`↔drag-position logarithmically instead of
     /// linearly — for frequency knobs (EQ band freq, low-cut freq),
     /// where `range` spans 20-20,000 Hz. A linear mapping there
@@ -131,6 +135,7 @@ pub struct State {
     /// See `Fader::State::drag_pos` — re-read fresh every move rather than
     /// anchored at press time, so Shift can toggle mid-drag without a jump.
     drag_pos: Option<f32>,
+    last_drag_move: Option<Instant>,
     /// See `Fader::State::drag_t` — accumulated across the drag rather
     /// than re-derived from `self.value`, so a batch of several
     /// `CursorMoved` events per rendered frame doesn't drop all but the
@@ -322,15 +327,32 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     state.last_click = None;
                     state.drag_pos = None;
                     state.drag_t = None;
+                    state.last_drag_move = None;
                     return Some(canvas::Action::publish((self.on_reset)()).and_capture());
                 }
                 state.last_click = Some(now);
                 state.dragging = true;
+                state.last_drag_move = Some(now);
                 state.drag_pos = Some(pos.y);
                 state.drag_t = Some(self.value_to_t(self.position_value(self.value)));
                 Some(canvas::Action::capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                // A drag whose release was lost: this move is plain
+                // hover now, not a continuation. Clear the stale drag
+                // instead of following the pointer without a button.
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if !state.dragging {
                     let hover = self.hover_at(cursor, bounds);
                     if hover == state.hover {
@@ -352,10 +374,23 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     .unwrap_or_else(|| self.value_to_t(self.position_value(self.value)));
                 let t = (base_t + screen_dt * mult).clamp(0.0, 1.0);
                 state.drag_pos = Some(pos.y);
+                state.last_drag_move = Some(Instant::now());
                 state.drag_t = Some(t);
                 Some(canvas::Action::publish((self.on_change)(self.t_to_value(t))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    Instant::now(),
+                    false,
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if state.hover == HoverTarget::None {
                     return None;
                 }
@@ -373,6 +408,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 state.dragging = false;
                 state.drag_pos = None;
                 state.drag_t = None;
+                state.last_drag_move = None;
                 state.display = if self.secondary_value.is_some() {
                     None
                 } else {
@@ -390,8 +426,10 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     return None;
                 }
                 let (dy, base_step) = match delta {
-                    mouse::ScrollDelta::Lines { y, .. } => (*y, 0.03),
-                    mouse::ScrollDelta::Pixels { y, .. } => (*y, 0.0015),
+                    mouse::ScrollDelta::Lines { y, .. } => (*y, self.wheel_step.unwrap_or(0.03)),
+                    mouse::ScrollDelta::Pixels { y, .. } => {
+                        (*y, self.wheel_step.map_or(0.0015, |s| s / 20.0))
+                    }
                 };
                 if dy == 0.0 {
                     return None;
@@ -424,6 +462,9 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 };
                 let t = (base_t + dy * base_step * mult).clamp(0.0, 1.0);
                 state.scroll_t = Some(t);
+                if state.dragging {
+                    state.drag_t = Some(t);
+                }
                 state.scroll_readout = target;
                 state.last_scroll = Some(now);
                 let value = self.t_to_value(t);
@@ -435,6 +476,18 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             }
             // See `Fader::update`'s identical arm.
             canvas::Event::Window(window::Event::RedrawRequested(now)) => {
+                if crate::widgets::fader::lost_release(
+                    state.dragging,
+                    state.last_drag_move,
+                    *now,
+                    cursor.position_over(bounds).is_some(),
+                ) {
+                    state.dragging = false;
+                    state.drag_pos = None;
+                    state.drag_t = None;
+                    state.last_drag_move = None;
+                    state.display = None;
+                }
                 if state.dragging {
                     return None;
                 }
@@ -500,9 +553,14 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 state.dragging,
                 self.interactive,
                 self.arc_from_center,
-                self.level_arc_color.is_some(),
                 state.hover,
             )
+                .hash(&mut h);
+            // The arc colour itself, not just its presence: a knob
+            // whose colour changes (FX arcs gray off, coloured on)
+            // must invalidate its cached geometry.
+            self.level_arc_color
+                .map(|c| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()])
                 .hash(&mut h);
             (bounds.width.to_bits(), bounds.height.to_bits()).hash(&mut h);
             h.finish()
@@ -532,15 +590,21 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // lighten instead keeps the face dark enough that the label/tick/
             // arc below don't need their own dragging-only color flip to stay
             // readable — one visual state to reason about, not two.
-            const DRAG_LIGHTEN: f32 = 0.18;
+            const DRAG_LIGHTEN: f32 = 0.24;
+            const HOVER_LIGHTEN: f32 = 0.16;
             let face_color = if state.dragging {
                 theme::blend(theme::knob_face(), Color::WHITE, DRAG_LIGHTEN)
+            } else if state.hover != HoverTarget::None {
+                theme::blend(theme::knob_face(), Color::WHITE, HOVER_LIGHTEN)
             } else {
                 theme::knob_face()
             };
             frame.fill(&Path::circle(center, radius.max(1.0)), face_color);
+            // Hover brightens the rim only slightly: a full white
+            // ring swamped the value arc drawn on it (the default
+            // arc colour is white itself).
             let border_color = if self.interactive && state.hover != HoverTarget::None {
-                theme::FADER
+                theme::blend(theme::knob_border(), theme::text_sec(), 0.35)
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };
@@ -650,9 +714,8 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // Value labels, centered in the face — the knob doubles as its
             // own readout instead of a separate text element below it.
             // A linked gain pair prints two lines; each line is drawn from
-            // the same measured cell used by the wheel hit test, and the
-            // line under the pointer keeps full opacity while the other
-            // dims.
+            // the same measured cell used by the wheel hit test. The line
+            // under the pointer lights up white; the other dims.
             let (primary, secondary) = self.label_parts();
             let layout = self.label_layout(Self::local_bounds(bounds));
             let alpha = |is_secondary: bool| {
@@ -666,13 +729,23 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                     1.0
                 }
             };
+            let lit = |is_secondary: bool| {
+                self.interactive
+                    && ((is_secondary && state.hover == HoverTarget::Secondary)
+                        || (!is_secondary && state.hover == HoverTarget::Primary))
+            };
             let mut draw_line = |line: &str, cell: Rectangle, is_secondary: bool| {
+                let base = if lit(is_secondary) {
+                    Color::WHITE
+                } else {
+                    theme::text_primary()
+                };
                 frame.fill_text(canvas::Text {
                     content: line.to_owned(),
                     position: iced::Point::new(center.x, cell.y + cell.height / 2.0),
                     color: Color {
                         a: dim * alpha(is_secondary),
-                        ..theme::text_primary()
+                        ..base
                     },
                     size: layout.font_size.into(),
                     align_x: text::Alignment::Center,
@@ -728,6 +801,7 @@ mod tests {
             arc_from_center: false,
             level_arc_color: None,
             interactive: true,
+            wheel_step: None,
             log_scale,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -748,6 +822,7 @@ mod tests {
             arc_from_center: false,
             level_arc_color: None,
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,
@@ -826,6 +901,7 @@ mod tests {
             arc_from_center: false,
             level_arc_color: None,
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers: Modifiers::default(),
             scale: 1.0,

@@ -140,6 +140,36 @@ pub struct DeviceIdentity {
 }
 
 impl DeviceInfo {
+    /// Warn when the reported geometry does not meet the profile
+    /// requirements.  Connect continues: the requirement values are
+    /// characterised per personality, and a hard refusal on a driver
+    /// semantics difference would brick a working unit.  The warning
+    /// keeps the mismatch visible instead of silent.
+    pub fn check_requirements(&self) {
+        let profile = crate::fireface::models::profile_for_personality(self.personality);
+        let req = &profile.requires;
+        let short = |label: &str, got: usize, min: usize| {
+            if got < min {
+                log::warn!(
+                    "{label} count {got} below profile minimum {min} for {}",
+                    self.name
+                );
+            }
+        };
+        short("inputs", self.inputs, req.min_inputs);
+        short("outputs", self.outputs, req.min_outputs);
+        short("playback", self.playback, req.min_playback);
+        if let Some(meter_len) = req.meter_len {
+            if self.meter_bytes as u32 != meter_len {
+                log::warn!(
+                    "meter length {} differs from profile expectation {meter_len} for {}",
+                    self.meter_bytes,
+                    self.name
+                );
+            }
+        }
+    }
+
     pub fn identity(&self) -> DeviceIdentity {
         DeviceIdentity {
             model: self.model,
@@ -1395,6 +1425,7 @@ impl Fireface {
         info: DeviceInfo,
         async_writer: bool,
     ) -> Result<Self, Error> {
+        info.check_requirements();
         let model = info.model;
         log::info!(
             "opened {} as {} (model {:?}, ISO {})",
@@ -2146,6 +2177,12 @@ impl Fireface {
     }
 
     fn uc_set_talkback_with(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
+        let result = self.uc_set_talkback_with_inner(on, config);
+        self.settings.talkback_active = self.talkback_active;
+        result
+    }
+
+    fn uc_set_talkback_with_inner(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
             return Ok(());
         }
@@ -2233,6 +2270,8 @@ impl Fireface {
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("Cue needs a Cue/PFL target".into()))?;
         if target == idx {
+            // Cueing the target pair itself forces CueChannel to -1, as
+            // on UCX: the previous cue was released above, nothing engages.
             for output in &mut self.outputs {
                 output.cue = false;
             }
@@ -2259,6 +2298,19 @@ impl Fireface {
         }
         self.uc_monitor_saved = Some(saved);
         self.cue_state = Some((idx, target, Vec::new()));
+        // The UC copy is pair-wide: mark both channels of the cued pair,
+        // as the UCX path does for a linked pair.  Without the flags the
+        // strip button never lights and re-pressing re-engages instead
+        // of releasing.
+        for output in &mut self.outputs {
+            output.cue = false;
+        }
+        if let Some(out) = self.outputs.get_mut(idx * 2) {
+            out.cue = true;
+        }
+        if let Some(out) = self.outputs.get_mut(idx * 2 + 1) {
+            out.cue = true;
+        }
         Ok(())
     }
 
@@ -3118,6 +3170,17 @@ impl Fireface {
             .copied()
             .unwrap_or(0.0)
             * self.dest_trim(ChannelId::Playback(other), pair * 2 + 1);
+        // Balance applies at write time from the stored pans, like the
+        // input pair gains: the louder side stays, the other attenuates.
+        let balance = self.playbacks[base]
+            .pans
+            .get(pair)
+            .copied()
+            .unwrap_or(0)
+            .clamp(-100, 100) as f32
+            / 100.0;
+        let gl = gl * (1.0 - balance.max(0.0));
+        let gr = gr * (1.0 + balance.min(0.0));
         if gl <= 0.0 && gr <= 0.0 {
             return Ok(());
         }
@@ -3142,9 +3205,21 @@ impl Fireface {
         if self.playbacks[idx & !1].width != 1.0 || self.playbacks[idx & !1].ms_proc {
             return self.ucx_write_playback_pair(idx & !1, pair);
         }
-        let side = dev % 2;
-        let volume = volume * self.dest_trim(ChannelId::Playback(idx), pair * 2 + side);
-        self.ucx_write_matrix((dsp + side) as u8, Source::Playback(dev), volume as f64)
+        // Mono: pan splits this channel's own level across both sides,
+        // like the UC path and the UCX mono input. A linked pair member
+        // writes only its own side; the partner call writes the other.
+        if self.playback_linked(idx / 2) {
+            let side = dev % 2;
+            let volume = volume * self.dest_trim(ChannelId::Playback(idx), pair * 2 + side);
+            return self.ucx_write_matrix((dsp + side) as u8, Source::Playback(dev), volume as f64);
+        }
+        let pan = self.playbacks[idx].pans.get(pair).copied().unwrap_or(0);
+        let (l, r) = pan_split_equal_power(volume, pan);
+        let l = l * self.dest_trim(ChannelId::Playback(idx), pair * 2);
+        let r = r * self.dest_trim(ChannelId::Playback(idx), pair * 2 + 1);
+        let source = Source::Playback(dev);
+        self.ucx_write_matrix(dsp as u8, source, l as f64)?;
+        self.ucx_write_matrix((dsp + 1) as u8, source, r as f64)
     }
 
     fn ucx_write_output_volume(&self, idx: usize, volume: f32) -> Result<(), Error> {
@@ -3845,7 +3920,11 @@ impl Fireface {
     fn ucx_write_reverb(&self, reverb: &Reverb) -> Result<(), Error> {
         let words = [
             (0x3c00u16, reverb.on as u16),
-            (0x3c01, reverb.kind as u16),
+            (
+                0x3c01,
+                crate::presets::algorithm_leaf_to_wire_gen(reverb.kind, self.reverb_fifteen_name())
+                    as u16,
+            ),
             (0x3c02, reverb.pre_delay_ms),
             (0x3c03, reverb.low_cut_hz),
             (
@@ -3862,7 +3941,7 @@ impl Fireface {
             (0x3c0a, reverb.high_damp_hz),
             (0x3c0b, reverb.smoothness as u16),
             (0x3c0c, (reverb.volume_db * 10.0).round() as i16 as u16),
-            (0x3c0d, reverb.width.round().clamp(0.0, 65535.0) as u16),
+            (0x3c0d, reverb.width.round().clamp(0.0, 100.0) as u16),
         ];
         self.write_words(&words)
     }
@@ -3875,7 +3954,7 @@ impl Fireface {
             (0x3c23, echo.feedback as u16),
             (0x3c24, echo.high_cut as u16),
             (0x3c25, (echo.volume_db * 10.0).round() as i16 as u16),
-            (0x3c26, echo.width.round().clamp(0.0, 65535.0) as u16),
+            (0x3c26, echo.width.round().clamp(0.0, 100.0) as u16),
         ];
         self.write_words(&words)
     }
@@ -3968,6 +4047,31 @@ impl Fireface {
 
     pub fn firmware(&self) -> u32 {
         self.info.firmware
+    }
+
+    /// The (TMFX product id, DSP-software version word) pair for
+    /// the reverb generation law. On the UCX the version word is
+    /// the high byte of dump word `0x3f00` (the unit reports DSP
+    /// SW 26 as `0x3f00 = 0x1a00`); before any dump arrives it
+    /// holds the TMFX host constructor default 1000.
+    pub fn reverb_product_and_version(&self) -> (u32, u16) {
+        let product = match self.model {
+            Model::Ucx => 6,
+            Model::Uc => 3,
+        };
+        let version = self
+            .state_words
+            .get(&0x3f00)
+            .map(|word| (word >> 8) as u16)
+            .unwrap_or(1000);
+        (product, version)
+    }
+
+    /// Whether this unit speaks the current (15-name) reverb
+    /// generation. See [`crate::presets::reverb_fifteen_name_generation`].
+    pub fn reverb_fifteen_name(&self) -> bool {
+        let (product, version) = self.reverb_product_and_version();
+        crate::presets::reverb_fifteen_name_generation(product, version)
     }
 
     pub fn serial(&self) -> &str {
@@ -4513,6 +4617,12 @@ impl Fireface {
         if self.is_uc() {
             return self.uc_set_talkback_with(on, config);
         }
+        let result = self.set_talkback_with_ucx(on, config);
+        self.settings.talkback_active = self.talkback_active;
+        result
+    }
+
+    fn set_talkback_with_ucx(&mut self, on: bool, config: &TalkbackConfig) -> Result<(), Error> {
         if on == self.talkback_active {
             return Ok(());
         }
@@ -6578,6 +6688,12 @@ impl Fireface {
     /// Rewrite the cue target so it contains only the active PFL inputs at
     /// unity; all other sources are silent.
     fn rewrite_pfl_target(&mut self) -> Result<(), Error> {
+        // UCX-only register traffic; see save_pfl_target.
+        if self.is_uc() {
+            return Err(Error::InvalidChannel(
+                "PFL listening is not implemented for Fireface UC".into(),
+            ));
+        }
         let Some((target, _)) = self.pfl_saved else {
             return Ok(());
         };
@@ -6679,6 +6795,14 @@ impl Fireface {
 
     /// Save the target pair and its FX returns while PFL is listening.
     fn save_pfl_target(&mut self) -> Result<(), Error> {
+        // The PFL target rewrite below is UCX register traffic.  The UC
+        // PFL routing law is not mapped yet; refuse instead of writing
+        // UCX words into a UC.
+        if self.is_uc() {
+            return Err(Error::InvalidChannel(
+                "PFL listening is not implemented for Fireface UC".into(),
+            ));
+        }
         let target = self
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("PFL needs a Cue/PFL target".into()))?;
@@ -6772,6 +6896,10 @@ impl RmeDevice for Fireface {
 
     fn firmware_version(&self) -> Option<u32> {
         Some(self.firmware())
+    }
+
+    fn reverb_generation_key(&self) -> (u32, u16) {
+        self.reverb_product_and_version()
     }
 
     fn card_id(&self) -> Option<String> {
@@ -6876,12 +7004,9 @@ impl RmeDevice for Fireface {
     }
 
     fn main_display_pairs(&self) -> usize {
-        // The profile carries the characterised presence row for the
-        // device-reported layout (`model+0xc`).  The UCX row for layout 5
-        // scans pairs 0..6 (`cell_helper_a`, table 0x14019c940 row 55).
+        // Rate-banded presence row (UCX 9/7/6 by band), from the profile.
         self.profile
-            .main_display_pairs
-            .unwrap_or_else(|| self.output_pair_count())
+            .main_display_pairs_at(self.settings.sample_rate)
     }
 
     fn output_display_order(&self) -> Vec<usize> {
@@ -7373,6 +7498,13 @@ impl RmeDevice for Fireface {
                         let volume = self.playbacks[other].volumes[output];
                         self.uc_write_playback(other, output, volume)?;
                     }
+                } else if linked {
+                    // UCX pair gains apply the stored pan at write time
+                    // (ucx_write_playback_pair): rewrite the pair matrix.
+                    self.ucx_write_playback_pair(idx & !1, output)?;
+                } else {
+                    let volume = self.playbacks[idx].volumes[output];
+                    self.ucx_write_playback(idx, output, volume)?;
                 }
             }
             ChannelId::Output(idx) => {
@@ -7777,6 +7909,10 @@ impl RmeDevice for Fireface {
                 .map(|c| c.mute)
                 .ok_or_else(|| Error::InvalidChannel(format!("playback {idx}"))),
         }
+    }
+
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        self.profile().factory_channel_name(channel)
     }
 
     fn reset_names(&mut self) -> Result<(), Error> {
@@ -8468,6 +8604,8 @@ impl RmeDevice for Fireface {
         let was = self.pfl_mode;
         self.pfl_mode = pfl;
         self.pfl_exclusive = exclusive;
+        self.settings.pfl_mode = pfl;
+        self.settings.pfl_exclusive = exclusive;
         // PFL Mode selects the presented control.  The PFL state is kept:
         // leaving PFL mode restores the target but keeps every PFL field;
         // entering the mode cues the stored PFL set again.
@@ -8701,7 +8839,9 @@ impl RmeDevice for Fireface {
             .pfl_target
             .ok_or_else(|| Error::InvalidChannel("Cue needs a Cue/PFL target".into()))?;
         if target == pair {
-            // TotalMix cannot cue the output that receives Cue/PFL.
+            // Cueing the target pair itself forces CueChannel to -1 in
+            // TMFX: the previous cue was released above, nothing engages
+            // (model_setter 0x0018 branch substitutes -1.0).
             for output in &mut self.outputs {
                 output.cue = false;
             }
@@ -11977,6 +12117,23 @@ mod tests {
     }
 
     #[test]
+    fn uc_cue_marks_the_cued_pair_so_the_strip_lights_and_releases() {
+        // Regression: uc_set_cue copied the submix but never set the
+        // output cue flags, so the GUI button stayed dark and the next
+        // press re-engaged instead of releasing.
+        let (mut dev, _writes) = open(Model::Uc);
+        dev.set_main_out(Some(1)).unwrap();
+        dev.set_cue_target(Some(0)).unwrap();
+        dev.set_cue(2, true).unwrap();
+        assert!(dev.outputs()[2].cue);
+        assert!(dev.outputs()[3].cue);
+        assert!(!dev.outputs()[0].cue);
+        dev.set_cue(2, false).unwrap();
+        assert!(!dev.outputs()[2].cue);
+        assert!(!dev.outputs()[3].cue);
+    }
+
+    #[test]
     fn ucx_cue_uses_the_main_target_mask_when_the_target_is_main() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_main_out(Some(0)).unwrap();
@@ -12768,7 +12925,7 @@ mod tests {
         let w = writes.lock().unwrap();
         assert!(w.contains(&Write::Words(vec![
             (0x3c00, 1),
-            (0x3c01, reverb.kind as u16),
+            (0x3c01, crate::presets::algorithm_leaf_to_wire(reverb.kind) as u16),
             (0x3c02, 120),
             (0x3c03, reverb.low_cut_hz),
             (0x3c04, (reverb.room_scale * 100.0).round() as u16),
@@ -12795,6 +12952,29 @@ mod tests {
         assert_eq!(dev.outputs()[2].fx_return_db, -12.0);
         assert_eq!(dev.settings().reverb, Some(reverb));
         assert_eq!(dev.settings().echo, Some(echo));
+    }
+
+    #[test]
+    fn ucx_legacy_dsp_writes_reverb_type_unpermuted() {
+        let (mut dev, writes) = open(Model::Ucx);
+        // DSP SW 23 (dump word 0x3f00 = 0x1700): legacy generation.
+        dev.state_words.insert(0x3f00, 0x1700);
+        assert!(!dev.reverb_fifteen_name());
+        let mut reverb = Reverb::default();
+        reverb.kind = 4; // Envelope leaf; wire 12 in the current generation.
+        writes.lock().unwrap().clear();
+        dev.set_reverb(&reverb).unwrap();
+        {
+            let w = writes.lock().unwrap();
+            assert!(w.iter().any(|write| matches!(write, Write::Words(words) if words.contains(&(0x3c01, 4)))));
+        }
+        // DSP SW 25 flips the same leaf to wire 12.
+        dev.state_words.insert(0x3f00, 0x1900);
+        assert!(dev.reverb_fifteen_name());
+        writes.lock().unwrap().clear();
+        dev.set_reverb(&reverb).unwrap();
+        let w = writes.lock().unwrap();
+        assert!(w.iter().any(|write| matches!(write, Write::Words(words) if words.contains(&(0x3c01, 12)))));
     }
 
     #[test]

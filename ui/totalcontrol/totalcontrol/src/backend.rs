@@ -53,11 +53,19 @@ pub trait Backend: Send {
     /// still receive the derived values.
     fn refresh_derived(&mut self) {}
 
-    /// Restore model-only levels the pre-connect dump captured
-    /// (output fader levels, input gains) after a saved-state load
-    /// overwrote the model with persisted values.  The dump is
-    /// the ground truth for these levels at connect; the load
-    /// must not write them back to the hardware.
+    /// Whether the unit speaks the current (15-name) reverb
+    /// generation. See
+    /// `totalcontrol_core::presets::reverb_fifteen_name_generation`.
+    fn reverb_fifteen_name(&self) -> bool {
+        true
+    }
+
+    /// Seed model levels from the pre-connect dump (output fader
+    /// levels, input gains) before a saved-state load.  The dump is
+    /// the ground truth at connect for fields the load does not
+    /// carry.  The load then establishes the chosen state over the
+    /// seeded model; seeding after the load would overwrite the
+    /// chosen levels with pre-write dump values.
     fn reseed_dump_volumes(&mut self) {}
 
     /// The state for one `?t=all` fetch, with that fetch's session id.
@@ -201,14 +209,46 @@ pub trait Backend: Send {
     }
 
     /// Replace one group's membership.  Members are (family, mono index)
-    /// with family 0 input, 1 playback, 2 output.  Returns changed records.
+    /// with family 0 input, 1 playback, 2 output.  `dest` is the wire
+    /// destination row added source members' bits are written to
+    /// (None = backend's current submix destination).  Returns changed
+    /// records.
     fn group_set_members(
         &mut self,
         _kind: &str,
         _slot: u8,
         _members: &[(u8, u16)],
+        _dest: Option<usize>,
     ) -> Result<Vec<Record>, String> {
         Err("group membership is not supported by this backend".into())
+    }
+
+    /// Store the Control Room Recall amount without recalling; the
+    /// returned records are the served-state diff.
+    fn set_recall_amount(&mut self, _db: f32) -> Result<Vec<Record>, String> {
+        Err("recall amount is not supported by this backend".into())
+    }
+
+    /// Replace the free (shift-click) fader group membership and gate;
+    /// members are (family, mono index, wire dest or -1 for the
+    /// backend's current submix dest).  The returned records are the
+    /// served-state diff.
+    fn set_global_fader_group(
+        &mut self,
+        _members: &[(u8, u16, i32)],
+        _on: bool,
+    ) -> Result<Vec<Record>, String> {
+        Err("global fader group is not supported by this backend".into())
+    }
+
+    /// Store one layout slot from an explicit hidden-channel list
+    /// (family, index pairs); the returned records are the diff.
+    fn layout_store_with_hide(
+        &mut self,
+        _slot: u8,
+        _hidden: &[(u8, u16)],
+    ) -> Result<Vec<Record>, String> {
+        Err("layout store is not supported by this backend".into())
     }
 
     /// Set one channel's trim (changes no record by itself on some

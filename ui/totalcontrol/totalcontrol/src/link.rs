@@ -6,7 +6,7 @@
 //! (startup-mismatch presentation).  One writer thread per session
 //! owns the stream; broadcasts go through the writer registry.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -1507,13 +1507,70 @@ pub(crate) fn dispatch_action(
             None => (AckOutcome::Refused, Some("snapshot_recall needs slot".into()), None, None, None),
         },
         "layout_recall" => match num("slot") {
-            Some(slot) => apply_set(vec![(block5_key(0x0e, 0x50), totalcontrol_link::record::f32_value(slot as f32))]),
+            Some(slot) => apply_set(vec![(block5_key(0x0f, 0xd0), totalcontrol_link::record::f32_value(slot as f32))]),
             None => (AckOutcome::Refused, Some("layout_recall needs slot".into()), None, None, None),
         },
         "layout_store" => match num("slot") {
-            Some(slot) => apply_set(vec![(block5_key(0x0f, 0xd0), totalcontrol_link::record::f32_value((slot + 1) as f32))]),
+            Some(slot) => {
+                // A TC GUI store names its collapsed set explicitly; the
+                // server establishes that hide state first, then stores.
+                let hidden: Option<Vec<(u8, u16)>> = request
+                    .params
+                    .get("hidden")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| {
+                                let a = m.as_array()?;
+                                Some((
+                                    a.first()?.as_u64()? as u8,
+                                    a.get(1)?.as_u64()? as u16,
+                                ))
+                            })
+                            .collect()
+                    });
+                match hidden {
+                    Some(hidden) => {
+                        match backend.lock().unwrap().layout_store_with_hide(slot as u8, &hidden) {
+                            Ok(changed) => {
+                                applied_records(changed, Vec::new());
+                                (AckOutcome::Applied, None, None, None, None)
+                            }
+                            Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
+                        }
+                    }
+                    None => apply_set(vec![(block5_key(0x0e, 0x50), totalcontrol_link::record::f32_value(slot as f32))]),
+                }
+            }
             None => (AckOutcome::Refused, Some("layout_store needs slot".into()), None, None, None),
         },
+        "group_set_global" => {
+            let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+            let members: Vec<(u8, u16, i32)> = request
+                .params
+                .get("members")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| {
+                            let a = m.as_array()?;
+                            Some((
+                                a.first()?.as_u64()? as u8,
+                                a.get(1)?.as_u64()? as u16,
+                                a.get(2).and_then(|v| v.as_i64()).unwrap_or(-1) as i32,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            match backend.lock().unwrap().set_global_fader_group(&members, on) {
+                Ok(changed) => {
+                    applied_records(changed, Vec::new());
+                    (AckOutcome::Applied, None, None, None, None)
+                }
+                Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
+            }
+        }
         "preset_recall" | "preset_store" | "preset_factory" => {
             let value = num("group").unwrap_or(0) * 1_000_000
                 + num("channel").unwrap_or(0) * 1000
@@ -1534,7 +1591,10 @@ pub(crate) fn dispatch_action(
                 _ => return (AckOutcome::Refused, Some("unknown group kind".into()), None, None, None),
             };
             let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
-            let key = crate::state_map::channel_key(3, 0, base + num("slot").unwrap_or(0) as u16, 0);
+            // The served block-3 keys carry the parity group bit
+            // (`block3_key`); a plain channel key for block 3 always
+            // has even parity and the backend drops it silently.
+            let key = crate::serialize::block3_key(base + num("slot").unwrap_or(0) as u16);
             apply_set(vec![(key, totalcontrol_link::record::f32_value(if on { 1.0 } else { 0.0 }))])
         }
         "group_set_members" => {
@@ -1555,7 +1615,13 @@ pub(crate) fn dispatch_action(
                         .collect()
                 })
                 .unwrap_or_default();
-            match backend.lock().unwrap().group_set_members(text("kind"), slot, &members) {
+            let dest = request
+                .params
+                .get("dest")
+                .and_then(|v| v.as_i64())
+                .filter(|d| *d >= 0)
+                .map(|d| d as usize);
+            match backend.lock().unwrap().group_set_members(text("kind"), slot, &members, dest) {
                 Ok(changed) => {
                     applied_records(changed, Vec::new());
                     (AckOutcome::Applied, None, None, None, None)
@@ -1575,10 +1641,36 @@ pub(crate) fn dispatch_action(
                 Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
             }
         }
+        "set_recall_amount" => {
+            let db = request.params.get("db").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            match backend.lock().unwrap().set_recall_amount(db) {
+                Ok(changed) => {
+                    applied_records(changed, Vec::new());
+                    (AckOutcome::Applied, None, None, None, None)
+                }
+                Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
+            }
+        }
         "audio_setting" => {
             let change = request.params.get("change").cloned().unwrap_or(serde_json::Value::Null);
-            match backend.lock().unwrap().apply_audio(&change) {
-                Ok(_) => (AckOutcome::Applied, None, None, None, None),
+            // Apply, then broadcast the blob diff like apply_set: an
+            // audio change must reach every other client exactly.
+            let mut guard = backend.lock().unwrap();
+            let before: BTreeMap<Key, crate::record::Value> =
+                decode_records(&guard.blob()).into_iter().collect();
+            match guard.apply_audio(&change) {
+                Ok(_) => {
+                    let after: BTreeMap<Key, crate::record::Value> =
+                        decode_records(&guard.blob()).into_iter().collect();
+                    let changed: Vec<Record> = after
+                        .iter()
+                        .filter(|(k, v)| before.get(*k) != Some(*v))
+                        .map(|(k, v)| (*k, *v))
+                        .collect();
+                    drop(guard);
+                    applied_records(changed, Vec::new());
+                    (AckOutcome::Applied, None, None, None, None)
+                }
                 Err(e) => (AckOutcome::Refused, Some(e), None, None, None),
             }
         }
@@ -1661,7 +1753,19 @@ pub(crate) fn dispatch_action(
         "set_surround" => {
             let which = num("which").unwrap_or(0) as u8;
             let on = request.params.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
-            backend.lock().unwrap().set_surround(which, on);
+            let mut guard = backend.lock().unwrap();
+            let before: BTreeMap<Key, crate::record::Value> =
+                decode_records(&guard.blob()).into_iter().collect();
+            guard.set_surround(which, on);
+            let after: BTreeMap<Key, crate::record::Value> =
+                decode_records(&guard.blob()).into_iter().collect();
+            let changed: Vec<Record> = after
+                .iter()
+                .filter(|(k, v)| before.get(*k) != Some(*v))
+                .map(|(k, v)| (*k, *v))
+                .collect();
+            drop(guard);
+            applied_records(changed, Vec::new());
             (AckOutcome::Applied, None, None, None, None)
         }
         other => (

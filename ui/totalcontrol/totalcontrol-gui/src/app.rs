@@ -62,6 +62,13 @@ pub(crate) fn pair_bus_label(left: &str, right: &str) -> String {
     if left == right {
         return left.to_string();
     }
+    // L/R suffixes on one stem ("OUT SPDIF L" / "OUT SPDIF R") join to
+    // the stem alone ("OUT SPDIF"), as TotalMix names the linked bus.
+    if let Some(prefix) = left.strip_suffix(" L") {
+        if right == format!("{prefix} R") {
+            return prefix.to_string();
+        }
+    }
     let right_num: String = right.chars().skip_while(|c| !c.is_ascii_digit()).collect();
     if right_num.is_empty() {
         format!("{left}/{right}")
@@ -429,6 +436,9 @@ impl RmeDevice for DeviceHandle {
     fn model_name(&self) -> &str {
         delegate!(self, model_name)
     }
+    fn reverb_generation_key(&self) -> (u32, u16) {
+        delegate!(self, reverb_generation_key)
+    }
     fn sample_rates(&self) -> &'static [u32] {
         delegate!(self, sample_rates)
     }
@@ -770,6 +780,19 @@ impl RmeDevice for DeviceHandle {
     fn set_main_recall(&mut self, db: f32) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_main_recall(db))
     }
+    fn set_recall_amount(&mut self, db: f32) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_recall_amount(db))
+    }
+    fn set_channel_name(
+        &mut self,
+        channel: ChannelId,
+        name: &str,
+    ) -> Result<(), totalcontrol_core::Error> {
+        delegate!(self, set_channel_name(channel, name))
+    }
+    fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
+        delegate!(self, factory_channel_name(channel))
+    }
     fn set_speaker_b(&mut self, on: bool) -> Result<(), totalcontrol_core::Error> {
         delegate!(self, set_speaker_b(on))
     }
@@ -934,6 +957,44 @@ impl RmeDevice for DeviceHandle {
 }
 
 impl DeviceHandle {
+    /// Set the cue target by its wire slot code (0 = Main Out,
+    /// 1..4 = Phones slots). The Recorder path emits the code
+    /// directly; other backends resolve it to a pair from their own
+    /// assignments.
+    pub fn set_cue_target_code(
+        &mut self,
+        code: Option<usize>,
+        pair: Option<usize>,
+    ) -> Result<(), totalcontrol_core::Error> {
+        match self {
+            DeviceHandle::Mirror(m) => {
+                m.set_cue_target_code(code, pair);
+                Ok(())
+            }
+            DeviceHandle::Recorder(rec) => rec.set_cue_target_code(code),
+            other => other.set_cue_target(pair),
+        }
+    }
+
+    /// Set one Control Room Phones assignment (slot 1..4) by
+    /// internal pair. In TC mode the Mirror queues the Recorder
+    /// record on the service thread; direct backends keep the
+    /// assignment GUI-local.
+    pub fn set_phones_assignment(
+        &mut self,
+        slot: usize,
+        pair: Option<usize>,
+    ) -> Result<(), totalcontrol_core::Error> {
+        match self {
+            DeviceHandle::Mirror(m) => {
+                m.set_phones_assignment(slot, pair);
+                Ok(())
+            }
+            DeviceHandle::Recorder(rec) => rec.set_phones_assignment(slot, pair),
+            _ => Ok(()),
+        }
+    }
+
     /// Opens the first real hwdep device: a Fireface UC/UCX or a
     /// Babyface-classic.
     pub fn open_real() -> Option<Self> {
@@ -1924,6 +1985,14 @@ impl DeviceHandle {
         }
     }
 
+    /// True when output balance is derived from the two channel volumes
+    /// instead of read from a balance register: Fireface UC and
+    /// Babyface-classic (TMFX decode folds the BF pan leaf into the
+    /// per-channel masters, like the UC).
+    pub fn is_derived_balance_model(&self) -> bool {
+        self.is_uc_model() || self.canonical_model() == "Babyface-classic"
+    }
+
     /// True for a Fireface UC model regardless of which backend drives it.
     pub fn is_uc_model(&self) -> bool {
         match self {
@@ -2206,32 +2275,32 @@ pub enum Message {
     /// The OS window was resized (or just opened) — tracks the current
     /// width in `TotalControl::window_width` (coalesced, `RESIZE_THROTTLE`) so
     /// `responsive_row` can decide whether a strip row fits or scrolls.
-    /// This no longer rescales anything: strips keep their current
-    /// `ui_scale` (changed only by the manual `Zoom*` / `WheelZoom`
-    /// messages), so a window drag is pure scroll/clip.
+    /// The height half rescaled the UI through `WindowSize`; this
+    /// message carries the width half only.
     WindowResized(f32),
     /// The window's full size, kept for the workspace (`window_size`).
     WindowSize(f32, f32),
+    /// Ctrl+wheel over the window: zoom in from the fit size. Zooming
+    /// out stops at the fit size (`zoom_factor` floor 1).
+    WheelZoom(f32),
     /// The window moved to a new logical position.
     WindowMoved(i32, i32),
     /// The window gained or lost focus; background-disable remotes
     /// suspend while it is unfocused.
     WindowFocus(bool),
-    /// The page's scroll offset changed.
-    WorkspaceScrolled(f32, f32),
+    /// The page's scroll offset changed, with viewport and content
+    /// sizes for the overlay scrollbars: offset x/y, viewport
+    /// width/height, content width/height.
+    WorkspaceScrolled(f32, f32, f32, f32, f32, f32),
+    /// Scroll the mixer page to an absolute vertical offset (the
+    /// overlay scrollbar thumb drags and track clicks land here).
+    WorkspaceScrollToY(f32),
+    /// Scroll the mixer page to an absolute horizontal offset (the
+    /// horizontal overlay bar's thumb drags and track clicks here).
+    WorkspaceScrollToX(f32),
     /// Apply the offset restored from the workspace after the window opens.
     RestoreWorkspaceScroll,
 
-    /// Ctrl+wheel — zooms the UI in/out (see `zoom`). Ignored unless Ctrl
-    /// is held (`TotalControl::modifiers`); plain wheel scrolls as normal.
-    WheelZoom(f32),
-    /// Discrete manual zoom (Ctrl+= / Ctrl+- / Ctrl+0).
-    ZoomIn,
-    ZoomOut,
-    ZoomReset,
-    /// The monitor's logical size, asked once at the first launch to pick
-    /// a sensible starting zoom (`initial_zoom_for`).
-    MonitorSize(Option<iced::Size>),
     /// The window's close button (or a close request from the system):
     /// hides the window when the app runs in the tray, quits otherwise.
     CloseRequested,
@@ -2302,7 +2371,7 @@ pub enum Message {
     GainKnobPosition(usize, u32),
     /// `true` = +4dBu, `false` = -10dBV.
     Sensitivity(usize, bool),
-    /// Trim in dB (-65..+6, see `RmeDevice::set_trim`) — `usize` is the
+    /// Trim in dB (-65..0, see `RmeDevice::set_trim`) — `usize` is the
     /// input index, same scale as every other Hardware Input, unlike
     /// `Gain` which is raw per-model hardware units.
     TrimChanged(ChannelId, f32),
@@ -2595,12 +2664,9 @@ pub enum Message {
     /// Expands/collapses the *whole* right sidebar — distinct from
     /// `ToggleSidebarPanel`, see `TotalControl::sidebar_open`'s own doc comment.
     ToggleSidebar,
-    /// One horizontal drag step on the sidebar's own resize strip, in
-    /// logical pixels (negative = the pointer moved left, which *widens*
-    /// the sidebar) — see `sidebar::resize_strip`. Clamped to
-    /// `sidebar::MIN_WIDTH`/`MAX_WIDTH` in `update`. UI-only: never
-    /// pushed on `undo_stack`, never persisted.
-    SidebarResize(f32),
+    /// The pointer entered (`true`) or left (`false`) the sidebar.
+    /// Routes Ctrl+wheel zoom to the sidebar instead of the mixer.
+    SidebarHover(bool),
     /// The Options panel's mixer layout (TotalMix's "2 Row"), see
     /// `RowMode`. UI-only.
     SetRowMode(RowMode),
@@ -2772,6 +2838,10 @@ pub struct GroupEdit {
     pub target: Option<(usize, sidebar::GroupLink)>,
     /// Membership being built, only meaningful with a target.
     pub pending: Vec<ChannelId>,
+    /// Membership and link state as they were when the place was
+    /// chosen; Escape restores them (clicks remote as they are made).
+    pub before: Vec<ChannelId>,
+    pub before_linked: bool,
 }
 
 /// One master's stored set. The resting master is idle: not suspended, empty,
@@ -2911,12 +2981,16 @@ pub struct TotalControl {
     /// closing.  Collapsing a strip with a panel first slides the panel
     /// away, then starts the width tween.
     pending_collapse: Option<Vec<ChannelId>>,
-    /// Manual UI zoom for the mixer/matrix views — every text size and
-    /// widget dimension there is multiplied by this. Changed only by
-    /// `ZoomIn`/`ZoomOut`/`ZoomReset`/Ctrl+molette (`zoom`); it is NOT tied
-    /// to window size, so resizing never rescales anything — strips keep
-    /// fixed geometry and rows/pages scroll. `SCALE_DEFAULT` is the default.
+    /// UI scale for every view — every text size and widget dimension
+    /// is multiplied by this. Derived from the window height and the
+    /// mixer row mode (`mixer_fit_scale`) so the mixer fills the
+    /// available vertical space, times `zoom_factor`.
+    /// `SCALE_DEFAULT` is the value before the first window-size event.
     pub ui_scale: f32,
+    /// Ctrl+wheel zoom-in factor over the derived scale. At least 1:
+    /// zooming out stops at the fit size, so the vertical fill holds.
+    /// Reset to 1 on every window-size event and row-mode change.
+    pub zoom_factor: f32,
     /// F11 state: the window is currently fullscreen. Kept in sync with
     /// `Message::ToggleFullscreen`; the WM can still change the mode on
     /// its own, in which case this only affects the next F11 toggle.
@@ -2938,6 +3012,14 @@ pub struct TotalControl {
     pub window_position: Option<(i32, i32)>,
     /// The page scroll offset, in logical pixels.
     pub workspace_scroll: (f32, f32),
+    /// The page viewport and content heights behind the overlay
+    /// scrollbar's thumb, as last reported by the page scrollable.
+    pub workspace_view_h: f32,
+    pub workspace_content_h: f32,
+    /// The page viewport and content widths behind the horizontal
+    /// overlay bar's thumb, same source.
+    pub workspace_view_w: f32,
+    pub workspace_content_w: f32,
     /// The last time anything on screen changed or the user acted: while
     /// it is recent the UI ticks at `TICK_ACTIVE`, afterwards at
     /// `TICK_IDLE` (see `tick_interval`). An idle mixer used to redraw 20
@@ -3004,8 +3086,6 @@ pub struct TotalControl {
     pub window_id: Option<window::Id>,
     /// An autostart entry exists (`tray::autostart_enabled`).
     pub autostart: bool,
-    /// The first launch has no saved zoom: pick one from the monitor.
-    pub initial_zoom_pending: bool,
     /// When the last resize was actually applied to `window_width`/
     /// `ui_scale` (`None` = never) — the resize coalescing throttle (see
     /// `RESIZE_THROTTLE`) compares against this so a stream of `Resized`
@@ -3186,9 +3266,18 @@ pub struct TotalControl {
     pub group_edit: Option<GroupEdit>,
     /// Flash phase of the storage places while a session is open.
     pub group_flash: bool,
+    /// Clear mode armed by the groups card `clear` button: the next
+    /// storage-place click clears that one group.
+    pub group_clearing: bool,
     /// `None` = that slot has never been stored to.
     pub layouts: [Option<HashSet<ChannelId>>; 6],
     pub active_layout: Option<usize>,
+    /// A layout recall was just requested by this GUI; the next served
+    /// update's hide state may be adopted into `collapsed` (self-recall
+    /// only, never foreign recalls).
+    pub pending_layout_recall: bool,
+    /// Layout slots the server reports as stored (served masks).
+    pub layout_occupied: [bool; 6],
     pub active_snapshot: Option<usize>,
     /// Which "Mix n" slots have a stored scene on disk, so the sidebar can
     /// tell an empty slot from a stored one. Read once at startup, kept in
@@ -3220,11 +3309,14 @@ pub struct TotalControl {
     /// an expanded sidebar. `false` reclaims its width for the mixer,
     /// leaving only a thin rail with the button to bring it back.
     pub sidebar_open: bool,
-    /// Draggable width of the whole sidebar, in logical pixels — set by
-    /// `Message::SidebarResize`, starting at `sidebar::DEFAULT_WIDTH` and
-    /// clamped to `sidebar::MIN_WIDTH`/`MAX_WIDTH`. Like `sidebar_open`
-    /// and `sidebar_panels_open`, session state: nothing persists it.
-    pub sidebar_width: f32,
+    /// The sidebar's independent zoom scale. Only Ctrl+wheel over the
+    /// sidebar changes it; window resizes never do. Its width is the
+    /// fixed `sidebar::DEFAULT_WIDTH` times this scale. Transient:
+    /// nothing persists it.
+    pub sidebar_zoom: f32,
+    /// The pointer is over the sidebar (or its collapsed rail). Routes
+    /// Ctrl+wheel zoom to the sidebar instead of the mixer.
+    pub sidebar_hovered: bool,
     /// User channel names, by the strip they were typed on (see
     /// `Message::RenameStart`). A GUI label only: the device model, OSC
     /// addresses and scenes keep the hardware names.
@@ -3853,12 +3945,17 @@ fn new_with_device_handle(
         pending_flyout: None,
         pending_collapse: None,
         ui_scale: theme::SCALE_DEFAULT,
+        zoom_factor: 1.0,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
         // as soon as the first `Opened`/`Resized` event arrives.
         window_size: None,
         window_position: None,
         workspace_scroll: (0.0, 0.0),
+        workspace_view_h: 0.0,
+        workspace_content_h: 0.0,
+        workspace_view_w: 0.0,
+        workspace_content_w: 0.0,
         last_activity: Instant::now(),
         last_hw_volume: None,
         pending_device_rate: None,
@@ -3879,7 +3976,6 @@ fn new_with_device_handle(
         notice: None,
         window_id: None,
         autostart: crate::tray::autostart_enabled(),
-        initial_zoom_pending: false,
         window_width: 1280.0,
         last_resize_applied: None,
         pending_resize_width: None,
@@ -3962,9 +4058,12 @@ fn new_with_device_handle(
         groups: Default::default(),
         group_edit: None,
         group_flash: false,
+        group_clearing: false,
         // Layout slots live inside the current workspace.
         layouts: Default::default(),
         active_layout: None,
+        pending_layout_recall: false,
+        layout_occupied: [false; 6],
         active_snapshot: None,
         stored_snapshots: std::array::from_fn(|i| snapshots[i].is_some()),
         snapshots,
@@ -3976,7 +4075,8 @@ fn new_with_device_handle(
         sync_direction,
         sidebar_panels_open: sidebar::PanelsOpen::default(),
         sidebar_open: true,
-        sidebar_width: sidebar::DEFAULT_WIDTH,
+        sidebar_zoom: 1.0,
+        sidebar_hovered: false,
         labels: HashMap::new(),
         show_original_names: false,
         renaming: None,
@@ -4660,7 +4760,7 @@ fn capture_workspace(state: &TotalControl) -> Workspace {
             view: state.view,
             row_mode: state.row_mode,
             sidebar_open: state.sidebar_open,
-            sidebar_width: state.sidebar_width,
+            sidebar_width: sidebar::DEFAULT_WIDTH,
             panels_open: [
                 panels.options,
                 panels.snapshots,
@@ -4716,20 +4816,6 @@ fn apply_workspace(
     path: PathBuf,
 ) -> Result<(), String> {
     apply_workspace_state(state, workspace, Some(path))
-}
-
-/// Installs still on one of the old sidebar defaults move to the current
-/// one; an explicitly chosen width is left alone.
-fn normalized_sidebar_width(width: f32) -> f32 {
-    let width = if sidebar::OLD_DEFAULT_WIDTHS
-        .iter()
-        .any(|old| (width - old).abs() < 0.5)
-    {
-        sidebar::DEFAULT_WIDTH
-    } else {
-        width
-    };
-    width.clamp(sidebar::MIN_WIDTH, sidebar::MAX_WIDTH)
 }
 
 /// Apply the durable GUI, snapshot, group and master state of a workspace
@@ -4791,7 +4877,6 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.view = workspace.view.view;
     state.row_mode = workspace.view.row_mode;
     state.sidebar_open = workspace.view.sidebar_open;
-    state.sidebar_width = normalized_sidebar_width(workspace.view.sidebar_width);
     state.sidebar_panels_open = sidebar::PanelsOpen {
         options: workspace.view.panels_open[0],
         snapshots: workspace.view.panels_open[1],
@@ -4803,6 +4888,14 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
         .view
         .ui_scale
         .clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+    // The scale is derived from the window; a stored value only
+    // covers the frames before the first window-size event.
+    if let Some((_, h)) = state.window_size {
+        if h > 0.0 {
+            state.zoom_factor = 1.0;
+            state.ui_scale = mixer_fit_scale(h, state.row_mode);
+        }
+    }
     state.sel_out = workspace
         .view
         .sel_out
@@ -4994,7 +5087,7 @@ fn apply_workspace_quantum(state: &mut TotalControl, workspace: &Workspace) {
 /// second pass is what makes Dim and Speaker B follow the assignments saved
 /// in the workspace.
 fn apply_workspace_monitor_state(state: &mut TotalControl, scene: &Scene) -> Result<(), String> {
-    if !state.device.is_uc_family() {
+    if !state.device.capabilities().control_room {
         return Ok(());
     }
     // The device service applies commands in order but its mirror snapshot
@@ -5109,8 +5202,7 @@ fn workspace_from_legacy(
     workspace.view.view = prefs.view.unwrap_or(View::Mixer);
     workspace.view.sidebar_open = prefs.sidebar_open.unwrap_or(true);
     workspace.view.fx_panel = prefs.fx_panel.unwrap_or(true);
-    workspace.view.sidebar_width =
-        normalized_sidebar_width(prefs.sidebar_width.unwrap_or(sidebar::DEFAULT_WIDTH));
+    workspace.view.sidebar_width = sidebar::DEFAULT_WIDTH;
     if let Some([options, snapshots, groups, layout]) = prefs.panels_open {
         workspace.view.panels_open = [options, snapshots, groups, layout];
     }
@@ -5178,7 +5270,6 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
                     state.current_workspace_path = None;
                     state.workspace_path = None;
                     state.workspace_dirty = false;
-                    state.initial_zoom_pending = false;
                     return;
                 }
             }
@@ -5204,33 +5295,32 @@ fn restore_startup_workspace_at(state: &mut TotalControl, key: Option<String>, p
     // A mock resolves to a temporary path, so reading it cannot touch a
     // real unit's workspace.
     let loaded = workspaces::load(&path).ok();
-    let (workspace, write_now, fresh) = match loaded {
+    let (workspace, write_now) = match loaded {
         Some(workspace)
             if workspace
                 .scene
                 .check_compatible(state.device.canonical_model())
                 .is_ok() =>
         {
-            (workspace, false, false)
+            (workspace, false)
         }
         Some(_) => {
             log::warn!(
                 "current workspace {} belongs to another model; starting a new one",
                 path.display()
             );
-            (new_workspace_for_device(state), true, false)
+            (new_workspace_for_device(state), true)
         }
-        None if state.device.is_mock() => (new_workspace_for_device(state), true, true),
+        None if state.device.is_mock() => (new_workspace_for_device(state), true),
         None => match migrate_workspace(state) {
-            Some(workspace) => (workspace, true, false),
-            None => (new_workspace_for_device(state), true, true),
+            Some(workspace) => (workspace, true),
+            None => (new_workspace_for_device(state), true),
         },
     };
     apply_workspace_gui(state, &workspace);
     state.startup_workspace_scene = Some(workspace.scene.clone());
     state.workspace_path = None;
     state.workspace_dirty = false;
-    state.initial_zoom_pending = fresh;
     state.last_workspace_save = Instant::now();
     state.snapshot_dirty = false;
     if write_now && !state.device.is_mock() {
@@ -5404,12 +5494,30 @@ fn control_room_cue_pair(state: &TotalControl) -> Option<usize> {
 fn apply_control_room_settings(state: &mut TotalControl) {
     state.host_dirty = true;
     flush_host_settings(state);
-    if state.device.settings().dim {
-        if let Err(e) = state
-            .device
-            .set_dim_with(true, state.control_room.main_dim_db)
-        {
-            fail(state, "dim", &e);
+    // Config values push on every change (TC clients stay exactly in
+    // sync), including while the associated action is off.
+    if let Err(e) = state
+        .device
+        .set_dim_with(state.device.settings().dim, state.control_room.main_dim_db)
+    {
+        fail(state, "dim", &e);
+    }
+    if let Err(e) = state.device.set_recall_amount(state.control_room.recall_db) {
+        fail(state, "recall amount", &e);
+    }
+    if !state.device.talkback_active().unwrap_or(false) {
+        let config = talkback_config(state);
+        if let Err(e) = state.device.set_talkback_with(false, &config) {
+            fail(state, "talkback config", &e);
+        }
+    }
+    if !state.device.settings().external_input {
+        if let Err(e) = state.device.set_external_input(
+            false,
+            state.control_room.external_input,
+            state.control_room.external_gain_db,
+        ) {
+            fail(state, "external input config", &e);
         }
     }
     if let Err(e) = state
@@ -5433,7 +5541,19 @@ fn sync_control_room_runtime(state: &mut TotalControl) {
         .outputs()
         .iter()
         .position(|output| output.cue);
-    if let Err(e) = state.device.set_cue_target(control_room_cue_pair(state)) {
+    // The wire carries the slot code (0 = Main Out, 1..4 = Phones
+    // slots), not the pair index: derive it from the assignments.
+    let cue_pair = control_room_cue_pair(state);
+    let cue_code = cue_pair.and_then(|p| {
+        if state.assign.first() == Some(&Some(p)) {
+            Some(0)
+        } else {
+            (2..=5)
+                .find(|&i| state.assign.get(i) == Some(&Some(p)))
+                .map(|i| i - 1)
+        }
+    });
+    if let Err(e) = state.device.set_cue_target_code(cue_code, cue_pair) {
         log::warn!("Could not set the Cue/PFL target: {e}");
     }
     if let Err(e) = state.device.set_pfl_mode(
@@ -5488,6 +5608,14 @@ pub fn apply_control_room_assignments(
     let main_b = state.assign.get(1).copied().flatten();
     if state.device.settings().main_b_out != main_b {
         state.device.set_main_out_b(main_b)?;
+    }
+    // Phones assignments ride the link as block-3 records when this GUI
+    // is a TC client; direct backends keep them GUI-workspace-local.
+    let phones: Vec<Option<usize>> = (1..=4)
+        .map(|slot| state.assign.get(1 + slot).copied().flatten())
+        .collect();
+    for (i, pair) in phones.into_iter().enumerate() {
+        state.device.set_phones_assignment(i + 1, pair)?;
     }
     state
         .device
@@ -6439,7 +6567,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleFxPanel
             | Message::AssignOutput(..)
             | Message::AssignCueTarget(_)
-            | Message::SidebarResize(_)
             | Message::ToggleSidebarPanel(_)
             | Message::WindowSize(..)
             | Message::WindowMoved(..)
@@ -6450,11 +6577,6 @@ fn changes_prefs(message: &Message) -> bool {
             | Message::ToggleFlyout(..)
             | Message::StripClicked(_)
             | Message::StereoLinkChanged(..)
-            | Message::WheelZoom(_)
-            | Message::ZoomIn
-            | Message::ZoomOut
-            | Message::ZoomReset
-            | Message::MonitorSize(_)
             | Message::RenameCommit
             | Message::SetShowOriginalNames(_)
             | Message::SetSurround51(_)
@@ -6571,24 +6693,119 @@ fn enforce_control_room_stereo(state: &mut TotalControl) {
     }
 }
 
-/// The name a strip shows: the user's label unless "show original names"
-/// is on, else the hardware-derived one the caller built. Also hands the
-/// strip its rename-field state. Every `strip::strip` call goes through
-/// this, after any pair-label joining, so a label replaces the whole
-/// strip name ("AN1/2" -> "Vocals"), not one half of it.
+/// The factory scene for `model`, from the same mock profile the
+/// device builders use. Cached per model: one mock open per model.
+fn factory_scene(model: &str) -> Option<Scene> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<Scene>>>> =
+        std::sync::OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(scene) = cache.get(model) {
+        return scene.clone();
+    }
+    let upper = model.to_ascii_uppercase();
+    let mock = if upper.contains("UCX") {
+        MockDevice::open_ucx()
+    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
+        MockDevice::open_babyface_classic()
+    } else {
+        MockDevice::open_uc()
+    };
+    let scene = mock.ok().map(|device| device.capture_scene());
+    cache.insert(model.to_string(), scene.clone());
+    scene
+}
+
+/// The factory profile name of one channel, by internal index.
+fn factory_channel_name(state: &TotalControl, cid: ChannelId) -> Option<String> {
+    let scene = factory_scene(&state.device.canonical_model())?;
+    match cid {
+        ChannelId::Input(i) => scene.inputs.get(i).map(|c| c.name.clone()),
+        ChannelId::Playback(i) => scene.playbacks.get(i).map(|c| c.name.clone()),
+        ChannelId::Output(i) => scene.outputs.get(i).map(|c| c.name.clone()),
+    }
+}
+
+/// The factory name a strip shows in "orig." mode: the profile name,
+/// pair-joined for a linked pair like the caller-built device name.
+fn factory_strip_name(state: &TotalControl, cid: ChannelId, stereo_linked: bool) -> Option<String> {
+    if !stereo_linked {
+        return factory_channel_name(state, cid);
+    }
+    let right = match cid {
+        ChannelId::Input(i) => ChannelId::Input(i + 1),
+        ChannelId::Playback(i) => ChannelId::Playback(i + 1),
+        ChannelId::Output(i) => ChannelId::Output(i + 1),
+    };
+    let left = factory_channel_name(state, cid)?;
+    let right = factory_channel_name(state, right)?;
+    Some(pair_bus_label(&left, &right))
+}
+
+/// The name a strip shows: the user's label in "cust." mode, the
+/// factory profile name in "orig." mode. Also hands the strip its
+/// rename-field state. Every `strip::strip` call goes through this,
+/// after any pair-label joining, so a label replaces the whole strip
+/// name ("AN1/2" -> "Vocals"), not one half of it.
 fn finish_params<'a>(
     state: &'a TotalControl,
     mut p: strip::StripParams<'a>,
 ) -> strip::StripParams<'a> {
     if !p.name_locked {
-        let label = if p.stereo_linked {
-            user_pair_label(state, p.cid)
+        if state.show_original_names {
+            if let Some(factory) = factory_strip_name(state, p.cid, p.stereo_linked) {
+                p.name = factory;
+            }
         } else {
-            user_label(state, p.cid).map(str::to_string)
-        };
-        if let Some(label) = label {
-            p.name = label;
-            p.name_custom = true;
+            let label = if p.stereo_linked {
+                user_pair_label(state, p.cid)
+            } else {
+                user_label(state, p.cid).map(str::to_string)
+            };
+            if let Some(label) = label {
+                p.name = label;
+                p.name_custom = true;
+            }
+        }
+    }
+    // Group faces follow the host: a channel can belong to several
+    // groups of a kind.  The circle shows for membership in at least
+    // one; it is bright when any containing group is engaged.  While
+    // an edit session holds the channel in a place's pending
+    // membership, that place's number replaces the circle (draft).
+    let paired = paired_channels(state, p.cid);
+    // Membership is per kind: the mute face reads only mute places,
+    // the solo face only solo places.
+    let containing = |link: sidebar::GroupLink| -> Vec<usize> {
+        state
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| paired.iter().any(|c| g.members(link).contains(c)))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let mute_containing = containing(sidebar::GroupLink::Mute);
+    let solo_containing = containing(sidebar::GroupLink::Solo);
+    p.mute_group = mute_containing.first().map(|i| i + 1);
+    p.solo_group = solo_containing.first().map(|i| i + 1);
+    p.mute_group_on = mute_containing
+        .iter()
+        .any(|&i| state.groups[i].mute_linked);
+    p.solo_group_on = solo_containing
+        .iter()
+        .any(|&i| state.groups[i].solo_linked);
+    if let Some(edit) = &state.group_edit {
+        if let Some((slot, link)) = edit.target {
+            if edit.pending.iter().any(|c| paired.contains(c)) {
+                match link {
+                    sidebar::GroupLink::Mute => p.mute_draft = Some(slot + 1),
+                    sidebar::GroupLink::Solo => p.solo_draft = Some(slot + 1),
+                    sidebar::GroupLink::Fader => {}
+                }
+            }
         }
     }
     p.renaming = p.renameable && state.renaming == Some(p.cid);
@@ -6805,6 +7022,14 @@ fn strip_target_pair(state: &TotalControl, cid: ChannelId) -> Option<usize> {
         return None;
     }
     match state.routing_mode {
+        // The dest-0 Main display selection binds strips to the derived
+        // Main row: display reads max/mean over routed sends and writes
+        // master-shift every routed send (mixer state spec §6.5).  It is
+        // distinct from the Control Room Main hardware submix, which
+        // binds to its pair like any output via select_strip.
+        RoutingMode::Submix if state.show_main => {
+            Some(totalcontrol_link::addressing::MAIN_PAIR)
+        }
         RoutingMode::Submix => Some(
             state
                 .sel_out
@@ -7117,9 +7342,10 @@ fn set_channel_solo(state: &mut TotalControl, cid: ChannelId, s: bool) {
     }
     if state.tc_client.is_some() {
         // Solo rides the cell flags of the destination this strip
-        // shows (the selected submix, or Main).  A linked pair
-        // flags both members, like Mute flags both.
-        let dest = effective_output(state);
+        // shows: its own target in Free mode, the selected submix
+        // (or Main) in Submix mode.  A linked pair flags both
+        // members, like Mute flags both.
+        let dest = strip_target_pair(state, cid).unwrap_or_else(|| effective_output(state));
         let _ = match cid {
             ChannelId::Input(ch) => {
                 let pair = ch / 2;
@@ -7328,14 +7554,16 @@ fn propagation_set(
     cid: ChannelId,
     link: sidebar::GroupLink,
 ) -> HashSet<ChannelId> {
-    // TC client: TCS gangs stored fader and solo groups itself (the
-    // membership and flags are synced state).  The GUI sends only the
-    // origin write.  Mute groups keep the fan-out: TCS applies them as
-    // a device override while served mutes stay individual, and this
-    // GUI renders members from the individual records.  The temporary
-    // fader group's membership is GUI-local until its sync lands, so
-    // its fan-out stays as well.
-    if state.tc_client.is_some() && link == sidebar::GroupLink::Solo {
+    // TC client: TCS applies every stored group itself (membership
+    // and flags are synced state; mute and solo are device overrides
+    // over the individual records).  The GUI sends only the origin
+    // write, so a group member's individual record is never rewritten
+    // by another member's click.  The temporary fader group's
+    // membership is GUI-local until its sync lands, so its fan-out
+    // stays as well.
+    if state.tc_client.is_some()
+        && matches!(link, sidebar::GroupLink::Mute | sidebar::GroupLink::Solo)
+    {
         return HashSet::new();
     }
     let mut set = HashSet::new();
@@ -7349,16 +7577,21 @@ fn propagation_set(
         return set;
     }
     for g in &state.groups {
-        let linked = match link {
-            sidebar::GroupLink::Mute => g.mute_linked,
-            sidebar::GroupLink::Solo => g.solo_linked,
-            sidebar::GroupLink::Fader => g.fader_linked,
-        };
-        if linked && g.members.contains(&cid) {
-            set.extend(g.members.iter().copied());
+        if g.linked(link) && g.members(link).contains(&cid) {
+            set.extend(g.members(link).iter().copied());
         }
     }
     set.remove(&cid);
+    if link == sidebar::GroupLink::Fader {
+        // A linked partner moves with the origin's pair write;
+        // including it would apply the delta twice (pre-fix
+        // local double-move when both halves were members).
+        for partner in paired_channels(state, cid) {
+            if partner != cid {
+                set.remove(&partner);
+            }
+        }
+    }
     set
 }
 
@@ -7391,19 +7624,204 @@ fn tc_reset_mix(state: &mut TotalControl, kind: ResetMix) {
     }
 }
 
-fn apply_group_edit(
-    state: &mut TotalControl,
-    group: usize,
-    link: sidebar::GroupLink,
-    members: Vec<ChannelId>,
-) {
+/// One click while a group-edit session has a chosen place: toggle the
+/// clicked strip in the pending membership and remote it at once.
+/// Membership only: the click changes no mute/solo state, and the
+/// global master sets are untouched (a channel muted before the
+/// session stays in the global set as well as the defining group).
+/// Memberships are additive per place: joining one group leaves every
+/// other group untouched, so a channel can belong to two named groups
+/// of the same kind at once.  A click that does not fit the place
+/// (a hardware output in a solo session) ejects every pending member.
+/// Returns true when the click was consumed by the session.
+fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
+    let Some((group, link)) = state.group_edit.as_ref().and_then(|e| e.target) else {
+        return false;
+    };
+    let paired = paired_channels(state, cid);
+    // Membership is per strip (the clicked cid); pair expansion applies
+    // only to the mute/solo state a join sets.
+    let joining = {
+        let edit = state.group_edit.as_mut().unwrap();
+        // Membership is pair-closed: a linked pair joins and
+        // leaves together, whichever half was clicked.
+        let already = paired.iter().any(|c| edit.pending.contains(c));
+        let joining = !already;
+        match link {
+            sidebar::GroupLink::Solo if matches!(cid, ChannelId::Output(_)) => {
+                edit.pending.clear();
+                false
+            }
+            sidebar::GroupLink::Mute => {
+                let clicked_output = matches!(cid, ChannelId::Output(_));
+                if joining
+                    && edit
+                        .pending
+                        .iter()
+                        .any(|c| matches!(c, ChannelId::Output(_)) != clicked_output)
+                {
+                    edit.pending.clear();
+                }
+                joining
+            }
+            _ => joining,
+        }
+    };
+    // Stored fader groups are exclusive: a cap that already belongs to
+    // another stored fader group cannot join this one.  Mute and solo
+    // memberships are additive instead (a channel can belong to M1 and
+    // M2 at once), and the free fader group coexists with a stored
+    // membership.  Like every invalid edit click, this one ejects
+    // every pending member; the group stays engaged.
+    if joining && matches!(link, sidebar::GroupLink::Fader) {
+        let blocked = state.groups.iter().enumerate().any(|(slot, g)| {
+            slot != group
+                && paired
+                    .iter()
+                    .any(|c| g.members(sidebar::GroupLink::Fader).contains(c))
+        });
+        if blocked {
+            state.group_edit.as_mut().unwrap().pending.clear();
+            apply_group_edit(state, group, link, Vec::new(), false, None);
+            return true;
+        }
+    }
+    let pending = {
+        let edit = state.group_edit.as_mut().unwrap();
+        if joining {
+            for c in &paired {
+                if !edit.pending.contains(c) {
+                    edit.pending.push(*c);
+                }
+            }
+        } else {
+            edit.pending.retain(|c| !paired.contains(c));
+        }
+        edit.pending.clone()
+    };
+    apply_group_edit(state, group, link, pending, false, Some(assignment_wire_dest(state, cid)));
+    // Membership only: joining changes no mute/solo state (verified
+    // against the TMFX host GUI: an edit click adds the membership,
+    // the channel keeps its current mute state).  The global master
+    // sets are untouched, so an already-muted joiner stays in the
+    // global set as well as the defining group.
+    true
+}
+
+/// Remote the temporary (shift-click) fader group to TCS as it changes:
+/// membership and gang state ride one action, applied server-side to
+/// the free-group masks/flag and broadcast to every client.
+fn sync_temp_group(state: &mut TotalControl) {
+    if state.tc_client.is_none() {
+        return;
+    }
+    let members: Vec<serde_json::Value> = state
+        .selected
+        .iter()
+        .map(|c| {
+            let dest = assignment_wire_dest(state, *c);
+            match c {
+                ChannelId::Input(i) => serde_json::json!([0, i, dest]),
+                ChannelId::Playback(i) => serde_json::json!([1, i, dest]),
+                ChannelId::Output(i) => serde_json::json!([2, i, dest]),
+            }
+        })
+        .collect();
+    tc_action(
+        state,
+        "group_set_global",
+        serde_json::json!({ "members": members, "on": state.fader_ganged }),
+    );
+}
+
+/// Clear one stored group (clear mode + place click): empty its
+/// membership and link everywhere.  Clearing a mute group unmutes
+/// its former members; their buttons return to plain `M`.
+fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) {
+    let former = state
+        .groups
+        .get(slot)
+        .map(|g| g.members(link).clone())
+        .unwrap_or_default();
+    if let Some(g) = state.groups.get_mut(slot) {
+        g.members_mut(link).clear();
+        match link {
+            sidebar::GroupLink::Mute => g.mute_linked = false,
+            sidebar::GroupLink::Solo => g.solo_linked = false,
+            sidebar::GroupLink::Fader => g.fader_linked = false,
+        }
+    }
     if state.tc_client.is_some() {
         let kind = match link {
             sidebar::GroupLink::Mute => "mute",
             sidebar::GroupLink::Solo => "solo",
             sidebar::GroupLink::Fader => "fader",
         };
-        let members: Vec<serde_json::Value> = members
+        tc_action(
+            state,
+            "group_set_members",
+            serde_json::json!({ "kind": kind, "slot": slot, "members": [] }),
+        );
+        tc_action(
+            state,
+            "group_link",
+            serde_json::json!({ "kind": kind, "slot": slot, "on": false }),
+        );
+    }
+    if matches!(link, sidebar::GroupLink::Mute) {
+        for member in former {
+            if channel_is_muted(state, member) {
+                let _ = update(state, Message::Mute(member, false));
+            }
+        }
+    }
+}
+
+/// Store one group's membership and link state, locally and (when
+/// connected) at TCS.  While an edit session is open the edited place
+/// is suspended (`linked=false`): its effect is off until `end edit`
+/// re-engages it.  Connected, TCS applies the override and the served
+/// individual records stay untouched.  Standalone there is no
+/// override layer, so records are driven only on commit
+/// (`linked=true`): members take the group state, channels that left
+/// the membership lose it.  Suspending mid-session never rewrites a
+/// channel's individual record.
+/// The wire destination row a group assignment writes to: the
+/// strip's active submix destination (the reference producer
+/// writes the one cell at the strip's followed dest; Main is
+/// dest 0). Outputs ignore it server-side (fader property).
+fn assignment_wire_dest(state: &TotalControl, cid: ChannelId) -> i32 {
+    let pair = match cid {
+        ChannelId::Output(i) => i / 2,
+        _ => strip_target_pair(state, cid).unwrap_or(state.sel_out),
+    };
+    if pair == totalcontrol_link::addressing::MAIN_PAIR {
+        return 0;
+    }
+    let disp = state
+        .device
+        .output_display_order()
+        .iter()
+        .position(|&candidate| candidate == pair)
+        .unwrap_or(pair);
+    (2 + disp * 2) as i32
+}
+
+fn apply_group_edit(
+    state: &mut TotalControl,
+    group: usize,
+    link: sidebar::GroupLink,
+    members: Vec<ChannelId>,
+    linked: bool,
+    dest: Option<i32>,
+) {
+    let kind = match link {
+        sidebar::GroupLink::Mute => "mute",
+        sidebar::GroupLink::Solo => "solo",
+        sidebar::GroupLink::Fader => "fader",
+    };
+    if state.tc_client.is_some() {
+        let members_json: Vec<serde_json::Value> = members
             .iter()
             .map(|c| match c {
                 ChannelId::Input(i) => serde_json::json!([0, i]),
@@ -7411,18 +7829,52 @@ fn apply_group_edit(
                 ChannelId::Output(i) => serde_json::json!([2, i]),
             })
             .collect();
+        let mut params = serde_json::json!({ "kind": kind, "slot": group, "members": members_json });
+        if let Some(dest) = dest {
+            params["dest"] = serde_json::json!(dest);
+        }
+        tc_action(state, "group_set_members", params);
         tc_action(
             state,
-            "group_set_members",
-            serde_json::json!({ "kind": kind, "slot": group, "members": members }),
+            "group_link",
+            serde_json::json!({ "kind": kind, "slot": group, "on": linked }),
         );
     }
+    let old_members = state
+        .groups
+        .get(group)
+        .map(|g| g.members(link).clone())
+        .unwrap_or_default();
     if let Some(g) = state.groups.get_mut(group) {
-        g.members = members;
+        *g.members_mut(link) = members.clone();
         match link {
-            sidebar::GroupLink::Mute => g.mute_linked = true,
-            sidebar::GroupLink::Solo => g.solo_linked = true,
-            sidebar::GroupLink::Fader => g.fader_linked = true,
+            sidebar::GroupLink::Mute => g.mute_linked = linked,
+            sidebar::GroupLink::Solo => g.solo_linked = linked,
+            sidebar::GroupLink::Fader => g.fader_linked = linked,
+        }
+    }
+    if state.tc_client.is_none() && linked {
+        // Standalone commit: the link drives the records directly.
+        // Channels that left the membership lose the group effect.
+        let mut affected: Vec<ChannelId> = old_members.clone();
+        for cid in &members {
+            if !affected.contains(cid) {
+                affected.push(*cid);
+            }
+        }
+        for cid in affected {
+            let want = members.contains(&cid);
+            match link {
+                sidebar::GroupLink::Mute => {
+                    set_channel_mute(state, cid, want);
+                    notify_osc(state, OscOutbound::Mute(cid, want));
+                }
+                sidebar::GroupLink::Solo => {
+                    set_channel_solo(state, cid, want);
+                    notify_osc(state, OscOutbound::Solo(cid, want));
+                }
+                sidebar::GroupLink::Fader => {}
+            }
         }
     }
 }
@@ -7436,9 +7888,12 @@ fn apply_grouped_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v:
     }
     let old = channel_level(state, cid, out) * trim_factor(channel_trim(state, cid));
     let delta_db = vol_to_db(v) - vol_to_db(old);
-    set_channel_volume(state, cid, out, v);
-    notify_osc(state, OscOutbound::Volume(cid, out, v));
-    for sel in others {
+    // Compute every peer's target from the pre-move levels first:
+    // a peer write can move its linked partner's level through
+    // the pair write, and reading it back mid-loop would apply
+    // the delta twice.
+    let mut writes: Vec<(ChannelId, usize, f32)> = Vec::new();
+    for &sel in &others {
         // Hardware outputs carry their own index instead of a submix.
         // In Free mode every channel keeps its own target; in Submix the
         // one selected output is the shared target.
@@ -7447,10 +7902,18 @@ fn apply_grouped_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v:
             _ if state.routing_mode == RoutingMode::Free => {
                 strip_target_pair(state, sel).unwrap_or(out)
             }
+            // An output origin carries its channel index in `out`;
+            // source peers move at that output's pair.
+            _ if matches!(cid, ChannelId::Output(_)) => out / 2,
             _ => out,
         };
         let cur = channel_level(state, sel, peer_out) * trim_factor(channel_trim(state, sel));
         let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
+        writes.push((sel, peer_out, new_vol));
+    }
+    set_channel_volume(state, cid, out, v);
+    notify_osc(state, OscOutbound::Volume(cid, out, v));
+    for (sel, peer_out, new_vol) in writes {
         set_channel_volume(state, sel, peer_out, new_vol);
         notify_osc(state, OscOutbound::Volume(sel, peer_out, new_vol));
     }
@@ -7831,7 +8294,7 @@ fn global_eq_messages(cid: ChannelId, control: &crate::osc_global::EqControl) ->
             )]
         }
         crate::osc_global::EqControl::BandQ { band, q } if (1..=3).contains(band) => {
-            vec![Message::EqBandQ(cid, band - 1, q.clamp(0.05, 10.0))]
+            vec![Message::EqBandQ(cid, band - 1, q.clamp(0.7, 5.0))]
         }
         crate::osc_global::EqControl::BandType { band, kind } if (1..=3).contains(band) => {
             global_eq_type(band - 1, *kind)
@@ -8702,11 +9165,9 @@ fn rme_db_string(gain: f32) -> String {
 }
 
 fn rme_pan_string(pan: i8) -> String {
-    match pan {
-        0 => "C".into(),
-        p if p < 0 => format!("L{}", -p),
-        p => format!("R{p}"),
-    }
+    // One formatter for the knob face and the OSC string (TMFX decode:
+    // L%02.0f / R%02.0f, C at centre).
+    crate::widgets::strip::pan_text(pan)
 }
 
 fn rme_gain_db(_state: &TotalControl, idx: usize, raw: u32) -> f32 {
@@ -9200,7 +9661,14 @@ fn notify_rme_page2(state: &mut TotalControl) {
 fn notify_rme_page3(state: &mut TotalControl) {
     let r = state.device.settings().reverb.unwrap_or_default();
     rme_bool(state, "/3/reverbEnable".into(), r.on);
-    rme_value(state, "/3/reverbType".into(), r.kind as f32);
+    rme_value(
+        state,
+        "/3/reverbType".into(),
+        totalcontrol_core::presets::algorithm_leaf_to_wire_gen(
+            r.kind,
+            reverb_fifteen_name(state),
+        ) as f32,
+    );
     rme_value(
         state,
         "/3/reverbPredelay".into(),
@@ -9934,11 +10402,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::EscapePressed
             | Message::WindowResized(_)
             | Message::WindowSize(..)
-            | Message::WheelZoom(_)
-            | Message::ZoomIn
-            | Message::ZoomOut
-            | Message::ZoomReset
-            | Message::MonitorSize(_)
             | Message::CloseRequested
             | Message::WindowClosed(_)
             | Message::Tray(_)
@@ -10017,7 +10480,6 @@ fn is_undoable(message: &Message) -> bool {
             | Message::Redo
             | Message::ToggleSidebarPanel(_)
             | Message::ToggleSidebar
-            | Message::SidebarResize(_)
             | Message::SetRowMode(_)
             | Message::DimToggle
             | Message::Dim(_)
@@ -10404,6 +10866,14 @@ fn apply_matrix_cell(state: &mut TotalControl, cid: ChannelId, block: usize, v: 
     let src_parity = channel_parity(cid);
     let pair_start = (block / 2) * 2;
     let send = effective_to_send(state, cid, v);
+    // Mono Mode: the action is valid for the one clicked channel
+    // only, addressed exactly (UCX manual §26.3).
+    if state.matrix_mono {
+        if let Err(e) = state.device.set_matrix_cell(cid, block, send) {
+            fail(state, "set_matrix_cell", &e);
+        }
+        return;
+    }
     match (source_linked, dest_linked) {
         (true, true) => apply_grouped_volume(state, cid, block / 2, v),
         (true, false) => {
@@ -10499,30 +10969,64 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
         state.assign[3] = s.phones_2_out;
         state.assign[4] = s.phones_3_out;
         state.assign[5] = s.phones_4_out;
+        state.assign[6] = s.cue_target;
+        // Control Room config is served mixer state: adopt it so every
+        // TC GUI holds identical config regardless of origin.
+        let cr = &mut state.control_room;
+        cr.main_dim_db = s.dim_amount_db;
+        cr.recall_db = s.recall_db;
+        cr.talkback_input = s.talk_channel;
+        cr.talkback_dim_db = s.talkback_dim_db;
+        cr.listenback_input = s.listen_channel;
+        cr.listenback_dim_db = s.listenback_dim_db;
+        cr.external_input = s.external_input_channel;
+        cr.external_gain_db = s.external_input_gain_db;
+        cr.speaker_b_linked = s.speaker_b_linked;
+        cr.pfl_replaces_solo = s.pfl_mode;
+        cr.exclusive_solo_pfl = s.pfl_exclusive;
+        // Group memberships and links are served state (masks and
+        // flags) for every kind; adopt them so every TC GUI holds the
+        // same groups regardless of origin.  The place being edited
+        // locally keeps its pending membership until the session
+        // commits; its flag still adopts (the session suspends it).
+        for slot in 0..4 {
+            state.groups[slot].mute_linked = update.groups_mute.1[slot];
+            state.groups[slot].solo_linked = update.groups_solo.1[slot];
+            state.groups[slot].fader_linked = update.groups_fader.1[slot];
+            let editing = |link: sidebar::GroupLink| {
+                state
+                    .group_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.target.is_some_and(|t| t == (slot, link)))
+            };
+            if !editing(sidebar::GroupLink::Mute) {
+                state.groups[slot].mute_members = update.groups_mute.0[slot].clone();
+            }
+            if !editing(sidebar::GroupLink::Solo) {
+                state.groups[slot].solo_members = update.groups_solo.0[slot].clone();
+            }
+            if !editing(sidebar::GroupLink::Fader) {
+                state.groups[slot].fader_members = update.groups_fader.0[slot].clone();
+            }
+        }
+        state.selected = update.free_group.0.iter().copied().collect();
+        state.fader_ganged = update.free_group.1 && !update.free_group.0.is_empty();
+        state.layout_occupied = update.layout_occupied;
+        if state.pending_layout_recall {
+            state.pending_layout_recall = false;
+            state.collapsed = update.hidden_channels.iter().copied().collect();
+            state.collapse_anim.clear();
+        }
         state.tc_has_main = !update.scene.main_sends.is_empty();
         if !state.tc_has_main {
             state.show_main = false;
         }
     }
-    // The served current submix is shared selection state: adopt
-    // it on every update (startup included) so this GUI opens on
-    // the submix TCS serves and follows selections made by other
-    // clients.  Adoption never writes back; local selections go
-    // through note_submix_selected as before.
-    if let Some(dest) = update.current_submix {
-        if dest == 0 {
-            state.show_main = state.tc_has_main;
-        } else {
-            let order = totalcontrol_link::addressing::DisplayOrder::from_pairs(
-                state.device.output_display_order(),
-            );
-            let display_pair = (dest as usize).saturating_sub(2) / 2;
-            let pairs = state.device.output_pair_count().max(1);
-            state.sel_out = order.internal_pair(display_pair).min(pairs - 1);
-            state.sel_out_side = (dest as usize).saturating_sub(2) % 2;
-            state.show_main = false;
-        }
-    }
+    // The selected submix is per-GUI presentation state.  The served
+    // current submix (for TM Remote Follow-Submix compatibility) is
+    // never adopted here: a selection in another TC GUI must not move
+    // this GUI's submix.  Local selections still publish through
+    // note_submix_selected for TM Remote followers.
     if !update.units.is_empty() {
         state.tc_present = update.units.clone();
     }
@@ -11822,24 +12326,6 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 fail(state, "switch device", &e);
             }
         }
-        Message::WheelZoom(y) => {
-            // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
-            // hovered scrollable (which iced handles on its own).
-            if state.modifiers.contains(keyboard::Modifiers::CTRL) {
-                zoom(state, if y > 0.0 { ZOOM_STEP } else { -ZOOM_STEP });
-            }
-        }
-        Message::ZoomIn => zoom(state, ZOOM_STEP),
-        Message::ZoomOut => zoom(state, -ZOOM_STEP),
-        Message::ZoomReset => state.ui_scale = theme::SCALE_DEFAULT,
-        Message::MonitorSize(size) => {
-            if std::mem::take(&mut state.initial_zoom_pending) {
-                if let Some(size) = size {
-                    state.ui_scale = initial_zoom_for(size.height);
-                    state.host_dirty = true;
-                }
-            }
-        }
         Message::QuickChannelSelected(cid) => state.quick_channel = cid,
         Message::QuickDestination(cid) => {
             close_top_menus(state);
@@ -11904,6 +12390,22 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
         }
+        Message::WheelZoom(y) => {
+            // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
+            // hovered scrollable (which iced handles on its own). The
+            // factor floors at 1, so zooming out stops at the fit size
+            // and the vertical fill holds; zooming in grows the content
+            // past the window and the page scrolls.
+            let tracked_ctrl = state.modifiers.contains(keyboard::Modifiers::CTRL);
+            let x11_ctrl = x11_ctrl_down();
+            if log_wheel() {
+                eprintln!(
+                    "wheel zoom y={y} tracked_ctrl={tracked_ctrl} x11_ctrl={x11_ctrl} sidebar_hovered={}",
+                    state.sidebar_hovered
+                );
+            }
+            apply_wheel_zoom(state, y, tracked_ctrl || x11_ctrl);
+        }
         Message::WindowSize(w, h) => {
             // The right-hand control strip is never folded by the window
             // width.  A narrow window keeps it visible and the mixer rows
@@ -11911,10 +12413,38 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // immediately to the left of the panel.  Only the user's own
             // ToggleSidebar may collapse it.
             state.window_size = Some((w, h));
+            if h > 0.0 {
+                state.zoom_factor = 1.0;
+                state.ui_scale = mixer_fit_scale(h, state.row_mode);
+            }
             return update(state, Message::WindowResized(w));
         }
         Message::WindowMoved(x, y) => state.window_position = Some((x, y)),
-        Message::WorkspaceScrolled(x, y) => state.workspace_scroll = (x, y),
+        Message::WorkspaceScrolled(x, y, view_w, content_w, view_h, content_h) => {
+            state.workspace_scroll = (x, y);
+            state.workspace_view_w = view_w;
+            state.workspace_content_w = content_w;
+            state.workspace_view_h = view_h;
+            state.workspace_content_h = content_h;
+        }
+        Message::WorkspaceScrollToY(y) => {
+            return iced::widget::operation::scroll_to(
+                WORKSPACE_SCROLL_ID,
+                iced::widget::scrollable::AbsoluteOffset {
+                    x: state.workspace_scroll.0,
+                    y,
+                },
+            );
+        }
+        Message::WorkspaceScrollToX(x) => {
+            return iced::widget::operation::scroll_to(
+                WORKSPACE_SCROLL_ID,
+                iced::widget::scrollable::AbsoluteOffset {
+                    x,
+                    y: state.workspace_scroll.1,
+                },
+            );
+        }
         Message::RestoreWorkspaceScroll => {
             let (x, y) = state.workspace_scroll;
             if x > 0.0 || y > 0.0 {
@@ -11939,7 +12469,21 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if state.group_edit.is_some() {
                 // Leaving without the second `edit` press discards the
                 // membership built so far; the group keeps what it had.
-                state.group_edit = None;
+                // Clicks remote as they are made, so discard restores
+                // the pre-session membership and link flag everywhere.
+                let edit = state.group_edit.take().unwrap();
+                if let Some((group, link)) = edit.target {
+                    apply_group_edit(
+                        state,
+                        group,
+                        link,
+                        edit.before.clone(),
+                        edit.before_linked,
+                        None,
+                    );
+                }
+            } else if state.group_clearing {
+                state.group_clearing = false;
             } else if state.workspace_pending.is_some() {
                 state.workspace_pending = None;
             } else if state.show_about {
@@ -11964,6 +12508,11 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::Mute(cid, m) => {
+            // During a group-edit session a mute-button click builds
+            // membership instead of muting (modal setup).
+            if group_edit_click(state, cid) {
+                return Task::none();
+            }
             // The group is automatic: muting always mutes the channel and
             // joins it, whatever the master's state. Clicking a member
             // toggles it and takes it out of the group again. A linked pair
@@ -12010,6 +12559,62 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
         }
         Message::Solo(cid, s) => {
+            if group_edit_click(state, cid) {
+                return Task::none();
+            }
+            // While the solo master is suspended, an S click toggles
+            // master membership only: the channel stays out of solo.
+            // (Mute differs: a mute click while its master is suspended
+            // still mutes at once, because the global mute set acts
+            // through the individual records.)
+            if state.solo_master.suspended && !state.control_room.pfl_replaces_solo {
+                let targets = paired_channels(state, cid);
+                if targets
+                    .iter()
+                    .any(|t| state.solo_master.members.contains(t))
+                {
+                    state
+                        .solo_master
+                        .members
+                        .retain(|c| !targets.contains(c));
+                } else {
+                    for target in targets {
+                        if !state.solo_master.members.contains(&target) {
+                            state.solo_master.members.push(target);
+                        }
+                    }
+                }
+                select_strip(state, cid);
+                return Task::none();
+            }
+            // Exclusive solo (host preference): soloing a strip
+            // clears every other strip's individual solo at the
+            // same destination, the reference setter's selector-7
+            // walk.  Group-propagated members of this press keep
+            // theirs (they are part of this solo action).
+            if s
+                && state.control_room.exclusive_solo_pfl
+                && !state.control_room.pfl_replaces_solo
+            {
+                let dest_pair =
+                    strip_target_pair(state, cid).unwrap_or_else(|| effective_output(state));
+                let keep = paired_channels(state, cid);
+                for other in all_channel_ids(state) {
+                    if matches!(other, ChannelId::Input(_) | ChannelId::Playback(_))
+                        && !keep.contains(&other)
+                        && strip_target_pair(state, other) == Some(dest_pair)
+                        && channel_is_soloed(state, other)
+                    {
+                        set_channel_solo(state, other, false);
+                        notify_osc(state, OscOutbound::Solo(other, false));
+                        let cleared = paired_channels(state, other);
+                        state
+                            .solo_master
+                            .members
+                            .retain(|c| !cleared.contains(c));
+                    }
+                }
+            }
             // Same automatic group as mute, with the same pair handling.
             let targets = paired_channels(state, cid);
             let propagated = propagation_set(state, cid, sidebar::GroupLink::Solo);
@@ -12601,13 +13206,18 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let mut r = state.device.settings().reverb.unwrap_or_default();
                 match field {
                     "on" => r.on = value >= 0.5,
-                    "type" => r.kind = value.round().clamp(0.0, 9.0) as u8,
+                    "type" => {
+                        r.kind = totalcontrol_core::presets::algorithm_wire_to_leaf_gen(
+                            value.round().clamp(0.0, 14.0) as u8,
+                            reverb_fifteen_name(state),
+                        )
+                    }
                     "predelay" => r.pre_delay_ms = (value * 999.0).round() as u16,
                     "lowcut" => {
                         r.low_cut_hz = (20.0 * 25.0f32.powf(value.clamp(0.0, 1.0))).round() as u16
                     }
                     "highcut" => {
-                        r.high_cut_hz = (5000.0 * 4.0f32.powf(value.clamp(0.0, 1.0))).round() as u16
+                        r.high_cut_hz = (2000.0 * 10.0f32.powf(value.clamp(0.0, 1.0))).round() as u16
                     }
                     "roomscale" => r.room_scale = 0.5 + value.clamp(0.0, 1.0) * 2.5,
                     "attack" => r.attack_ms = (5.0 + value.clamp(0.0, 1.0) * 395.0).round() as u16,
@@ -12700,8 +13310,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             apply_reset_mix(state, kind);
         }
         Message::FxSendChanged(cid, db) => {
-            if let Err(e) = state.device.set_channel_fx_send(cid, db) {
-                fail(state, "set_channel_fx_send", &e);
+            // TMFX writes per-channel FX send records and mirrors them
+            // to the linked partner host-side; never one pair write.
+            for partner in paired_channels(state, cid) {
+                if let Err(e) = state.device.set_channel_fx_send(partner, db) {
+                    fail(state, "set_channel_fx_send", &e);
+                    break;
+                }
             }
             let (kind, id) = channel_slug(cid);
             notify_osc_raw(
@@ -12876,6 +13491,22 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             notify_osc_bool(state, "/word_clock_termination", on);
         }
         Message::CueChanged(cid, on) => {
+            // An output's CUE button sits in the Solo position: during
+            // a mute/solo edit session its click counts as that
+            // strip's edit click (domain eject/replace), never as a
+            // cue.  Fader-place edits take cap clicks only.
+            let edit_kind = state
+                .group_edit
+                .as_ref()
+                .and_then(|e| e.target)
+                .map(|(_, link)| link);
+            if matches!(
+                edit_kind,
+                Some(sidebar::GroupLink::Mute | sidebar::GroupLink::Solo)
+            ) && group_edit_click(state, cid)
+            {
+                return Task::none();
+            }
             select_strip(state, cid);
             if let ChannelId::Output(idx) = cid {
                 if let Err(e) = state.device.set_cue(idx, on) {
@@ -12947,23 +13578,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.last_activity = Instant::now();
         }
         Message::NudgeVolume(delta_db) => {
-            let targets: Vec<ChannelId> = match state.focus_channel {
-                Some(cid) => {
-                    let mut targets = vec![cid];
-                    targets.extend(temporary_group_peers(state, cid));
-                    targets
-                }
-                None => Vec::new(),
-            };
-            for cid in targets {
+            if let Some(cid) = state.focus_channel {
                 let out = match cid {
                     ChannelId::Output(_) => 0,
                     _ => state.sel_out,
                 };
                 let cur = channel_level(state, cid, out) * trim_factor(channel_trim(state, cid));
                 let new_vol = db_to_vol(vol_to_db(cur) + delta_db).clamp(0.0, 2.0);
-                set_channel_volume(state, cid, out, new_vol);
-                notify_osc(state, OscOutbound::Volume(cid, out, new_vol));
+                apply_grouped_volume(state, cid, out, new_vol);
             }
             state.last_activity = Instant::now();
         }
@@ -12981,20 +13603,19 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.drag_range = None;
             }
         }
-        Message::Reset(cid, out, default_vol) => {
+        Message::Reset(cid, out, _default_vol) => {
             select_strip(state, cid);
-            let peers = temporary_group_peers(state, cid);
-            // Reset means "back to default" for the whole ganged row, not a
-            // relative move — every member snaps to the same absolute value,
-            // unlike a drag which preserves balance.
-            for sel in std::iter::once(cid).chain(peers) {
-                let peer_out = match sel {
-                    ChannelId::Output(i) => i,
-                    _ => out,
-                };
-                set_channel_volume(state, sel, peer_out, default_vol);
-                notify_osc(state, OscOutbound::Volume(sel, peer_out, default_vol));
-            }
+            // Double-click toggles between 0 dB (unity) and the bottom:
+            // a fader already at unity goes all the way down, any other
+            // position returns to 0 dB.  Like a drag it is a level
+            // write on the origin, so ganged peers (stored and
+            // temporary alike) follow by the same delta.
+            let target = if (channel_level(state, cid, out) - 1.0).abs() < 1e-4 {
+                0.0
+            } else {
+                1.0
+            };
+            apply_grouped_volume(state, cid, out, target);
             if state.drag_range.is_some_and(|(dc, _, _)| dc == cid) {
                 state.drag_range = None;
             }
@@ -13111,18 +13732,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             );
             // While a storage place flashes, clicks build its membership
             // instead of touching the selection (RME's modal setup).
-            if let Some(edit) = state.group_edit.as_mut().filter(|e| e.target.is_some()) {
-                let before = edit.pending.len();
-                if let Some(pos) = edit.pending.iter().position(|c| *c == cid) {
-                    edit.pending.remove(pos);
-                } else {
-                    edit.pending.push(cid);
-                }
-                log::debug!(
-                    "groups: click {cid:?} with target {:?}: pending {before} -> {}",
-                    edit.target,
-                    edit.pending.len()
-                );
+            if group_edit_click(state, cid) {
                 return Task::none();
             }
             if state.modifiers.shift() {
@@ -13134,6 +13744,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
                 state.fader_ganged = !state.selected.is_empty();
                 state.select_anchor = Some(cid);
+                sync_temp_group(state);
             }
             // Both gestures focus the strip; a plain click leaves the
             // stored fader group exactly as it was.
@@ -13146,10 +13757,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.select_anchor = None;
         }
         Message::FaderGroupToggle => {
-            // `F` gangs or ungangs the stored group; an empty group has
-            // nothing to toggle and leaves the master off.
-            if !state.selected.is_empty() {
-                state.fader_ganged = !state.fader_ganged;
+            // `F` off deletes the free group: memberships are not kept
+            // for a later press.  An empty group has nothing to toggle
+            // and leaves the master off.  (A restored unganged group is
+            // the one case that still engages here.)
+            if state.fader_ganged {
+                state.selected.clear();
+                state.fader_ganged = false;
+                sync_temp_group(state);
+            } else if !state.selected.is_empty() {
+                state.fader_ganged = true;
+                sync_temp_group(state);
             }
             state.last_activity = Instant::now();
         }
@@ -13171,12 +13789,15 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             if let Some(cid) = state.editing {
                 if let Some(v) = parse_db_input(&state.edit_buf) {
                     // An output strip's typed value is its master — use
-                    // the channel index, not the selected submix.
+                    // the channel index, not the selected submix.  Input
+                    // and playback strips use their bound target, the
+                    // same routing the fader edits (Free mode own target,
+                    // Main display under show_main).
                     let out = match cid {
                         ChannelId::Output(i) => i,
-                        _ => state.sel_out,
+                        _ => strip_target_pair(state, cid).unwrap_or(state.sel_out),
                     };
-                    set_channel_volume(state, cid, out, v);
+                    apply_grouped_volume(state, cid, out, v);
                 }
                 state.editing = None;
             }
@@ -13843,11 +14464,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::ToggleSidebar => {
             state.sidebar_open = !state.sidebar_open;
         }
-        Message::SidebarResize(dx) => {
-            state.sidebar_width =
-                (state.sidebar_width - dx).clamp(sidebar::MIN_WIDTH, sidebar::MAX_WIDTH);
+        Message::SidebarHover(hovered) => state.sidebar_hovered = hovered,
+        Message::SetRowMode(mode) => {
+            state.row_mode = mode;
+            if let Some((_, h)) = state.window_size {
+                if h > 0.0 {
+                    state.zoom_factor = 1.0;
+                    state.ui_scale = mixer_fit_scale(h, mode);
+                }
+            }
         }
-        Message::SetRowMode(mode) => state.row_mode = mode,
         Message::SetSyncDirection(dir) => {
             state.sync_direction = if state.device.needs_scene_restore() {
                 SyncDirection::GuiToDevice
@@ -13879,8 +14505,18 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let label = state.rename_buf.trim().to_string();
                 if label.is_empty() {
                     state.labels.remove(&cid);
+                    let factory = state
+                        .device
+                        .factory_channel_name(cid)
+                        .unwrap_or_default();
+                    if let Err(e) = state.device.set_channel_name(cid, &factory) {
+                        fail(state, "rename", &e);
+                    }
                 } else {
-                    state.labels.insert(cid, label);
+                    state.labels.insert(cid, label.clone());
+                    if let Err(e) = state.device.set_channel_name(cid, &label) {
+                        fail(state, "rename", &e);
+                    }
                 }
                 state.rename_buf.clear();
             }
@@ -14549,7 +15185,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             Some(edit) => {
                 log::debug!("groups: end edit, target {:?}", edit.target);
                 if let Some((group, link)) = edit.target {
-                    apply_group_edit(state, group, link, edit.pending);
+                    apply_group_edit(state, group, link, edit.pending, true, None);
                 }
             }
             None => {
@@ -14559,21 +15195,46 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         },
         Message::GroupLinkToggle(idx, link) => {
             log::debug!("groups: storage cell {idx} {link:?}");
+            if state.group_clearing && state.group_edit.is_none() {
+                state.group_clearing = false;
+                clear_group(state, idx, link);
+                notify_rme_page3(state);
+                return Task::none();
+            }
             if let Some(edit) = state.group_edit.clone() {
                 // Moving to another storage place commits the one being
                 // filled, so a session can build F1, M1 and S1 in turn.
                 if let Some((group, previous)) = edit.target {
-                    apply_group_edit(state, group, previous, edit.pending);
+                    apply_group_edit(state, group, previous, edit.pending, true, None);
                 }
                 let seeded = state
                     .groups
                     .get(idx)
-                    .map(|g| g.members.clone())
+                    .map(|g| g.members(link).clone())
                     .unwrap_or_default();
+                let before_linked = state
+                    .groups
+                    .get(idx)
+                    .map(|g| match link {
+                        sidebar::GroupLink::Mute => g.mute_linked,
+                        sidebar::GroupLink::Solo => g.solo_linked,
+                        sidebar::GroupLink::Fader => g.fader_linked,
+                    })
+                    .unwrap_or(false);
                 state.group_edit = Some(GroupEdit {
                     target: Some((idx, link)),
-                    pending: seeded,
+                    pending: seeded.clone(),
+                    before: seeded,
+                    before_linked,
                 });
+                // Opening the place suspends its group effect until
+                // `end edit` re-engages it (the host's edit law).
+                let current = state
+                    .groups
+                    .get(idx)
+                    .map(|g| g.members(link).clone())
+                    .unwrap_or_default();
+                apply_group_edit(state, idx, link, current, false, None);
             } else if let Some(g) = state.groups.get_mut(idx) {
                 let on = match link {
                     sidebar::GroupLink::Mute => {
@@ -14601,35 +15262,46 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                         serde_json::json!({ "kind": kind, "slot": idx, "on": on }),
                     );
                 }
-            }
-            notify_rme_page3(state);
-        }
-        Message::GroupClear => {
-            log::debug!("groups: clear");
-            state.groups = Default::default();
-            state.group_edit = None;
-            if state.tc_client.is_some() {
-                for kind in ["mute", "solo", "fader"] {
-                    for slot in 0..4 {
-                        tc_action(
-                            state,
-                            "group_set_members",
-                            serde_json::json!({ "kind": kind, "slot": slot, "members": [] }),
-                        );
-                        tc_action(
-                            state,
-                            "group_link",
-                            serde_json::json!({ "kind": kind, "slot": slot, "on": false }),
-                        );
+                // Standalone (no TCS): the link itself mutes/solos its
+                // members.  With TCS the served override does it.
+                if state.tc_client.is_none() {
+                    let members = state.groups[idx].members(link).clone();
+                    match link {
+                        sidebar::GroupLink::Mute => {
+                            for member in members {
+                                if on && !channel_is_muted(state, member) {
+                                    let _ = update(state, Message::Mute(member, true));
+                                } else if !on && channel_is_muted(state, member) {
+                                    let _ = update(state, Message::Mute(member, false));
+                                }
+                            }
+                        }
+                        sidebar::GroupLink::Solo => {
+                            for member in members {
+                                if on && !channel_is_soloed(state, member) {
+                                    let _ = update(state, Message::Solo(member, true));
+                                } else if !on && channel_is_soloed(state, member) {
+                                    let _ = update(state, Message::Solo(member, false));
+                                }
+                            }
+                        }
+                        sidebar::GroupLink::Fader => {}
                     }
                 }
             }
             notify_rme_page3(state);
         }
+        Message::GroupClear => {
+            // Arm clear mode: the next storage-place click clears that
+            // one group (pressing clear again disarms).
+            state.group_clearing = !state.group_clearing;
+            state.group_edit = None;
+        }
         Message::GroupFlash => state.group_flash = !state.group_flash,
         Message::LayoutClicked(n) => {
             if state.tc_client.is_some() {
                 state.active_layout = Some(n as usize);
+                state.pending_layout_recall = true;
                 tc_action(state, "layout_recall", serde_json::json!({ "slot": n as usize - 1 }));
                 return Task::none();
             }
@@ -14646,7 +15318,23 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         Message::LayoutStore => {
             if state.tc_client.is_some() {
                 if let Some(n) = state.active_layout {
-                    tc_action(state, "layout_store", serde_json::json!({ "slot": n - 1 }));
+                    // The store captures this GUI's collapsed set: name
+                    // it in the action so the server establishes the
+                    // hide state before storing the slot.
+                    let hidden: Vec<serde_json::Value> = state
+                        .collapsed
+                        .iter()
+                        .map(|c| match c {
+                            ChannelId::Input(i) => serde_json::json!([0, i]),
+                            ChannelId::Playback(i) => serde_json::json!([1, i]),
+                            ChannelId::Output(i) => serde_json::json!([2, i]),
+                        })
+                        .collect();
+                    tc_action(
+                        state,
+                        "layout_store",
+                        serde_json::json!({ "slot": n - 1, "hidden": hidden }),
+                    );
                 }
                 return Task::none();
             }
@@ -15162,19 +15850,10 @@ fn handle_global_event(
                     }
                 }
             }
-            // Ctrl+= / Ctrl+- / Ctrl+0 — manual zoom. Accept "=" and "+"
-            // (shifted/unshifted) and "0"; requires Ctrl.
             if modifiers.contains(keyboard::Modifiers::CTRL) {
                 if let Key::Character(c) = &key {
-                    let zoom = match c.as_str() {
-                        "=" | "+" => Some(Message::ZoomIn),
-                        "-" | "_" => Some(Message::ZoomOut),
-                        "0" => Some(Message::ZoomReset),
-                        "," => Some(Message::ToggleSettings),
-                        _ => None,
-                    };
-                    if zoom.is_some() {
-                        return zoom;
+                    if c.as_str() == "," {
+                        return Some(Message::ToggleSettings);
                     }
                 }
             }
@@ -15202,9 +15881,9 @@ fn handle_global_event(
             Some(Message::PointerPressed)
         }
         iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta, .. }) => {
-            // Reported every wheel tick; `update` decides whether it's a
-            // zoom (Ctrl held) or leaves it alone (plain scroll handled by
-            // the widget tree).
+            // Reported every wheel tick; `update` decides whether it
+            // is a Ctrl+wheel zoom-in or leaves it alone (plain scroll
+            // is handled by the widget tree).
             let y = match delta {
                 iced::mouse::ScrollDelta::Lines { y, .. } => y,
                 iced::mouse::ScrollDelta::Pixels { y, .. } => y,
@@ -15277,10 +15956,10 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     let top = top_bar(state);
     let now = Instant::now();
     let fx_width = fx_slot(state, now);
-    let (content, fx_overlay) = match state.view {
-        View::Quick => (quick_view(state), false),
+    let (content, fx_cr_block) = match state.view {
+        View::Quick => quick_view(state, fx_width),
         View::Mixer => mixer_view(state, fx_width),
-        View::Matrix => (matrix_view(state), false),
+        View::Matrix => (matrix_view(state), None),
     };
 
     // Explicit Fill — a Shrink parent doesn't actually grant a Fill-sized
@@ -15298,26 +15977,100 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     if !state.connected {
         main = main.push(disconnected_banner(state));
     }
-    if fx_overlay {
-        let width = fx_width.unwrap_or(0.0);
-        let panel = container(
-            container(fx_column(state, width))
-                .width(Length::Fixed(width))
+    // The fixed right block (FX column and Control Room) is attached
+    // to the control strip: stacked over the content's right edge, it
+    // slides over the strips when the window is too narrow for both,
+    // and its parts never overlap each other. The block's background
+    // is opaque, so no strip shows through its empty parts. It is
+    // right-aligned in the left window at every horizontal scroll
+    // position (the horizontal scrollbar moves the strips under it),
+    // and it rides the vertical scroll: offset by the page's scroll
+    // offset so the Control Room stays in its output row and the FX
+    // column stays over the two source rows, sliding up out of view
+    // when the mixer scrolls past them. The wrapper clips at the
+    // left window's bounds.
+    // The block right-aligns to the left window's vertical
+    // scrollbar, which this stack draws as its top layer at the
+    // window's right edge (Mixer view only; the metrics come from
+    // the page scrollable, which the other views do not report).
+    // One condition for the bar and for the block's right inset, so
+    // the Control Room right-aligns to the bar exactly when the bar
+    // is drawn and nowhere else.
+    let show_vscrollbar = state.view == View::Mixer
+        && state.workspace_view_h > 0.0
+        && state.workspace_content_h > state.workspace_view_h;
+    let mut layers = iced::widget::Stack::new().push(content);
+    if let Some(block) = fx_cr_block {
+        layers = layers.push(
+            container(block)
+                .width(Length::Fill)
                 .height(Length::Fill)
-                .style(theme::root),
-        )
+                .align_x(iced::Alignment::End)
+                .align_y(iced::Alignment::Start)
+                .padding(iced::Padding {
+                    top: -state.workspace_scroll.1,
+                    right: if show_vscrollbar {
+                        theme::THIN_SCROLLBAR_WIDTH
+                    } else {
+                        0.0
+                    },
+                    ..iced::Padding::ZERO
+                })
+                .clip(true),
+        );
+    }
+    if show_vscrollbar {
+        layers = layers.push(
+            container(crate::widgets::scrollbar::vscrollbar(
+                state.workspace_scroll.1,
+                state.workspace_view_h,
+                state.workspace_content_h,
+                state.ui_scale,
+                state.modifiers,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::Alignment::End)
+            .align_y(iced::Alignment::Start)
+            .clip(true),
+        );
+    }
+    // The horizontal overlay bar, in the reserved strip at the top
+    // of the page's bottom padding: always drawn (track included)
+    // once the page scrollable has reported its width, so the
+    // output row's bottom edge is never under a bar. Its canvas
+    // bottom sits the bottom padding's remainder above the window
+    // bottom, putting the drawn track in the padding's top
+    // `THIN_SCROLLBAR_WIDTH`, directly below the scrollable.
+    if state.view == View::Mixer && state.workspace_view_w > 0.0 {
+        layers = layers.push(
+            container(crate::widgets::scrollbar::hscrollbar(
+                state.workspace_scroll.0,
+                state.workspace_view_w,
+                state.workspace_content_w,
+                state.workspace_scroll.1,
+                state.workspace_view_h,
+                state.workspace_content_h,
+                state.ui_scale,
+                state.modifiers,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::Alignment::Start)
+            .align_y(iced::Alignment::End)
+            .padding(iced::Padding {
+                left: theme::SPACE_XL,
+                bottom: theme::SPACE_LG * 2.0 - theme::THIN_SCROLLBAR_WIDTH,
+                ..iced::Padding::ZERO
+            })
+            .clip(true),
+        );
+    }
+    let content: Element<'_, Message> = layers
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(iced::Alignment::End)
-        .align_y(iced::Alignment::Start);
-        main = main.push(
-            stack(vec![content, panel.into()])
-                .width(Length::Fill)
-                .height(Length::Fill),
-        );
-    } else {
-        main = main.push(content);
-    }
+        .into();
+    main = main.push(content);
     if state.show_osc_log {
         main = main.push(osc_log_panel(state));
     }
@@ -15326,14 +16079,10 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
     }
     let main = main.width(Length::Fill).height(Length::Fill);
     // TotalMix's own order across the window: mixer, FX column, control
-    // strip. When the mixer cannot shrink far enough, the FX column is
-    // drawn over the rightmost part of the mixer instead of squeezing it.
-    let mut parts = row![main];
-    if let Some(width) = fx_width {
-        if !fx_overlay {
-            parts = parts.push(fx_column(state, width));
-        }
-    }
+    // strip. Both the mixer and quick views stack their right block
+    // (FX, and the Control Room in the mixer) over the content; the
+    // matrix view shows neither FX nor Control Room.
+    let parts = row![main];
     let mut base: Element<'_, Message> = parts
         .push(sidebar::sidebar(state))
         .width(Length::Fill)
@@ -15561,8 +16310,65 @@ const REVERB_TYPES: [&str; 15] = [
     "Space",
 ];
 
-fn reverb_type_name(kind: u8) -> &'static str {
-    REVERB_TYPES[(kind as usize) % REVERB_TYPES.len()]
+/// The legacy 7-entry table (flag-0 path, decoded in
+/// fx_kind_law.c): leaf ids directly — 0..3 rooms, 4 Envelope,
+/// 5 Gated, 6 Classic. Shown only on units whose (product,
+/// DSP-software version) selects the legacy generation.
+const REVERB_TYPES_7: [&str; 7] = [
+    "Room 1",
+    "Room 2",
+    "Room 3",
+    "Room 4",
+    "Envelope",
+    "Gated",
+    "Classic",
+];
+
+/// Whether this unit speaks the current (15-name) reverb
+/// generation. The key comes from the device; see
+/// `totalcontrol_core::presets::reverb_fifteen_name_generation`.
+fn reverb_fifteen_name(state: &TotalControl) -> bool {
+    let (product, version) = state.device.reverb_generation_key();
+    totalcontrol_core::presets::reverb_fifteen_name_generation(product, version)
+}
+
+fn reverb_type_name(kind: u8, fifteen_name: bool) -> &'static str {
+    // `kind` is the model-leaf algorithm index.
+    if fifteen_name {
+        let ui =
+            totalcontrol_core::presets::algorithm_leaf_to_wire_gen(kind, true) as usize;
+        REVERB_TYPES[ui % REVERB_TYPES.len()]
+    } else if let Some(name) = REVERB_TYPES_7.get(kind as usize) {
+        name
+    } else {
+        // A leaf above 6 cannot exist on a legacy unit; name it
+        // through the current-generation table rather than
+        // indexing out of range.
+        let ui =
+            totalcontrol_core::presets::algorithm_leaf_to_wire_gen(kind, true) as usize;
+        REVERB_TYPES[ui % REVERB_TYPES.len()]
+    }
+}
+
+/// The parameter set an algorithm shows, by leaf index. Leaf 4 is
+/// Envelope and leaf 5 is Gated in both generations; leaf 6 is Space
+/// in the 15-name generation and Classic in the 7-name generation,
+/// with the same parameter set.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReverbKindClass {
+    Rooms,
+    Envelope,
+    Gated,
+    Space,
+}
+
+fn reverb_kind_class(kind: u8) -> ReverbKindClass {
+    match kind {
+        4 => ReverbKindClass::Envelope,
+        5 => ReverbKindClass::Gated,
+        6 => ReverbKindClass::Space,
+        _ => ReverbKindClass::Rooms,
+    }
 }
 
 const ECHO_TYPES: [&str; 3] = ["Stereo Echo", "Stereo Cross", "Pong Echo"];
@@ -15649,6 +16455,7 @@ fn device_panel(state: &TotalControl) -> Element<'_, Message> {
                     arc_from_center: true,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -15949,7 +16756,7 @@ fn workspace_confirm_modal(state: &TotalControl) -> Element<'_, Message> {
 /// The top-bar Workspace menu.  The file dialogs use the remembered
 /// workspace folder, defaulting to the user's Documents directory.
 fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let text_size = theme::TEXT_DIALOG * scale;
     let item = |label: &'static str, message: Message| {
         iced::widget::button(strip::left_label_wide(label, text_size))
@@ -15987,17 +16794,17 @@ fn workspace_menu_layer(state: &TotalControl) -> Element<'_, Message> {
 }
 
 /// Whether the Control Room menu and settings are meaningful for the active
-/// backend. The UC and Babyface-classic Control Room paths are not mapped yet;
-/// keep them out of the UI until the host-side monitoring and Talkback writes
-/// are implemented. The mixer section uses the same capability gate.
+/// backend, gated on the dedicated Control Room capability.  A backend
+/// with no Control Room surface (Babyface-classic in TotalMix) keeps the
+/// menu and section out of the UI.
 fn control_room_available(state: &TotalControl) -> bool {
-    state.device.capabilities().talkback
+    state.device.capabilities().control_room
 }
 
 /// The top-bar Options menu.  Root groups the device audio configuration,
 /// app-level settings, Control Room settings and the Reset Mix submenu.
 fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let text_size = theme::TEXT_DIALOG * scale;
     let item = |label: String, message: Message, enabled: bool| {
         let button = iced::widget::button(strip::left_label_wide(label, text_size))
@@ -17305,7 +18112,7 @@ impl std::fmt::Display for NominalRate {
 /// The sidebar's current width on screen, open or folded.
 pub(crate) fn sidebar_px(state: &TotalControl) -> f32 {
     let logical = if state.sidebar_open {
-        state.sidebar_width
+        sidebar::DEFAULT_WIDTH
     } else {
         sidebar::COLLAPSED_WIDTH
     };
@@ -17693,6 +18500,7 @@ fn device_group(state: &TotalControl, label_w: f32) -> Element<'_, Message> {
             scale,
             (-5.0, pitch_slider_max(state)),
             internal,
+            state.modifiers,
             Message::PitchChanged,
             || Message::PitchChanged(0.0),
         );
@@ -18730,26 +19538,53 @@ fn header3(label: &str, scale: f32) -> Element<'static, Message> {
 /// Widget id of the page scrollable, used to restore its saved offset.
 const WORKSPACE_SCROLL_ID: &str = "workspace-page";
 
+/// The page container's top padding. One name for every consumer:
+/// `page()` pads by it, and the FX/Control Room block's aligned tops
+/// in `mixer_view`/`quick_view` start from it, so the block and the
+/// page stay aligned by construction.
+const PAGE_TOP_PAD: f32 = theme::SPACE_LG;
+
 /// Wraps a view's body in the root background, filling the window, with a
 /// vertical scrollbar for when the stacked sections (or the matrix grid)
 /// don't fit the window height.
-fn page<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn page<'a>(body: impl Into<Element<'a, Message>>, right_pad: f32) -> Element<'a, Message> {
+    // One scroll area for the whole view.  A narrow window must not
+    // squeeze any row out of the layout: the three mixer rows scroll
+    // horizontally together, with the scrollbar at the bottom, and
+    // vertically when the content is taller than the window.
+    //
+    // Both built-in bars are hidden. A two-axis scrollable reserves
+    // no room for its bars (iced lays a `Both` scrollable out with
+    // zero bar padding), so a built-in horizontal bar would paint
+    // over the output row's bottom edge. Instead both bars are
+    // overlays drawn in `view_inner`: the vertical bar at the
+    // window's right edge, and the horizontal bar's track in the
+    // top `THIN_SCROLLBAR_WIDTH` of this container's always-present
+    // bottom padding — painted at every window size, its thumb
+    // only while the body is wider than the viewport. Content
+    // therefore never extends under either bar.
+    let direction = scrollable::Direction::Both {
+        vertical: theme::hidden_scrollbar(),
+        horizontal: theme::hidden_scrollbar(),
+    };
     mouse_area(
         container(
-            // One scroll area for the whole view.  A narrow window must not
-            // squeeze any row out of the layout: the three mixer rows scroll
-            // horizontally together, with the scrollbar at the bottom, and
-            // vertically when the content is taller than the window.
             scrollable(body)
                 .id(WORKSPACE_SCROLL_ID)
                 .on_scroll(|viewport| {
                     let offset = viewport.absolute_offset();
-                    Message::WorkspaceScrolled(offset.x, offset.y)
+                    let bounds = viewport.bounds();
+                    let content = viewport.content_bounds();
+                    Message::WorkspaceScrolled(
+                        offset.x,
+                        offset.y,
+                        bounds.width,
+                        content.width,
+                        bounds.height,
+                        content.height,
+                    )
                 })
-                .direction(scrollable::Direction::Both {
-                    vertical: theme::thin_scrollbar(),
-                    horizontal: theme::thin_scrollbar(),
-                })
+                .direction(direction)
                 .width(Length::Fill)
                 // Fill the window, not the content height: this keeps the
                 // horizontal scrollbar pinned to the bottom of the window
@@ -18758,7 +19593,12 @@ fn page<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
                 .style(theme::scrollable),
         )
         .style(theme::root)
-        .padding([theme::SPACE_LG, theme::SPACE_XL])
+        .padding(iced::Padding {
+            top: PAGE_TOP_PAD,
+            bottom: theme::SPACE_LG * 2.0,
+            left: theme::SPACE_XL,
+            right: right_pad,
+        })
         .width(Length::Fill)
         .height(Length::Fill),
     )
@@ -18799,26 +19639,11 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     ]
     .spacing(theme::SPACE_TIGHT);
 
-    // Secondary session tools: submix / clock. Scene save/load lives in
+    // Secondary session tool: the device picker. Scene save/load lives in
     // the sidebar's Snapshots panel (see `sidebar::snapshots_panel`'s own
     // comment); the slots are part of the current workspace.
     // Flat fields, like everything else in the bar: this was the bar's
     // only boxed element (a `chip`), and read as dropped into the corner.
-    let mut out_labels = state.display_pair_labels();
-    if state.tc_has_main {
-        out_labels.push("Main".to_string());
-    }
-    let out_labels_pick = out_labels.clone();
-    let display_to_internal = state.device.output_display_order();
-    let selected_pair_label = if state.show_main {
-        "Main".to_string()
-    } else {
-        state
-            .pair_labels()
-            .get(state.sel_out)
-            .cloned()
-            .unwrap_or_default()
-    };
     let current_target = state
         .device_target
         .clone()
@@ -18896,8 +19721,8 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     },)
     .style(theme::pick_list)
     .menu_style(theme::menu)
-    .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-    .text_size(theme::TEXT_MD * scale);
+    .padding([theme::SPACE_SM * menu_scale(state), theme::SPACE_MD * menu_scale(state)])
+    .text_size(theme::TEXT_MD * menu_scale(state));
     // A present-but-incompatible unit is flagged; hovering explains why.
     let picker: Element<'_, Message> = if current_incompatible {
         crate::widgets::strip::hint(picker, "incompatible driver", scale)
@@ -18912,38 +19737,8 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     ]
     .spacing(theme::SPACE_SM * scale)
     .align_y(iced::Alignment::Center);
-    // Free routing has no selected submix, so the selector is meaningless
-    // there (GUI spec 8.1).
-    if state.routing_mode == RoutingMode::Submix {
-        session = session
-            .push(
-                text("Submix")
-                    .color(theme::text_sec())
-                    .size(theme::TEXT_XS * scale),
-            )
-            .push(
-                pick_list(
-                    out_labels,
-                    Some(selected_pair_label.clone()),
-                    move |label| {
-                        if label == "Main" {
-                            return Message::SelectMainSubmix(true);
-                        }
-                        let display = out_labels_pick
-                            .iter()
-                            .position(|l| *l == label)
-                            .unwrap_or(0);
-                        Message::SelectOutput(
-                            display_to_internal.get(display).copied().unwrap_or(display),
-                        )
-                    },
-                )
-                .style(theme::pick_list)
-                .menu_style(theme::menu)
-                .padding([theme::SPACE_SM * scale, theme::SPACE_MD * scale])
-                .text_size(theme::TEXT_MD * scale),
-            );
-    }
+    // No submix selector in the bar: the selected submix is chosen on
+    // the output strips themselves (their bottom label), in every view.
 
     // The knob/T mark without its tile, beside the wordmark and sized off
     // the wordmark's own height. A missing asset just falls back to the
@@ -19026,7 +19821,7 @@ fn top_bar(state: &TotalControl) -> Element<'_, Message> {
     .spacing(theme::SPACE_XXL)
     .align_y(iced::Alignment::Center);
 
-    // The session chip hugs its own content (Submix + Clock) at the right
+    // The session chip hugs its own content (the device picker) at the right
     // edge: it used to be stretched across `FillPortion(20)` inside a
     // scrollable, which painted a mostly-empty recessed pill across the
     // middle of the window. Content-sized, it reads as the bar's
@@ -19087,12 +19882,12 @@ fn output_meter_available(state: &TotalControl, out_idx: usize) -> bool {
 /// inline in `mixer_view`'s three loops; factored out so `quick_view` can
 /// render the exact same strip (just at a bigger `scale`) without a fourth
 /// copy of it.
-/// The colour a strip's fader cap carries.  The temporary fader group wins
-/// while it exists, then the group being edited (so the membership shows
-/// while it is built), then the first stored group whose fader link is
-/// engaged.
+/// The colour a strip's fader cap carries.  The membership being
+/// built shows live while it is edited; otherwise an engaged stored
+/// group outranks the temporary (shift-click) group — on a channel in
+/// both, the stored tint replaces the gold.  The temporary group
+/// tints only while it is ganged.
 fn fader_group_mark(state: &TotalControl, cid: ChannelId) -> Option<Color> {
-    // The membership being built shows live, even over a temporary group.
     if let Some(edit) = &state.group_edit {
         if let Some((group, sidebar::GroupLink::Fader)) = edit.target {
             if edit.pending.contains(&cid) {
@@ -19100,15 +19895,21 @@ fn fader_group_mark(state: &TotalControl, cid: ChannelId) -> Option<Color> {
             }
         }
     }
-    if temporary_group_contains(state, cid) {
-        return Some(theme::group_temporary());
-    }
-    state
+    if let Some(stored) = state
         .groups
         .iter()
         .enumerate()
-        .find(|(_, g)| g.fader_linked && g.members.contains(&cid))
+        .find(|(_, g)| {
+            g.fader_linked && g.members(sidebar::GroupLink::Fader).contains(&cid)
+        })
         .map(|(i, _)| theme::group_fader(i))
+    {
+        return Some(stored);
+    }
+    if temporary_group_contains(state, cid) {
+        return Some(theme::group_temporary());
+    }
+    None
 }
 
 fn strip_params<'a>(
@@ -19196,6 +19997,10 @@ fn strip_params<'a>(
             .group_edit
             .as_ref()
             .is_some_and(|edit| edit.target.is_some()),
+        fader_cap_only: state.group_edit.as_ref().is_some_and(|edit| {
+            edit.target
+                .is_some_and(|(_, link)| link == sidebar::GroupLink::Fader)
+        }),
         has_48v: false,
         has_pad: false,
         has_instrument: false,
@@ -19239,6 +20044,13 @@ fn strip_params<'a>(
         solo_armed: false,
 
         cue: false,
+        cue_supported: false,
+        mute_group: None,
+        mute_group_on: false,
+        mute_draft: None,
+        solo_group: None,
+        solo_group_on: false,
+        solo_draft: None,
         speaker_b_link: None,
         default_vol: 1.0,
         editing: state.editing == Some(cid),
@@ -19347,7 +20159,7 @@ fn strip_params<'a>(
                 active_surface: true,
                 vol: volume * trim_factor(ch.trim),
                 pan,
-                mono_placeholder: !linked && submix_is_mono(state),
+                mono_placeholder: !linked && bound_output_is_mono(state, output_idx),
                 meter: state
                     .input_meters
                     .get(i)
@@ -19458,7 +20270,7 @@ fn strip_params<'a>(
                 active_surface: true,
                 vol: volume * trim_factor(ch.trim),
                 pan,
-                mono_placeholder: !linked && submix_is_mono(state),
+                mono_placeholder: !linked && bound_output_is_mono(state, output_idx),
                 has_trim: true,
                 trim: ch.trim,
                 trim_tip: trim_tip(ch.trim),
@@ -19500,9 +20312,10 @@ fn strip_params<'a>(
                 ch.volume
             };
             // The UCX stores balance in its own register (`NN01`), so the
-            // knob must read that; the UC derives it from the two volumes.
-            let balance_register =
-                state.device.output_balance_supported() && !state.device.is_uc_model();
+            // knob must read that; the UC and the Babyface-classic derive
+            // it from the two volumes.
+            let balance_register = state.device.output_balance_supported()
+                && !state.device.is_derived_balance_model();
             let pan: i8 = if balance_register {
                 ch.balance
             } else if linked && state.device.output_balance_supported() {
@@ -19559,6 +20372,7 @@ fn strip_params<'a>(
                 solo: ch.solo,
 
                 cue: ch.cue,
+                cue_supported: state.device.capabilities().cue,
                 // The assigned Speaker B monitor (Assign slot 1) shows LINK
                 // ganged to Main instead of CUE.
                 speaker_b_link: (state.assign.get(1).copied().flatten() == Some(i / 2))
@@ -19609,47 +20423,152 @@ fn apply_pending_resize(state: &mut TotalControl) {
 
 // ── Scale: initial zoom, fit, sidebar ────────────────────────────
 
-/// The smallest window the app opens at (logical px). Width: a strip row at
-/// the minimum zoom plus the always-visible right sidebar and the top bar's
-/// tools; height: one row of strips under the top bar (the rest scrolls).
-/// It was 960x600, a round number rather than a measured one, and it kept a
-/// window that fits everything at 80 % from being any smaller.
-pub(crate) const MIN_WINDOW: (f32, f32) = (640.0, 420.0);
+/// The smallest window the app opens at (logical px). Width: the
+/// Control Room section (the FX block width) plus the always-visible
+/// right sidebar and the margins, so the Control Room never
+/// disappears: it is the last thing the shrinking window gives up,
+/// and below this width nothing shrinks further. Height: one row of
+/// strips under the top bar (the rest scrolls). It was 960x600, a
+/// round number rather than a measured one, and it kept a window
+/// that fits everything at 80 % from being any smaller.
+pub(crate) const MIN_WINDOW: (f32, f32) = (368.0, 420.0);
 
-/// The sidebar scales with the zoom only up to this: it is a column of
-/// small controls, and at the strips' 175 % it was as wide as half a
-/// small window for no gain.
-const SIDEBAR_SCALE_MAX: f32 = 1.25;
-/// A starting zoom for a monitor of `height` logical pixels (the OS scale
-/// factor is already in it): 100 % at 1080p and below, more on bigger
-/// screens, where the 10-13 px text is small. Only used at the first
-/// launch; the user's choice is remembered after that.
-pub(crate) fn initial_zoom_for(height: f32) -> f32 {
-    if height >= 2000.0 {
-        1.5
-    } else if height >= 1300.0 {
-        1.25
-    } else if height >= 1100.0 {
-        1.1
-    } else {
-        theme::SCALE_DEFAULT
+/// The section-header line height at scale 1: the larger of its text
+/// box (`TEXT_MD` at the default 1.3 line height) and its 12 px tick
+/// block.
+const SECTION_HEADER_H: f32 = 17.0;
+
+/// The UI scale that makes the mixer fill `window_h` exactly: the
+/// scaled components (top bar, section headers, strip rows) grow with
+/// the scale, the gaps and page padding do not. Clamped to
+/// `SCALE_MIN..SCALE_MAX`; below the minimum full height the page
+/// scrolls vertically, above the maximum extra window height stays
+/// empty below the mixer.
+pub(crate) fn mixer_fit_scale(window_h: f32, row_mode: RowMode) -> f32 {
+    let (scaled_at_one, fixed) = match row_mode {
+        RowMode::Two => (
+            theme::TOP_BAR_H + 2.0 * SECTION_HEADER_H + 2.0 * strip::STRIP_H,
+            6.0 * theme::SPACE_LG,
+        ),
+        RowMode::Three | RowMode::Auto => (
+            theme::TOP_BAR_H + 3.0 * SECTION_HEADER_H + 3.0 * strip::STRIP_H,
+            8.0 * theme::SPACE_LG,
+        ),
+    };
+    ((window_h - fixed) / scaled_at_one).clamp(theme::SCALE_MIN, theme::SCALE_MAX)
+}
+
+/// The scale the sidebar draws at: its own independent zoom, changed
+/// only by Ctrl+wheel over the sidebar, never by a window resize.
+pub(crate) fn sidebar_scale(state: &TotalControl) -> f32 {
+    state.sidebar_zoom
+}
+
+/// The scale menus draw at: the fit scale without any Ctrl+wheel
+/// factor. Menus neither grow nor shrink with wheel zoom; they still
+/// follow the window-fit scale. A user font setting replaces this
+/// derivation later.
+pub(crate) fn menu_scale(state: &TotalControl) -> f32 {
+    match state.window_size {
+        Some((_, h)) if h > 0.0 => mixer_fit_scale(h, state.row_mode),
+        _ => theme::SCALE_DEFAULT,
     }
 }
 
-/// The scale the sidebar draws at: the zoom, capped (`SIDEBAR_SCALE_MAX`).
-pub(crate) fn sidebar_scale(state: &TotalControl) -> f32 {
-    state.ui_scale.min(SIDEBAR_SCALE_MAX)
+/// Whether the Control key is physically down right now, asked from
+/// the X server. Wheel events reach an unfocused window, but modifier
+/// events only reach the focused one, so the tracked modifier state
+/// cannot observe a Ctrl press made while another app is focused.
+/// XWayland's keymap reflects the physical keys. `false` when no X
+/// server answers; the tracked state remains the fallback.
+#[cfg(target_os = "linux")]
+fn x11_ctrl_down() -> bool {
+    use x11rb::protocol::xproto::ConnectionExt;
+    struct X11Keys {
+        conn: x11rb::rust_connection::RustConnection,
+        control: Vec<u8>,
+    }
+    static CELL: std::sync::OnceLock<std::sync::Mutex<Option<X11Keys>>> =
+        std::sync::OnceLock::new();
+    let cell = CELL.get_or_init(|| {
+        let init = (|| {
+            let (conn, _) = x11rb::rust_connection::RustConnection::connect(None)
+                .or_else(|_| x11rb::rust_connection::RustConnection::connect(Some(":0")))
+                .ok()?;
+            let mapping = conn.get_modifier_mapping().ok()?.reply().ok()?;
+            let per = mapping.keycodes_per_modifier() as usize;
+            if per == 0 || mapping.keycodes.len() < 3 * per {
+                return None;
+            }
+            // Modifier index 2 is Control (Shift, Lock, Control, ...).
+            let control = mapping.keycodes[2 * per..3 * per]
+                .iter()
+                .copied()
+                .filter(|kc| *kc != 0)
+                .collect();
+            Some(X11Keys { conn, control })
+        })();
+        std::sync::Mutex::new(init)
+    });
+    let Ok(mut guard) = cell.lock() else {
+        return false;
+    };
+    let Some(keys) = guard.as_mut() else {
+        return false;
+    };
+    let Ok(cookie) = x11rb::protocol::xproto::ConnectionExt::query_keymap(&keys.conn) else {
+        return false;
+    };
+    let Ok(reply) = cookie.reply() else {
+        return false;
+    };
+    keys.control
+        .iter()
+        .any(|kc| reply.keys[(kc / 8) as usize] >> (kc % 8) & 1 == 1)
 }
 
-/// How much one zoom step changes `ui_scale` (a Ctrl+molette notch, or one
-/// Ctrl+= / Ctrl+- press). The scale is decoupled from window size — fixed
-/// geometry, rows and pages scroll — so this is the only thing that moves it.
-const ZOOM_STEP: f32 = 0.1;
+#[cfg(not(target_os = "linux"))]
+fn x11_ctrl_down() -> bool {
+    false
+}
 
-/// Moves `ui_scale` by `delta`, clamped to the manual-zoom range
-/// (`SCALE_MIN`..`SCALE_MAX`). `ZoomReset` sets `SCALE_DEFAULT` directly.
-fn zoom(state: &mut TotalControl, delta: f32) {
-    state.ui_scale = (state.ui_scale + delta).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+/// One Ctrl+wheel step, with the Ctrl state passed in explicitly so
+/// tests do not depend on the physical keyboard. Over the sidebar it
+/// zooms the sidebar only; elsewhere it zooms the mixer from its fit
+/// size. The mixer factor floors at 1, so zooming out stops at the
+/// fit size and the vertical fill holds.
+fn apply_wheel_zoom(state: &mut TotalControl, y: f32, ctrl: bool) {
+    if !ctrl {
+        return;
+    }
+    if state.sidebar_hovered {
+        let zoom = if y > 0.0 {
+            state.sidebar_zoom * 1.05
+        } else {
+            state.sidebar_zoom / 1.05
+        };
+        state.sidebar_zoom = zoom.clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+    } else {
+        let factor = if y > 0.0 {
+            state.zoom_factor * 1.05
+        } else {
+            state.zoom_factor / 1.05
+        };
+        state.zoom_factor = factor.clamp(1.0, 3.0);
+        if let Some((_, h)) = state.window_size {
+            if h > 0.0 {
+                let fit = mixer_fit_scale(h, state.row_mode);
+                state.ui_scale =
+                    (fit * state.zoom_factor).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+            }
+        }
+    }
+}
+
+/// Unfocused-wheel diagnostics, on with `TOTALCONTROL_LOG_WHEEL=1`.
+fn log_wheel() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TOTALCONTROL_LOG_WHEEL").is_some())
 }
 
 /// A strip's on-screen width at the current zoom, matching whatever
@@ -19693,6 +20612,17 @@ fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
 /// split output pair, or a backend that lays outputs out one channel per bus.
 fn submix_is_mono(state: &TotalControl) -> bool {
     state.device.outputs_one_per_pair() || selected_output_block(state).is_some()
+}
+
+/// Whether a strip's bound target pair is a single mono bus.  The Main
+/// display row is a stereo row (max/mean over routed sends), so it is
+/// never mono.  Free mode follows the channel's own target, not the
+/// global selection.
+fn bound_output_is_mono(state: &TotalControl, pair: usize) -> bool {
+    if pair == totalcontrol_link::addressing::MAIN_PAIR {
+        return false;
+    }
+    state.device.outputs_one_per_pair() || !state.device.output_linked(pair)
 }
 
 /// The selected mono output block, when `out` is the current send and the
@@ -19849,14 +20779,6 @@ fn fx_slot(state: &TotalControl, now: Instant) -> Option<f32> {
         }
         None => state.show_fx_panel.then_some(FX_W * state.ui_scale),
     }
-}
-
-/// How much of the main area the FX column reserves. It grows to the
-/// column's full extent while the mixer has slack, stays pinned at the
-/// mixer's natural width while the column slides over it, and reaches zero
-/// once the mixer itself has to scroll.
-fn fx_reserve(main_space: f32, natural_width: f32, fx_extent: f32) -> f32 {
-    (main_space - natural_width).clamp(0.0, fx_extent)
 }
 
 /// Route is rendered as a Stack overlay, so its row needs the strip's
@@ -20211,6 +21133,7 @@ fn settings_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::PHANTOM),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale,
@@ -20405,6 +21328,7 @@ fn settings_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers: p.modifiers,
                     scale,
@@ -20429,8 +21353,9 @@ fn settings_popover(
         });
         col = col.push(settings_slot(gain, SETTINGS_ROW_KNOB, scale));
 
-        // Row 6 — width.  A mono input pair has no stereo image to widen.
-        let is_stereo = idx >= 4 || p.stereo_linked;
+        // Row 6 — width.  A mono input pair has no stereo image to widen;
+        // the device rejects width on unlinked inputs.
+        let is_stereo = p.stereo_linked;
         let width_knob = (caps.channel_width && is_stereo).then(|| {
             let modifiers = state.modifiers;
             let value = state.device.inputs()[idx].width;
@@ -20448,6 +21373,7 @@ fn settings_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -20557,6 +21483,7 @@ fn settings_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::PHANTOM),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale,
@@ -20689,6 +21616,7 @@ fn settings_popover(
                 arc_from_center: false,
                 level_arc_color: Some(theme::PHANTOM),
                 interactive: true,
+                wheel_step: None,
                 log_scale: false,
                 modifiers,
                 scale,
@@ -20772,7 +21700,10 @@ fn settings_popover(
     } else {
         state.device.outputs().get(out).is_some_and(|o| o.talkback)
     };
-    let talkback = caps.talkback.then(|| {
+    // The Talkback receive row stays empty on Control Room channels.
+    let is_control_room =
+        state.assign.iter().flatten().any(|pair| *pair == out / 2);
+    let talkback = (caps.talkback && !is_control_room).then(|| {
         hint(
             button(strip::centered_label("talkback", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
@@ -20844,6 +21775,7 @@ fn dynamics_popover(
             arc_from_center: range.0 < 0.0,
             level_arc_color: Some(colour),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale: ds,
@@ -21157,7 +22089,7 @@ fn dynamics_popover(
     )
 }
 
-/// The Trim flyout's content: a single knob, -65..+6 dB on the fader's
+/// The Trim flyout's content: a single knob, -65..0 dB on the fader's
 /// own master curve (see `RmeDevice::set_trim`). Every hardware input
 /// gets this trigger (`StripParams::has_trim`, unconditional — unlike
 /// Gain, which is Mic/Instrument-only), so unlike `eq_popover` there's
@@ -21188,6 +22120,7 @@ fn trim_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::text_primary()),
             interactive: true,
+            wheel_step: None,
             log_scale: false,
             modifiers,
             scale,
@@ -21353,6 +22286,7 @@ fn eq_popover(
                     arc_from_center: true,
                     level_arc_color: Some(theme::eq_band()[band]),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
@@ -21386,6 +22320,7 @@ fn eq_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: true,
                     modifiers,
                     scale: eq_scale,
@@ -21419,6 +22354,7 @@ fn eq_popover(
                     arc_from_center: false,
                     level_arc_color: Some(theme::text_primary()),
                     interactive: true,
+                    wheel_step: None,
                     log_scale: false,
                     modifiers,
                     scale: eq_scale,
@@ -21488,6 +22424,7 @@ fn eq_popover(
             arc_from_center: false,
             level_arc_color: Some(theme::text_primary()),
             interactive: true,
+            wheel_step: None,
             log_scale: true,
             modifiers,
             scale: eq_scale,
@@ -21609,17 +22546,20 @@ const FX_HEADER_H: f32 = 36.0;
 const FX_TYPE_H: f32 = 31.5;
 /// Reverb controls: three rows of two knob columns plus the volume fader,
 /// which spans the first two rows.
-const FX_REV_CONTROLS_H: f32 = 247.5;
+const FX_REV_CONTROLS_H: f32 = 208.0;
 /// The Reverb panel's tail. This is the type-specific parameter band:
 /// `Envelope` puts attack, hold and release here, `Gated` hold and release,
 /// the Space types reverb time and high damp. It stays reserved and empty
 /// until those registers are known (`docs/work/UCX-OPEN-ITEMS.md`).
 const FX_REV_TAIL_H: f32 = 98.0;
-/// Echo controls: four rows plus the high-cut picker.
-const FX_ECHO_CONTROLS_H: f32 = 360.0;
-/// Row pitch: 70 px at RME scale. Each row owns a whole pitch, so the
-/// rhythm holds whatever the label's font metrics turn out to be.
-const FX_ROW_H: f32 = 78.75;
+/// Echo controls: delay, delay BPM, feedback, high-cut picker, width,
+/// plus the volume fader column and the meter pair.
+const FX_ECHO_CONTROLS_H: f32 = 300.0;
+/// Row pitch, compressed from the RME 78.75 so both panels together
+/// fit the two-row sources height with no scrolling. Each row owns a
+/// whole pitch, so the rhythm holds whatever the label's font metrics
+/// turn out to be.
+const FX_ROW_H: f32 = 68.0;
 /// FX knobs use the house knob size — the same 42 px face as a channel's
 /// balance knob. They are only scaled down where a row needs more of them
 /// than the width holds.
@@ -21629,29 +22569,66 @@ const FX_KNOB: f32 = 1.0;
 const FX_KNOBS_W: f32 = 120.0;
 const FX_FADER_W: f32 = 56.0;
 
-fn fx_column(state: &TotalControl, width: f32) -> Element<'_, Message> {
+/// The FX column's height at `scale`: exactly two strip rows with
+/// their section headers and gaps, in every row mode. In three-row
+/// mode that is the sources area (hardware inputs over software
+/// playback), so the column ends above the hardware-outputs row. In
+/// two-row mode it is the whole mixer height (sources over outputs),
+/// so the column always spans two strips and nothing below it shows.
+fn fx_panel_height(scale: f32) -> f32 {
+    2.0 * SECTION_HEADER_H * scale + 2.0 * strip::STRIP_H * scale + 3.0 * theme::SPACE_LG
+}
+
+/// The empty height left inside the FX column at `scale` once both
+/// panels take their measured bands. The echo band absorbs it, so the
+/// echo panel's bottom edge lands exactly on the column's bottom:
+/// no slack, and no grey area below the panel.
+fn fx_echo_fill(scale: f32) -> f32 {
+    let content = (2.0 * (FX_HEADER_H + FX_TYPE_H)
+        + FX_REV_CONTROLS_H
+        + FX_REV_TAIL_H
+        + FX_ECHO_CONTROLS_H
+        + theme::SPACE_SM)
+        * scale;
+    (fx_panel_height(scale) - content).max(0.0)
+}
+
+fn fx_column(state: &TotalControl, width: f32, top_offset: f32) -> Element<'_, Message> {
     let scale = state.ui_scale;
     let full = FX_W * scale;
+    let panel_h = fx_panel_height(scale) + theme::SPACE_MD * scale;
     let body = column![reverb_panel(state, scale), echo_panel(state, scale)]
         .spacing(theme::SPACE_SM * scale);
-    // The two panels together are 840 px tall, short enough for the default
-    // window; the scrollable is the safety net for a squeezed one.
+    // The two panels together fill the two-strip height (the echo
+    // band absorbs the remainder); the scrollable is the safety net.
     let column = container(
         scrollable(body)
-            .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+            // No visible bar here: the FX column's right edge is
+            // where the mixer page's overlay vertical bar stands,
+            // and two adjacent bars read as one broken bar (both
+            // brighten on hover). The column still wheel-scrolls;
+            // the overlay bar is the one visible vertical bar.
+            .direction(scrollable::Direction::Vertical(theme::hidden_scrollbar()))
             .style(theme::scrollable)
             .width(Length::Fixed(full))
             .height(Length::Fill),
     )
     .width(Length::Fixed(full))
-    .height(Length::Fill)
+    .height(Length::Fixed(panel_h))
     .padding(iced::Padding {
         top: theme::SPACE_MD * scale,
         ..iced::Padding::ZERO
     });
+    // The column ends at the panel bottom: nothing extends below it
+    // into the outputs row (in overlay placement the wrapper below
+    // carries the root background only behind this height).
     container(column)
         .width(Length::Fixed(width.max(0.0)))
-        .height(Length::Fill)
+        .height(Length::Fixed(top_offset + panel_h))
+        .padding(iced::Padding {
+            top: top_offset,
+            ..iced::Padding::ZERO
+        })
         .clip(true)
         .into()
 }
@@ -21770,6 +22747,31 @@ fn fx_type_row(picker: Element<'static, Message>, scale: f32) -> Element<'static
 /// two function pointers build the bus message, so Reverb and Echo share
 /// this instead of keeping a copy each.
 #[allow(clippy::too_many_arguments)]
+/// A frequency readout in kHz when it reaches four digits: `18000`
+/// reads `18k`, `11900` reads `11.9k`.
+fn fx_hz_label(hz: f32) -> String {
+    if hz >= 1000.0 {
+        let k = hz / 1000.0;
+        if (k * 10.0).fract() == 0.0 {
+            format!("{}k", k.round() as i32)
+        } else {
+            format!("{k:.1}k")
+        }
+    } else {
+        format!("{}", hz.round() as i32)
+    }
+}
+
+/// FX width readout, TotalMix's own format: two decimals, an explicit
+/// `+` above zero, no sign at zero (`+0.60`, `0.00`).
+fn fx_width_label(v: f32) -> String {
+    if v > 0.0 {
+        format!("+{v:.2}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
 fn fx_knob_cell<'a, T: Copy + 'static>(
     label: &'static str,
     value: f32,
@@ -21793,6 +22795,7 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
         arc_from_center: range.0 < 0.0,
         level_arc_color: Some(colour),
         interactive: true,
+        wheel_step: None,
         log_scale: log,
         modifiers,
         scale: FX_KNOB * scale,
@@ -21824,93 +22827,42 @@ fn fx_knob_cell<'a, T: Copy + 'static>(
     .into()
 }
 
-fn fx_delay_cell(
-    echo: Echo,
-    scale: f32,
-    modifiers: iced::keyboard::Modifiers,
-) -> Element<'static, Message> {
-    let delay_s = echo.delay_ms as f32 / 1000.0;
-    let bpm = 60_000.0 / echo.delay_ms.max(1) as f32;
-    let knob = fx_knob_cell(
-        "delay time",
-        delay_s,
-        (0.01, 2.0),
-        format!("{delay_s:.2}"),
-        theme::KNOB_GREEN,
-        true,
-        0.6,
-        echo,
-        Message::EchoChanged,
-        |e, v| e.delay_ms = (v * 1000.0).round().clamp(10.0, 2_000.0) as u16,
-        modifiers,
-        scale,
-    );
-    iced::widget::stack![
-        container(knob).width(Length::Fill),
-        container(
-            text(format!("{bpm:.0}"))
-                .size(theme::TEXT_XS * scale)
-                .color(theme::text_sec())
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::Alignment::End)
-        .align_y(iced::Alignment::End)
-        .padding(iced::Padding {
-            right: theme::SPACE_TIGHT * scale,
-            bottom: 18.0 * scale,
-            ..iced::Padding::ZERO
-        }),
-    ]
-    .height(Length::Fixed(FX_ROW_H * scale))
-    .width(Length::Fill)
-    .into()
-}
-
 fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message> {
-    let bar_h = 230.0 * scale;
-    let bar_w = 14.0 * scale;
+    let bar_h = (FX_ECHO_CONTROLS_H - 44.0) * scale;
     let bus = state.meter_bus.clone();
-    let bar = move |i: usize| -> Element<'static, Message> {
-        // Service path: the canvas reads the shared bus at display rate.
-        // Direct path: keep the view-fed progress bar.
-        if let Some(bus) = &bus {
-            let side = if i == 0 {
-                fader::FxSide::In
-            } else {
-                fader::FxSide::Out
-            };
-            return fader::fx_meter(Some((bus.clone(), side)), bar_h, scale);
-        }
-        let meter = progress_bar(0.0..=1.0, state.fx_meters[i].frame().value)
-            .vertical()
-            .length(Length::Fixed(bar_h))
-            .girth(Length::Fixed(bar_w))
-            .style(theme::fx_meter);
-        if state.fx_overload[i] {
-            iced::widget::stack![
-                meter,
-                container(iced::widget::Space::new().height(Length::Fixed(4.0 * scale)))
-                    .width(Length::Fixed(bar_w))
-                    .style(theme::overload)
-            ]
-            .into()
-        } else {
-            meter.into()
-        }
+    // Service path: the canvas reads the shared bus at display rate.
+    // Direct path: the view-fed anim values captured at build.
+    let fallback = bus.is_none().then(|| {
+        (
+            [
+                state.fx_meters[0].frame().value,
+                state.fx_meters[1].frame().value,
+            ],
+            [
+                state.fx_meters[0].frame().peak,
+                state.fx_meters[1].frame().peak,
+            ],
+            state.fx_overload,
+        )
+    });
+    let bars = fader::fx_meter(bus, fallback, bar_h, scale);
+    // Captions centred over their bars, with the scale column between.
+    let bar_w = 14.0 * scale;
+    let mid_w = (fader::FX_METER_W - 2.0 * 14.0) * scale;
+    let caption = |label: &'static str| {
+        container(
+            text(label)
+                .size(theme::TEXT_XS * scale)
+                .color(theme::text_sec()),
+        )
+        .width(Length::Fixed(bar_w))
+        .align_x(iced::Alignment::Center)
     };
-    let bars = row![bar(0), bar(1)]
-        .spacing(theme::SPACE_SM * scale)
-        .align_y(iced::Alignment::End);
     let captions = row![
-        text("In")
-            .size(theme::TEXT_XS * scale)
-            .color(theme::text_sec()),
-        text("Out")
-            .size(theme::TEXT_XS * scale)
-            .color(theme::text_sec()),
-    ]
-    .spacing(theme::SPACE_MD * scale);
+        caption("In"),
+        iced::widget::Space::new().width(Length::Fixed(mid_w)),
+        caption("Out"),
+    ];
     container(
         column![
             text("FX")
@@ -22010,10 +22962,91 @@ fn fx_param_row<'a>(cells: Vec<Element<'a, Message>>, scale: f32) -> Element<'a,
         .into()
 }
 
+/// A vertical volume slider for an FX section, spanning the first
+/// two knob rows: track, then the dB value and `volume` caption below
+/// it, as in TotalMix. `db` is in -65..+6 dB; the fader runs on linear
+/// amplitude 0..2 like the strip FX fader, at the trim fader's smaller
+/// body scale. The channel is orange only while the effect is on.
+/// Double-click does nothing: knob-style reset does not apply here.
+fn fx_volume_slider<'a>(
+    db: f32,
+    on: bool,
+    colour: Color,
+    modifiers: iced::keyboard::Modifiers,
+    scale: f32,
+    on_change: impl Fn(f32) -> Message + 'static,
+) -> Element<'a, Message> {
+    let on_change: std::rc::Rc<dyn Fn(f32) -> Message> = std::rc::Rc::new(on_change);
+    // The wire descriptor range is -65..+6 dB (step 0.5); the
+    // slider bottom is -65, not -30.
+    let to_db = |v: f32| {
+        if v <= 0.0 {
+            -65.0
+        } else {
+            (20.0 * v.log10()).clamp(-65.0, 6.0)
+        }
+    };
+    let press = on_change.clone();
+    let drag = on_change.clone();
+    let slider = fader::fader(fader::Fader {
+        value: 10f32.powf(db / 20.0).clamp(0.0, 2.0),
+        range: (0.0, 2.0),
+        default_value: 1.0,
+        meter: fader::MeterFrame::still(0.0),
+        meter_available: false,
+        meter2: None,
+        meter2_available: false,
+        bus: None,
+        meter_trim: 0.0,
+        height: (2.0 * FX_ROW_H - 34.0) * scale,
+        top_inset: 0.0,
+        show_meter: false,
+        // The effect colour lights only while the effect is on; off
+        // rests in the muted secondary gray, like every thin fader.
+        fill: if on { colour } else { theme::text_sec() },
+        slot_w: fader::FX_SLOT_W,
+        meter_bg: if on {
+            theme::PHANTOM
+        } else {
+            theme::METER_WELL
+        },
+        reserved_right: 0.0,
+        columns: None,
+        modifiers,
+        scale: scale * fader::FX_FADER_SCALE,
+        show_track: true,
+        label: None,
+        label_color: theme::text_sec(),
+        compact_width: 26.0,
+        on_press: Box::new(move |v, _| press(to_db(v))),
+        on_drag: Box::new(move |v| drag(to_db(v))),
+        on_release: Box::new(|| Message::Tick),
+        on_reset: Box::new(|| Message::Tick),
+        on_select: None,
+        cap_tint: None,
+        click_selects: false,
+        cap_select_only: false,
+    });
+    column![
+        slider,
+        text(format!("{db:+.1}"))
+            .size(theme::TEXT_XS * scale)
+            .color(theme::text_sec()),
+        text("volume")
+            .size(theme::TEXT_XS * scale)
+            .color(theme::text_sec()),
+    ]
+    .spacing(theme::SPACE_TIGHT * scale)
+    .align_x(iced::Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
 fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let r = state.device.settings().reverb.unwrap_or_default();
     let modifiers = state.modifiers;
-    let colour = theme::KNOB_BLUE;
+    let colour = if r.on { theme::KNOB_BLUE } else { theme::FX_OFF_ARC };
+    let class = reverb_kind_class(r.kind);
 
     let header = fx_header_row(
         "reverb",
@@ -22021,15 +23054,28 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         Message::ReverbChanged(Reverb { on: !r.on, ..r }),
         scale,
     );
+    let fifteen_name = reverb_fifteen_name(state);
+    let type_names: Vec<String> = if fifteen_name {
+        REVERB_TYPES.iter().map(|n| n.to_string()).collect()
+    } else {
+        REVERB_TYPES_7.iter().map(|n| n.to_string()).collect()
+    };
     let type_row = fx_type_row(
         pick_list(
-            REVERB_TYPES
-                .iter()
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>(),
-            Some(reverb_type_name(r.kind).to_string()),
+            type_names,
+            Some(reverb_type_name(r.kind, fifteen_name).to_string()),
             move |name| {
-                let kind = REVERB_TYPES.iter().position(|n| *n == name).unwrap_or(0) as u8;
+                let kind = if fifteen_name {
+                    // Wire-order table: convert through the permutation.
+                    let ui = REVERB_TYPES.iter().position(|n| *n == name).unwrap_or(0) as u8;
+                    totalcontrol_core::presets::algorithm_wire_to_leaf_gen(ui, true)
+                } else {
+                    // Legacy table ids are leaf ids directly.
+                    REVERB_TYPES_7
+                        .iter()
+                        .position(|n| *n == name)
+                        .unwrap_or(0) as u8
+                };
                 Message::ReverbChanged(Reverb { kind, ..r })
             },
         )
@@ -22057,20 +23103,45 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             modifiers,
             scale,
         ),
-        fx_knob_cell(
-            "room scale",
-            r.room_scale,
-            (0.5, 3.0),
-            format!("{:.2}", r.room_scale),
-            colour,
-            false,
-            1.5,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.room_scale = v,
-            modifiers,
-            scale,
-        ),
+        // Room scale shows for the room algorithms. Envelope and
+        // Gated hide it and keep its slot. Space shows reverb time
+        // in its place.
+        match class {
+            ReverbKindClass::Rooms => fx_knob_cell(
+                "room scale",
+                r.room_scale,
+                (0.5, 3.0),
+                format!("{:.2}", r.room_scale),
+                colour,
+                false,
+                1.5,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.room_scale = v,
+                modifiers,
+                scale,
+            ),
+            ReverbKindClass::Space => fx_knob_cell(
+                "time",
+                r.reverb_time_ds as f32 / 10.0,
+                (0.1, 5.0),
+                format!("{:.1}", r.reverb_time_ds as f32 / 10.0),
+                colour,
+                false,
+                3.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.reverb_time_ds = (v * 10.0).round().clamp(1.0, 50.0) as u16,
+                modifiers,
+                scale,
+            ),
+            ReverbKindClass::Envelope | ReverbKindClass::Gated => container(
+                iced::widget::Space::new().height(Length::Fixed(FX_ROW_H * scale)),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(FX_ROW_H * scale))
+            .into(),
+        },
         scale,
     );
     let row2 = fx_row(
@@ -22088,20 +23159,38 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             modifiers,
             scale,
         ),
-        fx_knob_cell(
-            "high cut",
-            r.high_cut_hz as f32,
-            (5_000.0, 20_000.0),
-            format!("{}", r.high_cut_hz),
-            colour,
-            true,
-            11_900.0,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.high_cut_hz = v.round() as u16,
-            modifiers,
-            scale,
-        ),
+        // Space shows high damp in place of high cut.
+        if class == ReverbKindClass::Space {
+            fx_knob_cell(
+                "high damp",
+                r.high_damp_hz as f32,
+                (2_000.0, 20_000.0),
+                fx_hz_label(r.high_damp_hz as f32),
+                colour,
+                true,
+                18_000.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.high_damp_hz = v.round().clamp(2_000.0, 20_000.0) as u16,
+                modifiers,
+                scale,
+            )
+        } else {
+            fx_knob_cell(
+                "high cut",
+                r.high_cut_hz as f32,
+                (2_000.0, 20_000.0),
+                fx_hz_label(r.high_cut_hz as f32),
+                colour,
+                true,
+                11_900.0,
+                r,
+                Message::ReverbChanged,
+                |r, v| r.high_cut_hz = v.round() as u16,
+                modifiers,
+                scale,
+            )
+        },
         scale,
     );
     let row3 = fx_row(
@@ -22121,39 +23210,30 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         ),
         fx_knob_cell(
             "width",
-            r.width,
-            (0.0, 100.0),
-            format!("{:.0}", r.width),
+            r.width / 100.0,
+            (0.0, 1.0),
+            fx_width_label(r.width / 100.0),
             colour,
             false,
-            52.0,
+            0.6,
             r,
             Message::ReverbChanged,
-            |r, v| r.width = v,
+            |r, v| r.width = (v * 100.0).clamp(0.0, 100.0),
             modifiers,
             scale,
         ),
         scale,
     );
 
-    let volume = fx_row_one(
-        fx_knob_cell(
-            "volume",
-            r.volume_db,
-            (-30.0, 6.0),
-            format!("{:+.1}", r.volume_db),
-            colour,
-            false,
-            -15.8,
-            r,
-            Message::ReverbChanged,
-            |r, v| r.volume_db = v,
-            modifiers,
-            scale,
-        ),
+    let volume = fx_volume_slider(
+        r.volume_db,
+        r.on,
+        colour,
+        modifiers,
         scale,
+        move |db| Message::ReverbChanged(Reverb { volume_db: db, ..r }),
     );
-    let volume_column = column![iced::widget::Space::new().height(Length::Fill), volume]
+    let volume_column = column![volume]
         .height(Length::Fixed(FX_REV_CONTROLS_H * scale))
         .width(Length::Fill);
 
@@ -22169,11 +23249,11 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     );
 
     // The band under the knob rows carries the selected type's own
-    // parameters: Attack/Hold/Release for Envelope (`0x3c05..0x3c07`),
-    // Hold/Release for Gated, Reverb Time/High Damp for Space
-    // (`0x3c09`, `0x3c0a`).
-    let tail: Element<'static, Message> = match r.kind {
-        12 => fx_param_row(
+    // parameters: Attack/Hold/Release for Envelope (`0x3c05..0x3c07`)
+    // and Hold/Release for Gated. Space/Classic carries its time and
+    // high damp in the main rows instead, so its band stays empty.
+    let tail: Element<'static, Message> = match class {
+        ReverbKindClass::Envelope => fx_param_row(
             vec![
                 fx_knob_cell(
                     "attack",
@@ -22220,7 +23300,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             ],
             scale,
         ),
-        13 => fx_param_row(
+        ReverbKindClass::Gated => fx_param_row(
             vec![
                 fx_knob_cell(
                     "hold",
@@ -22253,39 +23333,6 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
             ],
             scale,
         ),
-        14 => fx_param_row(
-            vec![
-                fx_knob_cell(
-                    "reverb time",
-                    r.reverb_time_ds as f32 / 10.0,
-                    (0.1, 9.9),
-                    format!("{:.1}", r.reverb_time_ds as f32 / 10.0),
-                    colour,
-                    false,
-                    2.0,
-                    r,
-                    Message::ReverbChanged,
-                    |r, v| r.reverb_time_ds = (v * 10.0).round().clamp(1.0, 99.0) as u16,
-                    modifiers,
-                    scale,
-                ),
-                fx_knob_cell(
-                    "high damp",
-                    r.high_damp_hz as f32,
-                    (200.0, 20_000.0),
-                    format!("{}", r.high_damp_hz),
-                    colour,
-                    true,
-                    12_000.0,
-                    r,
-                    Message::ReverbChanged,
-                    |r, v| r.high_damp_hz = v.round().clamp(200.0, 20_000.0) as u16,
-                    modifiers,
-                    scale,
-                ),
-            ],
-            scale,
-        ),
         _ => container(iced::widget::Space::new())
             .height(Length::Fixed(FX_REV_TAIL_H * scale))
             .width(Length::Fill)
@@ -22306,7 +23353,7 @@ fn reverb_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let e = state.device.settings().echo.unwrap_or_default();
     let modifiers = state.modifiers;
-    let colour = theme::KNOB_GREEN;
+    let colour = if e.on { theme::KNOB_GREEN } else { theme::FX_OFF_ARC };
 
     let header = fx_header_row(
         "echo",
@@ -22333,7 +23380,46 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         scale,
     );
 
-    let row1 = fx_delay_cell(e, scale, modifiers);
+    // Delay time and its BPM equivalent are two knobs on one coupled
+    // parameter: either writes delay_ms, the only value the device
+    // knows. TotalMix couples them in its UI; here the GUI must, so
+    // both knobs read back from the same stored delay.
+    let delay_s = e.delay_ms as f32 / 1000.0;
+    let bpm = 60_000.0 / e.delay_ms.max(1) as f32;
+    let row1 = fx_row_one(
+        fx_knob_cell(
+            "delay time",
+            delay_s,
+            (0.2, 2.0),
+            format!("{delay_s:.2}"),
+            colour,
+            true,
+            0.6,
+            e,
+            Message::EchoChanged,
+            |e, v| e.delay_ms = (v * 1000.0).round().clamp(200.0, 2_000.0) as u16,
+            modifiers,
+            scale,
+        ),
+        scale,
+    );
+    let row_bpm = fx_row_one(
+        fx_knob_cell(
+            "delay bpm",
+            bpm,
+            (30.0, 300.0),
+            format!("{bpm:.0}"),
+            colour,
+            false,
+            100.0,
+            e,
+            Message::EchoChanged,
+            |e, v| e.delay_ms = (60_000.0 / v).round().clamp(200.0, 2_000.0) as u16,
+            modifiers,
+            scale,
+        ),
+        scale,
+    );
     let row2 = fx_row_one(
         fx_knob_cell(
             "feedback",
@@ -22354,15 +23440,15 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let row3 = fx_row_one(
         fx_knob_cell(
             "width",
-            e.width,
-            (0.0, 100.0),
-            format!("{:.0}", e.width),
+            e.width / 100.0,
+            (0.0, 1.0),
+            fx_width_label(e.width / 100.0),
             colour,
             false,
-            100.0,
+            0.6,
             e,
             Message::EchoChanged,
-            |e, v| e.width = v,
+            |e, v| e.width = (v * 100.0).clamp(0.0, 100.0),
             modifiers,
             scale,
         ),
@@ -22372,23 +23458,6 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .get(e.high_cut as usize)
         .copied()
         .unwrap_or("Off");
-    let row4 = fx_row_one(
-        fx_knob_cell(
-            "vol.",
-            e.volume_db,
-            (-30.0, 6.0),
-            format!("{:+.1}", e.volume_db),
-            colour,
-            false,
-            -10.0,
-            e,
-            Message::EchoChanged,
-            |e, v| e.volume_db = v,
-            modifiers,
-            scale,
-        ),
-        scale,
-    );
     let high_cut = container(
         row![
             text("HC")
@@ -22420,12 +23489,24 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     .align_x(iced::Alignment::Center)
     .padding([0.0, theme::SPACE_SM * scale]);
 
-    let knobs = column![row1, row2, row3, row4, high_cut]
+    // RME order in the knob column: delay, feedback, HC picker, width.
+    // The volume slider sits beside the first two rows; the FX meters
+    // keep the right-hand column.
+    let knobs = column![row1, row_bpm, row2, high_cut, row3]
         .spacing(0.0)
-        .width(Length::Fixed(100.0 * scale));
-    let meters = container(fx_meter_column(state, scale)).width(Length::Fixed(60.0 * scale));
+        .width(Length::Fixed(78.0 * scale));
+    let slider = container(fx_volume_slider(
+        e.volume_db,
+        e.on,
+        colour,
+        modifiers,
+        scale,
+        move |db| Message::EchoChanged(Echo { volume_db: db, ..e }),
+    ))
+    .width(Length::Fixed(32.0 * scale));
+    let meters = container(fx_meter_column(state, scale)).width(Length::Fixed(54.0 * scale));
     let controls = container(
-        row![knobs, meters]
+        row![knobs, slider, meters]
             .spacing(theme::SPACE_SM * scale)
             .padding(iced::Padding {
                 top: 4.0 * scale,
@@ -22434,7 +23515,7 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 bottom: 0.0,
             }),
     )
-    .height(Length::Fixed(FX_ECHO_CONTROLS_H * scale))
+    .height(Length::Fixed(FX_ECHO_CONTROLS_H * scale + fx_echo_fill(scale)))
     .width(Length::Fill)
     .style(theme::fx_controls);
 
@@ -22454,7 +23535,7 @@ fn echo_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// output list beside it. Opened by the `assign` button, closed by choosing
 /// an output or a click anywhere else.
 fn assign_menu_layer(state: &TotalControl) -> Element<'_, Message> {
-    let scale = state.ui_scale;
+    let scale = menu_scale(state);
     let gap = theme::SPACE_SM * scale;
     let bold = iced::Font {
         weight: iced::font::Weight::Bold,
@@ -22888,6 +23969,7 @@ fn control_room_panel(
     scale: f32,
     anim_now: std::time::Instant,
 ) -> Element<'_, Message> {
+    let caps = state.device.capabilities();
     let settings = state.device.settings();
     // Monitoring outputs that are assigned live here rather than in the
     // hardware-output row, renamed for their destination (manual 25.4:
@@ -23110,7 +24192,7 @@ fn control_room_panel(
                 // Speaker B switches between the assigned Main and Speaker B
                 // pairs, so it needs both, as in TotalMix. Without them the
                 // button stays visible but inert.
-                (state.device.is_uc_family()
+                (caps.speaker_b
                     && state.assign.get(MAIN_DEST).copied().flatten().is_some()
                     && state.assign.get(SPEAKER_B_DEST).copied().flatten().is_some())
                 .then_some(Message::SpeakerB(!settings.speaker_b)),
@@ -23132,12 +24214,14 @@ fn control_room_panel(
             slot(
                 "talkback",
                 theme::TEXT_MD,
-                state.talkback_on,
+                state.device.talkback_active().unwrap_or(state.talkback_on),
                 state
                     .device
                     .capabilities()
                     .talkback
-                    .then_some(Message::TalkbackChanged(!state.talkback_on)),
+                    .then_some(Message::TalkbackChanged(
+                        !state.device.talkback_active().unwrap_or(state.talkback_on),
+                    )),
             ),
             slot(
                 "ext. input",
@@ -23239,14 +24323,18 @@ fn choice_index(choices: &[String], label: &str) -> Option<usize> {
         .and_then(|index| index.checked_sub(1))
 }
 
-fn db_control(value: f32, on_change: fn(f32) -> Message, scale: f32) -> Element<'static, Message> {
+fn db_control(
+    value: f32,
+    on_change: fn(f32) -> Message,
+    scale: f32,
+    ctrl_held: bool,
+) -> Element<'static, Message> {
     let wheel = move |delta: iced::mouse::ScrollDelta| {
-        let dy = match delta {
+        let steps = match delta {
             iced::mouse::ScrollDelta::Lines { y, .. } => y,
-            iced::mouse::ScrollDelta::Pixels { y, .. } => y,
+            iced::mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
         };
-        let step = if dy >= 0.0 { 0.5 } else { -0.5 };
-        on_change(round_half_db(value + step))
+        on_change(round_half_db(value + 0.5 * steps))
     };
     let row = row![
         slider(-65.0..=0.0, value, move |v| on_change(round_half_db(v)))
@@ -23261,14 +24349,16 @@ fn db_control(value: f32, on_change: fn(f32) -> Message, scale: f32) -> Element<
     ]
     .spacing(theme::SPACE_MD * scale)
     .align_y(iced::Alignment::Center);
-    // The whole row, including its vertical padding, is the wheel target.
-    mouse_area(
-        container(row)
-            .padding([theme::SPACE_SM * scale, 0.0])
-            .width(Length::Fill),
-    )
-    .on_scroll(wheel)
-    .into()
+    // The whole row, including its vertical padding, is the wheel
+    // target — except while Ctrl is held: Ctrl+wheel zooms the UI.
+    let row = container(row)
+        .padding([theme::SPACE_SM * scale, 0.0])
+        .width(Length::Fill);
+    if ctrl_held {
+        row.into()
+    } else {
+        mouse_area(row).on_scroll(wheel).into()
+    }
 }
 
 /// The Control Room Settings dialog. It edits a draft only; the live
@@ -23360,7 +24450,8 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
             db_control(
                 draft.talkback_dim_db,
                 Message::ControlRoomTalkbackDim,
-                scale
+                scale,
+                state.modifiers.control(),
             ),
         ),
         section("LISTENBACK"),
@@ -23371,16 +24462,27 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
                 draft.listenback_dim_db,
                 Message::ControlRoomListenbackDim,
                 scale,
+                state.modifiers.control(),
             ),
         ),
         section("MAIN OUT"),
         row_with(
             "Recall",
-            db_control(draft.recall_db, Message::ControlRoomRecallDb, scale),
+            db_control(
+                draft.recall_db,
+                Message::ControlRoomRecallDb,
+                scale,
+                state.modifiers.control(),
+            ),
         ),
         row_with(
             "Dim",
-            db_control(draft.main_dim_db, Message::ControlRoomMainDim, scale),
+            db_control(
+                draft.main_dim_db,
+                Message::ControlRoomMainDim,
+                scale,
+                state.modifiers.control(),
+            ),
         ),
         row_with("External Input", ext_pick.into()),
         row_with(
@@ -23389,6 +24491,7 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
                 draft.external_gain_db,
                 Message::ControlRoomExternalGain,
                 scale,
+                state.modifiers.control(),
             ),
         ),
         section("SOLO / PFL MODE"),
@@ -23450,7 +24553,10 @@ fn control_room_settings_panel(state: &TotalControl) -> Element<'_, Message> {
     )
 }
 
-fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Message>, bool) {
+fn mixer_view(
+    state: &TotalControl,
+    fx_width: Option<f32>,
+) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
     // Snapshot once for all three inline-panel width tweens.
     let anim_now = Instant::now();
     // Grouped by pair, TotalMix-style: a linked pair (the default) shows
@@ -23832,74 +24938,72 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
     // after the last output strip.
     let scale = state.ui_scale;
     let cr_w = control_room_visual_width(state, scale, anim_now);
-    let natural_out = if control_room_available(state) {
-        out_width + theme::SPACE_MD + cr_w
-    } else {
-        out_width
-    };
-    let natural_width = input_width.max(pb_width).max(natural_out);
     let side = sidebar_px(state);
-    let main_space = state.window_width - side - 2.0 * theme::SPACE_XL * scale;
     let fx_panel = fx_width.unwrap_or(0.0);
     let fx_open = fx_width.is_some() && state.device.capabilities().fx && fx_panel > 0.5;
-    let fx_extent = fx_panel + theme::SPACE_MD * scale;
-    // The reserve shrinks continuously once the mixer reaches its natural
-    // width. The Control Room therefore keeps its position while the FX
-    // column starts covering it, instead of jumping to the right when the
-    // layout switches from a sibling column to an overlay.
-    let reserve = if fx_open {
-        fx_reserve(main_space, natural_width, fx_extent)
+    let fx_two_rows = matches!(state.row_mode, RowMode::Two);
+    // The fixed right block beside the scrolling strips: the FX
+    // column with the Control Room in its output row (under the FX
+    // column in three-row mode, against its left edge in two-row
+    // mode, where the FX column spans the full height). The block
+    // never scrolls horizontally and never overlaps itself; the
+    // strips slide under it when the window is too narrow for both.
+    let cr_in_block = control_room_available(state);
+    // The FX column's showing width reserves beside the strips
+    // (see `block_reserve_w` below). The block element itself keeps
+    // a constant width while the Control Room shows — the FX width
+    // and the Control Room width, whichever is wider — so the FX
+    // column slides over it instead of resizing it.
+    let fx_reserve_w = if fx_open { fx_panel } else { 0.0 };
+    let fx_block_w = if cr_in_block {
+        // Constant while the Control Room shows: the FX column slides
+        // over the block instead of resizing it (see fx_cr_block).
+        // In two-row mode the Control Room stands against the FX
+        // column's left edge, so the block is both widths summed.
+        if fx_two_rows {
+            cr_w + FX_W * scale
+        } else {
+            (FX_W * scale).max(cr_w)
+        }
+    } else if fx_open {
+        fx_panel
     } else {
         0.0
     };
-    let available = main_space - reserve;
-    let fx_overlay = fx_open && reserve < fx_extent;
-    // The Hardware Outputs indicator marks only the channel strips themselves.
-    // The row below is widened to `available.max(cr_w)` so the Control Room can
-    // overlap it, but the indicator must not stretch into that overlap.
-    let hw_out_width = out_width;
-    let out_row: Element<'_, Message> = if control_room_available(state) {
-        // The Control Room keeps the right edge.  When the row cannot hold
-        // both, it covers the right-hand output strips instead of widening
-        // the page and pushing itself out of view.
-        out_width = available.max(cr_w);
-        // The strips are the row; the Control Room rides above them, pinned
-        // to the right edge, so a slideout widening the panel eats into the
-        // channel row instead of pushing it.
-        let row = iced::widget::Stack::new()
-            .push(
-                row![out_strips]
-                    .width(Length::Fixed(out_width))
-                    .height(Length::Fixed(strip::STRIP_H * scale)),
-            )
-            .push(
-                container(control_room_panel(state, scale, anim_now))
-                    .width(Length::Fill)
-                    .height(Length::Fixed(strip::STRIP_H * scale))
-                    .align_x(iced::Alignment::End)
-                    .align_y(iced::Alignment::Start),
-            );
-        let row = row.width(Length::Fixed(out_width));
-        // The Assign menu opens inside this row, so it stays anchored to
-        // the Control Room panel whatever the window size or scroll is.
-        if matches!(state.assign_menu, AssignMenu::Closed) {
-            row.into()
-        } else {
-            iced::widget::Stack::new()
-                .push(row)
-                .push(assign_menu_layer(state))
-                .into()
-        }
+    // Beside the strips, the page reserves only the FX column's
+    // animated width while it shows. The Control Room never
+    // reserves: it occludes by its own opaque paint as the stack's
+    // top layer, right-aligned to the left window's vertical
+    // scrollbar (drawn in `view_inner`), so the scrollbar stays
+    // visible beside it without the viewport ending at its top.
+    // A viewport inset is rectangular and cannot reserve the
+    // Control Room's rows while leaving the FX area above it
+    // free; reserving the Control Room's width would occlude the
+    // source rows above it with empty background whenever FX is
+    // hidden. With FX hidden the reserve is zero and the source
+    // rows stay visible up to the window's right edge.
+    let block_reserve_w = fx_reserve_w;
+    let strips_space =
+        (state.window_width - side - block_reserve_w - 2.0 * theme::SPACE_XL * scale).max(0.0);
+    let side_gap = theme::SPACE_XXL * scale;
+    let fx_sources_width = if fx_two_rows {
+        input_width + side_gap + pb_width
     } else {
-        out_strips.into()
+        input_width.max(pb_width)
     };
+    let body_width = fx_sources_width.max(out_width).max(strips_space);
+    // The outputs row is the strips alone in both row modes: the
+    // Control Room sits in the right block beside it (see below).
+    let out_row: Element<'_, Message> = row![out_strips]
+        .width(Length::Fixed(out_width))
+        .height(Length::Fixed(strip::STRIP_H * scale))
+        .into();
     // TotalMix's "2 Row" (Options panel): inputs and playbacks side by
     // side, outputs underneath. Always honored once chosen: when the two
     // blocks are wider than the window, the top row scrolls sideways like
     // any other over-wide strip row. (It used to fall back to the stacked
     // layout instead, so on a narrower window the switch lit up and
     // nothing changed.)
-    let side_gap = theme::SPACE_XXL * scale;
     let two_rows = match state.row_mode {
         RowMode::Two => true,
         RowMode::Three => false,
@@ -23937,73 +25041,133 @@ fn mixer_view(state: &TotalControl, fx_width: Option<f32>) -> (Element<'_, Messa
         .spacing(theme::SPACE_LG)
         .into()
     };
-    // Two section titles share this line: HARDWARE OUTPUTS over the channel
-    // strips, `control room` starting at the section's leftmost channel.
-    let outputs_header: Element<'_, Message> = if control_room_available(state) {
-        let cr_w = control_room_visual_width(state, scale, anim_now);
-        // Keep the two titles on their own sections.  The Control Room title
-        // is the top layer, so it covers part of the HARDWARE OUTPUTS title
-        // when the row is too narrow, matching the strip overlay below.
-        iced::widget::Stack::new()
-            .push(
-                container(
-                    container(section_header("HARDWARE OUTPUTS", scale))
-                        .width(Length::Fixed(hw_out_width.min(out_width))),
-                )
-                .width(Length::Fill)
-                .align_x(iced::Alignment::Start),
+    let outputs_header: Element<'_, Message> = section_header("HARDWARE OUTPUTS", scale);
+    // Give the page's bidirectional scrollable the real row width, so a
+    // row wider than the window scrolls instead of clipping its right-hand
+    // strips or making the last visible strip look narrower.
+    let body: Element<'_, Message> = column![sources, outputs_header, out_row]
+        .spacing(theme::SPACE_LG)
+        .width(Length::Fixed(body_width))
+        .into();
+
+    let page_body: Element<'_, Message> = body.into();
+
+    // (No horizontal-bar visibility flag: the overlay bar's track
+    // is always reserved and painted; only its thumb comes and
+    // goes with the overflow, from the reported metrics.)
+
+    // The fixed right block beside the scrolling strips: the FX
+    // column with the Control Room in its output row — under the FX
+    // column in three-row mode, against its left edge in two-row
+    // mode (where the FX column spans the full height). With FX
+    // hidden the Control Room keeps its aligned place.
+    let fx_cr_block: Option<Element<'_, Message>> = if cr_in_block {
+        // The Control Room layer sits at its aligned place (below
+        // the FX column's height) at a constant block width; the
+        // whole block rides the page's vertical scroll in
+        // `view_inner`, so the Control Room stays in its output row
+        // and the FX column over the source rows.  The FX column is
+        // an overlay layer above it, right-aligned, sliding out
+        // towards the left on open and back in towards the control
+        // strip on close.  Backgrounds stay behind each layer's own
+        // contents only.
+        let cr_header = container(section_header("CONTROL ROOM", scale))
+            .width(Length::Fixed(cr_w));
+        let cr_col = column![cr_header, control_room_panel(state, scale, anim_now)]
+            .spacing(theme::SPACE_LG)
+            .width(Length::Fixed(cr_w));
+        // The Control Room's top in content coordinates: page top
+        // pad, the sources above the outputs row, column spacing.
+        // In two-row mode its right edge stops at the FX column.
+        let cr_top = if fx_two_rows {
+            PAGE_TOP_PAD
+                + (SECTION_HEADER_H * scale + theme::SPACE_LG + strip::STRIP_H * scale)
+                + theme::SPACE_LG
+        } else {
+            PAGE_TOP_PAD + fx_panel_height(scale) + theme::SPACE_LG
+        };
+        let mut stack = iced::widget::Stack::new().push(
+            container(
+                container(cr_col)
+                    .width(Length::Fixed(cr_w))
+                    .style(theme::root),
             )
-            .push(
-                container(
-                    container(section_header("CONTROL ROOM", scale))
-                        .width(Length::Fixed(cr_w)),
+            .width(Length::Fill)
+            .align_x(iced::Alignment::End)
+            .padding(iced::Padding {
+                top: cr_top,
+                right: if fx_two_rows { fx_panel } else { 0.0 },
+                ..iced::Padding::ZERO
+            }),
+        );
+        if fx_open {
+            stack = stack.push(
+                container(fx_column(state, fx_panel, PAGE_TOP_PAD))
+                    .width(Length::Fill)
+                    .align_x(iced::Alignment::End)
+                    .clip(true)
+                    .style(theme::root),
+            );
+        }
+        let mut block_el: Element<'_, Message> = container(stack)
+            .width(Length::Fixed(fx_block_w))
+            .into();
+        if !matches!(state.assign_menu, AssignMenu::Closed) {
+            block_el = iced::widget::Stack::new()
+                .push(block_el)
+                .push(assign_menu_layer(state))
+                .into();
+        }
+        if state.control_room_settings_open && cr_in_block {
+            block_el = iced::widget::Stack::new()
+                .push(block_el)
+                .push(
+                    container(control_room_settings_panel(state))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(iced::Alignment::End)
+                        .align_y(iced::Alignment::End)
+                        .padding(iced::Padding {
+                            bottom: strip::STRIP_H * scale,
+                            right: (fx_block_w - cr_w).max(0.0),
+                            left: 0.0,
+                            top: 0.0,
+                        }),
                 )
+                .width(Length::Fixed(fx_block_w))
+                .into();
+        }
+        Some(block_el)
+    } else if fx_open {
+        let inner = container(
+            container(fx_column(state, fx_panel, PAGE_TOP_PAD))
                 .width(Length::Fill)
                 .align_x(iced::Alignment::End),
-            )
-            .width(Length::Fixed(out_width))
-            .into()
+        )
+        .width(Length::Fixed(fx_block_w))
+        .style(theme::root);
+        Some(inner.into())
     } else {
-        section_header("HARDWARE OUTPUTS", scale)
-    };
-    let body_width = input_width.max(pb_width).max(out_width);
-    let body = column![sources, outputs_header, out_row]
-        .spacing(theme::SPACE_LG)
-        // Give the page's bidirectional scrollable the real row width, so a
-        // row wider than the window scrolls instead of clipping its right-hand
-        // strips or making the last visible strip look narrower.
-        .width(Length::Fixed(body_width));
-
-    // The Control Room settings ride over the whole mixer body, not the
-    // output row: a Stack layer is capped at the base layer's height, and the
-    // row is too short for the form. Over the body the panel can be as tall as
-    // it needs, its bottom edge lands on the Control Room's top (one row height
-    // up from the body bottom) and its right edge on the Control Room's right,
-    // and it scrolls with the mixer so it stays anchored.
-    let page_body: Element<'_, Message> = if state.control_room_settings_open {
-        let right_pad = (body_width - out_width).max(0.0);
-        iced::widget::Stack::new()
-            .push(body)
-            .push(
-                container(control_room_settings_panel(state))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(iced::Alignment::End)
-                    .align_y(iced::Alignment::End)
-                    .padding(iced::Padding {
-                        bottom: strip::STRIP_H * scale,
-                        right: right_pad,
-                        left: 0.0,
-                        top: 0.0,
-                    }),
-            )
-            .width(Length::Fixed(body_width))
-            .into()
-    } else {
-        body.into()
+        None
     };
 
-    (page(page_body), fx_overlay)
+    // The page's right inset is the FX column's showing width
+    // (see `block_reserve_w`): the viewport — and with it the
+    // horizontal overlay bar's track — stops at the FX column
+    // while it shows and otherwise runs the viewport's full
+    // width, under the Control Room. At the minimum window width
+    // the block fills the rest of the left window and the
+    // channels scroll behind it.
+    let main_w = state.window_width - side;
+    // Never let the inset eat the page's own left padding: on a
+    // window narrower than the block the block slides over the
+    // strips instead of crushing the scrollable to nothing.
+    let right_pad = (block_reserve_w + theme::SPACE_XL)
+        .min((main_w - theme::SPACE_XL).max(0.0));
+    (
+        page(page_body, right_pad),
+        fx_cr_block,
+    )
 }
 
 /// Submix / Free radio buttons, mirroring TotalMix's Routing Mode option
@@ -24070,19 +25234,7 @@ fn matrix_view(state: &TotalControl) -> Element<'_, Message> {
         .clip(true);
     let body = column![
         section_header("MATRIX MIXER", scale),
-        row![
-            caption,
-            routing_mode_picker(state, scale),
-            // The submix column highlight has no meaning without a selected
-            // submix (GUI spec 8.1).
-            iced::widget::button(strip::centered_label_auto(
-                "MONO MODE",
-                theme::TEXT_XS * scale
-            ))
-            .padding([theme::SPACE_TIGHT * scale, theme::SPACE_MD * scale])
-            .style(theme::toggle_button(state.matrix_mono, theme::ACCENT))
-            .on_press(Message::ToggleMatrixMono),
-        ]
+        row![caption, routing_mode_picker(state, scale)]
         .align_y(iced::Alignment::Center)
         .spacing(theme::SPACE_MD),
         matrix::view(state),
@@ -24210,10 +25362,8 @@ fn quick_source_channel(state: &TotalControl, cid: ChannelId) -> ChannelId {
 /// How much bigger than a normal strip the two Quick Control blocks are:
 /// the point of this view is that the one source and one destination that
 /// matter are large, easy targets, not a dense grid. A plain multiple of
-/// `scale`, like every other dimension, so Ctrl+wheel zoom grows the strips
-/// too, and the view scrolls once they no longer fit. Sizing them to the
-/// window instead would cancel the zoom out: the fit would hand back exactly
-/// the room the zoom had just taken away.
+/// `scale`, like every other dimension, times the `quick_fit` window
+/// factor below; the view scrolls once they no longer fit.
 ///
 /// 1.8 rather than 2 so the whole group still fits, centered, in the default
 /// 1280x800 window at 100%. That is now the floor: a taller window grows
@@ -24223,11 +25373,10 @@ const QUICK_SCALE_MULT: f32 = 1.8;
 /// The largest the Quick strips grow on a tall window.
 const QUICK_SCALE_MAX: f32 = 3.0;
 
-/// The strip multiple that fills `height` (the view's height at zoom 1),
-/// between `QUICK_SCALE_MULT` and `QUICK_SCALE_MAX`. Measured at zoom 1
-/// and then multiplied by the zoom, so the zoom keeps growing the strips
-/// (and the view scrolls once they no longer fit) instead of being
-/// cancelled by a fit that hands back the room it took.
+/// The strip multiple that fills `height` (the view's height at scale
+/// 1), between `QUICK_SCALE_MULT` and `QUICK_SCALE_MAX`. Measured at
+/// scale 1 and then multiplied by the UI scale, like every other
+/// dimension; the view scrolls once the result no longer fits.
 fn quick_fit(height: f32) -> f32 {
     ((height - QUICK_CHROME) / QUICK_STRIP_UNIT).clamp(QUICK_SCALE_MULT, QUICK_SCALE_MAX)
 }
@@ -24306,7 +25455,10 @@ fn quick_block<'a>(
     column![head, body].spacing(gap).into()
 }
 
-fn quick_view(state: &TotalControl) -> Element<'_, Message> {
+fn quick_view(
+    state: &TotalControl,
+    fx_width: Option<f32>,
+) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
     let scale = state.ui_scale;
     let options = quick_channel_options(state);
     let labels: Vec<String> = options.iter().map(|(_, l)| l.clone()).collect();
@@ -24477,15 +25629,30 @@ fn quick_view(state: &TotalControl) -> Element<'_, Message> {
         }
     });
 
-    mouse_area(
-        container(content)
-            .style(theme::root)
-            .padding([theme::SPACE_LG, theme::SPACE_XL])
-            .width(Length::Fill)
-            .height(Length::Fill),
+    // The FX column rides over the quick page's right edge exactly
+    // as in the mixer view (same block, same scroll tracking in
+    // `view_inner`); the quick page's own scrollable does not report
+    // the workspace offset, so the block stays at the top here.
+    let fx_block = fx_width
+        .filter(|w| *w > 0.5 && state.device.capabilities().fx)
+        .map(|width| {
+            container(fx_column(state, width, PAGE_TOP_PAD))
+                .clip(true)
+                .style(theme::root)
+                .into()
+        });
+    (
+        mouse_area(
+            container(content)
+                .style(theme::root)
+                .padding([theme::SPACE_LG, theme::SPACE_XL])
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .on_press(Message::ClearSelection)
+        .into(),
+        fx_block,
     )
-    .on_press(Message::ClearSelection)
-    .into()
 }
 
 #[cfg(test)]
@@ -24500,7 +25667,7 @@ mod tests {
         channel_with_parity, choose_startup_kind,
         choose_startup_target, control_room_available, control_room_visual_width,
         control_room_width, converter_frames,
-        engine_sched_policy, frames_ms, fx_reserve, fx_slot, global_feedback,
+        engine_sched_policy, frames_ms, fx_slot, global_feedback,
         engine_poll_fast, global_feedback_is_typed, global_messages, global_state_commands,
         host_settings_of,
         input_gain_knob_label, is_control_room_cid, is_undoable, mute_armed, new, new_with_device,
@@ -24512,13 +25679,13 @@ mod tests {
         strength_from_levels, strip_params, strip_target_pair, sync_control_room_runtime,
         temporary_group_exists, trim_factor, trim_meter_levels,
         uc_min_buffer_frames, uc_usb_frames, ucx_min_buffer_frames,
-        ucx_urb_frames, update, zoom, AssignMenu, ChannelId, DeviceHandle,
+        ucx_urb_frames, update, mixer_fit_scale, AssignMenu, ChannelId, DeviceHandle,
         DeviceKind, DeviceTarget, EditField, EngineRateMode, Message, MeterAnim, OptionsMenu,
         LatencyIn, LatencyOut, LatencyPersonality, dac_frames, uc_dac_frames,
         PwClock, ResetMix, RoutingMode, RowMode, StartupMismatch,
         TotalControl, View, WorkspaceMenu, CONTROL_ROOM_W, CUE_DEST, FX_ECHO_CONTROLS_H,
         FX_FADER_W, FX_HEADER_H, FX_KNOBS_W, FX_REV_CONTROLS_H, FX_REV_TAIL_H, FX_ROW_H, FX_TYPE_H,
-        FX_W, MAIN_DEST, METER_RELEASE_DB_S, ZOOM_STEP,
+        FX_W, MAIN_DEST, METER_RELEASE_DB_S,
     };
     use crate::osc::OscOutbound;
     use crate::sidebar;
@@ -25529,12 +26696,62 @@ mod tests {
             info: None,
             endpoint: None,
             current_submix: None,
+            groups_fader: Default::default(),
+            groups_mute: Default::default(),
+            groups_solo: Default::default(),
+            free_group: (Vec::new(), false),
+            hidden_channels: Vec::new(),
+            layout_occupied: [false; 6],
         };
         apply_tc_client_update(&mut state, update);
         assert_eq!(state.assign[0], Some(0), "Main follows the served unit");
         assert_eq!(state.assign[1], Some(3));
         assert_eq!(state.assign[2], Some(2));
         assert_eq!(state.assign[3], None);
+    }
+
+    #[test]
+    fn a_link_update_adopts_mute_and_solo_groups_from_the_served_masks() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let b = ChannelId::Input(4);
+        let mut groups_mute: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+        groups_mute.0[0].push(a);
+        groups_mute.1[0] = true;
+        let mut groups_solo: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+        groups_solo.0[1].push(b);
+        groups_solo.1[1] = true;
+        let update = crate::tc_client::TcClientUpdate {
+            scene: totalcontrol_core::Scene::new("Fireface UCX"),
+            connected: true,
+            notice: None,
+            settings: std::collections::HashMap::new(),
+            engine: None,
+            logs: Vec::new(),
+            dialog: None,
+            snapshot_names: Default::default(),
+            units: Vec::new(),
+            served: None,
+            info: None,
+            endpoint: None,
+            current_submix: None,
+            groups_fader: Default::default(),
+            groups_mute,
+            groups_solo,
+            free_group: (Vec::new(), false),
+            hidden_channels: Vec::new(),
+            layout_occupied: [false; 6],
+        };
+        apply_tc_client_update(&mut state, update);
+        assert!(state.groups[0].mute_linked, "M1 link adopted");
+        assert!(state.groups[0].mute_members.contains(&a), "M1 member adopted");
+        assert!(
+            state.groups[0].solo_members.is_empty() && state.groups[0].fader_members.is_empty(),
+            "kinds adopt independently, never as a union"
+        );
+        assert!(state.groups[1].solo_linked, "S2 link adopted");
+        assert!(state.groups[1].solo_members.contains(&b), "S2 member adopted");
+        assert!(state.groups[1].mute_members.is_empty());
     }
 
     #[test]
@@ -26049,41 +27266,68 @@ mod tests {
     }
 
     #[test]
-    fn zoom_in_steps_up_from_default() {
-        let mut state = new(true, None, None);
-        assert_eq!(state.ui_scale, crate::theme::SCALE_DEFAULT);
-        zoom(&mut state, ZOOM_STEP);
-        assert!(
-            (state.ui_scale - (crate::theme::SCALE_DEFAULT + ZOOM_STEP)).abs() < 1e-6,
-            "one zoom-in should add exactly ZOOM_STEP: {}",
-            state.ui_scale
-        );
+    fn mixer_fit_scale_fills_the_window_height() {
+        // Three rows at scale 1: top bar 48 + 3 headers 51 + 3 strips
+        // 1050 = 1149 scaled units, plus 64 fixed gap/padding units.
+        assert!((mixer_fit_scale(1213.0, RowMode::Three) - 1.0).abs() < 1e-6);
+        assert!((mixer_fit_scale(2362.0, RowMode::Three) - 2.0).abs() < 1e-6);
+        // Two rows at scale 1: 48 + 34 + 700 = 782 scaled, 48 fixed.
+        assert!((mixer_fit_scale(830.0, RowMode::Two) - 1.0).abs() < 1e-6);
+        assert_eq!(mixer_fit_scale(420.0, RowMode::Three), theme::SCALE_MIN);
+        assert_eq!(mixer_fit_scale(9000.0, RowMode::Two), theme::SCALE_MAX);
     }
 
     #[test]
-    fn zoom_clamps_to_min_and_max() {
+    fn window_resize_sets_the_fit_scale() {
         let mut state = new(true, None, None);
-        for _ in 0..200 {
-            zoom(&mut state, -ZOOM_STEP);
-        }
-        assert_eq!(state.ui_scale, crate::theme::SCALE_MIN);
-        for _ in 0..400 {
-            zoom(&mut state, ZOOM_STEP);
-        }
-        assert_eq!(state.ui_scale, crate::theme::SCALE_MAX);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
+        let _ = update(&mut state, Message::SetRowMode(RowMode::Two));
+        let want = (1213.0 - 48.0) / 782.0;
+        assert!((state.ui_scale - want).abs() < 1e-6, "{}", state.ui_scale);
+        assert_eq!(state.window_width, 1600.0);
     }
 
     #[test]
-    fn window_resize_does_not_change_the_zoom() {
-        // The whole point of fixed geometry: a resize must NOT rescale.
-        // `zoom` is the only thing that moves `ui_scale`; a resize just
-        // updates `window_width` (see `apply_pending_resize`).
+    fn ctrl_wheel_zooms_in_from_fit_and_stops_at_fit() {
         let mut state = new(true, None, None);
-        let before = state.ui_scale;
-        state.pending_resize_width = Some(700.0);
-        apply_pending_resize(&mut state);
-        assert_eq!(state.ui_scale, before);
-        assert_eq!(state.window_width, 700.0);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
+        // Plain wheel does not zoom. The Ctrl state is passed in
+        // explicitly: the live handler also reads the X keymap, which
+        // depends on the physical keyboard during the test run.
+        super::apply_wheel_zoom(&mut state, 1.0, false);
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
+        super::apply_wheel_zoom(&mut state, 1.0, true);
+        assert!((state.ui_scale - 1.05).abs() < 1e-6, "{}", state.ui_scale);
+        for _ in 0..5 {
+            super::apply_wheel_zoom(&mut state, -1.0, true);
+        }
+        assert!((state.ui_scale - 1.0).abs() < 1e-6, "out stops at fit");
+        assert_eq!(state.zoom_factor, 1.0);
+        // A resize resets the factor.
+        super::apply_wheel_zoom(&mut state, 1.0, true);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 2362.0));
+        assert_eq!(state.zoom_factor, 1.0);
+        assert!((state.ui_scale - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pair_bus_label_joins_lr_suffixes_to_the_stem() {
+        assert_eq!(super::pair_bus_label("OUT SPDIF L", "OUT SPDIF R"), "OUT SPDIF");
+        assert_eq!(super::pair_bus_label("SPDIF L", "SPDIF R"), "SPDIF");
+        assert_eq!(super::pair_bus_label("AN1", "AN2"), "AN1/2");
+    }
+
+    #[test]
+    fn orig_mode_shows_factory_names() {
+        let mut state = new(true, None, None);
+        state.labels.insert(ChannelId::Output(8), "Mine".into());
+        let shown = super::finish_params(&state, strip_params(&state, ChannelId::Output(8), 0)).name;
+        assert_eq!(shown, "Mine", "cust. mode shows the custom label");
+        state.show_original_names = true;
+        let orig = super::finish_params(&state, strip_params(&state, ChannelId::Output(8), 0)).name;
+        assert_eq!(orig, "OUT SPDIF", "orig. mode shows the factory pair name");
     }
 
     #[test]
@@ -26308,7 +27552,9 @@ mod tests {
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a, b]);
-        assert_eq!(state.groups[0].members.len(), 2);
+        // Membership is pair-closed: both halves of each linked
+        // pair are members.
+        assert_eq!(state.groups[0].mute_members.len(), 4);
         assert!(state.groups[0].mute_linked);
 
         let _ = update(&mut state, Message::Mute(a, true));
@@ -26356,15 +27602,389 @@ mod tests {
     }
 
     #[test]
-    fn group_clear_removes_all_membership() {
+    fn clear_then_place_clears_one_group_and_unmutes_its_members() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
-        assert!(!state.groups[0].members.is_empty());
+        let _ = update(&mut state, Message::Mute(a, true));
+        assert!(channel_is_muted(&state, a));
 
         let _ = update(&mut state, Message::GroupClear);
-        assert!(state.groups.iter().all(|g| g.members.is_empty()));
+        assert!(
+            !state.groups[0].mute_members.is_empty(),
+            "clear arms first; the place click clears"
+        );
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(state.groups[0].mute_members.is_empty());
+        assert!(!state.groups[0].mute_linked);
+        assert!(
+            !channel_is_muted(&state, a),
+            "clearing a mute group unmutes its members"
+        );
         assert!(state.group_edit.is_none());
+    }
+
+    #[test]
+    fn edit_mute_button_clicks_build_membership_and_labels() {
+        let mut state = new(true, None, None);
+        let (a, b) = (ChannelId::Input(0), ChannelId::Input(2));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::Mute(a, true));
+        let _ = update(&mut state, Message::Mute(b, true));
+        assert!(state.groups[0].mute_members.contains(&a));
+        assert!(state.groups[0].mute_members.contains(&b));
+        assert!(
+            !channel_is_muted(&state, a) && !channel_is_muted(&state, b),
+            "edit clicks change membership only, not mute state"
+        );
+        for cid in [a, b] {
+            let p = super::finish_params(&state, strip_params(&state, cid, 0));
+            assert_eq!(p.mute_group, Some(1), "{cid:?} is in group 1");
+            assert_eq!(p.mute_draft, Some(1), "{cid:?} shows the draft number");
+            assert!(!p.mute_group_on, "{cid:?} suspended mid-session");
+        }
+    }
+
+    #[test]
+    fn edit_clicks_are_additive_across_named_groups() {
+        // Verified against the host GUI: joining M2 while in M1 keeps
+        // M1.  A channel can belong to two named groups of a kind.
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        assert!(state.groups[0].mute_members.contains(&a));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(1, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::Mute(a, true));
+        assert!(
+            state.groups[0].mute_members.contains(&a),
+            "still in M1: joining M2 is additive"
+        );
+        assert!(state.groups[1].mute_members.contains(&a), "now also in M2");
+        // The open session suspends the edited place: no effect yet.
+        assert!(!state.groups[1].mute_linked, "M2 suspended mid-session");
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[1].mute_linked, "end edit re-engages M2");
+    }
+
+    #[test]
+    fn opening_an_edit_place_suspends_its_group_until_end_edit() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        assert!(channel_is_muted(&state, a), "engaged after assign");
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(!state.groups[0].mute_linked, "suspended while editing");
+        // Standalone has no override layer: suspending never rewrites
+        // the member's record (connected, TCS lifts the override).
+        assert!(
+            channel_is_muted(&state, a),
+            "record untouched while suspended"
+        );
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].mute_linked, "re-engaged at end edit");
+        assert!(channel_is_muted(&state, a));
+    }
+
+    #[test]
+    fn a_fader_cap_in_a_stored_group_cannot_join_another_stored_group() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let b = ChannelId::Input(4);
+        assign_group(&mut state, 0, sidebar::GroupLink::Fader, &[a]);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(1, sidebar::GroupLink::Fader),
+        );
+        let _ = update(&mut state, Message::StripClicked(b));
+        assert!(
+            state.groups[1].fader_members.contains(&b),
+            "a free cap joins F2"
+        );
+        let _ = update(&mut state, Message::StripClicked(a));
+        assert!(
+            state.groups[1].fader_members.is_empty(),
+            "an invalid click ejects every pending member"
+        );
+        assert!(state.groups[0].fader_members.contains(&a), "still in F1");
+    }
+
+    #[test]
+    fn membership_is_per_kind_for_faces_and_seeding() {
+        // A channel in a fader group only shows no mute/solo circle,
+        // and opening a solo place does not seed it with the mute
+        // place's members.
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Fader, &[a]);
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(p.mute_group, None);
+        assert_eq!(p.solo_group, None);
+        assert!(!p.mute_group_on && !p.solo_group_on);
+
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
+        );
+        let edit = state.group_edit.as_ref().expect("session open");
+        assert!(edit.pending.is_empty(), "S1 seeds from S1, not F1/M1");
+    }
+
+    #[test]
+    fn a_cue_click_in_a_solo_edit_ejects_instead_of_cueing() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Solo, &[a]);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
+        );
+        let _ = update(
+            &mut state,
+            Message::CueChanged(ChannelId::Output(0), true),
+        );
+        assert!(
+            state.group_edit.as_ref().unwrap().pending.is_empty(),
+            "the CUE click counts as the invalid edit click"
+        );
+        assert!(
+            !state.device.outputs()[0].cue,
+            "the output is not cued during the edit session"
+        );
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].solo_members.is_empty());
+        assert!(state.groups[0].solo_linked, "the group stays engaged");
+    }
+
+    #[test]
+    fn draft_members_light_their_mute_and_solo_buttons() {
+        // A pending edit member's button is pressed, hence active:
+        // it lights even with its record off and its group suspended.
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::Mute(a, true));
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(p.mute_draft, Some(1));
+        assert!(!p.mute && !p.mute_group_on);
+        assert!(strip::mute_button_lit(&p), "draft mute button lights");
+
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
+        );
+        let _ = update(&mut state, Message::Solo(a, true));
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(p.solo_draft, Some(1));
+        assert!(!p.solo && !p.solo_group_on);
+        assert!(strip::solo_button_lit(&p), "draft solo button lights");
+    }
+
+    #[test]
+    fn a_fader_double_click_toggles_between_unity_and_bottom() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let _ = update(&mut state, Message::VolumeChanged(a, 0, 0.5));
+        let _ = update(&mut state, Message::Reset(a, 0, 1.0));
+        assert!(
+            (state.device.inputs()[0].volumes[0] - 1.0).abs() < 1e-4,
+            "first double-click returns to 0 dB"
+        );
+        let _ = update(&mut state, Message::Reset(a, 0, 1.0));
+        assert_eq!(
+            state.device.inputs()[0].volumes[0], 0.0,
+            "second double-click goes to the bottom"
+        );
+        let _ = update(&mut state, Message::Reset(a, 0, 1.0));
+        assert!(
+            (state.device.inputs()[0].volumes[0] - 1.0).abs() < 1e-4,
+            "third double-click returns to 0 dB"
+        );
+    }
+
+    #[test]
+    fn a_stored_fader_tint_replaces_the_free_tint() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let b = ChannelId::Input(4);
+        assign_group(&mut state, 0, sidebar::GroupLink::Fader, &[a]);
+        state.selected.insert(a);
+        state.selected.insert(b);
+        state.fader_ganged = true;
+        assert_eq!(
+            super::fader_group_mark(&state, a),
+            Some(crate::theme::group_fader(0)),
+            "stored red replaces gold on a dual member"
+        );
+        assert_eq!(
+            super::fader_group_mark(&state, b),
+            Some(crate::theme::group_temporary())
+        );
+    }
+
+    #[test]
+    fn a_client_write_never_fans_out_mute_or_solo() {
+        // Connected, TCS applies stored groups as overrides over the
+        // individual records.  The GUI sends only the origin write.
+        let mut state = new(true, None, None);
+        let init = crate::tc_client::client("/nonexistent/tcg-test.sock");
+        state.tc_client = Some(init.handle);
+        let a = ChannelId::Input(0);
+        let b = ChannelId::Input(4);
+        state.groups[0].mute_members = vec![a, b];
+        state.groups[0].mute_linked = true;
+        state.groups[0].solo_members = vec![a, b];
+        state.groups[0].solo_linked = true;
+        assert!(
+            super::propagation_set(&state, a, sidebar::GroupLink::Mute).is_empty(),
+            "no mute fan-out in client mode"
+        );
+        assert!(
+            super::propagation_set(&state, a, sidebar::GroupLink::Solo).is_empty(),
+            "no solo fan-out in client mode"
+        );
+    }
+
+    #[test]
+    fn strip_faces_follow_the_host_priority() {
+        // Plain lit (record on) hides the circle; named-on with the
+        // record off is circled bright; named-off is circled dim;
+        // suspended global membership with no active term is pause.
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.mute && p.mute_group_on);
+        assert_eq!(strip::mute_face_label(&p), "M", "record on: plain face");
+        assert!(!strip::mute_circled_bright(&p));
+
+        super::set_channel_mute(&mut state, a, false);
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(strip::mute_face_label(&p), "Ⓜ", "named on: circled");
+        assert!(strip::mute_circled_bright(&p));
+
+        state.groups[0].mute_linked = false;
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(strip::mute_face_label(&p), "Ⓜ", "named off: still circled");
+        assert!(!strip::mute_circled_bright(&p), "but dimmed");
+
+        // Suspended global member, named on: circled bright wins over
+        // the pause face (the host's priority).  Named off: pause.
+        let _ = update(&mut state, Message::Mute(a, true));
+        let _ = update(&mut state, Message::GlobalMuteToggle);
+        state.groups[0].mute_linked = true;
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.mute_armed && strip::mute_circled_bright(&p));
+        state.groups[0].mute_linked = false;
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.mute_armed && !strip::mute_circled_bright(&p));
+        assert_eq!(strip::mute_face_label(&p), "M", "pause face, plain letter");
+    }
+
+    #[test]
+    fn an_output_click_in_a_solo_edit_ejects_every_member() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Solo, &[a]);
+        assert!(state.groups[0].solo_members.contains(&a));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
+        );
+        let _ = update(&mut state, Message::StripClicked(ChannelId::Output(0)));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].solo_members.is_empty(), "output click empties S1");
+        assert!(state.groups[0].solo_linked, "the group stays engaged");
+    }
+
+    #[test]
+    fn an_output_click_in_a_mute_edit_replaces_the_domain() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::StripClicked(ChannelId::Output(0)));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert_eq!(
+            state.groups[0].mute_members,
+            vec![ChannelId::Output(0), ChannelId::Output(1)],
+            "membership replaced by the output pair"
+        );
+    }
+
+    #[test]
+    fn turning_the_fader_master_off_deletes_the_free_group() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        state.selected.insert(a);
+        state.fader_ganged = true;
+        let _ = update(&mut state, Message::FaderGroupToggle);
+        assert!(!state.fader_ganged);
+        assert!(state.selected.is_empty(), "membership is not kept");
+        let _ = update(&mut state, Message::FaderGroupToggle);
+        assert!(!state.fader_ganged, "nothing left to re-engage");
+    }
+
+    #[test]
+    fn group_card_link_toggles_mute_and_solo_standalone() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        assert!(channel_is_muted(&state, a), "end edit engages: member muted");
+        // Link is on after assign; toggle off unmutes, then on: on mutes.
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(!channel_is_muted(&state, a), "link off unmutes members");
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(channel_is_muted(&state, a), "link on mutes members");
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(!channel_is_muted(&state, a), "link off unmutes members");
+
+        let mut state = new(true, None, None);
+        assign_group(&mut state, 0, sidebar::GroupLink::Solo, &[a]);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
+        );
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
+        );
+        assert!(channel_is_soloed(&state, a), "solo link on solos members");
     }
 
     #[test]
@@ -26401,7 +28021,7 @@ mod tests {
         let _ = update(&mut state, Message::EscapePressed);
         assert!(state.group_edit.is_none());
         assert!(
-            state.groups[0].members.is_empty(),
+            state.groups[0].fader_members.is_empty(),
             "Escape leaves the group alone"
         );
         assert!(!state.groups[0].fader_linked);
@@ -26447,9 +28067,13 @@ mod tests {
         );
         let _ = update(&mut state, Message::StripClicked(b));
         let _ = update(&mut state, Message::GroupEditToggle);
-        assert_eq!(state.groups[0].members, vec![a]);
+        assert_eq!(
+            state.groups[0].fader_members,
+            vec![a, ChannelId::Input(1)],
+            "fader membership is pair-closed"
+        );
         assert!(state.groups[0].fader_linked);
-        assert_eq!(state.groups[1].members, vec![b]);
+        assert_eq!(state.groups[1].mute_members, vec![b, ChannelId::Input(5)]);
         assert!(state.groups[1].mute_linked);
     }
 
@@ -26546,41 +28170,15 @@ mod tests {
     }
 
     #[test]
-    fn the_old_default_sidebar_width_migrates_to_the_new_one() {
+    fn the_sidebar_width_is_fixed() {
+        // A stored width from an older workspace file is ignored: the
+        // column is the fixed DEFAULT_WIDTH times its own zoom.
         let mut state = new(true, None, None);
         let mut workspace = crate::workspaces::Workspace::default();
-        workspace.view.sidebar_width = sidebar::OLD_DEFAULT_WIDTHS[0];
-        apply_workspace_gui(&mut state, &workspace);
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH);
-
-        let mut custom = new(true, None, None);
         workspace.view.sidebar_width = 250.0;
-        apply_workspace_gui(&mut custom, &workspace);
-        assert_eq!(custom.sidebar_width, 250.0);
-    }
-
-    #[test]
-    fn sidebar_resize_clamps_and_is_not_undoable() {
-        let mut state = new(true, None, None);
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH);
-
-        // Dragging the strip left (negative dx) widens the column.
-        let _ = update(&mut state, Message::SidebarResize(-40.0));
-        assert_eq!(state.sidebar_width, sidebar::DEFAULT_WIDTH + 40.0);
-
-        // Clamped both ends, so a fast drag past the window edge can't
-        // produce a zero or negative width to lay the mixer out against.
-        let _ = update(&mut state, Message::SidebarResize(-10_000.0));
-        assert_eq!(state.sidebar_width, sidebar::MAX_WIDTH);
-        let _ = update(&mut state, Message::SidebarResize(10_000.0));
-        assert_eq!(state.sidebar_width, sidebar::MIN_WIDTH);
-
-        // One message per drag step, so this is the assertion that
-        // matters: a resize must not push a `Scene` per mouse move.
-        assert!(
-            state.undo_stack.is_empty(),
-            "resizing the sidebar is UI chrome, not a device change"
-        );
+        apply_workspace_gui(&mut state, &workspace);
+        assert_eq!(super::sidebar_px(&state), sidebar::DEFAULT_WIDTH);
+        assert_eq!(capture_workspace(&state).view.sidebar_width, sidebar::DEFAULT_WIDTH);
     }
 
     #[test]
@@ -26990,7 +28588,7 @@ mod tests {
     }
 
     #[test]
-    fn a_solo_while_the_master_is_off_solos_and_joins_the_set() {
+    fn a_solo_while_the_master_is_off_joins_without_soloing() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let c = ChannelId::Input(8);
@@ -26999,12 +28597,12 @@ mod tests {
         assert!(!any_channel_soloed(&state));
         assert!(state.solo_master.suspended);
 
-        // The group is automatic: a new solo solos at once and joins, while
-        // the existing member stays held with the pause glyph.
+        // While suspended, an S click toggles membership only: the
+        // channel joins the set and stays out of solo (pause face).
         let _ = update(&mut state, Message::Solo(c, true));
-        assert!(channel_is_soloed(&state, c), "a new solo solos at once");
+        assert!(!channel_is_soloed(&state, c), "a suspended join stays out");
         assert!(state.solo_master.members.contains(&c));
-        assert!(!solo_armed(&state, c), "a soloed member is not paused");
+        assert!(solo_armed(&state, c), "the new member is paused, not soloed");
         assert!(solo_armed(&state, a), "the held set survives a new member");
 
         // The next press applies the whole set.
@@ -27110,10 +28708,11 @@ mod tests {
         let _ = update(&mut state, Message::Solo(left, true));
         let _ = update(&mut state, Message::GlobalSoloToggle);
         assert!(solo_armed(&state, right), "the pair is held together");
+        // Suspended: the click leaves the set without soloing the pair.
         let _ = update(&mut state, Message::Solo(left, true));
         assert!(!state.solo_master.members.contains(&left));
         assert!(!state.solo_master.members.contains(&right));
-        assert!(channel_is_soloed(&state, right));
+        assert!(!channel_is_soloed(&state, right), "still out of solo");
         let _ = update(&mut state, Message::GlobalSoloToggle);
         let _ = update(&mut state, Message::GlobalSoloToggle);
         assert!(
@@ -27144,7 +28743,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_solo_member_click_toggles_it_and_leaves_the_set() {
+    fn a_held_solo_member_click_removes_membership_without_soloing() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -27156,7 +28755,10 @@ mod tests {
         assert!(solo_armed(&state, a));
 
         let _ = update(&mut state, Message::Solo(a, true));
-        assert!(channel_is_soloed(&state, a), "the member switches on");
+        assert!(
+            !channel_is_soloed(&state, a),
+            "while suspended the click never solos"
+        );
         assert!(
             !state.solo_master.members.contains(&a),
             "and leaves the set"
@@ -27228,6 +28830,40 @@ mod tests {
             output_before,
             state.device.outputs()[0].volume,
             "an output selected alongside is its own group"
+        );
+    }
+
+    #[test]
+    fn a_stored_fader_group_gangs_across_rows() {
+        // Unlike the temporary group above, a stored fader group
+        // spans rows: an input move carries its output member, and
+        // an output move carries the input member back.
+        let mut state = new(true, None, None);
+        let input = ChannelId::Input(0);
+        let output = ChannelId::Output(0);
+        // Both members start at unity, before the group exists.
+        let _ = update(&mut state, Message::VolumeChanged(input, 0, 1.0));
+        let _ = update(&mut state, Message::VolumeChanged(output, 0, 1.0));
+        assign_group(
+            &mut state,
+            1,
+            sidebar::GroupLink::Fader,
+            &[input, output],
+        );
+        assert!(state.groups[1].fader_linked);
+
+        let _ = update(&mut state, Message::VolumeChanged(input, 0, 0.5));
+        assert!(
+            (state.device.outputs()[0].volume - 0.5).abs() < 1e-4,
+            "the output member follows an input move: {}",
+            state.device.outputs()[0].volume
+        );
+
+        let _ = update(&mut state, Message::VolumeChanged(output, 0, 0.25));
+        assert!(
+            (state.device.inputs()[0].volumes[0] - 0.25).abs() < 1e-4,
+            "the input member follows an output move: {}",
+            state.device.inputs()[0].volumes[0]
         );
     }
 
@@ -27832,7 +29468,6 @@ mod tests {
         let mut state = new(true, None, None);
         state.view = View::Matrix;
         state.sidebar_open = false;
-        state.sidebar_width = 300.0;
         state.row_mode = RowMode::Two;
         state.ui_scale = 1.25;
         state.sidebar_panels_open.groups = false;
@@ -27847,7 +29482,7 @@ mod tests {
         apply_workspace_gui(&mut fresh, &saved);
         assert_eq!(fresh.view, View::Matrix);
         assert!(!fresh.sidebar_open);
-        assert_eq!(fresh.sidebar_width, 300.0);
+        assert_eq!(saved.view.sidebar_width, sidebar::DEFAULT_WIDTH);
         assert_eq!(fresh.row_mode, RowMode::Two);
         assert_eq!(fresh.ui_scale, 1.25);
         assert!(!fresh.sidebar_panels_open.groups);
@@ -27874,14 +29509,21 @@ mod tests {
     }
 
     #[test]
-    fn the_fx_column_pushes_until_the_mixer_reaches_its_natural_width() {
-        let natural = 900.0;
-        let fx = FX_W + theme::SPACE_MD;
-        assert_eq!(fx_reserve(natural + fx + 100.0, natural, fx), fx);
-        assert_eq!(fx_reserve(natural + fx, natural, fx), fx);
-        assert_eq!(fx_reserve(natural + fx - 50.0, natural, fx), fx - 50.0);
-        assert_eq!(fx_reserve(natural, natural, fx), 0.0);
-        assert_eq!(fx_reserve(natural - 50.0, natural, fx), 0.0);
+    #[test]
+    fn the_fx_panel_height_is_two_strip_rows() {
+        // Two headers, two strips, three gaps at scale 1, in every
+        // row mode: beside the sources in three-row mode, spanning
+        // sources and outputs in two-row mode.
+        assert!((super::fx_panel_height(1.0) - 758.0).abs() < 1e-6);
+        assert!((super::fx_panel_height(2.0) - 1492.0).abs() < 1e-6);
+        // The echo band absorbs the remainder, so the panels fill
+        // the height exactly and no slack shows below the echo panel.
+        let content = 2.0 * (FX_HEADER_H + FX_TYPE_H)
+            + FX_REV_CONTROLS_H
+            + FX_REV_TAIL_H
+            + FX_ECHO_CONTROLS_H
+            + theme::SPACE_SM;
+        assert!((content + super::fx_echo_fill(1.0) - super::fx_panel_height(1.0)).abs() < 1e-6);
     }
 
     #[test]
@@ -27914,21 +29556,36 @@ mod tests {
         assert!((FX_W - 160.0 * 1.125).abs() < 0.01);
         // The inset plus the knob block and the fader column fill the width.
         assert!((theme::SPACE_SM + FX_KNOBS_W + FX_FADER_W - FX_W).abs() < 0.01);
-        // Each band is the measured height at the same ratio.
         assert!((FX_HEADER_H - 32.0 * 1.125).abs() < 0.01);
         assert!((FX_TYPE_H - 28.0 * 1.125).abs() < 0.01);
-        assert!((FX_REV_CONTROLS_H - 220.0 * 1.125).abs() < 0.01);
         assert!((FX_REV_TAIL_H - 87.0 * 1.125).abs() < 0.2);
-        assert!((FX_ECHO_CONTROLS_H - 320.0 * 1.125).abs() < 0.2);
-        // 70 px knob pitch.
-        assert!((FX_ROW_H - 70.0 * 1.125).abs() < 0.01);
+        // Deliberately compressed below the measured heights so both
+        // panels fit the two-strip height with no scrolling:
+        // knob pitch 68 (was 78.75), reverb band 208, echo band 300
+        // (the echo band grew by the coupled BPM knob row).
+        assert!((FX_REV_CONTROLS_H - 208.0).abs() < 0.01);
+        assert!((FX_ECHO_CONTROLS_H - 300.0).abs() < 0.01);
+        assert!((FX_ROW_H - 68.0).abs() < 0.01);
+        // Both panels plus the gap and the column's top pad fit the
+        // two-strip height at scale 1.
+        let total = 2.0 * (FX_HEADER_H + FX_TYPE_H)
+            + FX_REV_CONTROLS_H
+            + FX_REV_TAIL_H
+            + FX_ECHO_CONTROLS_H
+            + theme::SPACE_SM
+            + theme::SPACE_MD;
+        assert!(
+            total <= super::fx_panel_height(1.0) + theme::SPACE_MD,
+            "FX content {total} exceeds the two-strip height"
+        );
     }
 
     #[test]
     fn fx_knob_rows_fit_their_control_bands() {
         // Reverb: 3.5 px top pad, three rows.
         assert!(3.5 + 3.0 * FX_ROW_H <= FX_REV_CONTROLS_H + 0.01);
-        // Echo: 4 px top pad, four rows and the 24 px high-cut picker row.
+        // Echo: 4 px top pad, delay/BPM/feedback/width rows and the
+        // 24 px high-cut picker row between feedback and width.
         assert!(4.0 + 4.0 * FX_ROW_H + 24.0 <= FX_ECHO_CONTROLS_H + 0.01);
     }
 
@@ -27963,7 +29620,6 @@ mod tests {
         workspace.view.ui_scale = 9.0;
         workspace.labels.push((ChannelId::Input(0), "   ".into()));
         apply_workspace_gui(&mut state, &workspace);
-        assert_eq!(state.sidebar_width, sidebar::MAX_WIDTH);
         assert_eq!(state.ui_scale, theme::SCALE_MAX);
         assert!(state.labels.is_empty(), "a blank label is no label");
     }
@@ -28259,36 +29915,14 @@ mod tests {
     }
 
     #[test]
-    fn the_initial_zoom_follows_the_monitor_height() {
-        use super::initial_zoom_for;
-        assert_eq!(initial_zoom_for(1080.0), 1.0);
-        assert_eq!(initial_zoom_for(768.0), 1.0);
-        assert_eq!(initial_zoom_for(1200.0), 1.1);
-        assert_eq!(initial_zoom_for(1440.0), 1.25);
-        assert_eq!(initial_zoom_for(2160.0), 1.5);
-    }
-
-    #[test]
-    fn the_first_launch_picks_a_zoom_from_the_monitor_and_later_ones_keep_the_users() {
-        let mut state = new(true, None, None);
-        state.initial_zoom_pending = true;
-        let _ = update(
-            &mut state,
-            Message::MonitorSize(Some(iced::Size::new(2560.0, 1440.0))),
-        );
-        assert_eq!(state.ui_scale, 1.25);
-        assert!(!state.initial_zoom_pending && state.host_dirty);
-        let _ = update(
-            &mut state,
-            Message::MonitorSize(Some(iced::Size::new(3840.0, 2160.0))),
-        );
-        assert_eq!(state.ui_scale, 1.25, "asked once only");
-
+    fn a_saved_scale_covers_frames_before_the_first_window_size_event() {
         let mut saved = new(true, None, None);
         let mut workspace = crate::workspaces::Workspace::default();
         workspace.view.ui_scale = 1.0;
         apply_workspace_gui(&mut saved, &workspace);
-        assert_eq!(saved.ui_scale, 1.0, "a saved zoom is never overridden");
+        assert_eq!(saved.ui_scale, 1.0, "no window size known yet");
+        let _ = update(&mut saved, Message::WindowSize(1600.0, 2362.0));
+        assert!((saved.ui_scale - 2.0).abs() < 1e-6, "the fit takes over");
     }
 
     #[test]
@@ -28312,12 +29946,19 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_stops_growing_with_the_zoom() {
+    fn the_sidebar_zoom_is_independent_of_the_mixer_scale() {
         let mut state = new(true, None, None);
         state.ui_scale = 1.75;
-        assert_eq!(super::sidebar_scale(&state), 1.25);
-        state.ui_scale = 1.0;
-        assert_eq!(super::sidebar_scale(&state), 1.0);
+        assert_eq!(super::sidebar_scale(&state), 1.0, "window zoom leaves it alone");
+        // Ctrl+wheel over the sidebar zooms only the sidebar.
+        let _ = update(&mut state, Message::SidebarHover(true));
+        super::apply_wheel_zoom(&mut state, 1.0, true);
+        assert!((state.sidebar_zoom - 1.05).abs() < 1e-6, "{}", state.sidebar_zoom);
+        assert_eq!(state.ui_scale, 1.75, "mixer scale untouched");
+        // A window resize resets the mixer factor, never the sidebar zoom.
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
+        assert!((state.sidebar_zoom - 1.05).abs() < 1e-6);
+        assert!((state.ui_scale - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -28873,7 +30514,7 @@ mod tests {
         assert_eq!(state.pending_flyout, None);
         assert!(state.flyout_open.is_empty());
         assert!(state.sel_out < state.device.output_pair_count());
-        let _ = super::quick_view(&state);
+        let _ = super::quick_view(&state, None);
     }
 
     #[test]
@@ -29405,9 +31046,8 @@ mod tests {
         state.view = View::Mixer;
         state.row_mode = RowMode::Two;
         state.sidebar_open = false;
-        state.sidebar_width = 240.0;
         state.labels.insert(ChannelId::Input(0), "Vocal".into());
-        state.groups[0].members = vec![ChannelId::Output(0), ChannelId::Output(2)];
+        state.groups[0].fader_members = vec![ChannelId::Output(0), ChannelId::Output(2)];
         state.groups[0].fader_linked = true;
         state.collapsed.insert(ChannelId::Input(1));
         state.snapshot_names[0] = "Surround".into();
@@ -29417,7 +31057,7 @@ mod tests {
         let workspace = capture_workspace(&state);
         assert_eq!(workspace.view.view, View::Mixer);
         assert_eq!(workspace.view.row_mode, RowMode::Two);
-        assert_eq!(workspace.view.sidebar_width, 240.0);
+        assert_eq!(workspace.view.sidebar_width, sidebar::DEFAULT_WIDTH);
         assert_eq!(workspace.labels[0].1, "Vocal");
         assert!(workspace.groups[0].fader_linked);
         assert!(workspace.view.collapsed.contains(&ChannelId::Input(1)));
@@ -30121,7 +31761,7 @@ mod tests {
         let mut source = new(true, None, None);
         source.view = View::Mixer;
         source.labels.insert(ChannelId::Input(0), "Vocal".into());
-        source.groups[1].members = vec![ChannelId::Output(0)];
+        source.groups[1].fader_members = vec![ChannelId::Output(0)];
         source.groups[1].fader_linked = true;
         source.collapsed.insert(ChannelId::Playback(0));
         source.snapshot_names[2] = "Stereo".into();
@@ -30223,7 +31863,7 @@ mod tests {
                     .map(String::as_str),
                 Some("Center")
             );
-            assert!(!state.groups[0].members.is_empty());
+            assert!(!state.groups[0].fader_members.is_empty());
             assert!(state.view == View::Mixer);
             assert!(!state.show_fx_panel);
             assert!(!state.device.settings().mute_fx);
@@ -30714,7 +32354,7 @@ mod tests {
         let _ = update(&mut state, Message::StereoLinkChanged(a, false));
         let _ = update(&mut state, Message::StereoLinkChanged(b, false));
         state.groups[0] = sidebar::Group {
-            members: vec![a, b],
+            mute_members: vec![a, b],
             mute_linked: true,
             ..Default::default()
         };
@@ -30750,7 +32390,7 @@ mod tests {
         let _ = update(&mut state, Message::StereoLinkChanged(a, false));
         let _ = update(&mut state, Message::StereoLinkChanged(b, false));
         state.groups[0] = sidebar::Group {
-            members: vec![a, b],
+            solo_members: vec![a, b],
             solo_linked: true,
             ..Default::default()
         };
@@ -30822,7 +32462,7 @@ mod tests {
         saved.view.sidebar_width = 310.0;
         saved.window_size = Some((1600.0, 900.0));
         saved.view.scroll = (7.0, 11.0);
-        saved.groups[0].members.push(ChannelId::Input(0));
+        saved.groups[0].mute_members.push(ChannelId::Input(0));
         saved.mute_master.members.push(ChannelId::Input(1));
         saved.mute_master.suspended = true;
         crate::workspaces::save(&path, &saved).unwrap();
@@ -30830,10 +32470,10 @@ mod tests {
         let mut state = new(true, None, None);
         super::restore_startup_workspace_at(&mut state, Some("test-unit".into()), path.clone());
         assert_eq!(state.view, View::Matrix);
-        assert_eq!(state.sidebar_width, 310.0);
+        assert_eq!(super::sidebar_px(&state), sidebar::DEFAULT_WIDTH, "stored width ignored");
         assert_eq!(state.window_size, Some((1600.0, 900.0)));
         assert_eq!(state.workspace_scroll, (7.0, 11.0));
-        assert_eq!(state.groups[0].members, saved.groups[0].members);
+        assert_eq!(state.groups[0].mute_members, saved.groups[0].mute_members);
         assert_eq!(state.mute_master.members, saved.mute_master.members);
         assert!(state.mute_master.suspended);
         assert_eq!(state.workspace_name, "Live");

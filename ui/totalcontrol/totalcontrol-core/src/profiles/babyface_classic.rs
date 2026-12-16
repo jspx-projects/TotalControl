@@ -75,7 +75,12 @@ const PLAYBACK_OPS: OperationSet = OperationSet::new(
 );
 
 const OUTPUT_OPS: OperationSet = OperationSet::new(
-    &[Operation::Volume, Operation::Mute, Operation::Name],
+    &[
+        Operation::Volume,
+        Operation::Balance,
+        Operation::Mute,
+        Operation::Name,
+    ],
     &[Operation::Volume],
 );
 
@@ -135,7 +140,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     playback_ops: PLAYBACK_OPS,
     output_ops: OUTPUT_OPS,
     globals: GLOBALS,
-    clock_sources: &[],
+    clock_sources: &["Internal", "ADAT In", "SPDIF In"],
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,

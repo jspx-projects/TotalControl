@@ -82,7 +82,7 @@ pub(crate) fn output_balance_from_volumes(left: f32, right: f32) -> i8 {
 /// Split a linked pair level into its two channel volumes. This is the
 /// inverse of [`output_balance_from_volumes`] and keeps a split/re-link
 /// round trip stable.
-pub(crate) fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
+pub fn output_balance_to_volumes(volume: f32, balance: i8) -> (f32, f32) {
     let volume = volume.clamp(0.0, 2.0);
     let balance = balance.clamp(-100, 100) as f32 / 100.0;
     let left = volume * if balance > 0.0 { 1.0 - balance } else { 1.0 };
@@ -164,6 +164,13 @@ pub struct DeviceSettings {
     /// been attached; `#[serde(default)]` for old Scene JSON.
     #[serde(default, skip_serializing)]
     pub clock_sources: Vec<String>,
+    /// The unit's DSP-software version word (UCX dump word `0x3f00`
+    /// high byte), stamped from served records or the device by the
+    /// GUI mirror paths. Zero means not yet observed; consumers map
+    /// it to the host constructor default (1000) before applying
+    /// the reverb generation law. Device-owned, never serialized.
+    #[serde(default, skip_serializing)]
+    pub dsp_software_version: u16,
     /// SPDIF optical mode (true = optical, false = coaxial). No
     /// matching ALSA control was found on the Babyface Pro FS (its
     /// SPDIF I/O appears to be optical-only, with no toggle) — this
@@ -280,6 +287,17 @@ pub struct DeviceSettings {
     /// Control-room Cue/PFL target pair, in internal pair order.
     #[serde(default)]
     pub cue_target_pair: Option<usize>,
+    /// PFL replaces Solo on input/playback strips (host presentation
+    /// mode, synced from the device PFL mode state).
+    #[serde(default)]
+    pub pfl_mode: bool,
+    /// Exclusive PFL listening (one input at a time).
+    #[serde(default)]
+    pub pfl_exclusive: bool,
+    /// Talkback momentary engage state, synced from the device
+    /// Talkback runtime so remote clients display it.
+    #[serde(default)]
+    pub talkback_active: bool,
     /// Control-room talk channel, as the Remote channel value.
     #[serde(default)]
     pub talk_channel: Option<usize>,
@@ -465,6 +483,16 @@ pub trait RmeDevice {
         None
     }
 
+    /// The (TMFX product id, DSP-software version word) pair that
+    /// selects the reverb algorithm generation; see
+    /// [`crate::presets::reverb_fifteen_name_generation`]. The
+    /// default is the TMFX host constructor state — an
+    /// unthresholded product at version 1000, i.e. the current
+    /// generation — for backends with no device reverb block.
+    fn reverb_generation_key(&self) -> (u32, u16) {
+        (0, 1000)
+    }
+
     /// ALSA card id of the unit, when the transport is a card.
     fn card_id(&self) -> Option<String> {
         None
@@ -625,8 +653,10 @@ pub trait RmeDevice {
             no_trim: false,
             record_arm: false,
             talkback: false,
-            dim: true,
-            speaker_b: true,
+            dim: false,
+            speaker_b: false,
+            cue: false,
+            control_room: false,
             phase: self.phase_supported(),
             phase_without_eq: false,
             output_phase: false,
@@ -1056,6 +1086,42 @@ pub trait RmeDevice {
         Ok(())
     }
 
+    /// Set one channel's served name.  Host-model state (no register
+    /// on the Fireface paths); TC-link recorders emit the name-chunk
+    /// records so every client sees the same name.
+    fn set_channel_name(&mut self, channel: ChannelId, name: &str) -> Result<(), Error> {
+        match channel {
+            ChannelId::Input(i) => {
+                let c = self
+                    .inputs_mut()
+                    .get_mut(i)
+                    .ok_or_else(|| Error::InvalidChannel(format!("input {i}")))?;
+                c.name = name.to_string();
+            }
+            ChannelId::Playback(i) => {
+                let c = self
+                    .playbacks_mut()
+                    .get_mut(i)
+                    .ok_or_else(|| Error::InvalidChannel(format!("playback {i}")))?;
+                c.name = name.to_string();
+            }
+            ChannelId::Output(i) => {
+                let c = self
+                    .outputs_mut()
+                    .get_mut(i)
+                    .ok_or_else(|| Error::InvalidChannel(format!("output {i}")))?;
+                c.name = name.to_string();
+            }
+        }
+        Ok(())
+    }
+
+    /// The factory name of one channel, when the backend's profile
+    /// carries it.
+    fn factory_channel_name(&self, _channel: ChannelId) -> Option<String> {
+        None
+    }
+
     /// Get solo state for a channel.
     fn solo(&self, channel: ChannelId) -> Result<bool, Error>;
 
@@ -1331,6 +1397,13 @@ pub trait RmeDevice {
         Err(Error::InvalidChannel(
             "Recall is not supported on this backend".into(),
         ))
+    }
+
+    /// Store the Control Room Recall amount without recalling.  The
+    /// amount is host settings state; storing it changes no level.
+    fn set_recall_amount(&mut self, db: f32) -> Result<(), Error> {
+        self.settings_mut().recall_db = db;
+        Ok(())
     }
 
     /// Control-room Assign: which hardware output pair is the Main Out, in

@@ -170,7 +170,33 @@ fn apply_recorder_actions(
     for action in actions {
         match action {
             totalcontrol_link::RecorderAction::AudioSetting(change) => {
-                let _ = backend.lock().unwrap().apply_audio(&change);
+                let mut guard = backend.lock().unwrap();
+                let before: std::collections::BTreeMap<
+                    totalcontrol_link::record::Key,
+                    totalcontrol_link::record::Value,
+                > = totalcontrol_link::record::decode_records(&guard.blob())
+                    .into_iter()
+                    .collect();
+                if guard.apply_audio(&change).is_ok() {
+                    let after: std::collections::BTreeMap<
+                        totalcontrol_link::record::Key,
+                        totalcontrol_link::record::Value,
+                    > = totalcontrol_link::record::decode_records(&guard.blob())
+                        .into_iter()
+                        .collect();
+                    let changed: Vec<totalcontrol_link::record::Record> = after
+                        .iter()
+                        .filter(|(k, v)| before.get(*k) != Some(*v))
+                        .map(|(k, v)| (*k, *v))
+                        .collect();
+                    drop(guard);
+                    remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
+                }
+            }
+            totalcontrol_link::RecorderAction::RecallAmount { db } => {
+                if let Ok(changed) = backend.lock().unwrap().set_recall_amount(db) {
+                    remote.lock().unwrap().record_apply_tagged(&changed, tag, &[]);
+                }
             }
             totalcontrol_link::RecorderAction::Trim { block, index, db } => {
                 if let Ok(changed) = backend.lock().unwrap().set_trim_value(block, index, db) {
@@ -318,14 +344,16 @@ fn global_channel_records(
                     .push(cell_record((submix * 2) as u8, ch, bus == GBus::Playback, 0, db)),
             }
         }
+        // Global OSC balpan is -1..+1 on the wire (TMFX decode); the
+        // cell/fader records carry the same -1..+1 float.
         ChannelControl::Balance(v) => match bus {
-            GBus::Output => rec.records.push(fader_record(ch, 1, v / 100.0)),
+            GBus::Output => rec.records.push(fader_record(ch, 1, *v)),
             _ => rec.records.push(cell_record(
                 (submix * 2) as u8,
                 ch,
                 bus == GBus::Playback,
                 1,
-                v / 100.0,
+                *v,
             )),
         },
         ChannelControl::FxSend(db) => {
@@ -371,21 +399,30 @@ fn eq_records(rec: &mut Recorder, block: u8, ch: u8, eq: &EqControl) {
         EqControl::Enable(on) => {
             rec.records.push(channel_record(block, ch, 0x0016, if *on { 1.0 } else { 0.0 }))
         }
+        // Wire band numbers are 1..3; the property arrays are 0-based.
         EqControl::BandGain { band, db } => {
-            let p = [0x001bu16, 0x001e, 0x0021][(*band).min(2)];
+            let p = [0x001bu16, 0x001e, 0x0021][band.saturating_sub(1).min(2)];
             rec.records.push(channel_record(block, ch, p, *db));
         }
         EqControl::BandFreq { band, hz } => {
-            let p = [0x0019u16, 0x001c, 0x001f][(*band).min(2)];
+            let p = [0x0019u16, 0x001c, 0x001f][band.saturating_sub(1).min(2)];
             rec.records.push(channel_record(block, ch, p, *hz));
         }
         EqControl::BandQ { band, q } => {
-            let p = [0x001au16, 0x001d, 0x0020][(*band).min(2)];
+            let p = [0x001au16, 0x001d, 0x0020][band.saturating_sub(1).min(2)];
             rec.records.push(channel_record(block, ch, p, *q));
         }
         EqControl::BandType { band, kind } => {
-            let p = if *band == 0 { 0x0022 } else { 0x0023 };
-            rec.records.push(channel_record(block, ch, p, *kind as f32));
+            // Band 2 is always Bell and has no type property.  Band 1
+            // owns 0x0022, band 3 owns 0x0023.
+            let p = match band {
+                1 => Some(0x0022),
+                3 => Some(0x0023),
+                _ => None,
+            };
+            if let Some(p) = p {
+                rec.records.push(channel_record(block, ch, p, *kind as f32));
+            }
         }
         EqControl::LoadPreset => {}
     }
@@ -399,8 +436,8 @@ fn dyn_records(rec: &mut Recorder, block: u8, ch: u8, d: &crate::osc_global::Dyn
     match d {
         D::Enable(on) => push(rec, 0x0025, if *on { 1.0 } else { 0.0 }),
         D::Gain(v) => push(rec, 0x0029, *v),
-        D::Attack(v) => push(rec, 0x002a, v + 1.0),
-        D::Release(v) => push(rec, 0x002b, v + 1.0),
+        D::Attack(v) => push(rec, 0x002a, *v),
+        D::Release(v) => push(rec, 0x002b, *v),
         D::CompThreshold(v) => push(rec, 0x002c, *v),
         D::CompRatio(v) => push(rec, 0x002d, *v),
         D::ExpThreshold(v) => push(rec, 0x002e, *v),
@@ -434,7 +471,7 @@ fn translate_global(
                     rec.records.push(cell_record(block, *channel as u8, pb, 0, db));
                 }
                 MixControl::Balance(v) => {
-                    rec.records.push(cell_record(block, *channel as u8, pb, 1, v / 100.0))
+                    rec.records.push(cell_record(block, *channel as u8, pb, 1, *v))
                 }
                 MixControl::Solo(on) => {
                     rec.records.push(cell_record(
@@ -470,10 +507,15 @@ fn translate_global(
             }
             ControlRoomControl::DimReduction(db) => rec.records.push(block3_record(0x001b, *db)),
             ControlRoomControl::Dim(on) => {
-                rec.records.push(block3_record(0x001a, if *on { 1.0 } else { 0.0 }))
+                rec.records.push(block3_record(0x001a, if *on { 1.0 } else { 0.0 }));
+                rec.records.push(block3_record(0x001b, scene.settings.dim_amount_db));
             }
             ControlRoomControl::RecallVolume(db) => rec.records.push(block3_record(0x001f, *db)),
-            ControlRoomControl::Recall => rec.records.push(block3_record(0x001a, 0.0)),
+            // Recall sets the configured recall level (and turns Dim off
+            // inside the device op); it is not a Dim-off restore.
+            ControlRoomControl::Recall => {
+                rec.records.push(block3_record(0x001f, scene.settings.recall_db))
+            }
             ControlRoomControl::TalkChannel(ch) => {
                 rec.records.push(block3_record(0x0028, *ch as f32))
             }
@@ -481,18 +523,30 @@ fn translate_global(
                 rec.records.push(block3_record(0x0027, if *on { 1.0 } else { 0.0 }))
             }
             ControlRoomControl::CueChannel(target) => {
-                for (i, out) in scene.outputs.iter().enumerate() {
-                    let want = *target == Some(i);
-                    if out.cue != want {
-                        rec.records.push(channel_record(2, i as u8, 0x000a, if want { 1.0 } else { 0.0 }));
+                // Activate through the block-3 cue record (0x0018 via the
+                // Recorder), not the per-output PFL leaf alone: the leaf
+                // only stores the flag server-side and never engages cue.
+                use totalcontrol_core::RmeDevice as _;
+                match target {
+                    Some(channel) => {
+                        if let Some(out) = scene.outputs.get(*channel) {
+                            let _ = rec.set_cue(out.id, true);
+                        }
+                    }
+                    None => {
+                        if let Some(out) = scene.outputs.iter().find(|o| o.cue) {
+                            let _ = rec.set_cue(out.id, false);
+                        }
                     }
                 }
             }
             ControlRoomControl::ExternalIn(on) => {
                 rec.records.push(block3_record(0x0024, if *on { 1.0 } else { 0.0 }))
             }
+            // The wire carries a channel number; the record and the
+            // device carry the source pair.
             ControlRoomControl::ExtInChannel(ch) => {
-                rec.records.push(block3_record(0x0025, *ch as f32))
+                rec.records.push(block3_record(0x0025, (ch / 2) as f32))
             }
             ControlRoomControl::ExtInGain(db) => rec.records.push(block3_record(0x0026, *db)),
             ControlRoomControl::LinkAB(on) => {
@@ -657,7 +711,8 @@ fn global_state_commands(
         push(ChannelControl::Record(c.record));
         push(ChannelControl::Volume(db_of_lin(c.volume)));
         push(ChannelControl::VolumeLin(c.volume));
-        push(ChannelControl::Balance(c.balance as f32));
+        // Wire balpan is -1..+1 (TMFX decode); the model balance is i8.
+        push(ChannelControl::Balance(c.balance as f32 / 100.0));
         push(ChannelControl::RefLevel(c.ref_level as usize));
         push(ChannelControl::Phase(c.phase_l));
         push(ChannelControl::Width(c.width));
@@ -690,7 +745,7 @@ fn global_state_commands(
                 source: GBus::Input,
                 channel: src_i,
                 submix: dest,
-                control: MixControl::Balance(pan as f32),
+                control: MixControl::Balance(pan as f32 / 100.0),
             });
         }
     }
@@ -708,7 +763,7 @@ fn global_state_commands(
                 source: GBus::Playback,
                 channel: src_i,
                 submix: dest,
-                control: MixControl::Balance(pan as f32),
+                control: MixControl::Balance(pan as f32 / 100.0),
             });
         }
     }
@@ -767,16 +822,18 @@ fn eq_commands(cmds: &mut Vec<GlobalCommand>, bus: GBus, channel: usize, eq: &In
     };
     push(EqControl::Enable(eq.enabled));
     for (i, band) in eq.bands.iter().enumerate() {
-        push(EqControl::BandGain { band: i, db: band.gain_db });
-        push(EqControl::BandFreq { band: i, hz: band.freq_hz as f32 });
-        push(EqControl::BandQ { band: i, q: band.q });
+        // Wire band numbers are 1..3.
+        let band_no = i + 1;
+        push(EqControl::BandGain { band: band_no, db: band.gain_db });
+        push(EqControl::BandFreq { band: band_no, hz: band.freq_hz as f32 });
+        push(EqControl::BandQ { band: band_no, q: band.q });
         let kind = match (i, band.band_type) {
             (0, EqBandType::LowShelf) => 1,
             (2, EqBandType::HighShelf) => 1,
             (2, EqBandType::LowPass) => 2,
             _ => 0,
         };
-        push(EqControl::BandType { band: i, kind });
+        push(EqControl::BandType { band: band_no, kind });
     }
 }
 
@@ -1458,6 +1515,7 @@ pub fn spawn(
                 let (scene, words, seq, model) = project_scene(&backend);
                 let group_flags = backend.lock().unwrap().group_flags();
                 let active_snapshot = backend.lock().unwrap().active_snapshot();
+                let reverb_fifteen = backend.lock().unwrap().reverb_fifteen_name();
                 match w.cfg.dialect {
                     OscDialect::Classic => {
                         let nav = w.rme.nav();
@@ -1471,6 +1529,7 @@ pub fn spawn(
                             let mut ctx = crate::osc_feedback::FbCtx {
                                 scene: &scene,
                                 rme: &w.rme,
+                                reverb_fifteen,
                                 talkback_on: w.surf.talkback_on,
                                 meters_in: &mi,
                                 meters_pb: &mp,
@@ -1488,6 +1547,7 @@ pub fn spawn(
                             let mut ctx = crate::osc_feedback::FbCtx {
                                 scene: &scene,
                                 rme: &w.rme,
+                                reverb_fifteen,
                                 talkback_on: w.surf.talkback_on,
                                 meters_in: &mi,
                                 meters_pb: &mp,

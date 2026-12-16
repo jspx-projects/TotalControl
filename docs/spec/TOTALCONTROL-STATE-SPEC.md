@@ -138,7 +138,7 @@ The GUI config contains:
 | Field group | Contents |
 |---|---|
 | Temporary group | The `F` membership and its ganged flag |
-| View | View, row mode, sidebar, panels, FX panel, zoom, quick channel, matrix mode |
+| View | View, row mode, sidebar, panels, FX panel, UI scale, quick channel, matrix mode |
 | Window | Size, position, fullscreen/maximised state and scroll positions |
 | Panels | Open channel panels/flyouts and collapsed strips |
 | Selection | Selected output and split side, focused strip and temporary selection |
@@ -285,7 +285,8 @@ TCS-state. The typed host store carries `groups` and `free_fader`. Each of the
 four mute, four solo and four fader groups stores its own set of stable
 channel identities and its enable flag. The shift-click global fader group is
 carried as `global_fader_members` and `global_fader_enabled`. The block-3
-group flags are served records; the membership is never served.
+group flags are served records. Membership is served in the cell and
+fader masks (§7.5 of the mixer-state specification).
 
 ## 6. GUI config
 
@@ -293,10 +294,12 @@ The GUI config restores the durable presentation state:
 
 - window size, position, fullscreen/maximised state;
 - scroll positions;
-- view, row mode, sidebar state and width;
+- view, row mode and sidebar state;
 - open sidebar panels, FX panel and channel panels/flyouts;
 - collapsed strips;
-- zoom/UI scale;
+- UI scale, as the value for frames before the first window-size
+  event; the scale is derived from window height and row mode after
+  that event (GUI spec §2.8.2);
 - selected output and split side, quick channel and matrix mono mode;
 - active snapshot and active layout references;
 - whether original channel names are shown;
@@ -310,6 +313,7 @@ The following is transient and is not restored:
 - audio meters and peak holds;
 - fader and panel animations;
 - pointer hover, drag and pending click state;
+- sidebar zoom and the Ctrl+wheel zoom factor;
 - modal dialogs and notices;
 - active Talkback and Listenback;
 - the actual hidden/tray state (a normal launch opens the window; the session

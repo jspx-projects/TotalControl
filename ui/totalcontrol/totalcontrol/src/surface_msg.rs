@@ -158,6 +158,16 @@ pub fn translate(
     submix: usize,
 ) -> Vec<(String, serde_json::Value)> {
     use totalcontrol_core::RmeDevice as _;
+    // `/3/reverbType` carries the wire index; convert through the
+    // generation this unit speaks (scene model + stamped DSP word).
+    let reverb_fifteen = totalcontrol_core::presets::reverb_fifteen_name_generation(
+        totalcontrol_core::presets::reverb_product_id(&scene.model),
+        if scene.settings.dsp_software_version == 0 {
+            1000
+        } else {
+            scene.settings.dsp_software_version
+        },
+    );
     let mut actions: Vec<(String, serde_json::Value)> = Vec::new();
     macro_rules! act {
         ($name:expr, $params:expr) => {
@@ -329,10 +339,15 @@ pub fn translate(
                 let mut r = scene.settings.reverb.clone().unwrap_or_default();
                 match *field {
                     "on" => r.on = *value >= 0.5,
-                    "type" => r.kind = value.round().clamp(0.0, 9.0) as u8,
+                    "type" => {
+                        r.kind = totalcontrol_core::presets::algorithm_wire_to_leaf_gen(
+                            value.round().clamp(0.0, 14.0) as u8,
+                            reverb_fifteen,
+                        )
+                    }
                     "predelay" => r.pre_delay_ms = (*value * 999.0).round() as u16,
                     "lowcut" => r.low_cut_hz = (20.0 * 25.0f32.powf(value.clamp(0.0, 1.0))).round() as u16,
-                    "highcut" => r.high_cut_hz = (5000.0 * 4.0f32.powf(value.clamp(0.0, 1.0))).round() as u16,
+                    "highcut" => r.high_cut_hz = (2000.0 * 10.0f32.powf(value.clamp(0.0, 1.0))).round() as u16,
                     "roomscale" => r.room_scale = 0.5 + value.clamp(0.0, 1.0) * 2.5,
                     "attack" => r.attack_ms = (5.0 + value.clamp(0.0, 1.0) * 395.0).round() as u16,
                     "hold" => r.hold_ms = (5.0 + value.clamp(0.0, 1.0) * 395.0).round() as u16,
@@ -432,7 +447,7 @@ pub fn translate(
             rec.records.push(channel_record(2, *out as u8, 0x0011, v));
         }
         Message::Dim(on) => {
-            let _ = rec.set_dim(*on);
+            let _ = rec.set_dim_with(*on, scene.settings.dim_amount_db);
         }
         Message::SpeakerB(on) => {
             let _ = rec.set_speaker_b(*on);
@@ -449,13 +464,15 @@ pub fn translate(
         }
         Message::TalkbackChanged(on) => {
             st.talkback_on = *on;
-            let _ = rec.set_talkback(*on);
+            // Carry the configured source/dims, as the GUI path does;
+            // a bare enable routes no talker audio.
+            let config = crate::core_backend::talkback_config_from_settings(&scene.settings);
+            let _ = rec.set_talkback_with(*on, &config);
         }
         Message::ControlRoomRecall => {
-            // Dim recall restores the pre-dim phones level; the saved
-            // level lives in the device settings the projection does
-            // not carry.  Dim-off is the safe partial step.
-            rec.records.push(block3_record(0x001a, 0.0));
+            // Recall sets the configured recall level and turns Dim off
+            // inside the device op; it is not a Dim-off restore.
+            let _ = rec.set_main_recall(scene.settings.recall_db);
         }
         Message::RmeMasterVolume(v) => {
             let pair = scene.settings.main_out.unwrap_or(0);
@@ -520,6 +537,39 @@ pub fn translate(
                     let next = (cur + db.round() as i32).clamp(0, u32::MAX as i32) as u32;
                     let _ = rec.set_gain(idx, next);
                 }
+            } else {
+                // ARC encoder targets: main / phonesN / selected.  Nudge
+                // the pair volume by the dB delta, both sides together.
+                let pair = match target.as_str() {
+                    "main" => scene.settings.main_out,
+                    "selected" => Some(submix),
+                    t => t
+                        .strip_prefix("phones")
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .and_then(|slot| match slot {
+                            1 => scene.settings.phones_out,
+                            2 => scene.settings.phones_2_out,
+                            3 => scene.settings.phones_3_out,
+                            4 => scene.settings.phones_4_out,
+                            _ => None,
+                        }),
+                };
+                if let Some(pair) = pair {
+                    let gain = scene
+                        .outputs
+                        .get(pair * 2)
+                        .map(|c| c.volume)
+                        .unwrap_or(0.0);
+                    let db_now = if gain <= 0.0 { -65.0 } else { 20.0 * gain.log10() };
+                    let next_db = (db_now + db).clamp(-65.0, 6.0);
+                    let next = if next_db <= -65.0 {
+                        0.0
+                    } else {
+                        10f32.powf(next_db / 20.0)
+                    };
+                    let _ = rec.set_output_volume(pair, 0, next);
+                    let _ = rec.set_output_volume(pair, 1, next);
+                }
             }
         }
         Message::Undo => act!("undo", serde_json::json!({})),
@@ -536,9 +586,11 @@ pub fn translate(
                 GroupLink::Solo => "solo",
                 GroupLink::Fader => "fader",
             };
+            // The storage index is already 0-based; the link action
+            // takes it unchanged.
             act!(
                 "group_link",
-                serde_json::json!({ "kind": kind, "slot": *idx as usize - 1, "on": true })
+                serde_json::json!({ "kind": kind, "slot": *idx, "on": true })
             );
         }
     }
