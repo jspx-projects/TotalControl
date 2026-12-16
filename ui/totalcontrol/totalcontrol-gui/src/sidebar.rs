@@ -306,6 +306,9 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
     if in_matrix {
         col = col.push(mono_mode_row(state, scale));
     }
+    if state.device.capabilities().fx && !in_matrix {
+        col = col.push(fx_row(state, scale));
+    }
     if !in_matrix {
         col = col.push(panel(options_panel(state, scale), scale));
     }
@@ -336,16 +339,12 @@ pub fn sidebar(state: &TotalControl) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    // Show FX and the fold toggle sit fixed at the very bottom, below
-    // the scrollable column: always reachable without scrolling the
-    // panels, the toggle at the bottom-right corner.
-    let mut foot = row![];
-    if state.device.capabilities().fx && !in_matrix {
-        foot = foot.push(fx_row(state, scale));
-    }
-    let foot = foot
-        .push(iced::widget::Space::new().width(Length::Fill))
-        .push(panel_toggle(true, scale));
+    // The fold toggle sits fixed at the very bottom-right, below the
+    // scrollable column: always reachable without scrolling the panels.
+    let foot = row![
+        iced::widget::Space::new().width(Length::Fill),
+        panel_toggle(true, scale),
+    ];
     let body = column![
         content,
         container(foot)
@@ -710,23 +709,30 @@ fn mono_mode_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 
 /// The FX toggle on its own line under the masters, where TotalMix
 /// keeps it: the Reverb/Echo column slides out between the mixer and
-/// this panel while it is checked. No DSP-load percentage follows the
-/// label: no load value is decoded from the protocol yet.
+/// this panel while it is checked. The percentage after the label is
+/// a placeholder (`0%`): no FX load value is decoded yet.
 fn fx_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let open = state.show_fx_panel;
-    hint(
-        checkbox(open)
-            .label("Show FX")
-            .text_size(theme::TEXT_SM * scale)
-            .style(theme::checkbox)
-            .on_toggle(|_| Message::ToggleFxPanel),
-        if open {
-            "Hide the Reverb and Echo panel"
-        } else {
-            "Show the Reverb and Echo panel"
-        },
-        scale,
-    )
+    row![
+        hint(
+            checkbox(open)
+                .label("Show FX")
+                .text_size(theme::TEXT_SM * scale)
+                .style(theme::checkbox)
+                .on_toggle(|_| Message::ToggleFxPanel),
+            if open {
+                "Hide the Reverb and Echo panel"
+            } else {
+                "Show the Reverb and Echo panel"
+            },
+            scale,
+        ),
+        text("0%")
+            .size(theme::TEXT_SM * scale)
+            .color(theme::text_sec()),
+    ]
+    .spacing(theme::SPACE_SM * scale)
+    .align_y(iced::Alignment::Center)
     .into()
 }
 
@@ -1202,26 +1208,40 @@ fn groups_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 && (target.is_none() || is_target))
                 || state.group_clearing;
             let lit = if flashing { state.group_flash } else { linked };
-            // A created group carries a small line at the foot of its
-            // cell in the group colour, engaged or not (as on the
-            // RME Remote's Groups card), so an existing-but-off group
-            // reads differently from an empty place.
-            let underline = container(iced::widget::Space::new())
-                .width(Length::Fill)
-                .height(Length::Fixed(2.0 * scale))
-                .style(move |_theme: &iced::Theme| container::Style {
-                    background: Some(iced::Background::Color(if exists {
-                        colour
-                    } else {
-                        iced::Color::TRANSPARENT
-                    })),
-                    ..container::Style::default()
-                });
-            button(column![
+            // A created group carries a small line at the very bottom
+            // of its cell in the group colour, engaged or not (as on
+            // the RME Remote's Groups card), so an existing-but-off
+            // group reads differently from an empty place.  The line
+            // overlays the cell's bottom edge — it does not sit under
+            // the label — inset by the corner radius so it never
+            // crosses the rounded corners.
+            let underline = container(
+                container(iced::widget::Space::new())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(2.0 * scale))
+                    .style(move |_theme: &iced::Theme| container::Style {
+                        background: Some(iced::Background::Color(if exists {
+                            colour
+                        } else {
+                            iced::Color::TRANSPARENT
+                        })),
+                        ..container::Style::default()
+                    }),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(iced::Alignment::End)
+            .padding(iced::Padding {
+                left: theme::RADIUS_SM * scale,
+                right: theme::RADIUS_SM * scale,
+                bottom: 2.0 * scale,
+                ..iced::Padding::ZERO
+            });
+            button(iced::widget::stack![
                 centered_label_wide(label, theme::TEXT_SM * scale),
                 underline,
             ])
-            .padding(theme::SPACE_TIGHT * scale)
+            .padding(0)
             .width(Length::Fill)
             .height(SLOT_BTN_H * scale)
             .style(theme::toggle_button(lit, colour))

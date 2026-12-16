@@ -116,7 +116,10 @@ cap already in a stored fader group cannot join another stored fader
 group; free-group membership coexists with a stored one.  An invalid click
 empties the pending membership and the group stays engaged.  A channel
 that was already in the global mute or solo master set stays in that set as
-well as joining the group.  A linked place keeps its
+well as joining the group.  A created place — one with members, engaged
+or not — carries a small line at the very bottom of its cell in the group
+colour, inset from the rounded corners, so an existing-but-off group reads
+differently from an empty place.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
 colour; the global fader group tints them yellow while it is ganged.

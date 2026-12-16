@@ -2018,7 +2018,9 @@ To clear one group, press `clear` and then click its place. Clearing a
 mute group unmutes its members and returns their buttons to plain `M`.
 
 The fader groups carry red, blue, green and violet, on their cells and on the
-caps of their members; mute cells are steel blue and solo cells amber.
+caps of their members; mute cells are steel blue and solo cells amber. A group
+that has members — on or off — shows a small line in its colour at the bottom
+of its cell.
 Shift+click on a strip or its fader builds the **global fader group** (the
 `F` master above the faders). While the group is ganged its members' caps take
 the group colour and their levels move together; pressing `F` off deletes
