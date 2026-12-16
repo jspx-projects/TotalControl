@@ -1114,9 +1114,10 @@ fader click also updates block-5 `0x0032`, the page scalar; the server keeps
 it as host state and serves it back without deriving the mixer from it.
 
 A solo group fans the solo flag from a written cell to the other members of
-the same family at the same destination. The written cell supplies the
-current submix. The group flag enables the fan-out; a disabled group does not
-fan out.
+each enabled solo group containing that cell, same family, at the same
+destination. The written cell supplies the current submix. The group flag
+enables the fan-out; a disabled group does not fan out. A flag or membership
+change alone writes no solo cell.
 
 ### 7.6 Reset
 
@@ -1851,9 +1852,9 @@ is not a reason to start another pass.
 | Group | Law ids | Evidence |
 |---|---|---|
 | Link | SourceLinkNormalise, OutputLinkNormalise, MirrorLinkedSource, MonitorLinkRefusal | link rebuild; typed change-set validation |
-| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | separate store, mirror, exclusive Solo, Main and reconcile laws; group fan-out membership semantics open (§14.1); typed change-set validation |
+| Cell | CellLevelStore, CellPanStore, CellFlagsStore, SoloPflExclusive, GroupSolo, GroupFader, MainScan, MainMirror, MainSend, CellReconcile | separate store, mirror, exclusive Solo, Main and reconcile laws; typed change-set validation |
 | Monitor | MonitorAssignment, MonitorLink, MonitorCueTarget, MonitorProtection | factory Main Out fallback |
-| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5; group fan-out membership semantics open (§14.1); `GroupSolo` and `GroupFader` are Cell-row laws |
+| Group | GroupFlag, GroupMute, GroupMembership, GroupGlobal | §7.5; `GroupSolo` and `GroupFader` are Cell-row laws |
 | Reset | ResetLink, ResetRouting, ResetMonitor, ResetField, ResetSettings, ResetSolo, ResetPostcondition | §7.6 |
 | Load | LoadOrder, LoadMuteGate, LoadRefusal, LoadPostcondition | §12.6 |
 | Startup mixer | InputMixForward, InputMixInverse, InputMixCompare, InputMixAdopt | §12.7 |
@@ -2132,7 +2133,7 @@ same identities.
 | `MonitorLink` | Event | assigned pair link | a Monitor output pair is linked | monitor tests |
 | `MonitorCueTarget` | Event | cue target code and pair | the cue target follows the assignment code | cue tests |
 | `MonitorProtection` | Validation | none | a Monitor pair is not split | factory Main Out test |
-| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group tests; membership semantics open (§14.1) |
+| `GroupFlag` | Event | one group enable flag | an enabled mute group re-applies its override | group tests; §7.5 |
 | `GroupMute` | Event | member mute leaves | the device holds the OR of the individual mute and the group override | group tests |
 | `GroupMembership` | Event | one group member set | membership changes re-apply the enabled group | group tests |
 | `GroupSolo` | Event | member solo cells | the solo flag is fanned out at the selected destination | group tests; Cell row |
