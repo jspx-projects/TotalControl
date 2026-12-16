@@ -1139,9 +1139,13 @@ impl Grid {
         let vu = r(m.content_x + m.vu_x, middle_y, m.vu_w, m.middle_h);
         let fader_canvas = r(m.content_x, middle_y, m.fader_canvas_w, m.middle_h);
         let fader = r(m.content_x + m.track_x, middle_y, m.track_w, m.middle_h);
+        // The FX fader centres on the tab stack's face — the part
+        // that reaches the card's right edge, where the glyphs under
+        // it are centred — not on the narrower glyph box.
+        let tab_face_w = m.strip_w - (m.content_x + m.tab_x);
         let fx = has_fx.then(|| {
             r(
-                m.content_x + m.tab_x + (m.tab_w - m.fx_w) / 2.0,
+                m.content_x + m.tab_x + (tab_face_w - m.fx_w) / 2.0,
                 middle_y,
                 m.fx_w,
                 m.fx_h,
@@ -1169,7 +1173,6 @@ impl Grid {
                 m.tab_h,
             ),
         ];
-        let tab_face_w = m.strip_w - (m.content_x + m.tab_x);
         let tab_faces = tab_glyphs.map(|g| Rect::new(g.x, g.y, tab_face_w * scale, g.height));
 
         let db_y = middle_y + m.middle_h + m.row_gap;
@@ -1534,6 +1537,53 @@ mod tests {
             approx(face.right(), STRIP_W);
             assert!(face.contains(glyph));
         }
+    }
+
+    #[test]
+    fn the_fx_fader_centres_on_the_tab_face() {
+        for scale in [1.0, 1.5] {
+            let l = StripLayout::for_kind(
+                ChannelKind::Input,
+                scale,
+                Features {
+                    fx: true,
+                    ..Features::default()
+                },
+            );
+            let fx = rect(&l, ElementPlacement::Fx);
+            let face = l
+                .face(ElementPlacement::Stack(Panel::Trim))
+                .expect("tab face");
+            approx(fx.centre_x(), face.centre_x());
+        }
+    }
+
+    #[test]
+    fn the_fx_fader_centres_on_the_tab_face_for_custom_geometry() {
+        // The centre comes from the grid formula, so a layout
+        // document with different strip/tab/FX widths centres the
+        // FX rect on the tab face by construction.
+        let mut m = LayoutMetrics::default();
+        m.strip_w = 104.0;
+        m.content_x = 8.0;
+        m.tab_x = 64.0;
+        m.tab_w = 18.0;
+        m.fx_w = 24.0;
+        let l = StripLayout::for_metrics(
+            ChannelKind::Output,
+            2.0,
+            Features {
+                fx: true,
+                ..Features::default()
+            },
+            &m,
+        );
+        let fx = rect(&l, ElementPlacement::Fx);
+        let face = l
+            .face(ElementPlacement::Stack(Panel::Trim))
+            .expect("tab face");
+        approx(fx.centre_x(), face.centre_x());
+        approx(fx.width, 48.0);
     }
 
     #[test]

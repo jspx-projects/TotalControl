@@ -1593,6 +1593,16 @@ fn draw_track(
     marks_left: f32,
     cap_tint: Option<Color>,
 ) {
+    // A fader with no scale is a thin secondary fader (the strip FX
+    // fader, the FX panel's volume sliders): its coloured fill takes
+    // the one shared muted form, so every thin fader mutes the same
+    // way. The main channel fader's fill is already the quiet
+    // card-stepped gray of `theme::fader_fill`.
+    let fill_color = if show_scale {
+        fill_color
+    } else {
+        theme::muted_fader_fill(fill_color)
+    };
     // One line per fader: the slot *is* the rail, for the main fader and the
     // thin FX fader alike. There is no second, thinner rail inside it.
     let rail_w = slot_w * scale;
@@ -1694,11 +1704,16 @@ fn draw_track(
         )
     });
     // A group-tinted cap keeps its colour while dragging; only the
-    // plain cap flashes white under the pointer.
+    // plain cap flashes white under the pointer. A thin fader's plain
+    // cap rests in the secondary text gray instead of the main
+    // fader's light silver — muted, and still readable on both the
+    // normal and the active channel surface.
     let body_color = match cap_tint {
         Some(tint) => tint,
-        None if dragging => Color::from_rgb8(0xf0, 0xf1, 0xf4),
-        None => theme::FADER,
+        None if dragging && show_scale => Color::from_rgb8(0xf0, 0xf1, 0xf4),
+        None if dragging => theme::blend(theme::text_sec(), theme::text_primary(), 0.45),
+        None if show_scale => theme::FADER,
+        None => theme::text_sec(),
     };
     frame.fill(&body, body_color);
 

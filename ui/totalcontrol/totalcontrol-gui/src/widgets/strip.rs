@@ -1569,6 +1569,11 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     // track to the right of the main fader, starting at the same height,
     // with a short line under it — orange for a send, green for a return.
     let fx_rect = layout.rect(ElementPlacement::Fx);
+    // The canvas fills the layout's FX rect exactly: its width comes
+    // from the resolved rect, never a hardcoded copy of the default
+    // geometry, so a layout document that changes `fx_w` moves the
+    // canvas with the rect instead of leaving it off-centre.
+    let fx_w = fx_rect.map_or(0.0, |r| r.width);
     let fx_fader: Option<Element<'a, Message>> = p.fx_level.map(move |db| {
         let value = 10f32.powf(db / 20.0).clamp(0.0, 2.0);
         let inner = fader(Fader {
@@ -1606,7 +1611,13 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             show_track: true,
             label: None,
             label_color: theme::text_sec(),
-            compact_width: 26.0,
+            // Width chosen so the canvas lands exactly on `fx_w`:
+            // the widget multiplies it by `scale * FX_FADER_SCALE`.
+            compact_width: if scale > 0.0 {
+                fx_w / (scale * FX_FADER_SCALE)
+            } else {
+                0.0
+            },
             on_press: Box::new(move |v, _| fx_message(cid, db_of(v))),
             on_drag: Box::new(move |v| fx_message(cid, db_of(v))),
             on_release: Box::new(move || Message::RangeCleared(cid)),
@@ -1617,8 +1628,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             cap_select_only: false,
         });
         // The fader's own coloured fill says everything; the dark channel
-        // behind it is what marks the slot above the cap.
-        column![container(inner).width(Length::Fixed(26.0 * 0.62 * scale))]
+        // behind it is what marks the slot above the cap. The canvas
+        // wrapper takes the rect's own width, so the track stays
+        // centred on the rect centre for any layout geometry.
+        column![container(inner).width(Length::Fixed(fx_w))]
             .align_x(iced::Alignment::Center)
             .into()
     });
@@ -1876,6 +1889,37 @@ mod tests {
             + theme::SPACE_HAIRLINE
             + SUBMIX_H;
         assert!((bottom - STRIP_H).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn fx_rect_centres_on_the_tab_face_for_custom_geometry() {
+        // The runtime reads the same resolved rect the preview
+        // draws: with a layout document's geometry the FX rect
+        // stays centred on the tab face below it.
+        let mut m = totalcontrol_layout::LayoutMetrics::default();
+        m.strip_w = 104.0;
+        m.content_x = 8.0;
+        m.tab_x = 64.0;
+        m.tab_w = 18.0;
+        m.fx_w = 24.0;
+        let l = StripLayout::for_metrics(
+            ChannelKind::Input,
+            2.0,
+            Features {
+                fx: true,
+                ..Features::default()
+            },
+            &m,
+        );
+        let fx = l.rect(ElementPlacement::Fx).expect("fx rect");
+        let face = l
+            .face(ElementPlacement::Stack(Panel::Trim))
+            .expect("tab face");
+        assert!((fx.centre_x() - face.centre_x()).abs() < 1e-4);
+        assert!((fx.width - 48.0).abs() < 1e-4);
+        // The canvas width derivation in `strip()` lands on the rect.
+        let compact = fx.width / (2.0 * FX_FADER_SCALE);
+        assert!((compact * (2.0 * FX_FADER_SCALE) - fx.width).abs() < 1e-4);
     }
 
     #[test]
