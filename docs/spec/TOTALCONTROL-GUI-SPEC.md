@@ -556,8 +556,9 @@ left) one. The primary value is the default knob position. A knob with two
 readouts keeps both values visible at every value, including when the values
 are equal or both at a range limit.
 
-Hovering a knob brightens its rim to the strip hover silver. The value arc and
-tick keep their functional colour. With two readouts, each printed line is its
+Hovering a knob brightens its rim only slightly, by a blend toward the
+secondary text gray. The value arc and tick keep their functional colour
+and stay fully visible over the rim. With two readouts, each printed line is its
 own hover target: the line under the pointer is drawn at full opacity and the
 other line is dimmed. The highlight follows the pointer and is not a
 selection.

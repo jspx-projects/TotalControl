@@ -26,7 +26,7 @@ pub(crate) const DIAMETER: f32 = 42.0;
 const BORDER_WIDTH: f32 = 1.5;
 /// Every arc segment on a knob — the faint range track and both value arcs —
 /// uses this width.
-const ARC_WIDTH: f32 = 2.0;
+const ARC_WIDTH: f32 = 2.5;
 const TICK_LEN: f32 = 5.0;
 const TICK_WIDTH: f32 = 1.5;
 /// The tick extends past `DIAMETER`'s own edge (see `draw`); the canvas
@@ -590,8 +590,8 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // lighten instead keeps the face dark enough that the label/tick/
             // arc below don't need their own dragging-only color flip to stay
             // readable — one visual state to reason about, not two.
-            const DRAG_LIGHTEN: f32 = 0.18;
-            const HOVER_LIGHTEN: f32 = 0.10;
+            const DRAG_LIGHTEN: f32 = 0.24;
+            const HOVER_LIGHTEN: f32 = 0.16;
             let face_color = if state.dragging {
                 theme::blend(theme::knob_face(), Color::WHITE, DRAG_LIGHTEN)
             } else if state.hover != HoverTarget::None {
@@ -600,8 +600,11 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 theme::knob_face()
             };
             frame.fill(&Path::circle(center, radius.max(1.0)), face_color);
+            // Hover brightens the rim only slightly: a full white
+            // ring swamped the value arc drawn on it (the default
+            // arc colour is white itself).
             let border_color = if self.interactive && state.hover != HoverTarget::None {
-                Color::WHITE
+                theme::blend(theme::knob_border(), theme::text_sec(), 0.35)
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };
