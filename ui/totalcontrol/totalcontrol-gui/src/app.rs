@@ -6730,21 +6730,38 @@ fn finish_params<'a>(
             }
         }
     }
-    // Member buttons keep their group number as the label until the
-    // group is cleared (our deviation from the host's circled letter).
+    // Group faces follow the host: a channel can belong to several
+    // groups of a kind.  The circle shows for membership in at least
+    // one; it is bright when any containing group is engaged.  While
+    // an edit session holds the channel in a place's pending
+    // membership, that place's number replaces the circle (draft).
     let paired = paired_channels(state, p.cid);
-    p.mute_group = state
+    let containing: Vec<usize> = state
         .groups
         .iter()
-        .position(|g| paired.iter().any(|c| g.members.contains(c)))
-        .map(|i| i + 1);
-    p.solo_group = p.mute_group.and_then(|_| {
-        state
-            .groups
-            .iter()
-            .position(|g| paired.iter().any(|c| g.members.contains(c)))
-            .map(|i| i + 1)
-    });
+        .enumerate()
+        .filter(|(_, g)| paired.iter().any(|c| g.members.contains(c)))
+        .map(|(i, _)| i)
+        .collect();
+    p.mute_group = containing.first().map(|i| i + 1);
+    p.solo_group = p.mute_group;
+    p.mute_group_on = containing
+        .iter()
+        .any(|&i| state.groups[i].mute_linked);
+    p.solo_group_on = containing
+        .iter()
+        .any(|&i| state.groups[i].solo_linked);
+    if let Some(edit) = &state.group_edit {
+        if let Some((slot, link)) = edit.target {
+            if edit.pending.iter().any(|c| paired.contains(c)) {
+                match link {
+                    sidebar::GroupLink::Mute => p.mute_draft = Some(slot + 1),
+                    sidebar::GroupLink::Solo => p.solo_draft = Some(slot + 1),
+                    sidebar::GroupLink::Fader => {}
+                }
+            }
+        }
+    }
     p.renaming = p.renameable && state.renaming == Some(p.cid);
     p.mute_armed = mute_armed(state, p.cid);
     p.solo_armed = solo_armed(state, p.cid);
@@ -7554,10 +7571,14 @@ fn tc_reset_mix(state: &mut TotalControl, kind: ResetMix) {
 }
 
 /// One click while a group-edit session has a chosen place: toggle the
-/// clicked strip (with its pair) in the pending membership and remote
-/// it at once.  Joining transfers the channel out of any other group
-/// of the same kind and mutes/solos it; a channel that was already
-/// muted stays in the global master set as well (dual membership).
+/// clicked strip in the pending membership and remote it at once.
+/// Membership only: the click changes no mute/solo state, and the
+/// global master sets are untouched (a channel muted before the
+/// session stays in the global set as well as the defining group).
+/// Memberships are additive per place: joining one group leaves every
+/// other group untouched, so a channel can belong to two named groups
+/// of the same kind at once.  A click that does not fit the place
+/// (a hardware output in a solo session) ejects every pending member.
 /// Returns true when the click was consumed by the session.
 fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
     let Some((group, link)) = state.group_edit.as_ref().and_then(|e| e.target) else {
@@ -7590,6 +7611,19 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
             _ => joining,
         }
     };
+    // Stored fader groups are exclusive: a cap that already belongs to
+    // another stored fader group cannot join this one.  The click is
+    // consumed without a change.  Mute and solo memberships are
+    // additive instead (a channel can belong to M1 and M2 at once),
+    // and the free fader group coexists with a stored membership.
+    if joining && matches!(link, sidebar::GroupLink::Fader) {
+        let blocked = state.groups.iter().enumerate().any(|(slot, g)| {
+            slot != group && paired.iter().any(|c| g.members.contains(c))
+        });
+        if blocked {
+            return true;
+        }
+    }
     let pending = {
         let edit = state.group_edit.as_mut().unwrap();
         if joining {
@@ -7599,67 +7633,12 @@ fn group_edit_click(state: &mut TotalControl, cid: ChannelId) -> bool {
         }
         edit.pending.clone()
     };
-    if joining && !matches!(link, sidebar::GroupLink::Fader) {
-        // Transfer: leave every other group of the same kind.
-        let kind = match link {
-            sidebar::GroupLink::Mute => "mute",
-            sidebar::GroupLink::Solo => "solo",
-            sidebar::GroupLink::Fader => unreachable!(),
-        };
-        let mut transfers: Vec<(usize, Vec<serde_json::Value>)> = Vec::new();
-        for (slot, g) in state.groups.iter_mut().enumerate() {
-            if slot == group {
-                continue;
-            }
-            let before_len = g.members.len();
-            g.members.retain(|c| !paired.contains(c));
-            if g.members.len() != before_len {
-                let remaining: Vec<serde_json::Value> = g
-                    .members
-                    .iter()
-                    .map(|c| match c {
-                        ChannelId::Input(i) => serde_json::json!([0, i]),
-                        ChannelId::Playback(i) => serde_json::json!([1, i]),
-                        ChannelId::Output(i) => serde_json::json!([2, i]),
-                    })
-                    .collect();
-                transfers.push((slot, remaining));
-            }
-        }
-        if state.tc_client.is_some() {
-            for (slot, remaining) in transfers {
-                tc_action(
-                    state,
-                    "group_set_members",
-                    serde_json::json!({ "kind": kind, "slot": slot, "members": remaining }),
-                );
-            }
-        }
-    }
-    apply_group_edit(state, group, link, pending);
-    if joining {
-        match link {
-            sidebar::GroupLink::Mute => {
-                for target in &paired {
-                    set_channel_mute(state, *target, true);
-                    notify_osc(state, OscOutbound::Mute(*target, true));
-                    if !state.mute_master.members.contains(target) {
-                        state.mute_master.members.push(*target);
-                    }
-                }
-            }
-            sidebar::GroupLink::Solo => {
-                for target in &paired {
-                    set_channel_solo(state, *target, true);
-                    notify_osc(state, OscOutbound::Solo(*target, true));
-                    if !state.solo_master.members.contains(target) {
-                        state.solo_master.members.push(*target);
-                    }
-                }
-            }
-            sidebar::GroupLink::Fader => {}
-        }
-    }
+    apply_group_edit(state, group, link, pending, false);
+    // Membership only: joining changes no mute/solo state (verified
+    // against the TMFX host GUI: an edit click adds the membership,
+    // the channel keeps its current mute state).  The global master
+    // sets are untouched, so an already-muted joiner stays in the
+    // global set as well as the defining group.
     true
 }
 
@@ -7729,19 +7708,27 @@ fn clear_group(state: &mut TotalControl, slot: usize, link: sidebar::GroupLink) 
     }
 }
 
+/// Store one group's membership and link state, locally and (when
+/// connected) at TCS.  While an edit session is open the edited place
+/// is suspended (`linked=false`): its effect is off until `end edit`
+/// re-engages it.  Standalone, the link itself drives the member
+/// records, so suspending unmutes/unsolos the affected channels and
+/// engaging applies to the new membership.  Connected, TCS applies
+/// the override and the served individual records stay untouched.
 fn apply_group_edit(
     state: &mut TotalControl,
     group: usize,
     link: sidebar::GroupLink,
     members: Vec<ChannelId>,
+    linked: bool,
 ) {
+    let kind = match link {
+        sidebar::GroupLink::Mute => "mute",
+        sidebar::GroupLink::Solo => "solo",
+        sidebar::GroupLink::Fader => "fader",
+    };
     if state.tc_client.is_some() {
-        let kind = match link {
-            sidebar::GroupLink::Mute => "mute",
-            sidebar::GroupLink::Solo => "solo",
-            sidebar::GroupLink::Fader => "fader",
-        };
-        let members: Vec<serde_json::Value> = members
+        let members_json: Vec<serde_json::Value> = members
             .iter()
             .map(|c| match c {
                 ChannelId::Input(i) => serde_json::json!([0, i]),
@@ -7752,15 +7739,45 @@ fn apply_group_edit(
         tc_action(
             state,
             "group_set_members",
-            serde_json::json!({ "kind": kind, "slot": group, "members": members }),
+            serde_json::json!({ "kind": kind, "slot": group, "members": members_json }),
+        );
+        tc_action(
+            state,
+            "group_link",
+            serde_json::json!({ "kind": kind, "slot": group, "on": linked }),
         );
     }
+    let old_members = state.groups.get(group).map(|g| g.members.clone()).unwrap_or_default();
     if let Some(g) = state.groups.get_mut(group) {
-        g.members = members;
+        g.members = members.clone();
         match link {
-            sidebar::GroupLink::Mute => g.mute_linked = true,
-            sidebar::GroupLink::Solo => g.solo_linked = true,
-            sidebar::GroupLink::Fader => g.fader_linked = true,
+            sidebar::GroupLink::Mute => g.mute_linked = linked,
+            sidebar::GroupLink::Solo => g.solo_linked = linked,
+            sidebar::GroupLink::Fader => g.fader_linked = linked,
+        }
+    }
+    if state.tc_client.is_none() {
+        // Standalone: the link drives the records directly.  Channels
+        // that left the membership lose the group effect either way.
+        let mut affected: Vec<ChannelId> = old_members.clone();
+        for cid in &members {
+            if !affected.contains(cid) {
+                affected.push(*cid);
+            }
+        }
+        for cid in affected {
+            let want = linked && members.contains(&cid);
+            match link {
+                sidebar::GroupLink::Mute => {
+                    set_channel_mute(state, cid, want);
+                    notify_osc(state, OscOutbound::Mute(cid, want));
+                }
+                sidebar::GroupLink::Solo => {
+                    set_channel_solo(state, cid, want);
+                    notify_osc(state, OscOutbound::Solo(cid, want));
+                }
+                sidebar::GroupLink::Fader => {}
+            }
         }
     }
 }
@@ -12306,30 +12323,13 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // the pre-session membership and link flag everywhere.
                 let edit = state.group_edit.take().unwrap();
                 if let Some((group, link)) = edit.target {
-                    apply_group_edit(state, group, link, edit.before.clone());
-                    if let Some(g) = state.groups.get_mut(group) {
-                        match link {
-                            sidebar::GroupLink::Mute => g.mute_linked = edit.before_linked,
-                            sidebar::GroupLink::Solo => g.solo_linked = edit.before_linked,
-                            sidebar::GroupLink::Fader => g.fader_linked = edit.before_linked,
-                        }
-                    }
-                    if state.tc_client.is_some() {
-                        let kind = match link {
-                            sidebar::GroupLink::Mute => "mute",
-                            sidebar::GroupLink::Solo => "solo",
-                            sidebar::GroupLink::Fader => "fader",
-                        };
-                        tc_action(
-                            state,
-                            "group_link",
-                            serde_json::json!({
-                                "kind": kind,
-                                "slot": group,
-                                "on": edit.before_linked
-                            }),
-                        );
-                    }
+                    apply_group_edit(
+                        state,
+                        group,
+                        link,
+                        edit.before.clone(),
+                        edit.before_linked,
+                    );
                 }
             } else if state.group_clearing {
                 state.group_clearing = false;
@@ -12409,6 +12409,31 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::Solo(cid, s) => {
             if group_edit_click(state, cid) {
+                return Task::none();
+            }
+            // While the solo master is suspended, an S click toggles
+            // master membership only: the channel stays out of solo.
+            // (Mute differs: a mute click while its master is suspended
+            // still mutes at once, because the global mute set acts
+            // through the individual records.)
+            if state.solo_master.suspended && !state.control_room.pfl_replaces_solo {
+                let targets = paired_channels(state, cid);
+                if targets
+                    .iter()
+                    .any(|t| state.solo_master.members.contains(t))
+                {
+                    state
+                        .solo_master
+                        .members
+                        .retain(|c| !targets.contains(c));
+                } else {
+                    for target in targets {
+                        if !state.solo_master.members.contains(&target) {
+                            state.solo_master.members.push(target);
+                        }
+                    }
+                }
+                select_strip(state, cid);
                 return Task::none();
             }
             // Same automatic group as mute, with the same pair handling.
@@ -13546,10 +13571,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.select_anchor = None;
         }
         Message::FaderGroupToggle => {
-            // `F` gangs or ungangs the stored group; an empty group has
-            // nothing to toggle and leaves the master off.
-            if !state.selected.is_empty() {
-                state.fader_ganged = !state.fader_ganged;
+            // `F` off deletes the free group: memberships are not kept
+            // for a later press.  An empty group has nothing to toggle
+            // and leaves the master off.  (A restored unganged group is
+            // the one case that still engages here.)
+            if state.fader_ganged {
+                state.selected.clear();
+                state.fader_ganged = false;
+                sync_temp_group(state);
+            } else if !state.selected.is_empty() {
+                state.fader_ganged = true;
                 sync_temp_group(state);
             }
             state.last_activity = Instant::now();
@@ -14968,7 +14999,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             Some(edit) => {
                 log::debug!("groups: end edit, target {:?}", edit.target);
                 if let Some((group, link)) = edit.target {
-                    apply_group_edit(state, group, link, edit.pending);
+                    apply_group_edit(state, group, link, edit.pending, true);
                 }
             }
             None => {
@@ -14988,7 +15019,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 // Moving to another storage place commits the one being
                 // filled, so a session can build F1, M1 and S1 in turn.
                 if let Some((group, previous)) = edit.target {
-                    apply_group_edit(state, group, previous, edit.pending);
+                    apply_group_edit(state, group, previous, edit.pending, true);
                 }
                 let seeded = state
                     .groups
@@ -15010,6 +15041,14 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     before: seeded,
                     before_linked,
                 });
+                // Opening the place suspends its group effect until
+                // `end edit` re-engages it (the host's edit law).
+                let current = state
+                    .groups
+                    .get(idx)
+                    .map(|g| g.members.clone())
+                    .unwrap_or_default();
+                apply_group_edit(state, idx, link, current, false);
             } else if let Some(g) = state.groups.get_mut(idx) {
                 let on = match link {
                     sidebar::GroupLink::Mute => {
@@ -19695,6 +19734,10 @@ fn strip_params<'a>(
             .group_edit
             .as_ref()
             .is_some_and(|edit| edit.target.is_some()),
+        fader_cap_only: state.group_edit.as_ref().is_some_and(|edit| {
+            edit.target
+                .is_some_and(|(_, link)| link == sidebar::GroupLink::Fader)
+        }),
         has_48v: false,
         has_pad: false,
         has_instrument: false,
@@ -19740,7 +19783,11 @@ fn strip_params<'a>(
         cue: false,
         cue_supported: false,
         mute_group: None,
+        mute_group_on: false,
+        mute_draft: None,
         solo_group: None,
+        solo_group_on: false,
+        solo_draft: None,
         speaker_b_link: None,
         default_vol: 1.0,
         editing: state.editing == Some(cid),
@@ -22710,6 +22757,7 @@ fn fx_volume_slider<'a>(
         on_select: None,
         cap_tint: None,
         click_selects: false,
+        cap_select_only: false,
     });
     column![
         slider,
@@ -27327,15 +27375,22 @@ mod tests {
         let _ = update(&mut state, Message::Mute(b, true));
         assert!(state.groups[0].members.contains(&a));
         assert!(state.groups[0].members.contains(&b));
-        assert!(channel_is_muted(&state, a) && channel_is_muted(&state, b));
+        assert!(
+            !channel_is_muted(&state, a) && !channel_is_muted(&state, b),
+            "edit clicks change membership only, not mute state"
+        );
         for cid in [a, b] {
             let p = super::finish_params(&state, strip_params(&state, cid, 0));
-            assert_eq!(p.mute_group, Some(1), "{cid:?} keeps its group number");
+            assert_eq!(p.mute_group, Some(1), "{cid:?} is in group 1");
+            assert_eq!(p.mute_draft, Some(1), "{cid:?} shows the draft number");
+            assert!(!p.mute_group_on, "{cid:?} suspended mid-session");
         }
     }
 
     #[test]
-    fn edit_click_transfers_membership_and_mutes() {
+    fn edit_clicks_are_additive_across_named_groups() {
+        // Verified against the host GUI: joining M2 while in M1 keeps
+        // M1.  A channel can belong to two named groups of a kind.
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
@@ -27347,11 +27402,135 @@ mod tests {
         );
         let _ = update(&mut state, Message::Mute(a, true));
         assert!(
-            !state.groups[0].members.contains(&a),
-            "transferred out of M1"
+            state.groups[0].members.contains(&a),
+            "still in M1: joining M2 is additive"
         );
-        assert!(state.groups[1].members.contains(&a), "now in M2");
+        assert!(state.groups[1].members.contains(&a), "now also in M2");
+        // The open session suspends the edited place: no effect yet.
+        assert!(!state.groups[1].mute_linked, "M2 suspended mid-session");
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[1].mute_linked, "end edit re-engages M2");
+    }
+
+    #[test]
+    fn opening_an_edit_place_suspends_its_group_until_end_edit() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        assert!(channel_is_muted(&state, a), "engaged after assign");
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        assert!(!state.groups[0].mute_linked, "suspended while editing");
+        assert!(!channel_is_muted(&state, a), "effect off during session");
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].mute_linked, "re-engaged at end edit");
         assert!(channel_is_muted(&state, a));
+    }
+
+    #[test]
+    fn a_fader_cap_in_a_stored_group_cannot_join_another_stored_group() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Fader, &[a]);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(1, sidebar::GroupLink::Fader),
+        );
+        let _ = update(&mut state, Message::StripClicked(a));
+        assert!(
+            state.groups[1].members.is_empty(),
+            "stored fader groups are exclusive"
+        );
+        assert!(state.groups[0].members.contains(&a), "still in F1");
+    }
+
+    #[test]
+    fn strip_faces_follow_the_host_priority() {
+        // Plain lit (record on) hides the circle; named-on with the
+        // record off is circled bright; named-off is circled dim;
+        // suspended global membership with no active term is pause.
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.mute && p.mute_group_on);
+        assert_eq!(strip::mute_face_label(&p), "M", "record on: plain face");
+        assert!(!strip::mute_circled_bright(&p));
+
+        super::set_channel_mute(&mut state, a, false);
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(strip::mute_face_label(&p), "Ⓜ", "named on: circled");
+        assert!(strip::mute_circled_bright(&p));
+
+        state.groups[0].mute_linked = false;
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert_eq!(strip::mute_face_label(&p), "Ⓜ", "named off: still circled");
+        assert!(!strip::mute_circled_bright(&p), "but dimmed");
+
+        // Suspended global member, named on: circled bright wins over
+        // the pause face (the host's priority).  Named off: pause.
+        let _ = update(&mut state, Message::Mute(a, true));
+        let _ = update(&mut state, Message::GlobalMuteToggle);
+        state.groups[0].mute_linked = true;
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.mute_armed && strip::mute_circled_bright(&p));
+        state.groups[0].mute_linked = false;
+        let p = super::finish_params(&state, strip_params(&state, a, 0));
+        assert!(p.mute_armed && !strip::mute_circled_bright(&p));
+        assert_eq!(strip::mute_face_label(&p), "M", "pause face, plain letter");
+    }
+
+    #[test]
+    fn an_output_click_in_a_solo_edit_ejects_every_member() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Solo, &[a]);
+        assert!(state.groups[0].members.contains(&a));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Solo),
+        );
+        let _ = update(&mut state, Message::StripClicked(ChannelId::Output(0)));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert!(state.groups[0].members.is_empty(), "output click empties S1");
+        assert!(state.groups[0].solo_linked, "the group stays engaged");
+    }
+
+    #[test]
+    fn an_output_click_in_a_mute_edit_replaces_the_domain() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
+        let _ = update(&mut state, Message::GroupEditToggle);
+        let _ = update(
+            &mut state,
+            Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
+        );
+        let _ = update(&mut state, Message::StripClicked(ChannelId::Output(0)));
+        let _ = update(&mut state, Message::GroupEditToggle);
+        assert_eq!(
+            state.groups[0].members,
+            vec![ChannelId::Output(0)],
+            "membership replaced by the output"
+        );
+    }
+
+    #[test]
+    fn turning_the_fader_master_off_deletes_the_free_group() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        state.selected.insert(a);
+        state.fader_ganged = true;
+        let _ = update(&mut state, Message::FaderGroupToggle);
+        assert!(!state.fader_ganged);
+        assert!(state.selected.is_empty(), "membership is not kept");
+        let _ = update(&mut state, Message::FaderGroupToggle);
+        assert!(!state.fader_ganged, "nothing left to re-engage");
     }
 
     #[test]
@@ -27359,8 +27538,8 @@ mod tests {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         assign_group(&mut state, 0, sidebar::GroupLink::Mute, &[a]);
-        assert!(channel_is_muted(&state, a), "joining mutes the member");
-        // Link is on after assign; toggle off unmutes, on mutes again.
+        assert!(channel_is_muted(&state, a), "end edit engages: member muted");
+        // Link is on after assign; toggle off unmutes, then on: on mutes.
         let _ = update(
             &mut state,
             Message::GroupLinkToggle(0, sidebar::GroupLink::Mute),
@@ -27987,7 +28166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_solo_while_the_master_is_off_solos_and_joins_the_set() {
+    fn a_solo_while_the_master_is_off_joins_without_soloing() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let c = ChannelId::Input(8);
@@ -27996,12 +28175,12 @@ mod tests {
         assert!(!any_channel_soloed(&state));
         assert!(state.solo_master.suspended);
 
-        // The group is automatic: a new solo solos at once and joins, while
-        // the existing member stays held with the pause glyph.
+        // While suspended, an S click toggles membership only: the
+        // channel joins the set and stays out of solo (pause face).
         let _ = update(&mut state, Message::Solo(c, true));
-        assert!(channel_is_soloed(&state, c), "a new solo solos at once");
+        assert!(!channel_is_soloed(&state, c), "a suspended join stays out");
         assert!(state.solo_master.members.contains(&c));
-        assert!(!solo_armed(&state, c), "a soloed member is not paused");
+        assert!(solo_armed(&state, c), "the new member is paused, not soloed");
         assert!(solo_armed(&state, a), "the held set survives a new member");
 
         // The next press applies the whole set.
@@ -28107,10 +28286,11 @@ mod tests {
         let _ = update(&mut state, Message::Solo(left, true));
         let _ = update(&mut state, Message::GlobalSoloToggle);
         assert!(solo_armed(&state, right), "the pair is held together");
+        // Suspended: the click leaves the set without soloing the pair.
         let _ = update(&mut state, Message::Solo(left, true));
         assert!(!state.solo_master.members.contains(&left));
         assert!(!state.solo_master.members.contains(&right));
-        assert!(channel_is_soloed(&state, right));
+        assert!(!channel_is_soloed(&state, right), "still out of solo");
         let _ = update(&mut state, Message::GlobalSoloToggle);
         let _ = update(&mut state, Message::GlobalSoloToggle);
         assert!(
@@ -28141,7 +28321,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_solo_member_click_toggles_it_and_leaves_the_set() {
+    fn a_held_solo_member_click_removes_membership_without_soloing() {
         let mut state = new(true, None, None);
         let a = ChannelId::Input(0);
         let b = ChannelId::Input(4);
@@ -28153,7 +28333,10 @@ mod tests {
         assert!(solo_armed(&state, a));
 
         let _ = update(&mut state, Message::Solo(a, true));
-        assert!(channel_is_soloed(&state, a), "the member switches on");
+        assert!(
+            !channel_is_soloed(&state, a),
+            "while suspended the click never solos"
+        );
         assert!(
             !state.solo_master.members.contains(&a),
             "and leaves the set"

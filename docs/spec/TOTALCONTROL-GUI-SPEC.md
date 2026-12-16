@@ -62,7 +62,8 @@ is empty. The set is global: it silences the channel on every routing.
 
 The middle button is the **Solo master**, the same machine with the pause mark
 after the letter, over the current submix; it is also lit from the first frame
-and its membership is automatic. In PFL mode it shows `F` while an input or
+and its membership is automatic. While it is suspended, an `S` click toggles
+membership only and never solos the channel. In PFL mode it shows `F` while an input or
 playback strip is listening; a press then cancels the active PFL and does not
 restore it.
 
@@ -70,8 +71,8 @@ The right `F` is the **global fader group** master, not the FX panel.
 Shift+click a strip adds or removes it; the first member turns `F` on. A plain
 click moves the focus and leaves the group untouched. While `F` is on, the
 members of each row gang level moves and their caps carry the group colour. A
-press turns it off: the members stop ganging and lose the colour but keep
-their membership; another press restores both. Pan never gangs. The group is
+press turns it off and deletes the group: the members lose the colour and
+the membership. Pan never gangs. The group is
 per row: input faders gang with input faders, software-playback faders with
 their own, hardware-output faders with theirs, so a group spanning rows moves
 one row at a time. It never affects the stored fader groups `1`–`4`; an empty
@@ -88,7 +89,8 @@ The `groups` card has four rows of storage places: `M1`–`M4` for the mute
 link, `S1`–`S4` for the solo link and `1`–`4` for the fader link, with `edit`
 and `clear` below.  `edit` opens a group-assignment session and every storage
 place flashes.  Choosing a place keeps only it flashing, seeds it with the
-group's current members and turns the button into `end edit`; clicks on
+group's current members, suspends that group until the session commits,
+and turns the button into `end edit`; clicks on
 strips then add or remove members.  `end edit` stores the membership and
 engages the chosen link, choosing another place stores the current one and
 starts the next, and Esc cancels the session.  A mute group holds hardware
@@ -97,13 +99,19 @@ Clicking a channel of the other domain during mute-group editing replaces
 the membership with that channel.  A solo group holds hardware inputs and
 software playbacks only.  Clicking a hardware output during solo-group
 editing empties the group.  A fader group spans all three rows.  Member
-mute and solo buttons keep the group number as their label (`M1`, `S1`) until
-the group is cleared.  Clearing is per place: press `clear`, then click the
+mute and solo buttons carry the host's circled letter: bright while any
+containing group is engaged, dimmed while none is.  A plain lit face
+(global or individual mute on) and the pause face hide the circle.  During
+an edit session a pending member shows the place number instead.
+Clearing is per place: press `clear`, then click the
 place.  Clearing a mute group unmutes its members and returns their buttons
 to `M` and `S`.  Clicking a strip's M or S button during editing toggles
-membership instead of muting or soloing.  Joining a mute group mutes the
-channel and transfers it out of any other mute group.  Joining a solo group
-solos the channel and transfers it out of any other solo group.  A channel
+membership instead of muting or soloing.  Joining changes membership only.
+It does not change the channel's mute or solo state.  Joining is additive:
+a channel can belong to two named groups of the mute or solo kind.  A fader
+cap already in a stored fader group cannot join another stored fader
+group; free-group membership coexists with a stored one.  An invalid click
+empties the pending membership and the group stays engaged.  A channel
 that was already in the global mute or solo master set stays in that set as
 well as joining the group.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,

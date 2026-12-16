@@ -391,6 +391,10 @@ pub struct Fader<Message> {
     /// While a group session is open, any click picks the strip, not only
     /// Shift+click.
     pub click_selects: bool,
+    /// Fader-link edit session: only a click on the cap itself picks
+    /// the strip.  A click elsewhere on the track falls through to the
+    /// normal press/drag handling.
+    pub cap_select_only: bool,
     /// The storage-group colour this fader's cap carries, if any.
     pub cap_tint: Option<Color>,
 }
@@ -662,13 +666,33 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     // the strip.  The bounds check is essential: without it
                     // the first fader in the tree would capture every press
                     // in the window and no other control could be clicked.
-                    if cursor.position_over(bounds).is_none() {
+                    // In a fader-link session only a click on the cap
+                    // itself picks the strip; elsewhere the press falls
+                    // through to the normal drag handling below.
+                    let pos = cursor.position_over(bounds);
+                    if pos.is_none() {
                         return None;
                     }
-                    log::debug!("fader: click selects the strip");
-                    return self.on_select.as_ref().map(|on_select| {
-                        canvas::Action::publish(on_select()).and_capture()
-                    });
+                    let on_cap = if self.cap_select_only {
+                        let pos = pos.unwrap();
+                        let (lo, hi) = self.range;
+                        let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
+                        let screen_t = if (t_hi - t_lo).abs() > f32::EPSILON {
+                            ((vol_to_t(self.value) - t_lo) / (t_hi - t_lo)).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let cap_y = bounds.y + track_top + (1.0 - screen_t) * track_height;
+                        (pos.y - cap_y).abs() <= 14.0 * self.scale
+                    } else {
+                        true
+                    };
+                    if on_cap {
+                        log::debug!("fader: click selects the strip");
+                        return self.on_select.as_ref().map(|on_select| {
+                            canvas::Action::publish(on_select()).and_capture()
+                        });
+                    }
                 }
                 if self.modifiers.shift() {
                     // Deferred: a Shift+click groups the strip, a
