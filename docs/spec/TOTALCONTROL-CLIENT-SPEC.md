@@ -560,7 +560,7 @@ Every TotalControl GUI client holds identical mixer state. A mixer-state change 
 
 A rename in a TotalControl GUI client writes the served channel name records. The served name is the one label store for channel names. A GUI-local user label is a cache of the locally entered name. It never replaces the served name for another client.
 
-Stored groups synchronize as they are built. Each membership click during a group-edit session writes the group's served membership at once. A link toggle writes the served group flag at once. Clearing writes empty memberships and off flags for every kind and slot. Another TotalControl GUI client adopts the served membership and link state. The temporary fader group synchronizes the same way: each shift-click membership toggle and each gang toggle writes the served free-group membership and flag at once. Group domains follow the host Groups card: a mute group holds inputs or outputs, never both; a solo group holds inputs only; a fader group spans all three rows. Clearing is per storage place: arm clear, then click the place. Clearing a mute group unmutes its members.
+Stored groups synchronize as they are built. Each membership click during a group-edit session writes the group's served membership at once. A link toggle writes the served group flag at once. Clearing writes empty memberships and off flags for every kind and slot. Another TotalControl GUI client adopts the served membership and link state. The temporary fader group synchronizes the same way: each shift-click membership toggle and each gang toggle writes the served free-group membership and flag at once. Group domains follow the host Groups card: a mute group holds hardware inputs and software playbacks, or hardware outputs, never both; a solo group holds hardware inputs and software playbacks only; a fader group spans all three rows. Clearing is per storage place: arm clear, then click the place. Clearing a mute group unmutes its members. Joining a group by an edit click is additive. The strip keeps its other memberships for mute and solo. A fader cap already in a stored fader group cannot join another stored fader group. The click changes no mute or solo state. A click that does not fit the place empties the pending membership. A channel already in the global master set stays in that set as well. Turning the free fader group off clears its served membership on every client.
 
 ### 12.2 TM Remote clients — compatibility with the RME host
 
@@ -570,7 +570,7 @@ The host selection is served state as block-5 property `0x0032`. A TotalControl 
 
 A channel name record is empty unless the channel carries a custom name. A custom served name replaces the client's default name. A rename in a TotalControl GUI client writes the served name records and reaches TM Remote clients. A rename from a TM Remote client writes the served name records and reaches TotalControl GUI clients as the served channel name. A TotalControl GUI user label takes display precedence over the served name in that GUI.
 
-Stored groups are published to TM Remote clients. Fader-group membership rides the served masks. Every kind rides its block-3 enable flag. A TM Remote client writes enable flags only. It does not write memberships.
+Stored groups are published to TM Remote clients. Membership of every kind rides the served masks. Every kind rides its block-3 enable flag. A TM Remote client writes enable flags only. It does not write memberships.
 
 Channel hide state and layout masks are served host state. TM Remote clients apply the served hide state to their view.
 
@@ -644,7 +644,6 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Credential storage form | Token at rest in TCS settings: plain, or hashed. The challenge-response proof (§2) works over a hash of the token. |
 | Transport encryption for non-loopback TCP | TLS for the link listener, or a deployment rule that requires a secure tunnel. §2 defines the trusted-network assumption until then. |
 | Cross-GUI same-channel rename masking | A stale GUI-local user label masks a later served rename from another TotalControl GUI on the same channel. Decided by origin-aware label adoption in the link publish path. |
-| Mute/solo group membership adoption between TotalControl GUIs | Fader-group masks are wire-served and adopted. Mute/solo memberships are host-owned state outside the Remote wire masks; publication to TotalControl clients is not yet implemented. |
 | Cumulative client record map removals | A delta cannot express a removed record. A membership-changing server transition can leave a stale field in a remote TotalControl GUI until the next snapshot. |
 | Layout names in TotalControl clients | Layout slot names are served block-5 name buffers for TM Remote. TotalControl clients show generic slot labels. |
 | Unlinked right-channel solo in the RME host | Observation from a TMFX VM experiment: right input channels, when unlinked, do not solo. Unverified against the decode. The projector follows per-channel solo flags as served. |

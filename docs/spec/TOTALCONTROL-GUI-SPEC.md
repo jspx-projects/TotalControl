@@ -47,7 +47,8 @@ sits in the main area, immediately left of the right sidebar.
 The right sidebar contains the device card, Undo/Redo, global mute/solo, the
 FX knob, group and snapshot controls, and layout. It stays in the layout as
 the window narrows. Its default width is 140 px; it accepts resizing and has
-its own collapse toggle.
+its own collapse toggle at the bottom-right corner, below the panels. The
+column carries no title.
 
 The global row is `M`, `S`/`F`, `F`.
 
@@ -62,7 +63,8 @@ is empty. The set is global: it silences the channel on every routing.
 
 The middle button is the **Solo master**, the same machine with the pause mark
 after the letter, over the current submix; it is also lit from the first frame
-and its membership is automatic. In PFL mode it shows `F` while an input or
+and its membership is automatic. While it is suspended, an `S` click toggles
+membership only and never solos the channel. In PFL mode it shows `F` while an input or
 playback strip is listening; a press then cancels the active PFL and does not
 restore it.
 
@@ -70,8 +72,8 @@ The right `F` is the **global fader group** master, not the FX panel.
 Shift+click a strip adds or removes it; the first member turns `F` on. A plain
 click moves the focus and leaves the group untouched. While `F` is on, the
 members of each row gang level moves and their caps carry the group colour. A
-press turns it off: the members stop ganging and lose the colour but keep
-their membership; another press restores both. Pan never gangs. The group is
+press turns it off and deletes the group: the members lose the colour and
+the membership. Pan never gangs. The group is
 per row: input faders gang with input faders, software-playback faders with
 their own, hardware-output faders with theirs, so a group spanning rows moves
 one row at a time. It never affects the stored fader groups `1`–`4`; an empty
@@ -88,7 +90,8 @@ The `groups` card has four rows of storage places: `M1`–`M4` for the mute
 link, `S1`–`S4` for the solo link and `1`–`4` for the fader link, with `edit`
 and `clear` below.  `edit` opens a group-assignment session and every storage
 place flashes.  Choosing a place keeps only it flashing, seeds it with the
-group's current members and turns the button into `end edit`; clicks on
+group's current members, suspends that group until the session commits,
+and turns the button into `end edit`; clicks on
 strips then add or remove members.  `end edit` stores the membership and
 engages the chosen link, choosing another place stores the current one and
 starts the next, and Esc cancels the session.  A mute group holds hardware
@@ -97,10 +100,26 @@ Clicking a channel of the other domain during mute-group editing replaces
 the membership with that channel.  A solo group holds hardware inputs and
 software playbacks only.  Clicking a hardware output during solo-group
 editing empties the group.  A fader group spans all three rows.  Member
-mute and solo buttons keep the group number as their label (`M1`, `S1`) until
-the group is cleared.  Clearing is per place: press `clear`, then click the
+mute and solo buttons carry the host's circled letter: bright while any
+containing group is engaged, dimmed while none is.  A plain lit face
+(global or individual mute on) and the pause face hide the circle.  During
+an edit session a pending member shows the place number instead, and its
+button is lit: the pressed edit button is active, so it lights like any
+other pressed button.
+Clearing is per place: press `clear`, then click the
 place.  Clearing a mute group unmutes its members and returns their buttons
-to `M` and `S`.  A linked place keeps its
+to `M` and `S`.  Clicking a strip's M or S button during editing toggles
+membership instead of muting or soloing.  Joining changes membership only.
+It does not change the channel's mute or solo state.  Joining is additive:
+a channel can belong to two named groups of the mute or solo kind.  A fader
+cap already in a stored fader group cannot join another stored fader
+group; free-group membership coexists with a stored one.  An invalid click
+empties the pending membership and the group stays engaged.  A channel
+that was already in the global mute or solo master set stays in that set as
+well as joining the group.  A created place — one with members, engaged
+or not — carries a small line at the very bottom of its cell in the group
+colour, inset from the rounded corners, so an existing-but-off group reads
+differently from an empty place.  A linked place keeps its
 steady colour: fader groups red, blue, green and violet, mute steel blue,
 solo amber.  A fader-linked group tints the caps of its members with its
 colour; the global fader group tints them yellow while it is ganged.
@@ -595,7 +614,9 @@ reduces the movement for fine adjustment; this applies to faders, knobs,
 matrix cells and EQ handles. A press captures the pointer until release, so a
 drag continues when the pointer leaves the control or the window.
 
-A double click on a fader, knob, FX fader or EQ handle resets that control to
+A double click on a channel fader toggles it between 0 dB and the bottom: a
+fader already at 0 dB goes all the way down, any other position returns to
+0 dB. A double click on a knob, FX fader or EQ handle resets that control to
 its default. A double click on the dB readout opens a numeric entry field. A
 double click on a channel name starts a rename, on the strip background
 collapses the strip, and on a Matrix cell toggles the cell between off and
@@ -1780,7 +1801,13 @@ two knob rows.
 Echo's volume fader sits beside its first two knob rows.
 Echo's high-cut picker sits above its width knob.
 The Echo panel's right-hand column carries the `FX` `in`/`out` meter
-pair, fed by the UCX FX bus power channels.
+pair, fed by the UCX FX bus power channels. The meters use the standard
+VU drawing (tapered zones, peak-hold line, ruler scale from −65 dB in
+the column between the bars) with wider spacing between the bars. The
+UCX reports FX overload per bar, and each bar carries its OVR segment
+like a channel meter. While an effect is off, its knob arcs read in
+light gray and its volume fader fill in the standard fader gray; the
+effect colour appears only while the effect is on.
 
 ### 6.1 Reverb
 
@@ -1906,17 +1933,20 @@ and to each mono block of a split output.
 
 The Options panel carries a `routing` selector — `submix` or `free` — matching
 the host application's View Options > Routing Mode (UC manual §26.5.1). The same
-selector appears in the Matrix header.
+selector appears in the Matrix header. There is no submix selector in the top
+bar in any view: the selected submix is chosen on the hardware output strips
+themselves, from each strip's routing field at its foot.
 
-| Mode | What a channel's fader edits | Submix selector |
+| Mode | What a channel's fader edits | Submix selection |
 |---|---|---|
-| Submix (default) | The selected hardware output's routing for that channel | shown in the top bar and the Matrix |
-| Free | That channel's own routing target; channels may target different outputs | **hidden** |
+| Submix (default) | The selected hardware output's routing for that channel | on the output strips |
+| Free | That channel's own routing target; channels may target different outputs | per channel, in its routing field |
 
 The modes differ only in which routing a channel is bound to. In both, a fader
 edit changes exactly one routing.
 
-The submix selector's Main entry selects the dest-0 Main display row instead
+The output strip's routing field offers the Main entry, which selects the
+dest-0 Main display row instead
 of a hardware output pair. Strips then bind to that row. Its level is the
 maximum routed level and its pan is the mean contributing pan, per the mixer
 state specification. A fader or pan write to the Main display row master-shifts
@@ -1928,10 +1958,10 @@ In Free mode each channel pair carries its own routing target, shown in its
 routing field. A linked pair selects one target for both of its channels; a
 split pair lets each side select its own. Choosing a target in Free mode
 changes only the routing field that opened the list: it never moves the global
-selected output, so no other channel's target changes with it. Clicking a
-hardware output strip does not select a submix and does not change any
-channel's target either; the output row is inert for routing. With no selected submix there is
-no submix selector anywhere: the top bar and the Matrix header hide it.
+selected output, so no other channel's target changes with it. In Free mode
+clicking a hardware output strip's routing field does not select a submix and
+does not change any channel's target either; the output row is inert for
+routing.
 
 The routing field lists the channel's routings. The entry for the routing the
 fader currently edits is in bold, and an entry carries a check mark while that

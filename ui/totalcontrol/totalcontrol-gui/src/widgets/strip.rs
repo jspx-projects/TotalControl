@@ -31,7 +31,10 @@ use crate::widgets::pause_mark::pause_mark;
 /// use the same value, so a slideout always matches the channel beside it.
 pub(crate) const STRIP_H: f32 = 350.0;
 
-const SETTINGS_GLYPH: f32 = 14.0;
+const SETTINGS_GLYPH: f32 = 17.0;
+/// Tab glyph size for the Trim/EQ/Dynamics slideout tabs, just under
+/// the gear, at `scale == 1.0`.
+const TAB_GLYPH: f32 = 15.0;
 /// Width of a full channel strip at `scale == 1.0`.
 ///
 /// The 78 px content box splits into a 55 px fader canvas and a 20 px tab
@@ -246,6 +249,9 @@ pub struct StripParams<'a> {
     /// While a group-assignment session is open, a plain click on the fader
     /// picks the strip instead of dragging it.
     pub fader_select_only: bool,
+    /// A fader-link edit session is open: only clicks on the cap itself
+    /// toggle membership (the host's rule).  Set by `app::strip_params`.
+    pub fader_cap_only: bool,
     pub has_48v: bool,
     pub has_pad: bool,
     pub has_instrument: bool,
@@ -313,13 +319,23 @@ pub struct StripParams<'a> {
     /// button for `Route`); `app.rs` owns the actual popover content.
     pub open_flyout: Option<FlyoutKind>,
     pub mute: bool,
-    /// First mute group (1-based) holding this channel, if any.  The
-    /// button keeps the group number as its label until the group is
-    /// cleared.  Set by `app::finish_params`.
+    /// First mute group (1-based) holding this channel, if any.
+    /// Set by `app::finish_params`.
     pub mute_group: Option<usize>,
+    /// Any mute group holding this channel is engaged.  The button
+    /// face is circled bright exactly then (unless plain-lit or draft).
+    pub mute_group_on: bool,
+    /// Draft label while an edit session for this mute place holds
+    /// the channel in its pending membership.  Shows the place number.
+    pub mute_draft: Option<usize>,
     pub solo: bool,
     /// First solo group (1-based) holding this channel, if any.
     pub solo_group: Option<usize>,
+    /// Any solo group holding this channel is engaged.
+    pub solo_group_on: bool,
+    /// Draft label while an edit session for this solo place holds
+    /// the channel in its pending membership.
+    pub solo_draft: Option<usize>,
     /// PFL replaces Solo for this input or playback strip (Control Room
     /// setting).  This is the presented control, not its state.
     pub pfl: bool,
@@ -566,26 +582,79 @@ pub(crate) fn pan_text(pan: i8) -> String {
     }
 }
 
-/// Member buttons keep their group number as the label until the
-/// group is cleared (our deviation from the host's circled letter).
-fn mute_group_label(group: Option<usize>) -> &'static str {
-    match group {
-        Some(1) => "M1",
-        Some(2) => "M2",
-        Some(3) => "M3",
-        Some(4) => "M4",
-        _ => "M",
+/// Host group faces.  Priority: draft place number while an edit
+/// session holds the channel, then plain lit while the individual
+/// record is on, then the circled letter for any named membership
+/// (bright when an engaged group holds the channel, dimmed
+/// otherwise), then the plain letter.
+pub(crate) fn mute_face_label(p: &StripParams) -> &'static str {
+    match p.mute_draft {
+        Some(1) => return "M1",
+        Some(2) => return "M2",
+        Some(3) => return "M3",
+        Some(4) => return "M4",
+        _ => {}
+    }
+    if p.mute {
+        "M"
+    } else if mute_circled_bright(p) {
+        "Ⓜ"
+    } else if p.mute_armed {
+        // Pause face: plain letter, circle hidden underneath.
+        "M"
+    } else if p.mute_group.is_some() {
+        "Ⓜ"
+    } else {
+        "M"
     }
 }
 
-fn solo_group_label(group: Option<usize>) -> &'static str {
-    match group {
-        Some(1) => "S1",
-        Some(2) => "S2",
-        Some(3) => "S3",
-        Some(4) => "S4",
-        _ => "S",
+pub(crate) fn solo_face_label(p: &StripParams) -> &'static str {
+    match p.solo_draft {
+        Some(1) => return "S1",
+        Some(2) => return "S2",
+        Some(3) => return "S3",
+        Some(4) => return "S4",
+        _ => {}
     }
+    if p.solo {
+        "S"
+    } else if solo_circled_bright(p) {
+        "Ⓢ"
+    } else if p.solo_armed {
+        // Pause face: plain letter, circle hidden underneath.
+        "S"
+    } else if p.solo_group.is_some() {
+        "Ⓢ"
+    } else {
+        "S"
+    }
+}
+
+/// Circled-bright takes precedence over the pause face: while a named
+/// group is the effective source, the suspended global master's pause
+/// mark does not show on the member button.
+pub(crate) fn mute_circled_bright(p: &StripParams) -> bool {
+    !p.mute && p.mute_draft.is_none() && p.mute_group.is_some() && p.mute_group_on
+}
+
+pub(crate) fn solo_circled_bright(p: &StripParams) -> bool {
+    !p.solo && p.solo_draft.is_none() && p.solo_group.is_some() && p.solo_group_on
+}
+
+/// Whether the Mute button renders lit (active) for `p`: the record
+/// is on, a named group is the effective source, or the channel is a
+/// pending member of the place being edited — a pressed edit button
+/// is active, so it lights like any other pressed button.
+pub(crate) fn mute_button_lit(p: &StripParams) -> bool {
+    p.mute || mute_circled_bright(p) || p.mute_draft.is_some()
+}
+
+/// The Solo button's lit state, with the same edit-session rule.
+/// In PFL mode the button presents PFL, never the solo draft.
+pub(crate) fn solo_button_lit(p: &StripParams) -> bool {
+    let solo_active = if p.pfl { p.pfl_active } else { p.solo };
+    solo_active || solo_circled_bright(p) || (!p.pfl && p.solo_draft.is_some())
 }
 
 /// One of the two numerical strength readouts.  Text only, in a
@@ -924,20 +993,27 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let scale = p.scale;
     let btn_h = ICON_BTN_H * scale;
 
+    let mute_bright = mute_circled_bright(&p);
+    let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
-            mute_group_label(p.mute_group),
+            mute_face_label(&p),
             theme::TEXT_XS * scale,
             scale,
             theme::mute_color(),
-            p.mute_armed,
+            mute_paused,
             true,
         ))
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::armed_outline_toggle(p.mute, p.mute_armed, theme::mute_color()))
+            .padding(0)
+            .style(theme::armed_outline_toggle(
+                mute_button_lit(&p),
+                mute_paused,
+                theme::mute_color(),
+            ))
             .on_press(Message::Mute(cid, !p.mute)),
-        if p.mute_armed {
+        if mute_paused {
             "Mute (held by the M master; its next press brings it back)"
         } else {
             "Mute"
@@ -945,22 +1021,29 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         scale,
     );
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
+    let solo_bright = !p.pfl && solo_circled_bright(&p);
+    let solo_paused = !p.pfl && p.solo_armed && !solo_bright && p.solo_draft.is_none();
     let solo_btn = hint(
         button(centered_master_label(
-            if p.pfl { "PFL" } else { solo_group_label(p.solo_group) },
+            if p.pfl { "PFL" } else { solo_face_label(&p) },
             theme::TEXT_XS * scale,
             scale,
             theme::solo_color(),
-            !p.pfl && p.solo_armed,
+            solo_paused,
             false,
         ))
         .width(Length::Fill)
         .height(btn_h)
-        .style(theme::armed_outline_toggle(solo_active, p.solo_armed, theme::solo_color()))
+        .padding(0)
+        .style(theme::armed_outline_toggle(
+            solo_button_lit(&p),
+            solo_paused,
+            theme::solo_color(),
+        ))
         .on_press(Message::Solo(cid, !solo_active)),
         if p.pfl {
             "PFL (pre-fader listen) to the Cue/PFL target"
-        } else if p.solo_armed {
+        } else if solo_paused {
             "Solo (held by the S master; its next press brings it back)"
         } else {
             "Solo"
@@ -990,6 +1073,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         button(centered_label_fixed("CUE", theme::TEXT_XS * scale))
             .width(Length::Fill)
             .height(btn_h)
+            .padding(0)
             .style(theme::cue_button(p.cue))
             .on_press(Message::CueChanged(cid, !p.cue)),
         "CUE — exclusively monitor this output's submix through the Cue/PFL target",
@@ -1001,6 +1085,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 button(centered_label_fixed("LINK", theme::TEXT_XS * scale))
                     .width(Length::Fill)
                     .height(btn_h)
+                    .padding(0)
                     .style(theme::stereo_button(linked))
                     .on_press(Message::SpeakerBLinked(!linked)),
                 "LINK — gang this Speaker B fader to Main, keeping the relative offset",
@@ -1166,24 +1251,31 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         scale,
     );
 
+    let mute_bright = mute_circled_bright(&p);
+    let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
-            mute_group_label(p.mute_group),
-            if p.mute_group.is_some() {
+            mute_face_label(&p),
+            if p.mute_draft.is_some() || mute_paused {
                 theme::TEXT_XS * scale
             } else {
                 theme::TEXT_SM * scale
             },
             scale,
             theme::mute_color(),
-            p.mute_armed,
+            mute_paused,
             true,
         ))
             .width(Length::Fill)
             .height(btn_h)
-            .style(theme::armed_outline_toggle(p.mute, p.mute_armed, theme::mute_color()))
+            .padding(0)
+            .style(theme::armed_outline_toggle(
+                mute_button_lit(&p),
+                mute_paused,
+                theme::mute_color(),
+            ))
             .on_press(Message::Mute(cid, !p.mute)),
-        if p.mute_armed {
+        if mute_paused {
             "Mute (held by the M master; its next press brings it back)"
         } else {
             "Mute"
@@ -1191,26 +1283,33 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         scale,
     );
     let solo_active = if p.pfl { p.pfl_active } else { p.solo };
+    let solo_bright = !p.pfl && solo_circled_bright(&p);
+    let solo_paused = !p.pfl && p.solo_armed && !solo_bright && p.solo_draft.is_none();
     let solo_btn = hint(
         button(centered_master_label(
-            if p.pfl { "PFL" } else { solo_group_label(p.solo_group) },
-            if p.pfl || p.solo_armed || p.solo_group.is_some() {
+            if p.pfl { "PFL" } else { solo_face_label(&p) },
+            if p.pfl || solo_paused || p.solo_draft.is_some() {
                 theme::TEXT_XS * scale
             } else {
                 theme::TEXT_SM * scale
             },
             scale,
             theme::solo_color(),
-            !p.pfl && p.solo_armed,
+            solo_paused,
             false,
         ))
         .width(Length::Fill)
         .height(btn_h)
-        .style(theme::armed_outline_toggle(solo_active, p.solo_armed, theme::solo_color()))
+        .padding(0)
+        .style(theme::armed_outline_toggle(
+            solo_button_lit(&p),
+            solo_paused,
+            theme::solo_color(),
+        ))
         .on_press(Message::Solo(cid, !solo_active)),
         if p.pfl {
             "PFL (pre-fader listen) to the Cue/PFL target"
-        } else if p.solo_armed {
+        } else if solo_paused {
             "Solo (held by the S master; its next press brings it back)"
         } else {
             "Solo"
@@ -1221,6 +1320,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         button(centered_label_fixed("CUE", theme::TEXT_SM * scale))
             .width(Length::Fill)
             .height(btn_h)
+            .padding(0)
             .style(theme::cue_button(p.cue))
             .on_press(Message::CueChanged(cid, !p.cue)),
         "CUE — exclusively monitor this output's submix through the Cue/PFL target",
@@ -1235,6 +1335,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
                 button(centered_label_fixed("LINK", theme::TEXT_SM * scale))
                     .width(Length::Fill)
                     .height(btn_h)
+                    .padding(0)
                     .style(theme::stereo_button(linked))
                     .on_press(Message::SpeakerBLinked(!linked)),
                 "LINK — gang this Speaker B fader to Main, keeping the relative offset",
@@ -1374,6 +1475,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         on_select: Some(Box::new(move || Message::StripClicked(cid))),
         cap_tint: p.fader_group,
         click_selects: p.fader_select_only,
+        cap_select_only: p.fader_cap_only,
     });
 
     // The four tab slots are fixed.  A slot with no control is still
@@ -1396,7 +1498,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[0].width,
             faces[0].width,
             tabs[0].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[0].width, tabs[0].height)
@@ -1434,7 +1536,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[2].width,
             faces[2].width,
             tabs[2].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[2].width, tabs[2].height)
@@ -1455,7 +1557,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             tabs[3].width,
             faces[3].width,
             tabs[3].height,
-            theme::TEXT_MD,
+            TAB_GLYPH,
         )
     } else {
         empty_tab(tabs[3].width, tabs[3].height)
@@ -1512,6 +1614,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
             on_select: Some(Box::new(move || Message::StripClicked(cid))),
             cap_tint: None,
             click_selects: p.fader_select_only,
+            cap_select_only: false,
         });
         // The fader's own coloured fill says everything; the dark channel
         // behind it is what marks the slot above the cap.

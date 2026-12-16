@@ -136,18 +136,6 @@ impl Groups {
         self.override_on(GroupKind::Solo, channel)
     }
 
-    /// Every channel that is a member of an enabled group of `kind`.
-    pub fn enabled_members(&self, kind: GroupKind) -> BTreeSet<ChannelId> {
-        let index = kind.index();
-        let mut out = BTreeSet::new();
-        for group in 0..GROUP_COUNT {
-            if self.flags[index][group] {
-                out.extend(self.members[index][group].iter().copied());
-            }
-        }
-        out
-    }
-
     /// The fader property-2 mask of every enabled stored fader group.
     ///
     /// The host excludes a cell from the free group while it belongs to an
@@ -202,7 +190,15 @@ impl Groups {
         self.free_fader = self.global_enabled;
     }
 
+    /// Turn the global `F` master on or off.  Off deletes the free
+    /// group: memberships are not kept for a later press.  The served
+    /// `0x000f` record follows the requested state even with no
+    /// members (the host default); effective engagement still needs
+    /// at least one member.
     pub fn set_global_enabled(&mut self, on: bool) {
+        if !on {
+            self.global_members.clear();
+        }
         self.free_fader = on;
         self.global_enabled = on && !self.global_members.is_empty();
     }
@@ -414,9 +410,18 @@ mod tests {
         groups.set_global_enabled(false);
         assert!(!groups.global_enabled());
         assert_eq!(free_flag(&groups), 0.0);
+        assert!(
+            groups.global_members().is_empty(),
+            "F off deletes the free group; nothing is kept"
+        );
 
         groups.set_global_enabled(true);
-        assert_eq!(free_flag(&groups), 1.0);
+        assert_eq!(
+            free_flag(&groups),
+            1.0,
+            "the served record follows the request, even empty"
+        );
+        assert!(!groups.global_enabled(), "but engagement needs a member");
 
         groups.set_global_members(BTreeSet::new());
         assert!(!groups.global_enabled());

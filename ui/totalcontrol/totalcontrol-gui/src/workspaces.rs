@@ -745,7 +745,9 @@ fn configure_layout(
         })
         .collect();
     workspace.groups[0] = Group {
-        members,
+        mute_members: members.clone(),
+        solo_members: members.clone(),
+        fader_members: members,
         mute_linked: true,
         solo_linked: true,
         fader_linked: true,
@@ -945,7 +947,7 @@ mod tests {
         });
         base.labels
             .push((ChannelId::Input(0), "Old input".into()));
-        base.groups[1].members.push(ChannelId::Output(0));
+        base.groups[1].mute_members.push(ChannelId::Output(0));
         base.snapshots[0].name = "Old".into();
         base.snapshots[0].scene = Some(base.scene.clone());
         base.view.show_original_names = true;
@@ -986,7 +988,7 @@ mod tests {
         // Main always holds a pair; the factory clearing spares slot 0.
         assert_eq!(workspace.scene.settings.main_out, Some(1));
         assert!(workspace.labels.iter().all(|(id, _)| *id != ChannelId::Input(0)));
-        assert!(workspace.groups[1].members.is_empty());
+        assert!(workspace.groups[1].mute_members.is_empty());
         assert!(workspace.snapshots.iter().all(|slot| slot.scene.is_none()));
         assert!(!workspace.view.show_original_names);
         assert!(workspace.view.matrix_mono);
@@ -1039,7 +1041,7 @@ mod tests {
         assert_eq!(channel_label(&workspace, ChannelId::Output(7)), Some("Side R"));
 
         assert_eq!(
-            workspace.groups[0].members,
+            workspace.groups[0].fader_members,
             vec![
                 ChannelId::Output(2),
                 ChannelId::Output(3),
@@ -1109,7 +1111,7 @@ mod tests {
         assert_eq!(channel_label(&workspace, ChannelId::Output(1)), Some("Side R"));
 
         assert_eq!(
-            workspace.groups[0].members,
+            workspace.groups[0].fader_members,
             vec![
                 ChannelId::Output(2),
                 ChannelId::Output(3),
@@ -1155,7 +1157,7 @@ mod tests {
         assert_eq!(channel_label(&workspace, ChannelId::Output(4)), Some("Rear L"));
         assert_eq!(channel_label(&workspace, ChannelId::Output(5)), Some("Rear R"));
         assert_eq!(
-            workspace.groups[0].members,
+            workspace.groups[0].fader_members,
             vec![
                 ChannelId::Output(2),
                 ChannelId::Output(3),
@@ -1172,8 +1174,8 @@ mod tests {
                 .count(),
             1
         );
-        assert!(!workspace.groups[0].members.contains(&ChannelId::Output(6)));
-        assert!(!workspace.groups[0].members.contains(&ChannelId::Output(7)));
+        assert!(!workspace.groups[0].fader_members.contains(&ChannelId::Output(6)));
+        assert!(!workspace.groups[0].fader_members.contains(&ChannelId::Output(7)));
         assert!(workspace
             .scene
             .matrix_overrides
@@ -1201,7 +1203,7 @@ mod tests {
         }
         assert_eq!(workspace.scene.matrix_overrides.len(), 2);
         assert_eq!(
-            workspace.groups[0].members,
+            workspace.groups[0].fader_members,
             vec![
                 ChannelId::Output(2),
                 ChannelId::Output(3),
@@ -1242,7 +1244,7 @@ mod tests {
         assert_eq!(loaded.scene.playbacks[4].volumes[2], 1.0);
         assert_eq!(loaded.scene.matrix_overrides.len(), 2);
         assert_eq!(channel_label(&loaded, ChannelId::Playback(4)), Some("Rear L"));
-        assert_eq!(loaded.groups[0].members, workspace.groups[0].members);
+        assert_eq!(loaded.groups[0].fader_members, workspace.groups[0].fader_members);
         assert!(loaded.view.matrix_mono);
         assert_eq!(loaded.view.sel_out_side, 0);
 
@@ -1272,7 +1274,7 @@ mod tests {
         let mut workspace = Workspace::default();
         workspace.name = "5.1".into();
         workspace.labels.push((ChannelId::Playback(0), "Front L".into()));
-        workspace.groups[0].members.push(ChannelId::Output(0));
+        workspace.groups[0].fader_members.push(ChannelId::Output(0));
         workspace.groups[0].fader_linked = true;
         workspace.view.view = View::Mixer;
         workspace.view.pfl_channels = vec![ChannelId::Input(0), ChannelId::Playback(2)];
