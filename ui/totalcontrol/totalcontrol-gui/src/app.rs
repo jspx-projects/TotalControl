@@ -10873,14 +10873,33 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
         cr.speaker_b_linked = s.speaker_b_linked;
         cr.pfl_replaces_solo = s.pfl_mode;
         cr.exclusive_solo_pfl = s.pfl_exclusive;
-        // Fader-group membership and links are served state (masks and
-        // flags); adopt them so every TC GUI gangs the same channels.
-        // Mute/solo memberships are not wire-served (host-owned in the
-        // RME model) and stay in the local group copy.
+        // Group memberships and links are served state (masks and
+        // flags) for every kind; adopt them so every TC GUI holds the
+        // same groups regardless of origin.  The slot being edited
+        // locally keeps its pending membership until the session
+        // commits; its flags still adopt (the session suspends it).
         for slot in 0..4 {
+            state.groups[slot].mute_linked = update.groups_mute.1[slot];
+            state.groups[slot].solo_linked = update.groups_solo.1[slot];
             state.groups[slot].fader_linked = update.groups_fader.1[slot];
-            if update.groups_fader.1[slot] || !update.groups_fader.0[slot].is_empty() {
-                state.groups[slot].members = update.groups_fader.0[slot].clone();
+            let editing_slot = state
+                .group_edit
+                .as_ref()
+                .is_some_and(|edit| edit.target.is_some_and(|(s, _)| s == slot));
+            if !editing_slot {
+                let mut members: Vec<ChannelId> = Vec::new();
+                for served in [
+                    &update.groups_mute.0[slot],
+                    &update.groups_solo.0[slot],
+                    &update.groups_fader.0[slot],
+                ] {
+                    for cid in served {
+                        if !members.contains(cid) {
+                            members.push(*cid);
+                        }
+                    }
+                }
+                state.groups[slot].members = members;
             }
         }
         state.selected = update.free_group.0.iter().copied().collect();
@@ -26480,6 +26499,8 @@ mod tests {
             endpoint: None,
             current_submix: None,
             groups_fader: Default::default(),
+            groups_mute: Default::default(),
+            groups_solo: Default::default(),
             free_group: (Vec::new(), false),
             hidden_channels: Vec::new(),
             layout_occupied: [false; 6],
@@ -26489,6 +26510,45 @@ mod tests {
         assert_eq!(state.assign[1], Some(3));
         assert_eq!(state.assign[2], Some(2));
         assert_eq!(state.assign[3], None);
+    }
+
+    #[test]
+    fn a_link_update_adopts_mute_and_solo_groups_from_the_served_masks() {
+        let mut state = new(true, None, None);
+        let a = ChannelId::Input(0);
+        let b = ChannelId::Input(4);
+        let mut groups_mute: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+        groups_mute.0[0].push(a);
+        groups_mute.1[0] = true;
+        let mut groups_solo: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+        groups_solo.0[1].push(b);
+        groups_solo.1[1] = true;
+        let update = crate::tc_client::TcClientUpdate {
+            scene: totalcontrol_core::Scene::new("Fireface UCX"),
+            connected: true,
+            notice: None,
+            settings: std::collections::HashMap::new(),
+            engine: None,
+            logs: Vec::new(),
+            dialog: None,
+            snapshot_names: Default::default(),
+            units: Vec::new(),
+            served: None,
+            info: None,
+            endpoint: None,
+            current_submix: None,
+            groups_fader: Default::default(),
+            groups_mute,
+            groups_solo,
+            free_group: (Vec::new(), false),
+            hidden_channels: Vec::new(),
+            layout_occupied: [false; 6],
+        };
+        apply_tc_client_update(&mut state, update);
+        assert!(state.groups[0].mute_linked, "M1 link adopted");
+        assert!(state.groups[0].members.contains(&a), "M1 member adopted");
+        assert!(state.groups[1].solo_linked, "S2 link adopted");
+        assert!(state.groups[1].members.contains(&b), "S2 member adopted");
     }
 
     #[test]

@@ -6525,7 +6525,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             for (field, value) in [
                 (0u8, level),
                 (1u8, pan),
-                (2u8, flags.bits() as f32),
+                (2u8, (flags.bits() | self.model_group_mask(*channel)) as f32),
             ] {
                 let key =
                     crate::state_map::cell_key(index as u8, dest as u8, field, block);
@@ -9759,6 +9759,30 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         mask
     }
 
+    /// Every served group bit for one channel: mute bits 1..4, solo
+    /// bits 7..10, fader bits 12..15 and the free bit 16.  Membership
+    /// is host state; clients read the bits from the served masks.
+    fn model_group_mask(&self, id: crate::mixer_model::ChannelId) -> u32 {
+        let mut mask = self.model_fader_mask(id);
+        for group in 0..crate::groups::GROUP_COUNT {
+            if self
+                .groups
+                .members(crate::groups::GroupKind::Mute, group)
+                .contains(&id)
+            {
+                mask |= 1u32 << (group + 1);
+            }
+            if self
+                .groups
+                .members(crate::groups::GroupKind::Solo, group)
+                .contains(&id)
+            {
+                mask |= 1u32 << (group + 7);
+            }
+        }
+        mask
+    }
+
     /// The fader property-2 mask of one output channel.
     fn output_fader_mask(&self, index: usize) -> u32 {
         let profile = mixer_profile::for_device(self.device.as_device());
@@ -9775,7 +9799,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 _ => None,
             })
             .unwrap_or(0);
-        (leaf & crate::groups::FADER_GROUP_MASK) | self.model_fader_mask(id)
+        (leaf & crate::groups::FADER_GROUP_MASK) | self.model_group_mask(id)
     }
 
     /// The fader property-2 mask of one input or playback cell.
@@ -9991,6 +10015,70 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 2,
                 block,
             );
+            self.write_record(key, f32_value(next));
+        }
+        self.solo_group_fanout = false;
+    }
+
+    /// Apply a solo group's flag to its members' cells at every
+    /// destination: enabling sets bit 6 on each member cell, disabling
+    /// clears it.  Mirrors the GroupMute override for solo so a card
+    /// toggle takes effect without a further cell write.
+    fn apply_solo_group_flag(&mut self, group: usize, on: bool) {
+        if self.solo_group_fanout || self.loading || self.scene_apply {
+            return;
+        }
+        let members: Vec<crate::mixer_model::ChannelId> = self
+            .groups
+            .members(crate::groups::GroupKind::Solo, group)
+            .iter()
+            .copied()
+            .collect();
+        if members.is_empty() {
+            return;
+        }
+        let profile = mixer_profile::for_device(self.device.as_device());
+        // Collect (block, index, wire destination) per member cell first.
+        let mut targets: Vec<(u8, usize, usize)> = Vec::new();
+        for id in &members {
+            let (block, count) = match id.family {
+                Family::Input => (serialize::BLOCK_SOURCE_INPUT, self.device.inputs().len()),
+                Family::Playback => (
+                    serialize::BLOCK_SOURCE_PLAYBACK,
+                    self.device.playbacks().len(),
+                ),
+                Family::Output => continue,
+            };
+            let Some(index) = (0..count).find(|&index| {
+                mixer_projection::family_id(profile, id.family, index) == Some(*id)
+            }) else {
+                continue;
+            };
+            for ((source, destination), _) in &self.state.cells {
+                let Source::Channel(channel) = source else {
+                    continue;
+                };
+                if *channel != *id {
+                    continue;
+                }
+                let Some(wire_dest) = self.wire_destination(destination) else {
+                    continue;
+                };
+                targets.push((block, index, wire_dest));
+            }
+        }
+        self.solo_group_fanout = true;
+        for (block, index, wire_dest) in targets {
+            let current = self.cell(block, index, wire_dest).flags;
+            let next = if on {
+                (current.round() as i64 | 0x40) as f32
+            } else {
+                (current.round() as i64 & !0x40) as f32
+            };
+            if next == current {
+                continue;
+            }
+            let key = crate::state_map::cell_key(index as u8, wire_dest as u8, 2, block);
             self.write_record(key, f32_value(next));
         }
         self.solo_group_fanout = false;
@@ -13532,6 +13620,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             match law {
                 LawId::GroupFlag => {
                     handled = self.set_group_flag_inner(kind, group, on);
+                    if kind == crate::groups::GroupKind::Solo {
+                        self.apply_solo_group_flag(group, on);
+                    }
                 }
                 LawId::GroupMute => {
                     if kind == crate::groups::GroupKind::Mute {
@@ -13579,6 +13670,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             match law {
                 LawId::GroupMembership => {
                     handled = self.group_membership_law(kind, group, members.clone());
+                    if kind == crate::groups::GroupKind::Solo && self.groups.flag(kind, group) {
+                        self.apply_solo_group_flag(group, true);
+                    }
                 }
                 LawId::GroupMute => {
                     if kind == crate::groups::GroupKind::Mute && self.groups.flag(kind, group) {
@@ -20075,6 +20169,55 @@ mod tests {
         backend.apply(&[(cell_key(0, 2, 2, 0), f32_value(64.0))]);
         assert_eq!(backend.cell(0, 0, 2).flags, 64.0);
         assert_eq!(backend.cell(0, 2, 2).flags, 0.0);
+    }
+
+    #[test]
+    fn a_solo_flag_alone_fans_out_to_its_members() {
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let members = group_members(&backend, Family::Input, &[0, 2]);
+        backend.set_group_members(GroupKind::Solo, 0, members);
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0007),
+            f32_value(1.0),
+        )]);
+        assert_eq!(backend.cell(0, 0, 2).flags.round() as i64 & 64, 64);
+        assert_eq!(backend.cell(0, 2, 2).flags.round() as i64 & 64, 64);
+
+        backend.apply(&[(
+            crate::serialize::block3_key(0x0007),
+            f32_value(0.0),
+        )]);
+        assert_eq!(backend.cell(0, 0, 2).flags.round() as i64 & 64, 0);
+        assert_eq!(backend.cell(0, 2, 2).flags.round() as i64 & 64, 0);
+    }
+
+    #[test]
+    fn served_cell_masks_carry_mute_and_solo_membership_bits() {
+        use crate::groups::GroupKind;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.set_group_members(
+            GroupKind::Mute,
+            0,
+            group_members(&backend, Family::Output, &[0]),
+        );
+        backend.set_group_members(
+            GroupKind::Solo,
+            1,
+            group_members(&backend, Family::Output, &[0]),
+        );
+        let records = decode_records(&backend.blob());
+        let key = crate::state_map::fader_key(0, 2);
+        let served = records
+            .iter()
+            .find(|(existing, _)| *existing == key)
+            .map(|(_, value)| crate::record::value_f32(value) as i32 as u32)
+            .expect("served cell mask record");
+        assert_ne!(served & 0x2, 0, "mute group 1 bit served: {served:#x}");
+        assert_ne!(served & 0x100, 0, "solo group 2 bit served: {served:#x}");
     }
 
     #[test]

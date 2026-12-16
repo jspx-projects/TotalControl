@@ -1072,7 +1072,8 @@ Group membership and enable flags are host control state outside `MixerState`.
 The store carries four independent memberships for each kind: Mute, Solo and
 Fader. A member is a stable `ChannelId`. The block-3 flags `0x0003..0x000e`
 enable a group; `0x000f` is the Free FaderGroup flag. The flags are served
-records; the membership is not served.
+records. Membership rides the served cell and fader masks (bits 1..4 mute,
+7..10 solo, 12..15 fader, 16 free).
 
 A mute group is a host override. The channel's stored and served Mute field is
 the individual value. The device holds the OR of the individual value and

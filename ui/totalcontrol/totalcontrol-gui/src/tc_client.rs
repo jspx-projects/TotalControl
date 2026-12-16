@@ -48,6 +48,10 @@ struct Shared {
     current_submix: Option<u8>,
     /// Fader group memberships and links from served masks/flags.
     groups_fader: ([Vec<ChannelId>; 4], [bool; 4]),
+    /// Mute group memberships and links from served masks/flags.
+    groups_mute: ([Vec<ChannelId>; 4], [bool; 4]),
+    /// Solo group memberships and links from served masks/flags.
+    groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
     /// Free (shift-click) fader group members and gate.
     free_group: (Vec<ChannelId>, bool),
     /// Channels whose served hide state (0x0030) is hidden.
@@ -80,6 +84,8 @@ pub struct TcClientUpdate {
     pub endpoint: Option<String>,
     pub current_submix: Option<u8>,
     pub groups_fader: ([Vec<ChannelId>; 4], [bool; 4]),
+    pub groups_mute: ([Vec<ChannelId>; 4], [bool; 4]),
+    pub groups_solo: ([Vec<ChannelId>; 4], [bool; 4]),
     pub free_group: (Vec<ChannelId>, bool),
     pub hidden_channels: Vec<ChannelId>,
     pub layout_occupied: [bool; 6],
@@ -162,6 +168,8 @@ impl TcClientHandle {
             endpoint: shared.endpoint.clone(),
             current_submix: shared.current_submix,
             groups_fader: shared.groups_fader.clone(),
+            groups_mute: shared.groups_mute.clone(),
+            groups_solo: shared.groups_solo.clone(),
             free_group: shared.free_group.clone(),
             hidden_channels: shared.hidden_channels.clone(),
             layout_occupied: shared.layout_occupied,
@@ -378,6 +386,8 @@ pub fn client(target: &str) -> TcClientInit {
         endpoint: None,
         current_submix: None,
         groups_fader: Default::default(),
+        groups_mute: Default::default(),
+        groups_solo: Default::default(),
         free_group: (Vec::new(), false),
         hidden_channels: Vec::new(),
         layout_occupied: [false; 6],
@@ -478,14 +488,22 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     // from the cumulative record set for adoption by the GUI.
     let order = totalcontrol_link::addressing::DisplayOrder::for_model(model);
     let mut groups_fader: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+    let mut groups_mute: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
+    let mut groups_solo: ([Vec<ChannelId>; 4], [bool; 4]) = Default::default();
     let mut free_group: (Vec<ChannelId>, bool) = (Vec::new(), false);
     let mut hidden_channels: Vec<ChannelId> = Vec::new();
     let mut layout_occupied = [false; 6];
-    let mut push_member = |slot: usize, cid: ChannelId, mask: u32| {
-        if mask & (0x1000u32 << slot) != 0 && !groups_fader.0[slot].contains(&cid) {
-            groups_fader.0[slot].push(cid);
+    fn push_member(
+        groups: &mut [Vec<ChannelId>; 4],
+        slot: usize,
+        cid: ChannelId,
+        mask: u32,
+        bit: u32,
+    ) {
+        if mask & bit != 0 && !groups[slot].contains(&cid) {
+            groups[slot].push(cid);
         }
-    };
+    }
     for (key, value) in records {
         let v = totalcontrol_link::record::value_f32(value);
         let element = u16::from_le_bytes([key[2], key[3]]);
@@ -493,6 +511,12 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
         if block == 3 {
             let prop = u16::from_le_bytes([key[0], key[1]]);
             match prop {
+                0x0003..=0x0006 => {
+                    groups_mute.1[(prop - 0x0003) as usize] = v != 0.0;
+                }
+                0x0007..=0x000a => {
+                    groups_solo.1[(prop - 0x0007) as usize] = v != 0.0;
+                }
                 0x000b..=0x000e => {
                     groups_fader.1[(prop - 0x000b) as usize] = v != 0.0;
                 }
@@ -504,12 +528,14 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
         if block == 4 && element & 0x0200 != 0 {
             let prop = u16::from_le_bytes([key[0], key[1]]);
             if prop == 2 {
-                let mask = (v as i32 as u32) & 0x1f000;
+                let mask = v as i32 as u32;
                 if mask != 0 {
                     let disp = (element & 0xff) as usize;
                     let cid = ChannelId::Output(order.internal_channel(disp));
                     for slot in 0..4 {
-                        push_member(slot, cid, mask);
+                        push_member(&mut groups_mute.0, slot, cid, mask, 0x2 << slot);
+                        push_member(&mut groups_solo.0, slot, cid, mask, 0x80 << slot);
+                        push_member(&mut groups_fader.0, slot, cid, mask, 0x1000 << slot);
                     }
                     if mask & 0x10000 != 0 && !free_group.0.contains(&cid) {
                         free_group.0.push(cid);
@@ -519,7 +545,7 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
             continue;
         }
         if key[0] == 2 && key[1] >= 2 && key[3] & 0x40 != 0 {
-            let mask = (v as i32 as u32) & 0x1f000;
+            let mask = v as i32 as u32;
             if mask != 0 {
                 let src = key[2] as usize + if key[3] & 1 == 1 { 18 } else { 0 };
                 let cid = if src >= 18 {
@@ -528,7 +554,9 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
                     ChannelId::Input(src)
                 };
                 for slot in 0..4 {
-                    push_member(slot, cid, mask);
+                    push_member(&mut groups_mute.0, slot, cid, mask, 0x2 << slot);
+                    push_member(&mut groups_solo.0, slot, cid, mask, 0x80 << slot);
+                    push_member(&mut groups_fader.0, slot, cid, mask, 0x1000 << slot);
                 }
                 if mask & 0x10000 != 0 && !free_group.0.contains(&cid) {
                     free_group.0.push(cid);
@@ -566,6 +594,8 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     shared.scene = scene;
     shared.current_submix = current_submix;
     shared.groups_fader = groups_fader;
+    shared.groups_mute = groups_mute;
+    shared.groups_solo = groups_solo;
     shared.free_group = free_group;
     shared.hidden_channels = hidden_channels;
     shared.layout_occupied = layout_occupied;

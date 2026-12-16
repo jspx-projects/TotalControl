@@ -570,7 +570,7 @@ The host selection is served state as block-5 property `0x0032`. A TotalControl 
 
 A channel name record is empty unless the channel carries a custom name. A custom served name replaces the client's default name. A rename in a TotalControl GUI client writes the served name records and reaches TM Remote clients. A rename from a TM Remote client writes the served name records and reaches TotalControl GUI clients as the served channel name. A TotalControl GUI user label takes display precedence over the served name in that GUI.
 
-Stored groups are published to TM Remote clients. Fader-group membership rides the served masks. Every kind rides its block-3 enable flag. A TM Remote client writes enable flags only. It does not write memberships.
+Stored groups are published to TM Remote clients. Membership of every kind rides the served masks. Every kind rides its block-3 enable flag. A TM Remote client writes enable flags only. It does not write memberships.
 
 Channel hide state and layout masks are served host state. TM Remote clients apply the served hide state to their view.
 
