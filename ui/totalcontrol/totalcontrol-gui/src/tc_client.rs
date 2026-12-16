@@ -1421,6 +1421,24 @@ mod tests {
     }
 
     #[test]
+    fn publish_parses_served_group_flags() {
+        use totalcontrol_link::record::f32_value;
+        let init = client("/nonexistent/tcg-publish-test.sock");
+        let shared = init.handle.shared.clone();
+        let mut records = std::collections::BTreeMap::new();
+        // Served encodings (serialize::block3_key): property 3 carries
+        // the parity group bit, property 7 does not.
+        records.insert([0x03, 0x00, 0x00, 0xb0], f32_value(1.0));
+        records.insert([0x07, 0x00, 0x00, 0x30], f32_value(1.0));
+        records.insert([0x0b, 0x00, 0x00, 0x30], f32_value(1.0));
+        publish(&shared, "Fireface UCX", &records);
+        let shared = shared.lock().unwrap();
+        assert!(shared.groups_mute.1[0], "M1 flag parsed");
+        assert!(shared.groups_solo.1[0], "S1 flag parsed");
+        assert!(shared.groups_fader.1[0], "F1 flag parsed");
+    }
+
+    #[test]
     fn recorder_translates_setters_to_records() {
         let mut rec = Recorder::new("Fireface UCX");
         rec.set_phantom(0, true).unwrap();

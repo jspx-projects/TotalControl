@@ -165,8 +165,8 @@ pub fn group_solo() -> Color {
     Color::from_rgb8(0xb0, 0x95, 0x4f)
 }
 
-/// The temporary fader group: RME marks its faders yellow, and it outranks
-/// a stored group colour while it exists.
+/// The temporary fader group: RME marks its faders yellow. A stored
+/// group tint replaces the gold on a channel that belongs to both.
 pub fn group_temporary() -> Color {
     Color::from_rgb8(0xc2, 0xae, 0x57)
 }

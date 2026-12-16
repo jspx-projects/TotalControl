@@ -93,22 +93,51 @@ pub enum GroupLink {
     Fader,
 }
 
-/// One of the 4 mute/solo/fader groups — a pure GUI-side convenience
-/// over the existing per-channel `set_mute`/`set_solo`/volume calls
-/// (not a device concept, so this lives here rather than in
-/// `totalcontrol-core`). All three link types share one membership list,
-/// matching the reference's layout (one `M1`/`S1`/`1` row per group,
-/// not three independent membership lists) — assigned via the
-/// *existing* multi-select (`TotalControl::selected`) rather than a bespoke
-/// picker UI: enter edit mode, select strips the normal Ctrl/Shift-click
-/// way, click the group cell to assign.
+/// One of the 4 storage places, one row per kind: `M<i>` mute, `S<i>`
+/// solo and `<i>` fader are three independent memberships that share
+/// only the slot index. Each kind carries its own member list and its
+/// own link flag, mirroring the served group store (bits 1..4 mute,
+/// 7..10 solo, 12..15 fader in every cell mask). A legacy workspace
+/// that stored one shared `members` list loads it as the mute list.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Group {
-    pub members: Vec<ChannelId>,
+    #[serde(alias = "members")]
+    pub mute_members: Vec<ChannelId>,
+    pub solo_members: Vec<ChannelId>,
+    pub fader_members: Vec<ChannelId>,
     pub mute_linked: bool,
     pub solo_linked: bool,
     pub fader_linked: bool,
+}
+
+impl Group {
+    /// The membership list of one kind.
+    pub fn members(&self, link: GroupLink) -> &Vec<ChannelId> {
+        match link {
+            GroupLink::Mute => &self.mute_members,
+            GroupLink::Solo => &self.solo_members,
+            GroupLink::Fader => &self.fader_members,
+        }
+    }
+
+    /// The membership list of one kind, mutably.
+    pub fn members_mut(&mut self, link: GroupLink) -> &mut Vec<ChannelId> {
+        match link {
+            GroupLink::Mute => &mut self.mute_members,
+            GroupLink::Solo => &mut self.solo_members,
+            GroupLink::Fader => &mut self.fader_members,
+        }
+    }
+
+    /// Whether this place's link of `link` kind is engaged.
+    pub fn linked(&self, link: GroupLink) -> bool {
+        match link {
+            GroupLink::Mute => self.mute_linked,
+            GroupLink::Solo => self.solo_linked,
+            GroupLink::Fader => self.fader_linked,
+        }
+    }
 }
 
 /// Which sidebar panels are expanded — every panel defaults open,
@@ -562,9 +591,9 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
 /// * `S` is the same for solos (`Message::GlobalSoloToggle`).
 /// * `F` is the global fader group: Shift+click a strip or its fader to add
 ///   or remove it, and the members' caps take the group colour. A press
-///   ungangs the members and hides the colour without forgetting them; the
-///   next press brings both back. With nothing selected it is disabled,
-///   since there is nothing to gang.
+///   turns it off and deletes the group; the members lose the colour and
+///   the membership. With nothing selected it is disabled, since there
+///   is nothing to gang.
 /// * `DIM` flips `RmeDevice::set_dim`, the switch the front-panel DIM
 ///   button toggles, which had no on-screen control at all. RME-protocol
 ///   only, so it is absent in Class Compliant mode.
@@ -1123,11 +1152,10 @@ fn snapshots_panel(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         .into()
 }
 
-/// Real — 4 groups, membership from the existing multi-select
-/// (`state.selected`), independent mute/solo/fader link toggles per
-/// group. See `Group`'s own doc comment for the membership model and
-/// `app.rs`'s propagation logic for how a linked group actually
-/// affects Mute/Solo/Volume.
+/// Real — 4 storage places per kind, each with its own membership
+/// and link toggle. See `Group`'s own doc comment for the membership
+/// model and `app.rs`'s propagation logic for how a linked group
+/// actually affects Mute/Solo/Volume.
 ///
 /// The three link cells keep the full-strength fill: a linked group is
 /// the one thing in this panel that changes what the mixer does, so it
