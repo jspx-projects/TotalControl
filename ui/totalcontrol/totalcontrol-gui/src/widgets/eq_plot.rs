@@ -315,7 +315,7 @@ impl<Message> canvas::Program<Message> for EqPlot<Message> {
                         } else {
                             state.scroll_q.unwrap_or(self.eq.bands[band].q)
                         };
-                        let q = (base * 2f32.powf(dy * base_step * mult)).clamp(0.05, 10.0);
+                        let q = (base * 2f32.powf(dy * base_step * mult)).clamp(0.7, 5.0);
                         state.scroll_q = Some(q);
                         state.scroll_band = Some(band);
                         state.scroll_low_cut = None;
@@ -632,7 +632,9 @@ fn band_at(plot: Rectangle, pos: Point) -> (u16, f32) {
     let db = if db.abs() < 0.15 { 0.0 } else { db };
     (
         freq.round().clamp(F_MIN, F_MAX) as u16,
-        db.clamp(DB_MIN, DB_MAX),
+        // The device register range is +-20 dB; the plot axis runs
+        // wider for readability, but handles clamp to the device.
+        db.clamp(-20.0, 20.0),
     )
 }
 

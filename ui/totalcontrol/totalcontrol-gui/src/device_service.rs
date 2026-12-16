@@ -436,6 +436,16 @@ impl Mirror {
         });
     }
 
+    /// Set one Control Room Phones assignment (slot 1..4) by
+    /// internal pair. The Recorder emits the block-3 record; other
+    /// backends keep assignments GUI-local (no device call).
+    pub fn set_phones_assignment(&self, slot: usize, pair: Option<usize>) {
+        self.run_checked(move |d| match d {
+            crate::app::DeviceHandle::Recorder(rec) => rec.set_phones_assignment(slot, pair),
+            _ => Ok(()),
+        });
+    }
+
     /// The server-free idle device-rate write (the JACK / direct-ALSA pro
     /// path). Updates the local scene rate at once — the rate-change reapply
     /// captures the mirror scene immediately after this call — and queues the
