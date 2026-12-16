@@ -190,12 +190,16 @@ stale state and is a defect.
 TotalControl loads the candidate's TCS-state before it writes the unit. It validates
 the state against the candidate's profile and rejects the whole state before
 any write on a mismatch. If no TCS-state exists, or the state is invalid, TotalControl
-builds the default TCS-state and continues.
+builds the default TCS-state and continues. A load failure of an existing
+document aborts the open: the default state is not written to the unit and
+the saved file is not replaced.
 
 TotalControl saves a unit's TCS-state on the release transition, at the 60-second
 autosave while dirty, after an accepted mismatch choice, and on clean
 shutdown. It never writes a placeholder document over a unit's file. While
-`Waiting`, no TCS-state file is written.
+`Waiting`, no TCS-state file is written. The startup save is skipped while a
+startup device write is unconfirmed (the full-mixer write not acknowledged,
+or queued writes not drained); the difference stays visible as `sync_error`.
 
 The outgoing unit's file is written before its device handle is released. A
 switch writes the outgoing file and loads the incoming file under its own
@@ -252,7 +256,10 @@ rather than claiming a silent sync.
 
 A full-mixer write that is not acknowledged is reported as a write failure,
 not as a state difference. A dump that ends on its timeout with a partial word
-set is not compared; the comparison runs only on a complete dump.
+set is not compared and does not seed the model; the comparison runs only on
+a complete dump. With an incomplete dump and no TCS-state (first run or an
+invalid file), the open aborts instead of writing the default state; the
+retry captures again.
 
 A typed store owns its field. A legacy opaque record for a field that a typed
 store owns is not replayed; it cannot override the saved link, cell, monitor
@@ -281,7 +288,10 @@ unit and lists the decoded differences in groups:
 
 `applying` is true after an answer is accepted and before the chosen state is
 served; the presenting GUI disables its choices while it is set. An answer is refused
-when no question is pending or while `applying` is true. The tray reads the
+when no question is pending or while `applying` is true. An answer applies
+only to the question generation it was read from; a superseded answer is
+refused. The `always` policy is stored by the applying transition after the
+answer is accepted, never by the answering request. The tray reads the
 question for status. It does not answer.
 
 A stop request enters `Stopping`. TotalControl stops accepting new requests, runs the

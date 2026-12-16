@@ -175,6 +175,8 @@ impl DedupeStore {
 #[derive(Default)]
 struct DialogState {
     gen: u64,
+    /// The mismatch slot generation this dialog instance answers.
+    mismatch_gen: u64,
     key: String,
     presenter: Option<u64>,
     reoffer_epoch: u64,
@@ -1070,6 +1072,7 @@ fn offer_mismatch(
     let key = mismatch_key(&pending);
     let show = {
         let mut dialog = shared.dialog.lock().unwrap();
+        dialog.mismatch_gen = pending.generation;
         if dialog.key != key {
             dialog.key = key;
             dialog.gen += 1;
@@ -1179,6 +1182,7 @@ fn handle_dialog_answer(
         );
         return;
     }
+    let mismatch_gen = shared.dialog.lock().unwrap().mismatch_gen;
     let Some(parsed) = crate::mismatch::Answer::parse(&answer.choice) else {
         let _ = send(
             out,
@@ -1191,7 +1195,7 @@ fn handle_dialog_answer(
         );
         return;
     };
-    match mismatch.answer(parsed) {
+    match mismatch.answer(parsed, mismatch_gen) {
         Ok(()) => {
             {
                 let mut dialog = shared.dialog.lock().unwrap();

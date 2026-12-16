@@ -653,6 +653,21 @@ impl RmeDevice for MockDevice {
         Ok(())
     }
 
+    fn set_spdif_professional(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.spdif_professional = on;
+        Ok(())
+    }
+
+    fn set_word_clock_single_speed(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.word_clock_single_speed = on;
+        Ok(())
+    }
+
+    fn set_word_clock_termination(&mut self, on: bool) -> Result<(), Error> {
+        self.settings.word_clock_termination = on;
+        Ok(())
+    }
+
     fn settings(&self) -> &DeviceSettings {
         &self.settings
     }

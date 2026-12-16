@@ -57,6 +57,10 @@ pub struct Item {
 /// One pending startup question.
 #[derive(Clone, Debug)]
 pub struct Pending {
+    /// Instance generation assigned by `Slot::publish`. An answer is
+    /// accepted only for the generation it was read from, so a slow
+    /// answerer cannot answer the next group's question by accident.
+    pub generation: u64,
     pub model: String,
     pub serial: String,
     pub unit_key: String,
@@ -81,6 +85,7 @@ impl Pending {
     ) -> Self {
         let group = items.first().map(|item| item.group);
         Self {
+            generation: 0,
             model,
             serial,
             unit_key,
@@ -150,49 +155,69 @@ impl Answer {
 /// The published pending question, shared by the open transition and the
 /// settings socket.
 pub struct Slot {
-    inner: Mutex<Option<Pending>>,
+    inner: Mutex<SlotState>,
     wake: Condvar,
+}
+
+struct SlotState {
+    pending: Option<Pending>,
+    next_generation: u64,
 }
 
 impl Slot {
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(None),
+            inner: Mutex::new(SlotState {
+                pending: None,
+                next_generation: 0,
+            }),
             wake: Condvar::new(),
         }
     }
 
-    /// Publish a new question.  Any previous answer is discarded.
+    /// Publish a new question with the next generation. Any previous
+    /// answer is discarded. Answers naming an older generation are
+    /// refused by `answer`.
     pub fn publish(&self, mut pending: Pending) {
         pending.answer = None;
         pending.applying = false;
         if let Ok(mut slot) = self.inner.lock() {
-            *slot = Some(pending);
+            slot.next_generation += 1;
+            pending.generation = slot.next_generation;
+            slot.pending = Some(pending);
             self.wake.notify_all();
         }
     }
 
     /// The current question, for the settings answer.
     pub fn current(&self) -> Option<Pending> {
-        self.inner.lock().ok().and_then(|slot| slot.clone())
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|slot| slot.pending.clone())
     }
 
     pub fn is_pending(&self) -> bool {
         self.inner
             .lock()
-            .map(|slot| slot.is_some())
+            .map(|slot| slot.pending.is_some())
             .unwrap_or(false)
     }
 
-    /// Record the chosen answer.  The open transition wakes and applies it.
-    pub fn answer(&self, answer: Answer) -> Result<(), String> {
+    /// Record the chosen answer for one question generation. The open
+    /// transition wakes and applies it. An answer naming a superseded
+    /// generation is refused and changes nothing.
+    pub fn answer(&self, answer: Answer, generation: u64) -> Result<(), String> {
         let mut slot = self
             .inner
             .lock()
             .map_err(|_| "the mismatch lock is poisoned".to_string())?;
-        let Some(pending) = slot.as_mut() else {
+        let Some(pending) = slot.pending.as_mut() else {
             return Err("no startup mismatch is pending".into());
         };
+        if pending.generation != generation {
+            return Err("the startup mismatch question has changed".into());
+        }
         if pending.applying {
             return Err("the chosen state is being applied".into());
         }
@@ -206,10 +231,10 @@ impl Slot {
     pub fn wait_answer(&self, timeout: std::time::Duration) -> Option<Answer> {
         let mut slot = self.inner.lock().ok()?;
         loop {
-            let pending = slot.as_ref()?;
+            let pending = slot.pending.as_ref()?;
             if let Some(answer) = pending.answer {
                 let answer = answer;
-                if let Some(pending) = slot.as_mut() {
+                if let Some(pending) = slot.pending.as_mut() {
                     pending.answer = None;
                 }
                 return Some(answer);
@@ -225,7 +250,7 @@ impl Slot {
     /// Attach an error to the pending question and keep it open.
     pub fn fail(&self, error: String) {
         if let Ok(mut slot) = self.inner.lock() {
-            if let Some(pending) = slot.as_mut() {
+            if let Some(pending) = slot.pending.as_mut() {
                 pending.error = Some(error);
             }
         }
@@ -233,7 +258,7 @@ impl Slot {
 
     pub fn clear(&self) {
         if let Ok(mut slot) = self.inner.lock() {
-            *slot = None;
+            slot.pending = None;
             self.wake.notify_all();
         }
     }
@@ -483,16 +508,43 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_wakes_the_waiting_transition() {
+    fn a_stale_generation_answer_is_refused() {
         let slot = Slot::new();
-        assert!(slot.answer(Answer::Device).is_err());
         slot.publish(Pending::new(
             "Fireface UCX".into(),
             "unit".into(),
             "key".into(),
             Vec::new(),
         ));
-        slot.answer(Answer::Device).expect("answer");
+        let first = slot.current().expect("pending").generation;
+        slot.publish(Pending::new(
+            "Fireface UCX".into(),
+            "unit".into(),
+            "key".into(),
+            Vec::new(),
+        ));
+        let second = slot.current().expect("pending").generation;
+        assert_ne!(first, second);
+        assert!(slot.answer(Answer::AlwaysTotalControl, first).is_err());
+        slot.answer(Answer::Device, second).expect("answer");
+        assert_eq!(
+            slot.wait_answer(std::time::Duration::from_millis(1)),
+            Some(Answer::Device)
+        );
+    }
+
+    #[test]
+    fn an_answer_wakes_the_waiting_transition() {
+        let slot = Slot::new();
+        assert!(slot.answer(Answer::Device, 0).is_err());
+        slot.publish(Pending::new(
+            "Fireface UCX".into(),
+            "unit".into(),
+            "key".into(),
+            Vec::new(),
+        ));
+        let generation = slot.current().expect("pending").generation;
+        slot.answer(Answer::Device, generation).expect("answer");
         assert_eq!(
             slot.wait_answer(std::time::Duration::from_millis(1)),
             Some(Answer::Device)

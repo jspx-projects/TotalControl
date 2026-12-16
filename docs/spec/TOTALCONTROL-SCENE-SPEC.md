@@ -160,6 +160,9 @@ TCS compares TCS-state with the unit where the unit can report state.
 
 If TCS-state is missing or invalid, TCS builds the default TCS-state before
 the comparison. It does not write that default before a choice is received.
+A load failure of an existing TCS-state document aborts the open on every
+model: the default state is not written to the unit and the saved file is
+not replaced.
 
 The dialog offers the TotalControl settings (default), the device state, or
 always the TotalControl settings. The choice is stored per unit in TCS
