@@ -28233,14 +28233,17 @@ mod tests {
     fn sync_control_room_runtime_reengages_a_latched_cue() {
         let mut state = new(true, None, None);
         state.assign[CUE_DEST] = Some(0);
-        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(2), true));
-        assert!(state.device.outputs()[2].cue);
+        // The cue target slot reads pair 1 (the Main assignment), so
+        // latch the cue on pair 2: cueing the target pair itself
+        // engages nothing.
+        let _ = update(&mut state, Message::CueChanged(ChannelId::Output(4), true));
+        assert!(state.device.outputs()[4].cue);
 
         // Setting the Cue target releases the active Cue; the runtime sync
         // must put the latched source back.
         sync_control_room_runtime(&mut state);
-        assert!(state.device.outputs()[2].cue);
-        assert!(state.device.outputs()[3].cue);
+        assert!(state.device.outputs()[4].cue);
+        assert!(state.device.outputs()[5].cue);
     }
 
     #[test]

@@ -9179,9 +9179,8 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             // owned by the authoritative model.  They run as semantic
             // actions: model transition, write plan, device write and
             // read-back reconciliation.
-            if !self.semantic_record(key, value)
-                && !self.write(*key, *value)
-            {
+            let handled = self.semantic_record(key, value) || self.write(*key, *value);
+            if !handled {
                 // The model has no field for this record.  Keep it opaquely,
                 // so a client change to block 3/5 survives a restart and is
                 // served back in the state blob.
@@ -9204,6 +9203,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .map(|(key, value)| (*key, *value))
             .collect();
 
+        let suppressed_keys = self.suppress_delta.clone();
         if !self.suppress_delta.is_empty() {
             let silent: Vec<Record> = changed
                 .iter()
@@ -9217,6 +9217,45 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
                 }
             }
             self.suppress_delta.clear();
+        }
+        // Echo the served value of every written key whose served
+        // value differs from the requested one. A write whose served
+        // result equals the state before the write — a law that
+        // substituted the value (cueing the Cue/PFL target pair
+        // serves CueChannel -1) or a write the law rejected —
+        // produces no diff record, so the diff alone never tells the
+        // writing client that its requested value was not the served
+        // one. The echo rides the same delta back to every client,
+        // where it overwrites the client's provisional value. It is
+        // not a state change: it does not advance the sequence or
+        // the journal, and a key the diff already carries is not
+        // repeated.
+        let mut echoes: Vec<Record> = Vec::new();
+        {
+            let mut requested: std::collections::BTreeMap<Key, [u8; 4]> =
+                std::collections::BTreeMap::new();
+            for (key, value) in records {
+                requested.insert(*key, *value);
+            }
+            for (key, value) in requested {
+                // A block-5 key is a selector or document, not a
+                // scalar leaf whose served default could be echoed.
+                let element = u16::from_le_bytes([key[2], key[3]]);
+                if suppressed_keys.contains(&key)
+                    || is_static_status_record(&key)
+                    || (element >> 12) & 0x7 == 5
+                {
+                    continue;
+                }
+                if changed.iter().any(|(k, _)| *k == key) {
+                    continue;
+                }
+                if let Some(served) = current.get(&key) {
+                    if *served != value {
+                        echoes.push((key, *served));
+                    }
+                }
+            }
         }
         if !changed.is_empty() {
             self.sequence = self.sequence.wrapping_add(1);
@@ -9239,6 +9278,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         if !changed.is_empty() {
             self.journal_finish_entry(journal_entry);
         }
+        changed.extend(echoes);
         changed
     }
 
@@ -15936,7 +15976,10 @@ mod tests {
         let before = backend.playback_bool(0, FieldId::Record).expect("record");
         assert!(!before);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries the served value back instead.
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(changed, vec![(key, served[&key])]);
         assert_eq!(backend.playback_bool(0, FieldId::Record), Some(before));
     }
 
@@ -15951,7 +15994,10 @@ mod tests {
         let before = backend.output_bool(internal, FieldId::Record).expect("record");
         assert!(!before);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries the served value back instead.
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(changed, vec![(key, served[&key])]);
         assert_eq!(backend.output_bool(internal, FieldId::Record), Some(before));
     }
 
@@ -19676,6 +19722,51 @@ mod tests {
     }
 
     #[test]
+    fn cueing_the_target_pair_echoes_the_served_values() {
+        use crate::record::{f32_value, value_f32};
+        use crate::state_map::{channel_key, BLOCK_OUTPUT};
+        use totalcontrol_core::RmeDevice as _;
+
+        // The Recorder sends the PFL leaf and the cue channel together.
+        // Cueing the Cue/PFL target pair itself engages nothing and
+        // serves CueChannel -1, so the served state does not change
+        // and the diff is empty. The returned delta must still carry
+        // the served values, or the writing client keeps its
+        // provisional cue face forever.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_cue_target(Some(0))
+            .expect("set cue target");
+        // Display channel 6 is pair 0 left, the target pair.
+        let leaf = channel_key(BLOCK_OUTPUT, 6, 0x000a, 0);
+        let cue_channel = crate::serialize::block3_key(0x0018);
+        let sequence = backend.sequence;
+        let changed = backend.apply(&[(leaf, f32_value(1.0)), (cue_channel, f32_value(6.0))]);
+        assert_eq!(backend.device().cue(), None);
+        assert_eq!(backend.sequence, sequence);
+        let echoed = |changed: &[_], key: [u8; 4]| {
+            changed
+                .iter()
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| value_f32(v))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(echoed(&changed, cue_channel), vec![-1.0]);
+        assert_eq!(echoed(&changed, leaf), vec![0.0]);
+        let records: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(value_f32(&records[&cue_channel]), -1.0);
+        assert_eq!(value_f32(&records[&leaf]), 0.0);
+
+        // Cueing a pair that is not the target serves the requested
+        // values through the diff itself, with no duplicate echo.
+        let changed = backend.apply(&[(cue_channel, f32_value(0.0))]);
+        assert_eq!(backend.device().cue(), Some(2));
+        assert_eq!(echoed(&changed, cue_channel), vec![0.0]);
+    }
+
+    #[test]
     fn an_odd_output_pfl_record_stores_the_leaf_on_its_side() {
         use crate::record::{f32_value, value_f32};
         use crate::state_map::{channel_key, BLOCK_OUTPUT};
@@ -22004,7 +22095,8 @@ mod tests {
         let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
         let key = channel_key(0, 0, 0x000f, 0);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries the served value back instead.
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
         assert!(!backend.device().inputs()[0].record);
         assert_eq!(
             served_records(&backend.blob()).get(&key),
@@ -22040,7 +22132,8 @@ mod tests {
         let mut backend = CoreBackend::new(MockDevice::open_uc().expect("mock opens"));
         let key = channel_key(0, 0, 0x000f, 0);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries the served value back instead.
+        assert_eq!(changed, vec![(key, f32_value(0.0))]);
         assert!(!backend.device().inputs()[0].record);
         let served: std::collections::BTreeMap<_, _> =
             decode_records(&backend.blob()).into_iter().collect();
@@ -22309,7 +22402,10 @@ mod tests {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         let key = channel_key(0, 0, 0x0014, 0);
         let changed = backend.apply(&[(key, f32_value(1.0))]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries the served value back instead.
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(changed, vec![(key, served[&key])]);
         assert!(!backend.device().inputs()[0].pad);
     }
 
@@ -23137,7 +23233,10 @@ mod tests {
         let before = backend.device().inputs()[4].gain;
         let key = channel_key(0, 4, 0x0005, 0);
         let changed = backend.apply(&[(key, f32_value(10.0))]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries the served value back instead.
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(changed, vec![(key, served[&key])]);
         assert_eq!(backend.device().inputs()[4].gain, before);
     }
 
@@ -23258,7 +23357,10 @@ mod tests {
         backend.refresh_state();
         let key = channel_key(0, 2, 0x0004, 0);
         let changed = backend.apply(&[(key, f32_value(7.0))]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries the served value back instead.
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(changed, vec![(key, served[&key])]);
     }
 
     #[test]
@@ -23358,7 +23460,10 @@ mod tests {
         backend.refresh_state();
         let key = channel_key(0, 0, 0x000b, 0);
         let changed = backend.apply(&[(key, f32_value(-6.0))]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries the served value back instead.
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(changed, vec![(key, served[&key])]);
     }
 
     #[test]
@@ -23750,7 +23855,12 @@ mod tests {
             (phantom, f32_value(if phantom_before { 0.0 } else { 1.0 })),
             (gain, f32_value(10.0)),
         ]);
-        assert!(changed.is_empty());
+        // Rejected: the delta carries both served values back instead.
+        let served: std::collections::BTreeMap<_, _> =
+            decode_records(&backend.blob()).into_iter().collect();
+        assert_eq!(changed.len(), 2);
+        assert!(changed.contains(&(phantom, served[&phantom])));
+        assert!(changed.contains(&(gain, served[&gain])));
         assert_eq!(backend.device().inputs()[0].phantom, phantom_before);
         assert_eq!(backend.device().inputs()[0].gain, gain_before);
     }

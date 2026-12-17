@@ -1634,6 +1634,12 @@ impl RmeDevice for MockDevice {
         for out in self.outputs.iter_mut() {
             out.cue = false;
         }
+        // Cueing the target pair itself engages nothing, as on the
+        // Fireface devices: the previous cue is released above and
+        // CueChannel serves -1.
+        if on && self.settings.cue_target_pair == Some(channel / 2) {
+            return Ok(());
+        }
         if on {
             if self.output_linked(channel / 2) {
                 // A linked pair is one output and cues both DSP sides.
