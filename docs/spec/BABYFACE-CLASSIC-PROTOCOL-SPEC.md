@@ -103,8 +103,11 @@ captured.
 The unit has no stand-alone MIDI control: its stand-alone mode is a
 fixed-routing AD/DA converter mode. In class-compliant mode (firmware 200 and
 later, Select+Recall at power-on) the whole unit belongs to the class driver
-and the MIDI port is class compliant and SysEx-capable; RME's
-iPad app then controls the mixer over SysEx on the MIDI port.
+and the MIDI port is class compliant and SysEx-capable. The manual
+states that RME's iPad app then controls the mixer over SysEx on the
+MIDI port. No SysEx register protocol for this product exists in the
+Windows TotalMix FX or driver binaries. Whether the unit accepts
+SysEx register writes in class-compliant mode is not verified.
 
 The MIDI transport is in
 [`TOTALCONTROL-MIDI-SPEC.md`](TOTALCONTROL-MIDI-SPEC.md); the Mackie Control
