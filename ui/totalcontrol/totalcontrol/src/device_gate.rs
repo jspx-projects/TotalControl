@@ -85,6 +85,14 @@ impl<D: RmeDevice + Send> DeviceGate<D> {
         self.device.poll_events()
     }
 
+    /// Re-read the UC device-settings group. Lifecycle read, not a
+    /// mixer write; see `begin_connect_capture`.
+    pub fn readable_uc_device_settings(
+        &mut self,
+    ) -> Result<Option<totalcontrol_core::fireface::device::ReadableState>, Error> {
+        self.device.readable_uc_device_settings()
+    }
+
     /// The mutable input model. Passthrough: the typed model is mutated
     /// through the device model in the load/reset paths, and the wire
     /// syncs that follow go through gate submissions.

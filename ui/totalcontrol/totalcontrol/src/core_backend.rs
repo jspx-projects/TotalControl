@@ -802,7 +802,8 @@ impl Device {
     /// Request and collect the unit's pre-connect state, before any write.
     ///
     /// The UCX returns its requested full dump.  The UC has no full
-    /// readback, so it returns `None` and the saved TCS-state is written.
+    /// readback, so it returns `None`; its device-settings group is
+    /// captured separately by `capture_uc_device_settings`.
     pub fn capture_pre_connect(
         &mut self,
     ) -> Result<Option<(HashMap<u16, u16>, bool)>, String> {
@@ -829,6 +830,26 @@ impl Device {
                     totalcontrol_core::fireface::device::dump_is_complete(&words);
                 Ok(Some((words, complete)))
             }
+        }
+    }
+
+    /// Capture the UC's readable device settings before any write: the
+    /// options word and the switches/references register, read strictly.
+    /// `None` for backends without that readback (the UCX here).
+    pub fn capture_uc_device_settings(
+        &mut self,
+    ) -> Result<
+        Option<totalcontrol_core::fireface::device::ReadableState>,
+        String,
+    > {
+        match self {
+            Device::Mock(device) => device
+                .readable_uc_device_settings()
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "alsa")]
+            Device::Fireface(device) => device
+                .readable_uc_device_settings()
+                .map_err(|error| error.to_string()),
         }
     }
 }
@@ -7864,6 +7885,14 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let complete =
             totalcontrol_core::fireface::device::dump_is_complete(&words);
         Ok(Some((words, complete)))
+    }
+
+    fn capture_device_settings(
+        &mut self,
+    ) -> Result<Option<totalcontrol_core::fireface::device::ReadableState>, String> {
+        self.device
+            .readable_uc_device_settings()
+            .map_err(|error| error.to_string())
     }
 
     fn audio_snapshot(&self) -> Option<serde_json::Value> {
