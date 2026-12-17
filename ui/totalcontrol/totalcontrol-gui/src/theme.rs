@@ -876,9 +876,10 @@ pub fn armed_outline_toggle(
 
 /// The sidebar master face in three states, as in TotalMix: while
 /// suspended (`paused`) the dim tint with the pause mark; while engaged
-/// with members acting (`has_members`) the bright fill; while engaged
-/// with an empty set the dimmed outline in the same hue. The bright
-/// state is brighter than the paused state.
+/// with members acting (`has_members`) the bright outline of the Stereo
+/// switch, with no fill; while engaged with an empty set the dimmed
+/// outline in the same hue. The bright outline is brighter than the
+/// paused state.
 pub fn master_toggle(
     paused: bool,
     has_members: bool,
@@ -889,7 +890,7 @@ pub fn master_toggle(
             return armed_outline_toggle(false, true, active_color)(theme, status);
         }
         if has_members {
-            return plain_toggle(true, active_color, theme, status);
+            return outline_toggle(true, active_color)(theme, status);
         }
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let pressed = matches!(status, button::Status::Pressed);

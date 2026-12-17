@@ -120,11 +120,13 @@ faders. It never affects the stored fader groups `1`–`4`; an empty
 group leaves `F` off.
 
 The three masters are switches in the colour of the channel control they
-stand for — mute blue, solo yellow, fader-group colour. While the set acts
-the face is the bright fill in that colour. While engaged with an empty set
-(`M`, `S`) or while no group exists (`F`) the face is a dimmed outline in
-that hue. While suspended (`M`, `S`) the face is the dim tint with the
-pause mark, dimmer than the bright fill. They use the normal sidebar button
+stand for — mute blue, solo yellow, fader-group colour. They are outline
+switches like the Stereo switch, with no fill. While the set acts the
+outline and label take that colour at full brightness. While engaged with
+an empty set (`M`, `S`) or while no group exists (`F`) the outline is
+dimmed in that hue. While suspended (`M`, `S`) the face is the dim tint
+with the pause mark, dimmer than the bright outline. They use the normal
+sidebar button
 box and centre their label in both axes. Mute and solo are engaged from the
 first frame; switching one off always shows the pause mark. The pause mark
 is two short, thick bars, half the label height: before the `M`, after

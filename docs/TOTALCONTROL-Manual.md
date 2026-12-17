@@ -1027,8 +1027,9 @@ The mute and solo groups build themselves. You do not have to set anything
 up: every channel you mute joins the global mute group, and every channel you
 solo joins the global solo group. All you need to remember is the button.
 
-`M` is on when TotalControl starts. While no channel is muted its face is
-dimmed in its blue; while at least one channel is muted it is bright. Press
+`M` is on when TotalControl starts. While no channel is muted its outline is
+dimmed in its blue; while at least one channel is muted its outline and
+label are bright in its blue, with no fill. Press
 it and the whole mute group switches off for the moment: the master and
 every held channel show the pause mark before the `M`, and the channels
 become audible again. Press `M` again and the same channels are muted
@@ -1048,7 +1049,7 @@ pressing it cancels the active PFL rather than restoring it.
 
 `F` is different: it gangs faders, but has no pause face and stores
 nothing. Shift+click a strip to add it to the global fader group; the first
-member turns `F` on, bright in its colour, and gives the member's fader cap
+member turns `F` on with a bright outline in its colour, and gives the member's fader cap
 the group colour. Keep
 Shift+clicking to add or remove channels. A plain click moves the focused
 strip and leaves the group alone, so you can work on a channel in the middle
