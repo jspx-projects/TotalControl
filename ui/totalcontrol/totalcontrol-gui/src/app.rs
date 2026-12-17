@@ -1066,7 +1066,26 @@ impl DeviceHandle {
     pub fn open_mock() -> Self {
         let device = match std::env::var("TOTALCONTROL_MOCK_MODEL").ok().as_deref() {
             Some("uc") => MockDevice::open_uc(),
-            Some("classic") => MockDevice::open_babyface_classic(),
+            Some("classic") | Some("babyface_classic") => {
+                MockDevice::open_babyface_classic()
+            }
+            Some("babyface_pro") => MockDevice::open_babyface_pro(),
+            Some("babyface_pro_fx") => MockDevice::open_babyface_pro_fx(),
+            Some("ufx") => MockDevice::open_ufx(),
+            Some("ufx_ii") => MockDevice::open_ufx_ii(),
+            Some("ufx_iii") => MockDevice::open_ufx_iii(),
+            Some("ucx_ii") => MockDevice::open_ucx_ii(),
+            Some("ufx_plus") => MockDevice::open_ufx_plus(),
+            Some("fireface_802") => MockDevice::open_fireface_802(),
+            Some("uc_ii") => MockDevice::open_uc_ii(),
+            Some("madiface_pro") => MockDevice::open_madiface_pro(),
+            Some("madiface_usb") => MockDevice::open_madiface_usb(),
+            Some("digiface_usb") => MockDevice::open_digiface_usb(),
+            Some("digiface_aes") => MockDevice::open_digiface_aes(),
+            Some("digiface_dante") => MockDevice::open_digiface_dante(),
+            Some("digiface_ravenna") => MockDevice::open_digiface_ravenna(),
+            Some("multiface_iii") => MockDevice::open_multiface_iii(),
+            Some("multiface_dante") => MockDevice::open_multiface_dante(),
             Some("ucx") | None => MockDevice::open_ucx(),
             Some(_) => MockDevice::open_ucx(),
         };
