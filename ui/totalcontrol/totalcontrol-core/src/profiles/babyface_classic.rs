@@ -84,7 +84,10 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[],
 );
 
-const GLOBALS: GlobalSet = GlobalSet::new(&[GlobalControl::SampleRate], &[]);
+const GLOBALS: GlobalSet = GlobalSet::new(
+    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
+    &[],
+);
 
 const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
@@ -138,7 +141,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     playback_ops: PLAYBACK_OPS,
     output_ops: OUTPUT_OPS,
     globals: GLOBALS,
-    clock_sources: &[],
+    clock_sources: &["Internal", "ADAT In", "SPDIF In"],
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,

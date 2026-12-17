@@ -1052,6 +1052,8 @@ static const struct ff_device_desc ff_devices[] = {
 		.max_channels = 12,
 		.max_playback = 14,
 		.max_rate = 192000,
+		.chan_init = ff_uc_chan_init,
+		.n_chan_init = ARRAY_SIZE(ff_uc_chan_init),
 		.ops = &ff_ucx_ops,
 	}, {
 		.vendor = FF_VENDOR_RME,

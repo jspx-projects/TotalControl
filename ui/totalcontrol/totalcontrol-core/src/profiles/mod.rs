@@ -142,8 +142,8 @@ mod tests {
         let bf = profile(ProfileId::BabyfaceClassic);
         assert_eq!(bf.output_op(Operation::Volume), ReadPolicy::Host);
         assert_eq!(bf.input_op(Operation::Gain), ReadPolicy::Host);
-        assert!(!bf.globals.contains(crate::profile::GlobalControl::ClockSource));
-        assert!(bf.clock_sources.is_empty());
+        assert!(bf.globals.contains(crate::profile::GlobalControl::ClockSource));
+        assert_eq!(bf.clock_sources, &["Internal", "ADAT In", "SPDIF In"]);
         assert!(bf.meters.playback);
     }
 

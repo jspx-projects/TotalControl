@@ -55,7 +55,7 @@ TotalControl owns the mixer model and writes it through the hwdep node.
 | 1 | `0x0a` OUT | bulk | DSP EQ blocks; not used by the kernel |
 | 2 | `0x07` OUT, `0x86` IN | bulk | USB-MIDI |
 | 3 | `0x09` OUT, `0x88` IN | bulk | role not mapped |
-| 4 | `0x8b` IN | bulk | role not mapped |
+| 4 | `0x8b` IN | bulk | role not mapped (the Windows driver parses status packets from this endpoint for this model) |
 
 The audio interface uses the UCX packet format and the UCX stream open/close
 words. The alternate settings are:
@@ -134,31 +134,33 @@ stage.
 | `0x12` | OUT | Matrix crosspoints and output masters (§10) |
 | `0x13` | OUT | Playback mute mask |
 | `0x14` | OUT | Playback unmute mask |
-| `0x16` | OUT | Channel initialization (the Linux kernel sends none for this device, §4.1) |
+| `0x16` | OUT | Channel initialization (§4.1) |
 | `0x17` | OUT | Settings word flush (48 V here, §11) |
 | `0x19` | IN | Readiness poll; model-1 rate readback (flag set) |
 | `0x1a` | OUT | Mic-gain flush (§11) |
 | `0x1b` | OUT | DDS rate words (four, one per base-rate family) |
-| `0x1c` | IN / OUT | IN: firmware revision. OUT: clock source (encoding unconfirmed, §11) |
+| `0x1c` | IN | Firmware revision read |
 | `0x1d` | OUT | Stream start word |
 | `0x20` | OUT | Global enable |
 
 The kernel originates the stream words, the mute masks, the rate-family
-word and the DDS word. The backend originates `0x12`, `0x17` and `0x1a`
-through the vendor ioctl. The kernel never originates a `0x1c` OUT word.
+word, the channel-initialization writes and the DDS word. The backend
+originates `0x12`, `0x17` and `0x1a`, and the clock bits of `0x10`, through
+the vendor ioctl. Request `0x1c` is an IN read; no `0x1c` OUT clock write
+exists.
 
 The flash guard is set for this device (`FF_TCAP_FLASH_GUARD`). Vendor-ioctl
 OUT requests `0x18` and `0x19` are refused with `EPERM`.
 
 ### 4.1 Initialization
 
-The kernel sends `0x10` `wValue 0x0800` / `wIndex 0xb800`, then `0x20`
-`wValue 0x0001` / `wIndex 0x0000`. The device descriptor carries no
-channel-init table, so the kernel sends no `0x16` slot pairs for this
-device.
+At init the kernel sends the `0x16` channel-initialization writes for
+slots 0..17 and 32..49 (`wValue` 1 for this float32 ISO transport), then
+`0x10` `wValue 0x0800` / `wIndex 0xb800`, then `0x20` `wValue 0x0001` /
+`wIndex 0x0000`. This is the vendor init sequence for this device group.
 
-Open item: whether the unit requires `0x16` channel-initialization slot
-pairs at native init, and their contents.
+Open item: whether the unit requires the `0x16` writes. The kernel
+previously ran without them. Hardware confirmation is outstanding.
 
 ### 4.2 Rate
 
@@ -171,15 +173,16 @@ The rate family is written with request `0x10`, `wIndex 0x0030`; bits 7..4 of
 | 1 | 44.1, 88.2, 176.4 kHz |
 | 2 | 48, 96, 192 kHz |
 
-The Windows driver additionally writes a DDS quad (request `0x1b`), the
-clock source (request `0x1c`), and a combined options+family word
-(request `0x10`, mask `0x5ff`).
+The Windows driver additionally writes a DDS quad (request `0x1b`) and a
+combined options+family word (request `0x10`, mask `0x5ff`). The clock
+source is a field of that options word (§11).
 It reads the rate back with request `0x19` IN for driver model 1.
 
 The Linux kernel writes the DDS word (request `0x1b`, the active
 family's word) and the rate-family word (request `0x10`, `wIndex
 0x0030`) on every engine start and resume, and on the idle-rate ioctl.
-It writes no clock-source word and no combined `0x5ff` word.
+The family write's mask covers only the family bits, so the clock field
+is preserved. The backend writes the clock field separately (§11).
 Userspace `0x1b` writes are clamped to the active family's band
 ceiling.
 
@@ -298,7 +301,7 @@ The two numbers belong to different domains.
 | Loopback | no |
 | EQ, Low Cut, dynamics, AutoLevel, FX | no |
 | Dim, Mono, Speaker B, Cue | no |
-| Clock source | no (encoding unconfirmed, §11) |
+| Clock source | yes (§11) |
 
 The kernel does not interpret mixer, preamp or scene writes. They are raw EP0
 requests from userspace. The flash guard refuses vendor-ioctl OUT requests
@@ -339,10 +342,18 @@ PH3/4, AS1/2, ADAT3/4, ADAT5/6 and ADAT7/8.
 
 Request `0x12` writes one matrix crosspoint or one output master.
 
-| Target | Address |
+| Target | Wire address (backend) |
 |---|---|
-| crosspoint `src` → output `out` | `24 · out + src` (backend address; see Open items) |
+| crosspoint `src` → output `out` | `24 · out + src` |
 | output master `out` | `0x3e0 + out` |
+
+The Windows driver model for this device (model 1) does not write that
+address directly. Its packer takes a logical index `n = 18q + s` and
+emits the wire address `s + 24·floor(q/2) + (q odd ? 10 : 0)`, plus
+`0x3e0` for a master. TotalMix FX forms the logical index as
+`block · 36 + source`. The composition of block and source for sources
+past index 17 is open (see Open items). The backend writes the wire
+address directly.
 
 | `src` | Source |
 |---|---|
@@ -388,14 +399,14 @@ The backend exposes no loopback operation for this model.
 
 ### Open items
 
-- Crosspoint stride: three formulas exist. The backend ships
-  `24 · out + src`. The address map lists `36 · out + src` for
-  "Fireface UC; Babyface". The Windows driver packer for model 1
-  transforms its logical index with divisor `0x12`, pair stride 24 and
-  odd-block bonus 10.
+- Composition: what block and source count on this device. The packer
+  law above is settled; composing it with the TotalMix FX logical index
+  for sources past index 17 is not. The shipped wire law may be off for
+  the later playback crosspoints under one reading.
 - The TotalMix FX device-object packing of `(src, family, dest, level)`
-  into the driver dword is unknown.
-- Indexing inside the 36-slot request-`0x12` table is unresolved.
+  into the driver dword is incomplete.
+- A hardware routing test (or a native-mode TotalMix FX capture) decides
+  the composition. Playback 9..12 crosspoints are the test points.
 
 ## 11. Preamps and settings
 
@@ -418,14 +429,17 @@ The backend exposes no loopback operation for this model.
   re-read on poll. The model never stores a requested rate the driver
   is not running. The idle-rate write goes through the hwdep SET_RATE
   ioctl; the kernel then writes the DDS and family words (§4.2).
-  The Windows driver writes the DDS `0x1b` + clock `0x1c` + family `0x10`
-  words in its rate path (§4.2).
-- Clock source: not exposed. The backend returns an error and the
-  profile lists no clock sources.
+  The Windows driver writes the DDS `0x1b` words and the combined
+  options+family `0x10` word in its rate path (§4.2).
+- Clock source: Internal, ADAT In and SPDIF In. The field is bits 1..2
+  of the `0x10` options word: `wValue = field << 1`, `wIndex` mask
+  `0x0006`. Field values: Internal 0, SPDIF In 1, ADAT In 2. The backend
+  writes that word and stores the source in the host model. The unit
+  has no clock-source readback. Request `0x1c` is the firmware-revision
+  IN read and carries no clock write.
 
-Open item: the clock-source OUT request and encoding are unconfirmed.
-The UCX settings-register clock field (mask `0x0006`) is not shown to
-apply on this device and must not be assumed.
+Open item: hardware verification of the clock field on this device is
+outstanding.
 - Controls the backend does not implement (Dim, Mono, Speaker B, Cue,
   EQ and others) return an error.
 

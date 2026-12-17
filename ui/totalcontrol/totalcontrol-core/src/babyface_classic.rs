@@ -14,7 +14,11 @@
 //! - mic gain: `0x1a`, `wIndex` 0/1, `wValue` 0..18 = 6..60 dB in 3 dB
 //!   steps;
 //! - +48 V: `0x17`, `wValue` = bits, `wIndex` = mask; bit 0 = Mic 1,
-//!   bit 1 = Mic 2.
+//!   bit 1 = Mic 2;
+//! - clock source: `0x10` options word, bits 1..2 (`wIndex` mask
+//!   `0x0006`), `wValue = field << 1`; field Internal 0, SPDIF In 1,
+//!   ADAT In 2. Request `0x1c` is the firmware-revision IN read, not a
+//!   clock write.
 //!
 //! Nothing is written at open.  The first full write (matrix, masters, mic
 //! gain and +48 V) happens when the saved scene is applied, or at
@@ -49,6 +53,8 @@ use crate::scene::Scene;
 
 const MODEL: &str = "Babyface-classic";
 const REQ_MIXER: u8 = 0x12;
+/// Options/rate-family word. The clock source is bits 1..2 here.
+const REQ_OPTIONS: u8 = 0x10;
 const REQ_PGA: u8 = 0x1a;
 /// Settings register: `wValue` = new bits, `wIndex` = mask.
 const REQ_SETTINGS: u8 = 0x17;
@@ -102,6 +108,20 @@ const fn master_address(out: u16) -> u16 {
 /// Pack an 18-bit level into the `0x12` `wValue`/`wIndex` pair.
 fn mixer_word(level: u32) -> (u16, u16) {
     ((level >> 2) as u16, ((level & 3) << 14) as u16)
+}
+
+/// Clock-source field (bits 1..2 of the `0x10` options word) for a
+/// profile clock-source name. The written value is `field << 1` under
+/// mask `0x0006`.
+fn clock_field(source: &str) -> Result<u16, Error> {
+    match source {
+        "Internal" => Ok(0),
+        "SPDIF In" => Ok(1),
+        "ADAT In" => Ok(2),
+        _ => Err(Error::InvalidChannel(format!(
+            "clock source {source} is not supported on the Babyface-classic"
+        ))),
+    }
 }
 
 fn mic_gain_raw(db: u32) -> u16 {
@@ -1253,8 +1273,11 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported("set_sensitivity"))
     }
 
-    fn set_clock_source(&mut self, _source: &str) -> Result<(), Error> {
-        Err(unsupported("set_clock_source"))
+    fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
+        let field = clock_field(source)?;
+        self.vendor_out(REQ_OPTIONS, field << 1, 0x0006)?;
+        self.state.settings_mut().clock_source = source.to_string();
+        Ok(())
     }
 
     fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
@@ -1311,6 +1334,16 @@ mod tests {
         assert_eq!(mixer_word(0x8000), (0x2000, 0));
         assert_eq!(mixer_word(0x10000), (0x4000, 0));
         assert_eq!(mixer_word(0x8001), (0x2000, 0x4000));
+    }
+
+    #[test]
+    fn clock_fields_match_the_options_word_law() {
+        assert_eq!(clock_field("Internal").unwrap(), 0);
+        assert_eq!(clock_field("SPDIF In").unwrap(), 1);
+        assert_eq!(clock_field("ADAT In").unwrap(), 2);
+        assert!(clock_field("Word Clock").is_err());
+        assert!(clock_field("Optical").is_err());
+        assert!(clock_field("").is_err());
     }
 
     #[test]
