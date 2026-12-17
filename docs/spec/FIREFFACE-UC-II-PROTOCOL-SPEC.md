@@ -1,0 +1,178 @@
+# Fireface UC II protocol specification
+
+Support status: experimental.
+
+This document defines the Fireface UC II (TotalMix FX product `0x24`)
+control protocol.
+The UC II uses the USBH19 model class.
+[`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
+defines the class laws (cell setter, flush word forms).
+This document states the UC II differences.
+The UC II takes the shared-tail descriptor set, not the UCX II set.
+
+## Contents
+
+- [1. Terms](#1-terms)
+- [2. Device model](#2-device-model)
+- [3. Channel model](#3-channel-model)
+- [4. Preamps](#4-preamps)
+- [5. Descriptor tables](#5-descriptor-tables)
+- [6. Flush law](#6-flush-law)
+- [7. Clock sources](#7-clock-sources)
+- [8. Metering](#8-metering)
+- [9. Open items](#9-open-items)
+
+## 1. Terms
+
+| Term | Shape | Definition |
+|---|---|---|
+| Product | TotalMix FX product code `0x24` | The UC II model identity in TotalMix FX. |
+| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Capability word | word at model `+0xf68f0` | The class capability word. |
+
+## 2. Device model
+
+| Property | Value |
+|---|---|
+| USB product IDs | `0x3f81`; a second ID `0x3fcf` appears in the Settings-application name table |
+| Host connection | USB |
+| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Capability word | `0x100008bc` |
+| Record arm | no |
+
+Record arm is no.
+Gate A passes: `0x100008bc & 0xa020000` clears gate A.
+Gate B fails: product `0x24` receives no synthetic bit 35.
+Gate C fails: neither head carries a field-15 entry.
+The profile sets `record_arm: false`.
+
+## 3. Channel model
+
+Channel counts per family fall with the rate band.
+
+| Family | 1x | 2x | 4x |
+|---|---|---|---|
+| Input | 18 | 14 | 12 |
+| Playback | 18 | 14 | 12 |
+| Output | 18 | 14 | 12 |
+
+The profile carries the 1x counts (18/18/18, 9 output pairs).
+
+Factory input names:
+
+| Index | Name | Type |
+|---|---|---|
+| 0..1 | Mic 1, Mic 2 | Mic |
+| 2..7 | AN 3..AN 8 | Line |
+| 8..9 | SPDIF L, SPDIF R | SPDIF |
+| 10..11 | AS 1, AS 2 | ADAT |
+| 12..17 | ADAT 3..ADAT 8 | ADAT |
+
+Factory output and playback pairs, in order:
+AN 1/2, AN 3/4, AN 5/6, PH 7/8, SPDIF L/R, AS 1/2,
+ADAT 3/4, ADAT 5/6, ADAT 7/8.
+
+## 4. Preamps
+
+| Input | Gain range | Step | Phantom | Instrument |
+|---|---|---|---|---|
+| 0..1 | 0..75 dB | 1 dB | yes | no |
+
+Inputs 2..7 have range-law values (max 12 step 0.5 below version `0x19`,
+max 24 step 0.5 from `0x19`) but no profile preamp rows.
+The profile reuses the UCX II preamp rows (inputs 0..1 only).
+Instrument is false: the channel 0..1 mask has no bit 4.
+
+Operation masks at version 1000:
+
+| Family | Channels | Mask |
+|---|---|---|
+| Input | 0..1 | `0x8200388` |
+| Input | 2..3 | `0x601390` |
+| Input | 4..7 | `0x401380` |
+| Input | >= 8 | `0x380` |
+| Playback | all | 0 |
+| Output | 0..5 | `0x90100` |
+| Output | 6 | `0x180100` |
+| Output | >= 7 | `0x80100` |
+
+Playback carries no mask on this product.
+The playback mask `0x80` of the UCX II does not apply.
+
+## 5. Descriptor tables
+
+Entries are `(field, register, factor)`.
+Input descriptors at model `+0xb8f0`, output at `+0xf608`,
+settings at `+0x11494`.
+
+Input head (shared tail extended to 9 entries):
+`0x02→0x00 ×1.0`, `0x00→0x01 ×1.0`, `0x08→0x02 ×1.0`,
+`0x07→0x03 ×1.0`, `0x05→0x04 ×10.0`, `0x04→0x05 ×1.0`,
+`0x0d→0x05 ×1.0`, `0x06→0x06 ×1.0`, `0x0e→0x07 ×1.0`.
+
+Output head (shared tail, 4 entries):
+`0x02→0x02 ×1.0`, `0x00→0x03 ×1.0`, `0x07→0x04 ×1.0`, `0x04→0x05 ×1.0`.
+
+DSP loop (shared tail, 15 entries, both families), registers `0x10..0x14`
+and `0x20..0x2b`:
+Fields in order: `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e,
+0x1c, 0x1d, 0x23, 0x21, 0x1f, 0x20`.
+Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20`, else 1.0.
+
+Settings tail (shared, 5 entries):
+`0x22→0x3001 ×1.0`, `0x01→0x3003 ×1.0`, `0x1b→0x3004 ×10.0`,
+`0x1a→0x3005 ×1.0`, `0x1f→0x3006 ×10.0`.
+
+No output-DSP block applies.
+No fixed float writes apply.
+The UCX II input entries for fields `0x0b`, `0x0f`, `0x10` do not apply.
+The UCX II output entries for fields `0x03`, `0x0f`, `0x10` do not apply.
+The 27-entry DSP loop and 26-entry settings table of the UCX II do not apply.
+
+## 6. Flush law
+
+The flush word forms of
+[`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §6
+apply.
+The playback-cell block and the tail replay are products `0x25`/`0x2b` only.
+Fields 6 and `0x0e` flush only on channels < 4 for this product.
+
+## 7. Clock sources
+
+The Settings-app clock table for USB product `0x3f81` is:
+Internal, Word Clock, SPDIF In, Optical In.
+The profile lists the same four sources in the same order.
+The assignment rests on the driver-configuration ID binding.
+
+## 8. Metering
+
+This product shares the UCX meter handler (driver model `0x21`, USB product ID `0x3f81`).
+Driver model codes are a separate namespace from TMFX products.
+The meter endpoint is bulk IN `0x85`.
+One read performs one transfer.
+The driver requests `0x200` bytes.
+A transfer shorter than `0xf4` bytes yields no page.
+Page fields are copied verbatim.
+No scaling or byte swapping occurs.
+The output buffer is `0x188` bytes.
+Bytes `0x184..0x187` hold the transfer status.
+
+| Page bytes | Output bytes |
+|---|---|
+| 20 qwords `0x00..0x98` | identity `0x00..0x98` |
+| 20 dwords `0xa0..0xec` | `0x100..` |
+| dword `0xf0` (ring index) | `0x180..` |
+
+The macOS driver geometry is 5 pages of 248 bytes.
+The profile carries meter layout `UcxIf1`.
+The profile carries hardware meters and playback meters.
+
+## 9. Open items
+
+1. USB product ID conflict (`0x3f81` vs `0x3fcf`).
+   The `0x3f81` row shares the UCX meter geometry of §8.
+   The `0x3fcf` row carries UC meter geometry in the older macOS table.
+2. Preamp presence on inputs 2..7 (range law values only).
+3. Clock-source wire encodings for this class.
+4. Reference-level codes and groups for this product.

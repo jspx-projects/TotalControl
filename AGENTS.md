@@ -218,6 +218,40 @@ Authoritative files:
 - `docs/spec/FIREFFACE-UC-PROTOCOL-SPEC.md` — UC protocol and controls.
 - `docs/spec/BABYFACE-CLASSIC-PROTOCOL-SPEC.md` — Babyface-classic transport,
   channel model, mixer writes, preamps, metering and hwdep ABI.
+- `docs/spec/FIREFFACE-UFX-PROTOCOL-SPEC.md` — UFX differences from the UCX
+  specification.
+- `docs/spec/BABYFACE-PRO-PROTOCOL-SPEC.md` — Babyface Pro differences from
+  the Babyface-classic specification.
+- `docs/spec/FIREFFACE-UFX-II-PROTOCOL-SPEC.md` — UFX II (CUFXP) descriptors,
+  flush law and metering geometry.
+- `docs/spec/FIREFFACE-UFX-III-PROTOCOL-SPEC.md` — UFX III differences from
+  the UFX II specification.
+- `docs/spec/FIREFFACE-UCX-II-PROTOCOL-SPEC.md` — UCX II (USBH19) descriptors,
+  flush law and metering.
+- `docs/spec/BABYFACE-PRO-FX-PROTOCOL-SPEC.md` — Babyface Pro FX (USBH19)
+  descriptors, flush law and metering.
+- `docs/spec/DIGIFACE-USB-PROTOCOL-SPEC.md` — Digiface USB (CHM) descriptors,
+  queued cell setter, transport facts and open items.
+- `docs/spec/FIREFFACE-802-PROTOCOL-SPEC.md` — Fireface 802 differences from
+  the UFX specification.
+- `docs/spec/FIREFFACE-UFX-PLUS-PROTOCOL-SPEC.md` — UFX+ differences from
+  the UFX III specification.
+- `docs/spec/MADIFACE-PRO-PROTOCOL-SPEC.md` — MADIface Pro differences from
+  the Babyface Pro specification.
+- `docs/spec/MADIFACE-USB-PROTOCOL-SPEC.md` — MADIface USB differences from
+  the Digiface USB specification.
+- `docs/spec/FIREFFACE-UC-II-PROTOCOL-SPEC.md` — UC II (USBH19 shared-tail)
+  descriptors, flush law and metering.
+- `docs/spec/DIGIFACE-AES-PROTOCOL-SPEC.md` — Digiface AES (USBH19 dedicated
+  input head) descriptors, flush law and metering.
+- `docs/spec/MULTIFACE-III-PROTOCOL-SPEC.md` — Multiface III (USBH19
+  shared-tail) descriptors, flush law and metering.
+- `docs/spec/MULTIFACE-DANTE-PROTOCOL-SPEC.md` — Multiface Dante (USBH19
+  shared-tail) descriptors, flush law and metering.
+- `docs/spec/DIGIFACE-DANTE-PROTOCOL-SPEC.md` — Digiface Dante (CDF) patcher,
+  flush law and open items.
+- `docs/spec/DIGIFACE-RAVENNA-PROTOCOL-SPEC.md` — Digiface Ravenna (CDF)
+  patcher, flush law and open items.
 - `docs/DEVELOPMENT-TOOLS.md` — development-only backends and tools.
 
 ## UI rules

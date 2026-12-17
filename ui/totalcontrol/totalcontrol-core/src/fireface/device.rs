@@ -3970,14 +3970,8 @@ impl Fireface {
         let dyn_offsets = [
             (ucx::offset::DYN_ON, settings.dynamics.on as u16),
             (ucx::offset::DYN_GAIN, settings.dynamics.gain_tenths as u16),
-            (
-                ucx::offset::DYN_ATTACK,
-                settings.dynamics.attack_ms.saturating_add(1),
-            ),
-            (
-                ucx::offset::DYN_RELEASE,
-                settings.dynamics.release_ms.saturating_add(1),
-            ),
+            (ucx::offset::DYN_ATTACK, settings.dynamics.attack_ms),
+            (ucx::offset::DYN_RELEASE, settings.dynamics.release_ms),
             (
                 ucx::offset::COMP_THRESHOLD,
                 settings.dynamics.comp_threshold_tenths as u16,
@@ -11169,9 +11163,9 @@ mod tests {
             .collect();
         assert!(words.contains(&(0x0060, 1)));
         assert!(words.contains(&(0x0061, 30)));
-        // Measured UCX encoding: value = ms + 1.
-        assert!(words.contains(&(0x0062, 21)));
-        assert!(words.contains(&(0x0063, 501)));
+        // Raw milliseconds on the wire: no +1 transform.
+        assert!(words.contains(&(0x0062, 20)));
+        assert!(words.contains(&(0x0063, 500)));
         assert!(words.contains(&(0x0064, (-255i16) as u16)));
         assert!(words.contains(&(0x0065, 25)));
         assert!(words.contains(&(0x0066, (-605i16) as u16)));
@@ -13372,8 +13366,8 @@ mod tests {
         // AN1 at -30 dBFS: linear 16-bit peak, level = 32768 * 10^(-30/20).
         let an = (protocol::UC_LINEAR_16_FULL_SCALE * 10f32.powf(-30.0 / 20.0)) as u32;
         bytes[108..112].copy_from_slice(&(an << 16).to_le_bytes());
-        // S/PDIF left at -20 dBFS: linear 24-bit peak in bits 8..31.
-        let dig = (protocol::UC_LINEAR_24_FULL_SCALE * 10f32.powf(-20.0 / 20.0)) as u32;
+        // S/PDIF left at -20 dBFS: linear peak in bits 8..30.
+        let dig = (protocol::UC_DIGITAL_FULL_SCALE * 10f32.powf(-20.0 / 20.0)) as u32;
         bytes[140..144].copy_from_slice(&(dig << 8).to_le_bytes());
         // Playback 1 peak at -6.02 dBFS: half scale in the upper halfword.
         bytes[180..184].copy_from_slice(&0x3fff0000u32.to_le_bytes());
@@ -13567,7 +13561,7 @@ mod tests {
         bytes[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
         // AN1 analog: high halfword 0x7fff, low halfword 0xff04.
         bytes[108..112].copy_from_slice(&0x7fffff04u32.to_le_bytes());
-        // S/PDIF L: saturated 24-bit level and an 8-bit full-scale count.
+        // S/PDIF L: saturated level and a full-scale count in the low byte.
         bytes[140..144].copy_from_slice(&0x7fffffcfu32.to_le_bytes());
         let packet = UcMeterPacket::parse(&bytes).expect("data page");
         dev.uc_meters.apply(&packet);
@@ -13727,7 +13721,7 @@ mod tests {
         let (mut dev, _writes) = open(Model::Uc);
         let mut data = [0u8; UcMeterPacket::LEN];
         data[4..8].copy_from_slice(&0x1fffu32.to_le_bytes());
-        // S/PDIF L at -20 dBFS: linear 24-bit peak in bits 8..31.
+        // S/PDIF L at -20 dBFS: linear peak in bits 8..30.
         data[140..144].copy_from_slice(&0x0ccd0000u32.to_le_bytes());
         dev.uc_meters
             .apply(&UcMeterPacket::parse(&data).expect("data page"));

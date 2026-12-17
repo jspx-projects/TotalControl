@@ -12,15 +12,17 @@ ranges, defaults, write capability, reset-table reference, evidence and hazard
 Visible behaviour is in
 [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md). TCS-state, autosave and
 TCS settings are in [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md).
-Wire formats, registers, decode laws and transport sequences are in the device
+Wire formats, registers, field laws and transport sequences are in the device
 protocol specifications.
 
 ## 1. Terms
 
 | Term | Meaning |
 |---|---|
-| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`). A scene is compatible by model. |
+| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`, `babyface_pro`, `babyface_pro_fx`, `ufx`, `ufx_ii`, `ufx_iii`, `ufx_plus`, `fireface_802`, `ucx_ii`, `uc_ii`, `madiface_pro`, `madiface_usb`, `digiface_usb`, `digiface_aes`, `digiface_dante`, `digiface_ravenna`, `multiface_iii`, `multiface_dante`). A scene is compatible by model. |
 | Transport | The USB transport the driver reports for the connection: interrupt or isochronous. |
+| Host connection | The link between the unit and the computer: USB, PCIe or network. |
+| Channel interconnect | The audio format a channel carries inside the unit: analogue, MADI, AES, SPDIF, ADAT or Dante/Ravenna network audio. A channel interconnect is per channel. It is not the host connection. |
 | Profile | The complete declarative description of one `(model, transport)` connection. |
 | Profile id | The stable identifier of a profile. |
 | Profile table | The closed, compiled-in table of supported profiles. It has one entry per supported `(model, transport)` and is the only source of profile selection. |
@@ -35,13 +37,30 @@ protocol specifications.
 The profile table is compiled into the application binary and versioned with
 the code. It contains one entry per supported profile.
 
-| Profile id | Model | Transport | Unit | MIDI ports | Support |
-|---|---|---|---|---|---|
-| `uc_pc` | `uc` | interrupt | Fireface UC, PC | 2 | production |
-| `uc_ap` | `uc` | isochronous | Fireface UC, AP | 2 | production |
-| `ucx_if0` | `ucx` | isochronous | Fireface UCX | 2 | production |
-| `ucx_if5` | `ucx` | interrupt | Fireface UCX, IF5 | 2 | production |
-| `babyface_classic` | `babyface_classic` | isochronous | Babyface-classic | 1 | experimental |
+| Profile id | Model | Transport | Host connection | Unit | MIDI ports | Support |
+|---|---|---|---|---|---|---|
+| `uc_pc` | `uc` | interrupt | USB | Fireface UC, PC | 2 | production |
+| `uc_ap` | `uc` | isochronous | USB | Fireface UC, AP | 2 | production |
+| `ucx_if0` | `ucx` | isochronous | USB | Fireface UCX | 2 | production |
+| `ucx_if5` | `ucx` | interrupt | USB | Fireface UCX, IF5 | 2 | production |
+| `babyface_classic` | `babyface_classic` | isochronous | USB | Babyface-classic | 1 | experimental |
+| `babyface_pro` | `babyface_pro` | isochronous | USB | Babyface Pro | 1 | experimental |
+| `babyface_pro_fx` | `babyface_pro_fx` | isochronous | USB | Babyface Pro FX | 1 | experimental |
+| `ufx` | `ufx` | isochronous | USB | Fireface UFX | 2 | experimental |
+| `ufx_ii` | `ufx_ii` | isochronous | USB | Fireface UFX II | 2 | experimental |
+| `ufx_iii` | `ufx_iii` | isochronous | USB | Fireface UFX III | 2 | experimental |
+| `ucx_ii` | `ucx_ii` | isochronous | USB | Fireface UCX II | 2 | experimental |
+| `digiface_usb` | `digiface_usb` | isochronous | USB | Digiface USB | 0 | experimental |
+| `ufx_plus` | `ufx_plus` | isochronous | USB | Fireface UFX+ | 1 | experimental |
+| `fireface_802` | `fireface_802` | isochronous | USB | Fireface 802 | 1 | experimental |
+| `uc_ii` | `uc_ii` | isochronous | USB | Fireface UC II | 1 | experimental |
+| `madiface_pro` | `madiface_pro` | isochronous | USB | MADIface Pro | 0 | experimental |
+| `madiface_usb` | `madiface_usb` | isochronous | USB | MADIface USB | 0 | experimental |
+| `digiface_aes` | `digiface_aes` | isochronous | USB | Digiface AES | 0 | experimental |
+| `digiface_dante` | `digiface_dante` | isochronous | USB | Digiface Dante | 0 | experimental |
+| `digiface_ravenna` | `digiface_ravenna` | isochronous | USB | Digiface Ravenna | 0 | experimental |
+| `multiface_iii` | `multiface_iii` | isochronous | USB | Multiface III | 0 | experimental |
+| `multiface_dante` | `multiface_dante` | isochronous | USB | Multiface Dante | 0 | experimental |
 
 The MIDI ports column is the count of logical MIDI ports, one DIN in/out
 pair each; the device protocol specifications own the wire detail.
@@ -49,8 +68,38 @@ pair each; the device protocol specifications own the wire detail.
 Babyface-classic support is experimental. Its profile covers the implemented
 control surface; the application labels the device as experimental.
 
+The Babyface Pro, Babyface Pro FX, UFX, UFX II, UFX III, UFX+, Fireface 802,
+UCX II, UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
+Digiface Dante, Digiface Ravenna, Multiface III and Multiface Dante
+profiles are experimental. No kernel driver binds these models yet. No
+hardware backend serves them yet. The profile table carries their topology
+only. The mock simulation selects them. Hardware selection reaches them
+when a driver and a backend land.
+
+The new-model profiles carry 1x channel counts.
+Their factory channel names are the TotalMix FX name-table names.
+Their preamp gain ranges on the profiled rows follow the TotalMix FX
+gain-range law.
+The UCX II clock-source list is the clock table for USB product `0x3f82`:
+Internal, Word Clock, SPDIF In, AES In, Optical In.
+The Babyface Pro FX USB product ID is `0x3f87`.
+Its alternate description is Babyface Pro II.
+The Babyface Pro, Babyface Pro FX, UFX, Fireface 802, UCX II and UC II
+profiles carry the meter layouts of their protocol specifications (§9).
+The remaining experimental profiles carry no meter layout.
+Their operation sets remain provisional.
+Per-channel capability masks are in the device protocol specifications.
+Runtime resolver type words and cell existence decide operation presence
+on resolver channels.  Preamp presence on those channels remains
+provisional.
+
 The profile table covers devices controlled through the hwdep vendor interface.
 Profile selection requires the hwdep node.
+
+Every profile in the table has host connection USB.
+Channel interconnects (MADI, AES, SPDIF, ADAT, Dante and Ravenna audio)
+are per-channel types in §6.
+They do not change the host connection.
 
 One profile exists per `(model, transport)`. USB product IDs that report the
 same model and transport select the same profile. Transport behaviour that
@@ -120,6 +169,14 @@ model's protocol specification owns the read path and the evidence.
 Each profile carries a `record_arm` capability stating whether the unit
 accepts record-enable writes on every family. The UCX profile carries
 `record_arm: true`; the UC and Babyface Classic profiles carry `false`.
+The UFX, UFX II, UFX III, UFX+ and UCX II profiles carry `true`. The Babyface Pro,
+Babyface Pro FX, Fireface 802, UC II, MADIface Pro, MADIface USB, Digiface USB,
+Digiface AES, Multiface III and Multiface Dante profiles carry `false`.
+The Digiface Dante and Digiface Ravenna record-arm values are unknown and
+carry `false`. The new-model
+values match the three TotalMix FX record-enable gates.  The gates are
+the `model_setter` cap-word test, the field-support bit, and the device
+flush register.
 Record arm is distinct from DURec storage, which the UC and
 first-generation UCX both lack.
 
@@ -137,6 +194,25 @@ The profile owns the product id interpretation for its model.
 The UCX profile maps to product 6.
 The UC profile maps to product 3.
 The Babyface-classic profile maps to product 5.
+The Babyface Pro profile maps to product 0x1b.
+The Babyface Pro FX profile maps to product 0x2b.
+The UFX profile maps to product 0x04.
+The UFX II profile maps to product 0x1f.
+The UFX III profile maps to product 0x28.
+The UCX II profile maps to product 0x25.
+The Digiface USB profile maps to product 0x20.
+The UFX+ profile maps to product 0x1c.
+The Fireface 802 profile maps to product 0x0a.
+The UC II profile maps to product 0x24.
+The MADIface Pro profile maps to product 0x1d.
+The MADIface USB profile maps to product 0x09.
+The Digiface AES profile maps to product 0x26.
+The Digiface Dante profile maps to product 0x21.
+The Digiface Ravenna profile maps to product 0x27.
+The Multiface III profile maps to product 0x22.
+The Multiface Dante profile maps to product 0x23.
+The new-model mappings carry no version-word source yet.
+The default-current rule applies to them.
 An unmapped model name maps to product 0.
 Product 0 takes the current generation on every version word.
 
@@ -178,6 +254,7 @@ Room EQ band-type code meanings remain open in
 | `clock_sources` | Clock sources offered by the clock-source control, in order |
 | `preamps` | Per-input type, gain range and step, switches, references and read policy |
 | `meters` | Meter layout id and whether hardware and playback meters exist |
+| `connection` | Host connection (`USB`, `PCIe` or `network`) |
 | `layout` | Template id and control flags |
 | `requires` | Preconditions on reported facts |
 
@@ -314,6 +391,10 @@ for that id.
 
 Release and peak hold are GUI behaviour; the device publishes raw Peak/RMS
 values. When `layout` is none, the host audio tap supplies the levels.
+
+The meter layout ids are `UcClass1`, `UcxIf1`, `BabyfaceClassic`,
+`BabyfaceProExpanded`, `UfxVerbatim` and `UcxIiRing`, or none.
+Each protocol specification defines its layout id.
 
 ## 10. Layout
 

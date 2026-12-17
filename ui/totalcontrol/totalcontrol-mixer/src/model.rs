@@ -46,6 +46,7 @@ pub enum DigitalTransport {
     Adat,
     Aes,
     Madi,
+    Network,
 }
 
 /// The signal kind of a channel. The family is already in the address.

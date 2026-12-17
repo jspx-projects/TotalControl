@@ -61,7 +61,11 @@ reduced control set.
 
 The supported devices are the Fireface UC and Fireface UCX. Babyface-classic
 support is experimental: it uses the same kernel driver and covers the controls
-described in its protocol specification.
+described in its protocol specification. Profiles for the Babyface Pro,
+Babyface Pro FX, Fireface UFX, Fireface UFX II, Fireface UFX III, Fireface UFX+, Fireface 802,
+Fireface UCX II, Fireface UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
+Digiface Dante, Digiface Ravenna, Multiface III and Multiface Dante
+exist for simulation. Hardware support for them is not implemented.
 
 For a device whose audio already works in the standard kernel driver,
 TCS uses that driver for the audio and adds a small second driver for the
@@ -1412,7 +1416,7 @@ The panel has:
 - shared **gain**, **attack** (0–200 ms) and **release** (100–999 ms) used
   by both compressor and expander;
 - a **compressor** column: threshold −60…0 dB, ratio 1:1…10:1 (red);
-- an **expander** column: threshold −99…−30 dB, ratio 1:1…10:1 (green);
+- an **expander** column: threshold −99…−20 dB, ratio 1:1…10:1 (green);
 - an **auto level** row: on/off, maximum gain 0–18 dB, headroom 3–12 dB and
   rise time 0.1–9.9 s.
 

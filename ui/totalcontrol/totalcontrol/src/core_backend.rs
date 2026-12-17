@@ -687,6 +687,24 @@ impl Device {
         let device = match model.unwrap_or("ucx") {
             "ucx" => MockDevice::open_ucx(),
             "uc" => MockDevice::open_uc(),
+            "babyface_classic" => MockDevice::open_babyface_classic(),
+            "babyface_pro" => MockDevice::open_babyface_pro(),
+            "babyface_pro_fx" => MockDevice::open_babyface_pro_fx(),
+            "ufx" => MockDevice::open_ufx(),
+            "ufx_ii" => MockDevice::open_ufx_ii(),
+            "ufx_iii" => MockDevice::open_ufx_iii(),
+            "ucx_ii" => MockDevice::open_ucx_ii(),
+            "ufx_plus" => MockDevice::open_ufx_plus(),
+            "fireface_802" => MockDevice::open_fireface_802(),
+            "uc_ii" => MockDevice::open_uc_ii(),
+            "madiface_pro" => MockDevice::open_madiface_pro(),
+            "madiface_usb" => MockDevice::open_madiface_usb(),
+            "digiface_usb" => MockDevice::open_digiface_usb(),
+            "digiface_aes" => MockDevice::open_digiface_aes(),
+            "digiface_dante" => MockDevice::open_digiface_dante(),
+            "digiface_ravenna" => MockDevice::open_digiface_ravenna(),
+            "multiface_iii" => MockDevice::open_multiface_iii(),
+            "multiface_dante" => MockDevice::open_multiface_dante(),
             other => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -23408,6 +23426,39 @@ mod tests {
         let ucx = Device::open_model("mock", Some("ucx")).expect("ucx mock");
         assert!(matches!(&ucx, Device::Mock(device) if device.is_ucx()));
         assert_eq!(ucx.default_name(), "Fireface UCX (1)");
+    }
+
+    #[test]
+    fn every_model_opens_in_mock_mode() {
+        for (id, name) in [
+            ("uc", "Fireface UC"),
+            ("ucx", "Fireface UCX"),
+            ("babyface_classic", "Babyface-classic"),
+            ("babyface_pro", "Babyface Pro"),
+            ("babyface_pro_fx", "Babyface Pro FX"),
+            ("ufx", "Fireface UFX"),
+            ("ufx_ii", "Fireface UFX II"),
+            ("ufx_iii", "Fireface UFX III"),
+            ("ucx_ii", "Fireface UCX II"),
+            ("ufx_plus", "Fireface UFX+"),
+            ("fireface_802", "Fireface 802"),
+            ("uc_ii", "Fireface UC II"),
+            ("madiface_pro", "MADIface Pro"),
+            ("madiface_usb", "MADIface USB"),
+            ("digiface_usb", "Digiface USB"),
+            ("digiface_aes", "Digiface AES"),
+            ("digiface_dante", "Digiface Dante"),
+            ("digiface_ravenna", "Digiface Ravenna"),
+            ("multiface_iii", "Multiface III"),
+            ("multiface_dante", "Multiface Dante"),
+        ] {
+            let device = Device::open_model("mock", Some(id))
+                .unwrap_or_else(|e| panic!("mock {id} opens: {e}"));
+            let Device::Mock(mock) = &device else {
+                panic!("mock {id} is a mock device");
+            };
+            assert_eq!(mock.model_name(), format!("{name} (mock)"), "mock {id}");
+        }
     }
 
     #[test]

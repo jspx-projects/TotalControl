@@ -192,13 +192,38 @@ fn instance_id() -> String {
 }
 
 fn mock_handle(model: &str) -> DeviceHandle {
-    let upper = model.to_ascii_uppercase();
-    let mock = if upper.contains("UCX") {
-        MockDevice::open_ucx()
-    } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
-        MockDevice::open_babyface_classic()
-    } else {
-        MockDevice::open_uc()
+    let canonical = model.strip_suffix(" (mock)").unwrap_or(model);
+    let mock = match canonical {
+        "Fireface UCX" => MockDevice::open_ucx(),
+        "Fireface UC" => MockDevice::open_uc(),
+        "Babyface-classic" => MockDevice::open_babyface_classic(),
+        "Babyface Pro" => MockDevice::open_babyface_pro(),
+        "Babyface Pro FX" => MockDevice::open_babyface_pro_fx(),
+        "Fireface UFX" => MockDevice::open_ufx(),
+        "Fireface UFX II" => MockDevice::open_ufx_ii(),
+        "Fireface UFX III" => MockDevice::open_ufx_iii(),
+        "Fireface UCX II" => MockDevice::open_ucx_ii(),
+        "Fireface UFX+" => MockDevice::open_ufx_plus(),
+        "Fireface 802" => MockDevice::open_fireface_802(),
+        "Fireface UC II" => MockDevice::open_uc_ii(),
+        "MADIface Pro" => MockDevice::open_madiface_pro(),
+        "MADIface USB" => MockDevice::open_madiface_usb(),
+        "Digiface USB" => MockDevice::open_digiface_usb(),
+        "Digiface AES" => MockDevice::open_digiface_aes(),
+        "Digiface Dante" => MockDevice::open_digiface_dante(),
+        "Digiface Ravenna" => MockDevice::open_digiface_ravenna(),
+        "Multiface III" => MockDevice::open_multiface_iii(),
+        "Multiface Dante" => MockDevice::open_multiface_dante(),
+        other => {
+            let upper = other.to_ascii_uppercase();
+            if upper.contains("UCX") {
+                MockDevice::open_ucx()
+            } else if upper.contains("BABYFACE") || upper.contains("CLASSIC") {
+                MockDevice::open_babyface_classic()
+            } else {
+                MockDevice::open_uc()
+            }
+        }
     };
     match mock {
         Ok(m) => DeviceHandle::Mock(m),
@@ -1310,6 +1335,29 @@ fn note_once(shared: &Arc<Mutex<Shared>>, state: &mut WriteState, message: &str)
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn mock_handle_maps_every_canonical_model() {
+        for name in [
+            "Fireface UCX", "Fireface UC", "Babyface-classic", "Babyface Pro",
+            "Babyface Pro FX", "Fireface UFX", "Fireface UFX II",
+            "Fireface UFX III", "Fireface UCX II", "Fireface UFX+",
+            "Fireface 802", "Fireface UC II", "MADIface Pro", "MADIface USB",
+            "Digiface USB", "Digiface AES", "Digiface Dante",
+            "Digiface Ravenna", "Multiface III", "Multiface Dante",
+        ] {
+            let handle = super::mock_handle(name);
+            let crate::app::DeviceHandle::Mock(mock) = &handle else {
+                panic!("{name} opens as a mock");
+            };
+            assert_eq!(mock.model_name(), format!("{name} (mock)"), "{name}");
+            let suffixed = super::mock_handle(&format!("{name} (mock)"));
+            let crate::app::DeviceHandle::Mock(mock) = &suffixed else {
+                panic!("{name} (mock) opens as a mock");
+            };
+            assert_eq!(mock.model_name(), format!("{name} (mock)"), "{name} (mock)");
+        }
+    }
     use super::*;
     use totalcontrol_core::RmeDevice;
 

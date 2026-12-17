@@ -89,6 +89,8 @@ pub fn type_tag(t: ChannelType) -> (&'static str, iced::Color) {
         ChannelType::Line => ("LINE", iced::Color::from_rgb8(0x9d, 0xa3, 0xac)),
         ChannelType::SPDIF => ("SPDIF", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
         ChannelType::ADAT => ("ADAT", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
+        ChannelType::Madi => ("MADI", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
+        ChannelType::Network => ("NET", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
     }
 }
 
@@ -1064,7 +1066,26 @@ impl DeviceHandle {
     pub fn open_mock() -> Self {
         let device = match std::env::var("TOTALCONTROL_MOCK_MODEL").ok().as_deref() {
             Some("uc") => MockDevice::open_uc(),
-            Some("classic") => MockDevice::open_babyface_classic(),
+            Some("classic") | Some("babyface_classic") => {
+                MockDevice::open_babyface_classic()
+            }
+            Some("babyface_pro") => MockDevice::open_babyface_pro(),
+            Some("babyface_pro_fx") => MockDevice::open_babyface_pro_fx(),
+            Some("ufx") => MockDevice::open_ufx(),
+            Some("ufx_ii") => MockDevice::open_ufx_ii(),
+            Some("ufx_iii") => MockDevice::open_ufx_iii(),
+            Some("ucx_ii") => MockDevice::open_ucx_ii(),
+            Some("ufx_plus") => MockDevice::open_ufx_plus(),
+            Some("fireface_802") => MockDevice::open_fireface_802(),
+            Some("uc_ii") => MockDevice::open_uc_ii(),
+            Some("madiface_pro") => MockDevice::open_madiface_pro(),
+            Some("madiface_usb") => MockDevice::open_madiface_usb(),
+            Some("digiface_usb") => MockDevice::open_digiface_usb(),
+            Some("digiface_aes") => MockDevice::open_digiface_aes(),
+            Some("digiface_dante") => MockDevice::open_digiface_dante(),
+            Some("digiface_ravenna") => MockDevice::open_digiface_ravenna(),
+            Some("multiface_iii") => MockDevice::open_multiface_iii(),
+            Some("multiface_dante") => MockDevice::open_multiface_dante(),
             Some("ucx") | None => MockDevice::open_ucx(),
             Some(_) => MockDevice::open_ucx(),
         };
@@ -21963,7 +21984,7 @@ fn dynamics_popover(
                 false,
                 theme::mgreen(),
                 d.exp_threshold_db,
-                (-99.0, -30.0),
+                (-99.0, -20.0),
                 format!("{:.1}", d.exp_threshold_db),
                 -60.0,
                 |d, v| d.exp_threshold_db = v,

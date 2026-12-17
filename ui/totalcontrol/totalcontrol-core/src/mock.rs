@@ -18,8 +18,25 @@ use crate::channel::*;
 use crate::device::{DeviceSettings, RmeDevice};
 use crate::error::Error;
 use crate::profiles::babyface_classic::PROFILE as CLASSIC_PROFILE;
+use crate::profiles::babyface_pro::PROFILE as BFPRO_PROFILE;
+use crate::profiles::babyface_pro_fx::PROFILE as BFPROFX_PROFILE;
+use crate::profiles::digiface_aes::PROFILE as DIGIFACE_AES_PROFILE;
+use crate::profiles::digiface_dante::PROFILE as DIGIFACE_DANTE_PROFILE;
+use crate::profiles::digiface_ravenna::PROFILE as DIGIFACE_RAVENNA_PROFILE;
+use crate::profiles::digiface_usb::PROFILE as DIGIFACE_PROFILE;
+use crate::profiles::fireface_802::PROFILE as FIREFFACE802_PROFILE;
+use crate::profiles::madiface_pro::PROFILE as MADIFACE_PRO_PROFILE;
+use crate::profiles::madiface_usb::PROFILE as MADIFACE_USB_PROFILE;
+use crate::profiles::multiface_dante::PROFILE as MULTIFACE_DANTE_PROFILE;
+use crate::profiles::multiface_iii::PROFILE as MULTIFACE_III_PROFILE;
+use crate::profiles::uc_ii::PROFILE as UCII_PROFILE;
+use crate::profiles::ufx_plus::PROFILE as UFXPLUS_PROFILE;
 use crate::profiles::uc::PC as UC_PROFILE;
 use crate::profiles::ucx::IF0 as UCX_PROFILE;
+use crate::profiles::ucx_ii::PROFILE as UCXII_PROFILE;
+use crate::profiles::ufx::PROFILE as UFX_PROFILE;
+use crate::profiles::ufx_ii::PROFILE as UFXII_PROFILE;
+use crate::profiles::ufx_iii::PROFILE as UFXIII_PROFILE;
 use crate::scene::Scene;
 
 // ── Main struct ─────────────────────────────────────────────────
@@ -153,6 +170,91 @@ impl MockDevice {
     /// The Babyface-classic simulation.
     pub fn open_babyface_classic() -> Result<Self, Error> {
         Self::open_with(&CLASSIC_PROFILE)
+    }
+
+    /// The Babyface Pro simulation (experimental profile).
+    pub fn open_babyface_pro() -> Result<Self, Error> {
+        Self::open_with(&BFPRO_PROFILE)
+    }
+
+    /// The Babyface Pro FX simulation (experimental profile).
+    pub fn open_babyface_pro_fx() -> Result<Self, Error> {
+        Self::open_with(&BFPROFX_PROFILE)
+    }
+
+    /// The Fireface UFX simulation (experimental profile).
+    pub fn open_ufx() -> Result<Self, Error> {
+        Self::open_with(&UFX_PROFILE)
+    }
+
+    /// The Fireface UFX II simulation (experimental profile).
+    pub fn open_ufx_ii() -> Result<Self, Error> {
+        Self::open_with(&UFXII_PROFILE)
+    }
+
+    /// The Fireface UFX III simulation (experimental profile).
+    pub fn open_ufx_iii() -> Result<Self, Error> {
+        Self::open_with(&UFXIII_PROFILE)
+    }
+
+    /// The Fireface UCX II simulation (experimental profile).
+    pub fn open_ucx_ii() -> Result<Self, Error> {
+        Self::open_with(&UCXII_PROFILE)
+    }
+
+    /// The Digiface USB simulation (experimental profile).
+    pub fn open_digiface_usb() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_PROFILE)
+    }
+
+    /// The Fireface UFX+ simulation (experimental profile).
+    pub fn open_ufx_plus() -> Result<Self, Error> {
+        Self::open_with(&UFXPLUS_PROFILE)
+    }
+
+    /// The Fireface 802 simulation (experimental profile).
+    pub fn open_fireface_802() -> Result<Self, Error> {
+        Self::open_with(&FIREFFACE802_PROFILE)
+    }
+
+    /// The Fireface UC II simulation (experimental profile).
+    pub fn open_uc_ii() -> Result<Self, Error> {
+        Self::open_with(&UCII_PROFILE)
+    }
+
+    /// The MADIface Pro simulation (experimental profile).
+    pub fn open_madiface_pro() -> Result<Self, Error> {
+        Self::open_with(&MADIFACE_PRO_PROFILE)
+    }
+
+    /// The MADIface USB simulation (experimental profile).
+    pub fn open_madiface_usb() -> Result<Self, Error> {
+        Self::open_with(&MADIFACE_USB_PROFILE)
+    }
+
+    /// The Digiface AES simulation (experimental profile).
+    pub fn open_digiface_aes() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_AES_PROFILE)
+    }
+
+    /// The Digiface Dante simulation (experimental profile).
+    pub fn open_digiface_dante() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_DANTE_PROFILE)
+    }
+
+    /// The Digiface Ravenna simulation (experimental profile).
+    pub fn open_digiface_ravenna() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_RAVENNA_PROFILE)
+    }
+
+    /// The Multiface III simulation (experimental profile).
+    pub fn open_multiface_iii() -> Result<Self, Error> {
+        Self::open_with(&MULTIFACE_III_PROFILE)
+    }
+
+    /// The Multiface Dante simulation (experimental profile).
+    pub fn open_multiface_dante() -> Result<Self, Error> {
+        Self::open_with(&MULTIFACE_DANTE_PROFILE)
     }
 
     pub(crate) fn open_with(

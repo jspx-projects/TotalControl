@@ -5,18 +5,55 @@
 //! mocks build their channels from it, so they cannot drift apart.
 
 pub mod babyface_classic;
+pub mod babyface_pro;
+pub mod babyface_pro_fx;
+pub mod digiface_usb;
 pub mod uc;
 pub mod ucx;
+pub mod ucx_ii;
+pub mod digiface_aes;
+pub mod digiface_dante;
+pub mod digiface_ravenna;
+pub mod fireface_802;
+pub mod madiface_pro;
+pub mod madiface_usb;
+pub mod multiface_dante;
+pub mod multiface_iii;
+pub mod uc_ii;
+pub mod ufx;
+pub mod ufx_ii;
+pub mod ufx_iii;
+pub mod ufx_plus;
 
 use crate::profile::{DeviceProfile, ProfileId};
 
 /// The compiled profile table. One entry per supported `(model, transport)`.
-pub const ALL: [&DeviceProfile; 5] = [
+/// The Babyface Pro, Babyface Pro FX, UFX, UFX II, UCX II and Digiface USB
+/// entries are experimental: no kernel driver or hardware backend serves
+/// them yet, and selection reaches them only through the mock simulation.
+pub const ALL: [&DeviceProfile; 22] = [
     &uc::PC,
     &uc::AP,
     &ucx::IF0,
     &ucx::IF5,
     &babyface_classic::PROFILE,
+    &babyface_pro::PROFILE,
+    &babyface_pro_fx::PROFILE,
+    &ufx::PROFILE,
+    &ufx_ii::PROFILE,
+    &ufx_iii::PROFILE,
+    &ufx_plus::PROFILE,
+    &fireface_802::PROFILE,
+    &ucx_ii::PROFILE,
+    &uc_ii::PROFILE,
+    &madiface_pro::PROFILE,
+    &madiface_usb::PROFILE,
+    &digiface_usb::PROFILE,
+    &digiface_aes::PROFILE,
+    &digiface_dante::PROFILE,
+    &digiface_ravenna::PROFILE,
+    &multiface_iii::PROFILE,
+    &multiface_dante::PROFILE,
 ];
 
 pub fn profile(id: ProfileId) -> &'static DeviceProfile {
@@ -26,6 +63,23 @@ pub fn profile(id: ProfileId) -> &'static DeviceProfile {
         ProfileId::UcxIf0 => &ucx::IF0,
         ProfileId::UcxIf5 => &ucx::IF5,
         ProfileId::BabyfaceClassic => &babyface_classic::PROFILE,
+        ProfileId::BabyfacePro => &babyface_pro::PROFILE,
+        ProfileId::BabyfaceProFx => &babyface_pro_fx::PROFILE,
+        ProfileId::Ufx => &ufx::PROFILE,
+        ProfileId::UfxIi => &ufx_ii::PROFILE,
+        ProfileId::UfxIii => &ufx_iii::PROFILE,
+        ProfileId::UfxPlus => &ufx_plus::PROFILE,
+        ProfileId::Fireface802 => &fireface_802::PROFILE,
+        ProfileId::UcxIi => &ucx_ii::PROFILE,
+        ProfileId::UcIi => &uc_ii::PROFILE,
+        ProfileId::MadifacePro => &madiface_pro::PROFILE,
+        ProfileId::MadifaceUsb => &madiface_usb::PROFILE,
+        ProfileId::DigifaceUsb => &digiface_usb::PROFILE,
+        ProfileId::DigifaceAes => &digiface_aes::PROFILE,
+        ProfileId::DigifaceDante => &digiface_dante::PROFILE,
+        ProfileId::DigifaceRavenna => &digiface_ravenna::PROFILE,
+        ProfileId::MultifaceIii => &multiface_iii::PROFILE,
+        ProfileId::MultifaceDante => &multiface_dante::PROFILE,
     }
 }
 

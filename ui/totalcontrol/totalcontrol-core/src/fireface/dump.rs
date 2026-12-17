@@ -852,15 +852,15 @@ fn apply_dynamics(
         }
     }
     if let Some(w) = word(0x62) {
-        // The wire value is milliseconds + 1.
-        let ms = w.saturating_sub(1);
+        // The wire value is raw milliseconds.
+        let ms = w;
         if dyn_.attack_ms != ms {
             out.push(format!("{label} dynamics attack: device {ms} ms, TotalControl {} ms", dyn_.attack_ms));
             dyn_.attack_ms = ms;
         }
     }
     if let Some(w) = word(0x63) {
-        let ms = w.saturating_sub(1);
+        let ms = w;
         if dyn_.release_ms != ms {
             out.push(format!("{label} dynamics release: device {ms} ms, TotalControl {} ms", dyn_.release_ms));
             dyn_.release_ms = ms;
@@ -1403,8 +1403,8 @@ mod tests {
         words.insert(0x0044, 10);
         words.insert(0x0060, 1);
         words.insert(0x0061, (-30i16) as u16);
-        words.insert(0x0062, 21);
-        words.insert(0x0063, 301);
+        words.insert(0x0062, 20);
+        words.insert(0x0063, 300);
         words.insert(0x0064, (-200i16) as u16);
         words.insert(0x0065, 20);
         words.insert(0x0066, (-600i16) as u16);

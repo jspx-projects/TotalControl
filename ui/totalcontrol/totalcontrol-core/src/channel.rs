@@ -17,6 +17,8 @@ pub enum ChannelType {
     Line,
     SPDIF,
     ADAT,
+    Madi,
+    Network,
 }
 
 /// A single physical hardware input channel.
@@ -180,7 +182,7 @@ impl InputLevel {
 
 /// Per-channel Compressor / Expander / Auto Level state (UCX manual §25.3.3).
 ///
-/// Values use the UI units; the device encoding is 0.1 dB / ×10 / ms + 1 and
+/// Values use the UI units; the device encoding is 0.1 dB / ×10 / raw ms and
 /// is applied in the Fireface backend.  `on` is the shared Dynamics button;
 /// `auto_level` is the independent Auto Level button.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -196,7 +198,7 @@ pub struct Dynamics {
     pub comp_threshold_db: f32,
     /// Compressor ratio, 1..10.
     pub comp_ratio: f32,
-    /// Expander threshold, −99..−30 dB.
+    /// Expander threshold, −99..−20 dB.
     pub exp_threshold_db: f32,
     /// Expander ratio, 1..10.
     pub exp_ratio: f32,
@@ -235,7 +237,7 @@ impl Dynamics {
         self.release_ms = self.release_ms.clamp(100, 999);
         self.comp_threshold_db = self.comp_threshold_db.clamp(-60.0, 0.0);
         self.comp_ratio = self.comp_ratio.clamp(1.0, 10.0);
-        self.exp_threshold_db = self.exp_threshold_db.clamp(-99.0, -30.0);
+        self.exp_threshold_db = self.exp_threshold_db.clamp(-99.0, -20.0);
         self.exp_ratio = self.exp_ratio.clamp(1.0, 10.0);
         self.auto_max_gain_db = self.auto_max_gain_db.clamp(0.0, 18.0);
         self.auto_headroom_db = self.auto_headroom_db.clamp(3.0, 12.0);

@@ -323,7 +323,7 @@ Origin rules:
 The Remote undo record is a journal undo command.
 It is the block-5 record `00 00 00 d0` with value `0.0`, sent as an ordinary set.
 TCS treats that set as undo, never as a sequence write.
-The Remote redo record is not yet decoded (§12).
+The Remote redo record is unknown (§12).
 
 A scoped client sends no undo.
 TCS refuses Undo and Redo from a scoped session.
@@ -564,7 +564,7 @@ Stored groups synchronize as they are built. Each membership click during a grou
 
 ### 12.2 TM Remote clients — compatibility with the RME host
 
-A TM Remote client receives the behaviour of an RME TotalMix FX host serving TotalMix Remote clients, as decoded in `TOTALMIX-REMOTE-PROTOCOL-SPEC.md`. Connection and session behaviour follow that specification. Record order and scales follow that specification. Per-session submix selection and meter frames follow that specification. A divergence from the decoded host behaviour is a defect.
+A TM Remote client receives the behaviour of an RME TotalMix FX host serving TotalMix Remote clients, as specified in `TOTALMIX-REMOTE-PROTOCOL-SPEC.md`. Connection and session behaviour follow that specification. Record order and scales follow that specification. Per-session submix selection and meter frames follow that specification. A divergence from the specified host behaviour is a defect.
 
 The host selection is served state as block-5 property `0x0032`. A TotalControl GUI client's selection writes that property for TM Remote followers. A TotalControl GUI client never adopts it. A TM Remote client's own selection is per-session state.
 
@@ -622,13 +622,13 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Link sets and Acks | implemented: atomic batches, journal deltas broadcast to every session including the originator, superseded and deduplicated requests. Cross-reconnect dedupe by (instance id, request id). |
 | Served-unit selection | implemented: HelloAck and `units_changed` events carry the present list plus the mock device; the `switch_unit` action serves any listed unit, mock included. Mock state is discarded on switch away. |
 | Link actions | implemented: reset, snapshots, layouts, presets, group membership/link, trim, audio settings, scene apply/export, undo/redo. |
-| Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains undecoded (§14). |
+| Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains unknown (§14). |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
 | Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. |
 | Dialog plane | target model (slice H33): GUI-presented sequential mismatch dialogs over a reference snapshot, claim-at-offer presenter, takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
 | User list, rights and submix scope | implemented: TCS user list in settings, TCP challenge-response, submix-scoped write enforcement on the link and on Remote sessions, token validation at `?t=all`. |
-| Remote-protocol redo record | not decoded |
+| Remote-protocol redo record | unknown |
 
 ## 14. Open items
 
@@ -646,4 +646,4 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Cross-GUI same-channel rename masking | A stale GUI-local user label masks a later served rename from another TotalControl GUI on the same channel. Decided by origin-aware label adoption in the link publish path. |
 | Cumulative client record map removals | A delta cannot express a removed record. A membership-changing server transition can leave a stale field in a remote TotalControl GUI until the next snapshot. |
 | Layout names in TotalControl clients | Layout slot names are served block-5 name buffers for TM Remote. TotalControl clients show generic slot labels. |
-| Unlinked right-channel solo in the RME host | Observation from a TMFX VM experiment: right input channels, when unlinked, do not solo. Unverified against the decode. The projector follows per-channel solo flags as served. |
+| Unlinked right-channel solo in the RME host | Observation from a TMFX VM experiment: right input channels, when unlinked, do not solo. The projector follows per-channel solo flags as served. |

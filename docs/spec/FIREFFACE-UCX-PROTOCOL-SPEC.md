@@ -36,7 +36,7 @@ Units and ranges are the values used by the backend. A register value is
 | 1x rates | 32, 44.1, 48 kHz |
 | 2x rates | 64, 88.2, 96 kHz |
 | 4x rates | 128, 176.4, 192 kHz |
-| ALSA PCM channels | 18 at every rate |
+| ALSA PCM channels | 18 at every rate (ALSA domain; the mixer model domain is 18/14/12 at 1x/2x/4x) |
 | Default transport | isochronous interface 0 |
 | Alternate transport | interrupt interface 5 |
 | Front panel | one rotary encoder with push: selects an input or output and sets its gain or volume |
@@ -269,8 +269,14 @@ stream state changes.
 | `0x3f01` | constant `0xffff` |
 | `0x3f02` | rolling status value |
 | `0x3f03` | constant `0` |
+| `0x3f04`, `0x3f05`, `0x3f08` | clock direct stores |
 | `0x3f10` | constant `0x7070` |
 | `0x3f50` | constant `0` |
+
+The upload also stores words whose low byte is in `0x10`–`0x2d` and in
+`0x50`–`0x6d` (byte-array stores).  It stores words whose low byte is in
+`0x32`–`0x44` (switch direct stores in the clock/sample-rate area).  Words
+`0x3f98` and `0x3f9e` match no upload case.  The upload ignores them.
 | `0x3d03` | DIM |
 | `0x3f9e` | monitor flags; bit 0 = Talkback active, bit 1 = Mono Main Out, bit 2 = Main Out mute, bit 5 = External Input active |
 | `0x0002`, `0x0102` | input stereo mode |
@@ -361,14 +367,14 @@ A channel register is `(channel << 8) | offset`.
 | `0x45` | EQ band 2 gain | 0.1 dB, signed |
 | `0x46` | EQ band 2 frequency | Hz |
 | `0x47` | EQ band 2 Q | Q × 10 |
-| `0x48` | EQ band 3 type | 0 Bell, 1 Shelf, 2 Low Pass |
+| `0x48` | EQ band 3 type | 0 Bell, 1 Shelf, 2 Low Pass (see §8.1 note) |
 | `0x49` | EQ band 3 gain | 0.1 dB, signed |
 | `0x4a` | EQ band 3 frequency | Hz |
 | `0x4b` | EQ band 3 Q | Q × 10 |
 | `0x60` | dynamics enable | 0/1 |
 | `0x61` | CompEx gain | 0.1 dB, signed |
-| `0x62` | CompEx attack | ms + 1 |
-| `0x63` | CompEx release | ms + 1 |
+| `0x62` | CompEx attack | ms, raw |
+| `0x63` | CompEx release | ms, raw |
 | `0x64` | compressor threshold | 0.1 dB, signed |
 | `0x65` | compressor ratio | × 10 |
 | `0x66` | expander threshold | 0.1 dB, signed |
@@ -391,6 +397,7 @@ Output registers are the input layout mirrored at `+0x1200`:
 | `0x04` | stereo mode | 0 mono, 1 stereo |
 | `0x05` | MS processing | 0/1 |
 | `0x07` | phase L, and R at `+0x100` | 0/1 |
+| `0x08` | reference/Level code | code |
 | `0x40..0x4b` | EQ and low cut | as inputs |
 | `0x60..0x83` | dynamics and AutoLevel | as inputs |
 
@@ -422,10 +429,22 @@ The fader base is submix-dependent: the selected hardware output chooses the
 record; a left-only write leaves the right post-fader level at its power-on
 value.
 
+The live write form and the dump record form differ.  The live write pan
+word is `(pan << 4) | 0x8`.  The dump record pan word is the raw signed pan
+in −100..+100.
+
 A split destination writes the source fader record for the addressed side.
-Its level word carries bit 2: `(tenths_db << 4) | 0x4`. The bit is present for
-both linked and split sources and absent on a linked destination; it marks
-the mono cell. A split cell pan writes no device word; the side is the pan.
+Its live level word carries bit 2: `(tenths_db << 4) | 0x4`.  The bit is
+present for both linked and split sources.  The bit is absent on a linked
+destination.  The bit marks the mono cell in the live write form.  A split
+cell pan writes no device word in the live form.  The side is the pan.
+
+The stand-alone dump record uses a different split shape.  Bit 3 of the
+dump level word selects the split shape.  A split dump record carries two
+side levels and no pan.  The two side levels are signed 12-bit tenths-dB
+values packed across the two record words.  Example: the split dump record
+`f88f 004c` decodes to left −12 dB and right −18 dB.  Example: the normal
+dump record `fc40 001e` decodes to −6.0 dB and pan 30.
 
 The `0x4000` matrix is the live mixer gain and is write-only.  The requested
 dump does not contain it.  The `0x?a0`/`0x?c0`/`0x?e0` records in the output
@@ -444,8 +463,9 @@ change the audio.
 | `0x3c04` | Reverb room scale | 0.01 |
 | `0x3c05` | Reverb attack | ms |
 | `0x3c06` | Reverb hold | ms |
+| `0x3c07` | Reverb release | ms |
 | `0x3c08` | Reverb high cut | Hz |
-| `0x3c09` | Reverb time | 0..100 |
+| `0x3c09` | Reverb time | 0.1 s units |
 | `0x3c0a` | Reverb high damp | Hz |
 | `0x3c0b` | Reverb smoothness | 0..100 |
 | `0x3c0c` | Reverb volume | 0.1 dB, signed |
@@ -521,12 +541,18 @@ Switching it off clears bit 1 on the Main pair and sets it on the Speaker B
 pair, then writes `0x3d00 = 0`. Assigning Speaker B while inactive sets bit 1
 on the new pair. Clearing or moving the assignment clears bit 1 on the old
 pair. Bit 0 is the output mute and is preserved in every mode-word write.
+The read-back of `0x3d00` seeds only the MainChannel leaf.  The send of
+`0x3d00` encodes the combined Main and Speaker B state.
 
-Mute FX is host-driven. It saves the FX-return levels (`NN03`) of both sides
-of the assigned Main Out pair and the assigned Speaker B pair, writes
-`0xFD76` (−65 dB) to them, and restores the saved levels when released. Both
-monitor pairs are muted so the action stays in effect when Main and Speaker B
-switch. Phones and the other outputs keep their FX returns.
+Mute FX is host-driven.  In the TotalMix FX model law it writes the Main
+FX-return leaf only.  Speaker B follows the Main FX return through the
+field-`0x03` fanout.  Speaker B is not a mute-FX target in the model law.
+TotalControl's device path saves the FX-return levels (`NN03`) of both sides
+of the assigned Main Out pair and the assigned Speaker B pair.  It writes
+`0xFD76` (−65 dB) to them directly.  It restores the saved levels when
+released.  Both monitor pairs are muted so the action stays in effect when
+Main and Speaker B switch.  Phones and the other outputs keep their FX
+returns.
 
 External Input replaces both monitor submixes, Main Out and Speaker B, with a
 hardware input pair. It zeroes every input and playback crosspoint of both
@@ -535,7 +561,9 @@ configured gain, writes `0xFD76` to both FX returns of both pairs, and sets
 `0x3f9e` bit 5. Releasing restores the monitor submixes from the channel
 model, restores the saved FX-return levels and clears bit 5. Phones and the
 other outputs keep their own mixes. The source is a stereo hardware-input
-pair; playback sources are not eligible.
+pair; playback sources are not eligible.  No source or routing records for
+External Input exist in the TotalMix FX `model_setter` law.  The crosspoint
+zeroing above is the TotalControl device-layer behaviour.
 
 PFL is a host-driven alternative to Solo for input channels. The selected
 Cue/PFL output pair is rewritten to contain only the active PFL inputs at
@@ -628,6 +656,11 @@ Level values:
 Gain is reported back when the physical encoder moves: the IF1 state stream
 carries `NN07` in 0.1 dB. AN1/2 step in 1 dB; AN3/4 step in 0.5 dB, stored as
 raw half-dB units 0..24. 48 V, Level and Inst have no observed readback.
+TotalMix FX marks these fields `device_read` at the model layer.  No wire
+readback was observed for them.
+
+The TotalMix FX model carries an Input Pad field (`0x14`).  The field has
+no device register.  The UCX device level therefore has no Pad.
 
 ### 6.2 Signal processing
 
@@ -921,6 +954,10 @@ output.
 
 The writer maps frequency directly in Hz and Q as Q × 10.
 
+The band 3 type enumeration is not settled.  The TotalMix FX descriptor
+maximum for the type field is 1.0.  The TotalMix FX server accepts the
+values 2 and 3.  TotalControl writes 2 for Low Pass.
+
 ### 8.2 Low cut
 
 | Parameter | Range | Register |
@@ -944,11 +981,11 @@ Dynamics are available on every hardware input and every hardware output.
 |---|---|---|---|
 | Dynamics enable | on/off | `NN60` | 0/1 |
 | CompEx gain | −30..+30 dB | `NN61` | 0.1 dB, signed |
-| CompEx attack | 0..200 ms | `NN62` | ms + 1 |
-| CompEx release | 100..999 ms | `NN63` | ms + 1 |
+| CompEx attack | 0..200 ms | `NN62` | ms, raw |
+| CompEx release | 100..999 ms | `NN63` | ms, raw |
 | Compressor threshold | −60..0 dB | `NN64` | 0.1 dB, signed |
 | Compressor ratio | 1..10 | `NN65` | × 10 |
-| Expander threshold | −99..−30 dB | `NN66` | 0.1 dB, signed |
+| Expander threshold | −99..−20 dB | `NN66` | 0.1 dB, signed |
 | Expander ratio | 1..10 | `NN67` | × 10 |
 | AutoLevel enable | on/off | `NN80` | 0/1 |
 | AutoLevel max gain | 0..18 dB | `NN81` | 0.1 dB |
@@ -956,6 +993,8 @@ Dynamics are available on every hardware input and every hardware output.
 | AutoLevel rise time | 0.1..9.9 s | `NN83` | 0.1 s |
 
 Gain, attack and release are shared between compressor and expander.
+The TotalMix FX model stores raw milliseconds for attack and release.
+Its flush scales the stored value by factor 1 only.
 
 ## 10. FX bus
 
@@ -1132,11 +1171,11 @@ carries the bits in `wValue` and the mask in `wIndex`.
 | 6 | `0x0040` | word-clock output single speed | 0 off, 1 on |
 | 7 | `0x0080` | SPDIF professional | 0 consumer, 1 professional |
 | 8 | `0x0100` | record dry | 0 EQ + D in the record path, 1 dry (raw capture) |
-| 9 | `0x0200` | always 1 in captured words | purpose not decoded |
+| 9 | `0x0200` | always 1 in captured words | purpose unknown |
 | 10 | `0x0400` | optical output | 0 ADAT, 1 SPDIF |
 | 11 | `0x0800` | MIDI on | 0 off, 1 on |
 | 12–13 | `0x3000` | always 0 in captured words | — |
-| 14 | `0x4000` | always 1 in captured words | purpose not decoded |
+| 14 | `0x4000` | always 1 in captured words | purpose unknown |
 | 15 | `0x8000` | large buffer (more than 32 blocks) | 0 ISO, 1 interrupt |
 
 The options mask is `0x05cf` (bits 0–3, 6, 7, 8 and 10). The combined
@@ -1171,6 +1210,14 @@ ignores its level fields; the UCX reference levels are the per-channel
 `0x1208`, `0x1308`, `0x1408`, `0x1508`, `0x1608`, `0x1708` and `0x1808`
 registers. The host application writes those levels; the Linux driver does
 not write the level word.
+
+The group-write shape is verified.  Inputs 4–7 rewrite on a group-0 write
+of 4 or more.  Outputs 0–5 rewrite on a group-2 write below 6.  The
+TotalMix FX descriptor register for output field 4 is register 6.  A USB
+capture of an output reference-level change shows one frame carrying
+registers `0x1208` through `0x1708` with one shared index value (0, 1 or
+2).  The device-object packing maps descriptor register 6 onto the
+`0x1208` family.
 
 The settings dialog applies each option as a full-word write under
 `0x05cf`. A USBPcap capture records individual toggles of bits 3, 6, 7, 8
@@ -1211,7 +1258,7 @@ Open items:
 - Bits 0–1 never asserted in live rate-switch captures (54 µs sampling,
   260k reads), at idle, or with the engine stopped. The busy window, if
   any, is unobserved; a cold-init capture decides it.
-- The meaning of the constant bits 2, 7, 8 is undecoded; they are
+- The meaning of the constant bits 2, 7, 8 is unknown; they are
   invariant across rate and engine state.
 
 ### 11.7 State word rate readback
@@ -1305,7 +1352,7 @@ band, counting 60 MHz ticks (16.667 ns); the value wraps at
 tps, independent of the frame count.  The exact position at the packet
 boundary is `pos + phase/tps` (the device is ahead by the owed fraction;
 the add pays it at the wrap).  The bits between the position field and bit
-21 are not decoded.  The 2x/4x position widening and the phase field need
+21 are unknown.  The 2x/4x position widening and the phase field need
 device confirmation (§12.4).
 
 Output packet:
@@ -1397,13 +1444,13 @@ The playback mask covers channels 2..31. Channel bit `n` is mask bit `n+2`.
    connect sequence, values and the ~110 ms gap are capture-verified
    (§11.3). The captured writes carry bit 11 (`0x0800`) and bit 13
    (`0x2000`); their relation to the options-word fields written under
-   the same masks (§11.5) is undecoded.
+   the same masks (§11.5) is unknown.
 3. The `0x10/0x05ff` connect word varies between captures: `0x0028`
    (40) and `0x0018` (24). Hypothesis: the host streaming buffer or
    latency setting in samples. A capture that varies the host buffer
    setting decides it.
 4. The level word `0x17/0x0fc0`: observed `0x3c00` and `0x3d00`
-   (bit 8 of the word). The bit layout is undecoded; a settings-dialog
+   (bit 8 of the word). The bit layout is unknown; a settings-dialog
    capture changing one level control at a time decides it. The interrupt
    settings apply writes it (`0x3c00`) after the options word and before
    the DDS quad; the TCS settings path does not rewrite it.
@@ -1422,6 +1469,8 @@ The playback mask covers channels 2..31. Channel bit `n` is mask bit `n+2`.
 ## 13. Metering
 
 The meter endpoint is IF1 IN `0x85`. A packet is 244 bytes.
+A capture on the current USB firmware (49) shows 244-byte transfers
+throughout. The packet length did not grow with the firmware update.
 
 The device publishes the five banks continuously at about 30 Hz per bank
 (about 149 packets/s, USBPcap capture); the host consumes at its own rate.
@@ -1507,6 +1556,9 @@ and are also written by the host at connect.
 
 TCS-states are keyed by unit serial. Each unit keeps its own TCS-state file.
 
+A total reset writes the monitor levels.  Main Out resets to −10 dB.
+MainB and Phones reset to −20 dB.  The other outputs reset to 0 dB.
+
 ## 15. Capabilities
 
 | Feature | UCX |
@@ -1522,11 +1574,11 @@ TCS-states are keyed by unit serial. Each unit keeps its own TCS-state file.
 | Inst | inputs 3/4 |
 | Input Level | inputs 3/4 |
 | AutoSet | inputs 1/2 |
-| PAD | no |
+| PAD | no at the device level (the TotalMix FX model carries an Input Pad field with no device register) |
 | Output balance | yes |
 | FX Return | yes |
 | Reverb and Echo | yes |
-| Output reference Level | no |
+| Output reference Level | yes; group writes and register offsets verified by capture (§11.5) |
 | Pitch | yes, four `0x1b` DDS words when clock master |
 | Width | host-computed 2x2 matrix |
 | MS processing | yes, `NN05` and matrix |
@@ -1555,7 +1607,7 @@ TCS-states are keyed by unit serial. Each unit keeps its own TCS-state file.
 ## Appendix A — Requested state dump
 
 After the state endpoint is active, write `0x3f99 = 0x0812` to request a
-one-shot state dump.  The UCX returns about 1,636 unique words on `0x8d`,
+one-shot state dump.  The UCX returns about 1,635 unique words on `0x8d`,
 covering the hardware inputs, hardware outputs, their stand-alone input-mix
 records and the global FX/monitor words.  The dump is not a live stream; it is
 a connect snapshot.
@@ -1686,8 +1738,6 @@ Software-playback sends have no record in this snapshot.
 | `0x3d40` | word-clock input termination |
 | `0x3d41` | optical output format |
 | `0x3d42` | S/PDIF professional |
-| `0x3d40` | host-session/runtime flag |
-| `0x3d41`–`0x3d42` | unknown/read-only |
 | `0x3d43`–`0x3d46` | unknown/writable |
 
 The dump does not contain `0x3d05`–`0x3d1f` or `0x3d23`–`0x3d3f`.

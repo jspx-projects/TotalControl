@@ -40,9 +40,11 @@ implemented by `snd-fireface-uc` and the `BabyfaceClassic` backend.
 The ALSA card ID stays within the 15-character card-ID limit. The longer
 `Babyface-classic` name is used for the card and PCM names.
 
-The unit has no mixer readback. The kernel exposes the transport and raw EP0
-vendor requests; TotalControl owns the mixer model and writes it through the
-hwdep node.
+Input and playback parameters have no device readback.
+Output Volume is the one parameter with a device-readback flag.
+Mixer cells have no wire readback.
+The kernel exposes the transport and raw EP0 vendor requests.
+TotalControl owns the mixer model and writes it through the hwdep node.
 
 ## 2. USB transport
 
@@ -116,10 +118,16 @@ stage.
 
 | Request | Direction | Use |
 |---|---|---|
-| `0x10` | OUT | Settings, rate family and stream open/close words |
+| `0x10` | OUT | Settings, rate family and stream open/close words (options+family word, mask `0x5ff`) |
+| `0x12` | OUT | Matrix crosspoints and output masters (§10) |
 | `0x13` | OUT | Playback mute mask |
 | `0x14` | OUT | Playback unmute mask |
 | `0x16` | OUT | Channel initialization |
+| `0x17` | OUT | Settings/level word flush (48 V here, §11); IN `0x19` is the readiness poll |
+| `0x19` | IN | Readiness poll; model-1 rate readback (flag set) |
+| `0x1a` | OUT | Mic-gain flush (§11) |
+| `0x1b` | OUT | DDS rate words (four, one per base-rate family) |
+| `0x1c` | OUT | Clock source |
 | `0x1d` | OUT | Stream start word |
 | `0x20` | OUT | Global enable |
 
@@ -140,8 +148,12 @@ The rate family is written with request `0x10`, `wIndex 0x0030`; bits 7..4 of
 | 1 | 44.1, 88.2, 176.4 kHz |
 | 2 | 48, 96, 192 kHz |
 
-The Babyface-classic follows the host stream rate; the driver does not write a
-separate rate commit word for the isochronous transport.
+The Windows driver additionally writes a DDS quad (request `0x1b`), the
+clock source (request `0x1c`), and a combined options+family word
+(request `0x10`, mask `0x5ff`).
+It reads the rate back with request `0x19` IN for driver model 1.
+The Linux driver writes no separate rate commit word for the isochronous
+transport. It follows the host stream rate.
 
 ### 4.3 Stream start and stop
 
@@ -214,6 +226,10 @@ hwdep INFO block. The transport is isochronous (`FF_XPORT_ISO`).
 `playback` include the two host-reverb returns. The hwdep node exposes the
 vendor-request ioctl, the meter event queue and the transport counters.
 
+`matrix_sources` 26 is the ALSA-logical count (12 capture + 14 playback).
+The TotalMix FX DSP matrix source total at 1x is 22 (10 inputs + 12 playback).
+The two numbers belong to different domains.
+
 ## 7. Capabilities
 
 | Feature | Babyface-classic |
@@ -235,7 +251,8 @@ vendor-request ioctl, the meter event queue and the transport counters.
 | Phase, output balance, stereo split | no |
 | Loopback | no |
 | EQ, Low Cut, dynamics, AutoLevel, FX | no |
-| Dim, Mono, Speaker B, Cue, clock source | no |
+| Dim, Mono, Speaker B, Cue | no |
+| Clock source | yes (Internal, ADAT In, SPDIF In) |
 
 The kernel does not interpret mixer, preamp or scene writes. They are raw EP0
 requests from userspace.
@@ -277,8 +294,18 @@ Request `0x12` writes one matrix crosspoint or one output master.
 
 | Target | Address |
 |---|---|
-| crosspoint `src` → output `out` | `24 · out + src` |
+| crosspoint `src` → output `out` | `24 · out + src` (backend address; see note) |
 | output master `out` | `0x3e0 + out` |
+
+The crosspoint stride is unresolved.
+Three formulas exist.
+The backend ships `24 · out + src`.
+The address map lists `36 · out + src` for "Fireface UC; Babyface".
+The Windows driver packer for model 1 transforms its logical index with
+divisor `0x12`, pair stride 24 and odd-block bonus 10.
+The TotalMix FX device-object packing of `(src, family, dest, level)`
+into the driver dword is unknown.
+Indexing inside the 36-slot request-`0x12` table is an open item.
 
 | `src` | Source |
 |---|---|
@@ -313,9 +340,9 @@ playback channels feed only their own side; their pan acts as a balance. Mute,
 solo and the output masters are applied host-side by writing 0 or the scaled
 level.
 
-Request `0x15` selects loopback: `wValue` 1 = on, 0 = off, `wIndex` = capture
-channel 0..9. With loopback on, the capture channel records the output of the
-same index (post-master). The backend keeps loopback off.
+Loopback is not a Babyface capability.
+The loopback request `0x15` row in the address map is UC-only.
+The backend exposes no loopback operation for this model.
 
 ## 11. Preamps and settings
 
@@ -330,13 +357,20 @@ same index (post-master). The backend keeps loopback off.
 - 48 V: bit 0 = AN1, bit 1 = AN2. The register is write-only. The backend
   writes one bit at a time with the matching mask, so the other bits are
   unchanged, at the first full write and on every change.
-- Sample rate: set by the host stream. The backend writes no rate request and
-  shows the rate from the hwdep INFO block.
-- Controls the backend does not implement (Dim, Mono, Speaker B, Cue, clock
-  source, EQ and others) return an error.
+- Sample rate: set by the host stream. The Linux backend writes no rate
+  request and shows the rate from the hwdep INFO block.
+  The Windows driver writes the DDS `0x1b` + clock `0x1c` + family `0x10`
+  words in its rate path (§4.2).
+- Clock source: yes. The profile lists Internal, ADAT In, SPDIF In.
+- Controls the backend does not implement (Dim, Mono, Speaker B, Cue,
+  EQ and others) return an error.
 
 ## 12. State ownership
 
-The unit has no mixer readback. The host owns the mix: the scene model holds
+Input and playback parameters have no device readback.
+Output Volume carries a device-readback flag.
+The host owns the mix: the scene model holds
 every fader, pan, mute, solo and master, and the backend sends only the `0x12`
 addresses whose level changed since the last write.
+The cell setter suppresses unchanged writes via a cache compare and
+respects the gate word at model `+0xf7b1c`.

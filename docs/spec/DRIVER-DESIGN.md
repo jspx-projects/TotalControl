@@ -271,7 +271,7 @@ decodes it.
 
 The ISO stream's low byte is zero in the same desk capture, so the control
 is exposed on the UCX IF5 personality only. The other low-byte bits are
-not decoded; `0x08` was observed set in the IF5 capture and needs a source
+unknown; `0x08` was observed set in the IF5 capture and needs a source
 that carries a known P/U/V value.
 
 The transport operation of each personality is defined in §4.3 (ISO implicit feedback),
@@ -1162,7 +1162,7 @@ These gaps are fixed approximations of the reference host's bounded
 readiness polling. The Windows rate orchestrator polls a readiness
 condition instead of sleeping; the gaps in the USBPcap captures are the
 device's actual ready time. The exact UC session-readiness condition is
-undecoded (UC spec §9.1); the fixed gaps stay until it is pinned. The AP
+unknown (UC spec §9.1); the fixed gaps stay until it is pinned. The AP
 personality sends the session words back-to-back.
 
 The ISO path waits the start margin (20 ms) between URB setup and the

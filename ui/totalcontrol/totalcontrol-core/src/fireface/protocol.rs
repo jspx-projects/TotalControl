@@ -141,8 +141,9 @@ impl MeterPacket {
 ///
 /// Byte 108 begins the 54 32-bit records in display order: 8 analog input,
 /// 10 S/PDIF and ADAT input, 18 playback and 18 hardware output records.
-/// A record uses the meter ABI of the FireWire generation: bits 8..31 are
-/// the level, bits 0..7 the overload field.  A zero record means the
+/// A record uses the meter ABI of the FireWire generation: the upper
+/// bits are the level, the low byte the overload field.  In a digital
+/// input record bit 31 is not level data (see `uc_digital_dbfs`).  A zero record means the
 /// channel was below the meter range, and a page whose records read zero
 /// everywhere is a filler page, not a meter page.
 ///
@@ -203,9 +204,12 @@ impl Default for UcMeterPacket {
 /// playback and hardware outputs).  The word is linear RMS, so a
 /// -20 dBFS sine reads `0x0ccd` on this scale.
 pub const UC_LINEAR_16_FULL_SCALE: f32 = 32768.0;
-/// Full scale of the UC 24-bit linear digital-input word in bits 8..31.
-pub const UC_LINEAR_24_FULL_SCALE: f32 = 8_388_608.0;
-/// Digital-input records below this 24-bit level are page filler, not a
+/// Full scale of the UC linear digital-input word in bits 8..30.
+/// Bit 31 is not part of the level: TotalMix FX masks the record with
+/// `0x7fffff00` before reading the level.  The level saturates at
+/// `0x7fffff`, one LSB below this full scale.
+pub const UC_DIGITAL_FULL_SCALE: f32 = 8_388_608.0;
+/// Digital-input records below this level are page filler, not a
 /// level.  The `0x00001fff` filler carries level `0x1f`; a real
 /// -90 dBFS signal is about 265.
 const UC_DIGITAL_INPUT_MIN_LEVEL: u32 = 0x100;
@@ -285,14 +289,15 @@ impl UcMeterPacket {
         self.analog_input_over_run(channel) >= UC_OVR_RUN_GATE
     }
 
-    /// Full-scale-sample count from a digital input record.  The 24-bit
-    /// level saturates at `0x7fffff`; the low nibble then carries the
-    /// count (0..15), not a half-dB over value or a fixed tag.  The upper
-    /// nibble is a separate status/overflow field whose packing is still
-    /// being mapped; it is not part of this count.
+    /// Full-scale-sample count from a digital input record.  The level
+    /// in bits 8..30 saturates at `0x7fffff`; the low nibble then carries
+    /// the count (0..15), not a half-dB over value or a fixed tag.  Bit 31
+    /// is not part of the level.  The upper nibble is a separate
+    /// status/overflow field whose packing is still being mapped; it is
+    /// not part of this count.
     pub fn digital_input_over_run(&self, channel: usize) -> u8 {
         let record = self.digital_input(channel);
-        if ((record >> 8) & 0xffffff) == 0x7fffff {
+        if ((record >> 8) & 0x7fffff) == 0x7fffff {
             record as u8 & 0x0f
         } else {
             0
@@ -301,7 +306,7 @@ impl UcMeterPacket {
 
     /// Whether a digital input record reaches the global OVR sample gate.
     /// The digital record has no separate `0xff` event byte; saturation of
-    /// the 24-bit level is the event, and the low nibble is the count.
+    /// the level is the event, and the low nibble is the count.
     pub fn digital_input_ovr(&self, channel: usize) -> bool {
         self.digital_input_over_run(channel) >= UC_OVR_RUN_GATE
     }
@@ -479,20 +484,20 @@ impl UcRmsPacket {
 
 /// dBFS of a UC digital input meter record (S/PDIF, ADAT).
 ///
-/// The level is a linear 24-bit peak value in bits 8..31; `0x800000` is
-/// full scale.  The low byte is a full-scale-sample count and is not part
-/// of the level.  A level below the meter's own floor is page filler
-/// (`0x1fff`) and returns `None` so the meter bank holds the previous
-/// value.
+/// The level is a linear peak value in bits 8..30; `0x800000` is
+/// full scale.  Bit 31 is not part of the level.  The low byte is a
+/// full-scale-sample count and is not part of the level.  A level below
+/// the meter's own floor is page filler (`0x1fff`) and returns `None`
+/// so the meter bank holds the previous value.
 pub fn uc_digital_dbfs(record: u32) -> Option<f32> {
-    let level = (record >> 8) & 0xffffff;
+    let level = (record >> 8) & 0x7fffff;
     if level == 0 {
         return Some(f32::NEG_INFINITY);
     }
     if level < UC_DIGITAL_INPUT_MIN_LEVEL {
         return None;
     }
-    Some(20.0 * (level as f32 / UC_LINEAR_24_FULL_SCALE).log10())
+    Some(20.0 * (level as f32 / UC_DIGITAL_FULL_SCALE).log10())
 }
 
 /// dBFS of a UC software playback meter record.
@@ -1209,7 +1214,7 @@ mod tests {
         p.records[0] = 0x7fff_1234;
         assert_eq!(p.analog_input_over_run(0), 0);
         // Digital S/PDIF L: the low nibble is the full-scale-sample count
-        // when the 24-bit level saturates.  The upper nibble is not part
+        // when the level saturates.  The upper nibble is not part
         // of the count and must not inflate the gate.
         p.records[8] = 0x7fffffcf;
         assert_eq!(p.digital_input_over_run(0), 0x0f);
@@ -1304,17 +1309,20 @@ mod tests {
 
     #[test]
     fn uc_digital_input_records_decode_the_linear_scale() {
-        // Bits 8..31 are a linear 24-bit peak word: 0x800000 is full scale.
+        // Bits 8..30 are a linear peak word: 0x800000 is full scale.
+        // Bit 31 is not level data; TotalMix FX masks it out (`0x7fffff00`).
         // AP capture: the physical S/PDIF loop at -20 dBFS read 0x0ccd0000.
         assert!((uc_digital_dbfs(0x0ccd0000).unwrap() + 20.0).abs() < 0.05);
-        let level = (UC_LINEAR_24_FULL_SCALE * 10f32.powf(-6.0 / 20.0)) as u32;
+        let level = (UC_DIGITAL_FULL_SCALE * 10f32.powf(-6.0 / 20.0)) as u32;
         assert!((uc_digital_dbfs(level << 8).unwrap() + 6.0).abs() < 0.05);
         assert_eq!(uc_digital_dbfs(0), Some(f32::NEG_INFINITY));
         // The low byte is an over count, not a half-dB headroom value.  It
-        // does not move the level past the saturated 24-bit level.
-        assert!(uc_digital_dbfs(0x8000000f).unwrap().abs() < 1e-6);
-        assert!(uc_digital_dbfs(0x8000002f).unwrap().abs() < 1e-6);
+        // does not move the level past the saturated level.  Bit 31 does
+        // not move it either.
+        assert!(uc_digital_dbfs(0x7fffff0f).unwrap().abs() < 1e-5);
+        assert!(uc_digital_dbfs(0x7fffff2f).unwrap().abs() < 1e-5);
         assert!(uc_digital_dbfs(0x7fffff6f).unwrap().abs() < 1e-5);
+        assert!(uc_digital_dbfs(0xffffffff).unwrap().abs() < 1e-5);
         // No-data fillers are not levels and must not peg the meter.
         assert_eq!(uc_digital_dbfs(0x00001fff), None);
         assert_eq!(uc_digital_dbfs(0x00000fff), None);

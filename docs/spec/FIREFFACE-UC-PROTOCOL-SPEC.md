@@ -631,7 +631,7 @@ The value advances with the audio clock.  In one recording 3000 pages arrived
 in 135.4 ms while the 16-bit field advanced about two counts per page, which is
 the sample rate.
 
-The field meanings are not decoded.  Neither the driver, the reference
+The field meanings are unknown.  Neither the driver, the reference
 application nor the Flash Update Tool reads the endpoint.
 
 ## 9. Sample rate and clock
@@ -687,7 +687,7 @@ always sets bits 9 and 14, and otherwise carries the same option bits.
 On the UCX the alias puts word-clock termination at bit 3 and the
 record-dry bit at bit 8 (the inverse of the app's BypassDSP field).  On
 the UC2 firmware at or above 0x85 the alias puts termination at bit 0.
-Bits 9 and 14 have no decoded meaning.
+Bits 9 and 14 have no known meaning.
 
 The Windows reference host (RME driver 1.1.68, firmware 138) writes the whole
 options word with `wIndex 1487` for every settings change, and again 30–45 ms
@@ -718,7 +718,7 @@ word; the PC mode `INT` form reads and rewrites it.
 The read form returns the bits under `0x05cf` as last written.  The
 clock-source bits report the selected source, not the locked one.  Bits
 4–5 carry the active rate family, as in the `wIndex 48` word.  The other
-bits of the read form are not decoded.  Verified on firmware 138, PC
+bits of the read form are unknown.  Verified on firmware 138, PC
 device mode, at 44.1, 48 and 96 kHz, with no signal at the digital inputs.
 
 With clock source SPDIF and no signal at that input, the unit streams at
@@ -801,10 +801,10 @@ Open items:
    clock source at each digital input; deferred.
 2. State word bit 0 pulses low for about 0.5 ms exactly at the rate-index
    change. Bit 4 drops for about 190 ms, 0.5–0.7 s after the switch. The
-   timing matches the engine restart; the meaning is undecoded.
+   timing matches the engine restart; the meaning is unknown.
 3. The UC session-readiness condition. The reference readiness poll
    (`0x19` bits 0–1) passes instantly on the UC, so the condition that
-   ends the capture-derived session gaps is undecoded. The driver TODO
+   ends the capture-derived session gaps is unknown. The driver TODO
    (DRIVER-DESIGN §7) owns the replacement.
 4. Mac UC state-word fields. The macOS settings decode reads rate fields
    at bits 12–23, clamped to 12, and maps clock source from bits 9–11.
@@ -1109,15 +1109,14 @@ init sequence does not set it.
 
 1. Interfaces 3 and 4 in PC mode.  Interface 3 is the firmware
    programming channel and interface 4 carries the page stream.  The field
-   meanings of the page stream are not decoded.
+   meanings of the page stream are unknown.
 2. MIDI port 2 on the wired outputs.  Packets carry port 1 and port 2, and
    the front panel shows activity for both.  The physical output that port 2
    drives is not identified; a loopback on that output decides it.
 3. MIDI in AP mode.  MIDI is interface 2 with the PC endpoint
    addresses (§1.4).  AP MIDI port behaviour is unverified.
 4. The read form of `0x10` outside the options bits and the rate family.
-   §9 decodes the bits under `0x05cf` and bits 4–5; the other bits are not
-   decoded.
+   §9 decodes the bits under `0x05cf` and bits 4–5; the other bits are unknown.
 5. The PC mode `INT` URB size. The host chooses the frame count
    (`uc_pc_frames`, default 16, two 8-frame blocks); the device contract is
    the packet size and the rate class. The transport carries 16/32/64 frames
@@ -1128,7 +1127,7 @@ init sequence does not set it.
    the wider bands.  Isolated add/drop events away from the wrap are
    unattributed.
 7. Status bytes 0 and 1.  "Front-panel events" uses bytes 2 and 3; the roles
-   of bytes 0 and 1 are not decoded.
+   of bytes 0 and 1 are unknown.
 8. The bulk endpoints on interface 0 at 1x and 2x.  `0x03` and `0x84` are
    bulk there and `INT` at 4x; the bulk role is not decoded.
 9. The semantics of `0x17` bits 12–15: stored boolean device settings
@@ -1159,7 +1158,7 @@ U32 field is little-endian unless stated otherwise.
 | **No-update sentinel** | `0x1fff`. In a meter record: the channel's detector did not refresh. In an RMS bank word: no value published. Never audio level data. |
 | **Header** | Bytes 0..107 of every page: seven 16-byte groups at byte offsets 0, 16, 32, 48, 64, 80, 96; the last group is truncated after its second value slot at byte 104. |
 | **Value slot / status slot** | The two U32 positions of a header group: +0 and +8 are value slots, +4 and +12 are status slots. On the peak page the header carries output RMS groups and their status. On the RMS page the same range spans the input bank's slots. |
-| **Peak word** | The level halfword of a meter record (16-bit analog/playback/output; 24-bit in bits 8..31 for digital). Linear scale, `0x8000`/`0x800000` full scale. |
+| **Peak word** | The level halfword of a meter record (16-bit analog/playback/output; bits 8..30 for digital inputs). Linear scale, `0x8000`/`0x800000` full scale. Bit 31 of a digital record is not level data. |
 | **OVR word** | The over halfword (low byte/nibble) of a meter record: the `0xff` event byte plus the device's consecutive full-scale-sample count; carries no level data. |
 | **Heartbeat event** | One driver event carrying a complete heartbeat: the RMS page, then the peak page. The event flag `METER_PAIR` says the payload is a pair. |
 | **Phase anchor** | The point at which the page order is known: device power-up starts with the RMS half. |
@@ -1236,7 +1235,7 @@ Peak page (4-byte records, two 16-bit words per record):
 |---|---|
 | 0..53 (0..107) | header: seven 16-byte output-pair RMS groups at bytes 0, 16, 32, 48, 64, 80 and 96.  Each group is `+0` left RMS power (U32), `+4` left status, `+8` right RMS power (U32), `+12` right status; the last group ends after its right RMS word at byte 104.  The header's value-slot publication is engine-state dependent; see "Output RMS bank" |
 | 54..69 (108..139) | AN1..AN8 input records: high halfword = linear 16-bit peak, low halfword = OVR word when over |
-| 70..89 (140..179) | S/PDIF L/R and ADAT 1..8 input records: bits 8..31 = linear 24-bit peak, bits 0..7 = full-scale-sample count, `0x00001fff` sentinel before the first sample |
+| 70..89 (140..179) | S/PDIF L/R and ADAT 1..8 input records: bits 8..30 = linear peak, bits 0..7 = full-scale-sample count, `0x00001fff` sentinel before the first sample |
 | 90..125 (180..251) | SW playback 1..18 records: OVR word + linear 16-bit peak |
 | 126..161 (252..323) | hardware outputs AN1..8, S/PDIF and ADAT 1..8 records: OVR word + linear 16-bit peak |
 
@@ -1297,8 +1296,7 @@ record's update window: it reads 0 on the `0xff00`/`0x0000` no-over
 fillers, climbs with the over fraction of the record window (4/8/11/13/15
 at sine peaks of +0.05/+0.25/+0.50/+0.75/+1.00 dB), and saturates: the
 upper nibble carries the count past 15 until both nibbles read `0xff`
-(every window sample over).  Verified against sine and square staircases
-in `docs/work/UC-METER-DECODE.md`.  The device produces this count; no
+(every window sample over).  Verified against sine and square staircases.  The device produces this count; no
 control write sets an over threshold.
 
 ### Playback RMS words
@@ -1365,7 +1363,7 @@ level.
 The device supplies the over event and its own full-scale-sample count.
 Analog inputs, playback and hardware outputs carry the count in the OVR
 word's low byte with a `0xff` event byte; digital inputs carry the count
-in the low nibble when the 24-bit level saturates.  The digital count is a
+in the low nibble when the level saturates.  The digital count is a
 four-bit field spanning 0–15, stored and supplied by the device.  There is
 no device register or control write for an over threshold; the count is
 the only over information the device supplies.
@@ -1374,7 +1372,7 @@ the only over information the device supplies.
 
 The input peak law is linear in both device modes.  The analog inputs
 carry a linear 16-bit peak in the upper halfword of the peak-page record;
-the digital inputs carry a linear 24-bit peak in bits 8..31.  Playback and
+the digital inputs carry a linear peak in bits 8..30.  Playback and
 hardware-output records use the linear 16-bit peak word as well.
 
 For an analog input the lower halfword is the OVR word when the input is
@@ -1393,11 +1391,12 @@ meter.
 
 ### Digital input records
 
-The digital input carries a linear 24-bit peak in bits 8..31; the low byte
-is a full-scale-sample count:
+The digital input carries a linear peak in bits 8..30; the low byte
+is a full-scale-sample count.  Bit 31 is not part of the level.
+TotalMix FX masks the record with `0x7fffff00` before reading the level:
 
 ```text
-level = record >> 8 & 0xffffff
+level = record >> 8 & 0x7fffff
 level == 0              -> below range
 dBFS  = 20 × log10(level / 0x800000)
 over  = record & 0x0f
@@ -1408,7 +1407,7 @@ S/PDIF loop with 1, 2, 4, 8 and 12 full-scale samples per 48-sample
 period read `0x01`, `0x02`, `0x04`, `0x08` and `0x0c`; repeating the
 widths at a 96-sample period gave the same low nibbles.  The low nibble
 saturates at 15.  The upper nibble is a status/overflow field; its packing
-is not yet clear.  The 24-bit level saturates at `0x7fffff`, and the over
+is not yet clear.  The level saturates at `0x7fffff`, and the over
 LED uses the low-nibble count against the global **Full scale samples for
 OVR** preference.  The `0x00001fff` no-update sentinel has a level below
 the meter's floor and is no data.
@@ -1463,7 +1462,7 @@ post-fader: the header and RMS-page output RMS words follow the row's
    verified in that mode; the RMS-then-peak pair order is verified live
    in the PC mode `INT` transport and is carried by the same DSP firmware.
    The device-side anchor that makes a positional first-page-RMS
-   read hold in AP mode is not decoded.
+   read hold in AP mode is unknown.
 3. Full inventory of the header's status-slot values and of the RMS
    banks' slot-internal engine fields.  These fields drift within a
    session and do not track the input signal under first-difference

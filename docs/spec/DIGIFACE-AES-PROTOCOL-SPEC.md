@@ -1,0 +1,153 @@
+# Digiface AES protocol specification
+
+Support status: experimental.
+
+This document defines the Digiface AES (TotalMix FX product `0x26`)
+control protocol.
+The Digiface AES uses the USBH19 model class.
+[`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
+defines the class laws (cell setter, flush word forms).
+This document states the Digiface AES differences.
+This product takes a dedicated input head with the shared output head,
+DSP loop and settings tail.
+
+## Contents
+
+- [1. Terms](#1-terms)
+- [2. Device model](#2-device-model)
+- [3. Channel model](#3-channel-model)
+- [4. Preamps](#4-preamps)
+- [5. Descriptor tables](#5-descriptor-tables)
+- [6. Flush law](#6-flush-law)
+- [7. Clock sources](#7-clock-sources)
+- [8. Metering](#8-metering)
+- [9. Open items](#9-open-items)
+
+## 1. Terms
+
+| Term | Shape | Definition |
+|---|---|---|
+| Product | TotalMix FX product code `0x26` | The Digiface AES model identity in TotalMix FX. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Capability word | word at model `+0xf68f0` | The class capability word. |
+
+## 2. Device model
+
+| Property | Value |
+|---|---|
+| USB product ID | `0x3f89` |
+| Host connection | USB |
+| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Capability word | `0x100000bc` (the class default, retained) |
+| Record arm | no |
+
+Record arm is no.
+Gate A passes: the capability word clears gate A.
+Gate B fails: product `0x26` receives no synthetic bit 35.
+Gate C fails: neither head carries a field-15 entry.
+The profile sets `record_arm: false`.
+
+## 3. Channel model
+
+Channel counts per family fall with the rate band.
+
+| Family | 1x | 2x | 4x |
+|---|---|---|---|
+| Input | 14 | 10 | 8 |
+| Playback | 16 | 12 | 10 |
+| Output | 16 | 12 | 10 |
+
+The profile carries the 1x counts (14 inputs, 8 output pairs,
+8 playback pairs).
+
+Factory input names:
+
+| Index | Name | Type |
+|---|---|---|
+| 0..1 | AES L, AES R | SPDIF |
+| 2..3 | SPDIF L, SPDIF R | SPDIF |
+| 4..5 | Mic 1, Mic 2 | Mic |
+| 6..13 | ADAT 1..ADAT 8 | ADAT |
+
+Factory output and playback pairs, in order:
+AES L/R, SPDIF L/R, AN 1/2, Phones L/R,
+ADAT 1/2, ADAT 3/4, ADAT 5/6, ADAT 7/8.
+
+## 4. Preamps
+
+| Input | Gain range | Step | Phantom | Instrument |
+|---|---|---|---|---|
+| 4..5 | 0..75 dB | 1 dB | yes | no |
+
+All other inputs carry the default range-law values and no preamp rows.
+The profile carries rows on inputs 4..5 only.
+
+Operation masks at version 1000:
+
+| Family | Channels | Mask |
+|---|---|---|
+| Input | 4..5 | `0x8200928` |
+| Input | all other | `0x100` |
+| Playback | all | 0 |
+| Output | 4..5 | `0x90100` |
+| Output | 6 | `0x100100` |
+| Output | 7 | `0x100` |
+| Output | all other | `0x80100` |
+
+## 5. Descriptor tables
+
+Entries are `(field, register, factor)`.
+Input descriptors at model `+0xb8f0`, output at `+0xf608`,
+settings at `+0x11494`.
+
+Input head (dedicated, 9 entries):
+`0x02→0x00 ×1.0`, `0x00→0x01 ×1.0`, `0x08→0x02 ×1.0`,
+`0x07→0x03 ×1.0`, `0x05→0x04 ×10.0`, `0x14→0x05 ×1.0`,
+`0x0d→0x06 ×1.0`, `0x06→0x07 ×1.0`, `0x0e→0x08 ×1.0`.
+
+Output head (shared tail, 4 entries):
+`0x02→0x02 ×1.0`, `0x00→0x03 ×1.0`, `0x07→0x04 ×1.0`, `0x04→0x05 ×1.0`.
+
+DSP loop (shared tail, 15 entries, both families), registers `0x10..0x14`
+and `0x20..0x2b`:
+Fields in order: `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e,
+0x1c, 0x1d, 0x23, 0x21, 0x1f, 0x20`.
+Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20`, else 1.0.
+
+Settings tail (shared, 5 entries):
+`0x22→0x3001 ×1.0`, `0x01→0x3003 ×1.0`, `0x1b→0x3004 ×10.0`,
+`0x1a→0x3005 ×1.0`, `0x1f→0x3006 ×10.0`.
+
+The dedicated head carries field `0x14` at register `0x05`.
+The dedicated head carries no field `0x0b`, `0x0f`, `0x10` or `0x04`.
+No output-DSP block applies.
+No fixed float writes apply.
+
+## 6. Flush law
+
+The flush word forms of
+[`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §6
+apply.
+The playback-cell block and the tail replay are products `0x25`/`0x2b` only.
+The channels-<4 gate for fields 6 and `0x0e` does not apply to this product.
+
+## 7. Clock sources
+
+The clock list for this product is unknown.
+No clock table is assigned to this product.
+The profile lists Internal only.
+Clock sources are open item 1.
+
+## 8. Metering
+
+The macOS driver geometry for this product is 5 pages of 248 bytes.
+The control interface is 1.
+The profile carries no meter layout (`MeterLayout::None`).
+The page contents and slot map are open items.
+
+## 9. Open items
+
+1. Clock-source list and wire encodings.
+2. Meter page layout (slot map and scaling).
+3. Windows driver model code and handler bodies for this product.
+4. Reference-level codes and groups for this product.
