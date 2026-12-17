@@ -125,7 +125,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     playback_ops: PLAYBACK_OPS,
     output_ops: OUTPUT_OPS,
     globals: GLOBALS,
-    clock_sources: &["Internal", "SPDIF Coaxial", "AES", "Optical", "Word Clock"],
+    clock_sources: &["Internal", "Word Clock", "SPDIF In", "AES In", "Optical In"],
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,

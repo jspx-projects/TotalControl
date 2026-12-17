@@ -65,6 +65,10 @@ The new-model profiles carry decoded 1x channel counts.
 Their factory channel names are decoded from the TotalMix FX name tables.
 Their preamp gain ranges on the profiled rows are decoded from the
 TotalMix FX range law (`FUN_14005dc90`).
+The UCX II clock-source list is decoded from the USB Settings clock
+table for USB product `0x3f82`.
+The product ID comes from the installed Windows driver configuration
+(`fireface_usb.inf` 1.2.77).
 Their meter layouts are none.
 Their operation sets remain provisional.
 The capability-mask decode supplies per-channel masks.
