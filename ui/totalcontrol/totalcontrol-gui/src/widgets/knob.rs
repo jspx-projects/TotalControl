@@ -591,7 +591,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // arc below don't need their own dragging-only color flip to stay
             // readable — one visual state to reason about, not two.
             const DRAG_LIGHTEN: f32 = 0.24;
-            const HOVER_LIGHTEN: f32 = 0.16;
+            const HOVER_LIGHTEN: f32 = 0.08;
             let face_color = if state.dragging {
                 theme::blend(theme::knob_face(), Color::WHITE, DRAG_LIGHTEN)
             } else if state.hover != HoverTarget::None {
@@ -604,7 +604,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // ring swamped the value arc drawn on it (the default
             // arc colour is white itself).
             let border_color = if self.interactive && state.hover != HoverTarget::None {
-                theme::blend(theme::knob_border(), theme::text_sec(), 0.35)
+                theme::blend(theme::knob_border(), theme::text_sec(), 0.18)
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };

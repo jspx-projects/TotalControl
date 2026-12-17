@@ -880,6 +880,8 @@ Wheel over the strip dB readout adjusts nothing.
 The readout is display only.
 A drag whose release was lost clears itself when no input arrives
 for over 400 ms and the pointer is gone from the widget.
+Hovering over a fader track brightens its cap slightly.
+The hover brightening is below the drag-lit cap colour.
 Wheel input during a stuck drag moves the cap with the wheel.
 The recovery applies to faders, the pitch slider and matrix cells.
 The horizontal scrollbar appears only when the mixer body is wider
