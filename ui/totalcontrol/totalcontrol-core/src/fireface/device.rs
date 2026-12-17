@@ -734,6 +734,14 @@ pub struct ReadableState {
     pub clock_source: String,
     pub optical_out_spdif: bool,
     pub spdif_professional: bool,
+    /// UC word-clock termination (options bit 0).
+    pub word_clock_termination: bool,
+    /// UC word-clock single speed (options bit 6).
+    pub word_clock_single_speed: bool,
+    /// UC reference codes from `0x17` bits 6–11.
+    pub line_out_ref: u16,
+    pub line_in_ref: u16,
+    pub phones_ref: u16,
     pub phantom: [bool; 2],
     pub pad: [bool; 2],
     pub instrument: [bool; 2],
@@ -750,6 +758,74 @@ pub struct ReadableState {
 }
 
 impl ReadableState {
+    /// UC startup-dialog differences: the document-carried device
+    /// settings only — the `0x17` switches and references. The `0x10`
+    /// options fields (clock, optical, S/PDIF, word clock) are
+    /// device-owned, never carried in TCS-state, and are reconciled by
+    /// the open-time read-back instead of a choice. Gain and output
+    /// levels are live-only events, excluded likewise. `0x17` bits
+    /// 12–15 are unknown device settings: never compared.
+    pub fn uc_device_setting_differences(&self, scene: &Scene) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.ucx {
+            return out;
+        }
+        for i in 0..2 {
+            if let Some(input) = scene.inputs.get(i) {
+                if self.phantom[i] != input.phantom {
+                    out.push(format!(
+                        "AN{} 48 V: device {}, TotalControl {}",
+                        i + 1,
+                        self.phantom[i],
+                        input.phantom
+                    ));
+                }
+            }
+        }
+        for (slot, i) in (2..4).enumerate() {
+            if let Some(input) = scene.inputs.get(i) {
+                if self.pad[slot] != input.pad {
+                    out.push(format!(
+                        "AN{} PAD: device {}, TotalControl {}",
+                        i + 1,
+                        self.pad[slot],
+                        input.pad
+                    ));
+                }
+                if self.instrument[slot] != input.instrument {
+                    out.push(format!(
+                        "AN{} Inst: device {}, TotalControl {}",
+                        i + 1,
+                        self.instrument[slot],
+                        input.instrument
+                    ));
+                }
+            }
+        }
+        if self.line_out_ref != scene.settings.line_out_ref {
+            out.push(format!(
+                "Line Out reference: device {}, TotalControl {}",
+                line_out_ref_name(self.line_out_ref),
+                line_out_ref_name(scene.settings.line_out_ref)
+            ));
+        }
+        if self.line_in_ref != scene.settings.line_in_ref {
+            out.push(format!(
+                "Line In reference: device {}, TotalControl {}",
+                line_in_ref_name(self.line_in_ref),
+                line_in_ref_name(scene.settings.line_in_ref)
+            ));
+        }
+        if self.phones_ref != scene.settings.phones_ref {
+            out.push(format!(
+                "Phones reference: device {}, TotalControl {}",
+                phones_ref_name(self.phones_ref),
+                phones_ref_name(scene.settings.phones_ref)
+            ));
+        }
+        out
+    }
+
     /// Parameters whose readable device value differs from `scene`.
     pub fn differences(&self, scene: &Scene) -> Vec<String> {
         let mut out = Vec::new();
@@ -790,38 +866,7 @@ impl ReadableState {
                     }
                 ));
             }
-            for i in 0..2 {
-                if let Some(input) = scene.inputs.get(i) {
-                    if self.phantom[i] != input.phantom {
-                        out.push(format!(
-                            "AN{} 48 V: device {}, TotalControl {}",
-                            i + 1,
-                            self.phantom[i],
-                            input.phantom
-                        ));
-                    }
-                }
-            }
-            for (slot, i) in (2..4).enumerate() {
-                if let Some(input) = scene.inputs.get(i) {
-                    if self.pad[slot] != input.pad {
-                        out.push(format!(
-                            "AN{} PAD: device {}, TotalControl {}",
-                            i + 1,
-                            self.pad[slot],
-                            input.pad
-                        ));
-                    }
-                    if self.instrument[slot] != input.instrument {
-                        out.push(format!(
-                            "AN{} Inst: device {}, TotalControl {}",
-                            i + 1,
-                            self.instrument[slot],
-                            input.instrument
-                        ));
-                    }
-                }
-            }
+            out.extend(self.uc_device_setting_differences(scene));
         }
         if !self.ucx || self.dump_ready {
             for &(idx, gain) in &self.input_gain {
@@ -935,6 +980,33 @@ impl ReadableState {
             }
         }
         out
+    }
+}
+
+fn line_out_ref_name(code: u16) -> String {
+    match code {
+        1 => "-10 dBV".into(),
+        2 => "Hi Gain".into(),
+        3 => "+4 dBu".into(),
+        other => format!("code {other}"),
+    }
+}
+
+fn line_in_ref_name(code: u16) -> String {
+    match code {
+        0 => "Lo Gain".into(),
+        1 => "+4 dBu".into(),
+        3 => "-10 dBV".into(),
+        other => format!("code {other}"),
+    }
+}
+
+fn phones_ref_name(code: u16) -> String {
+    match code {
+        1 => "Hi Gain".into(),
+        2 => "-10 dBV".into(),
+        3 => "+4 dBu".into(),
+        other => format!("code {other}"),
     }
 }
 
@@ -2957,33 +3029,56 @@ impl Fireface {
     /// volumes have no on-demand readback; this is the one parameter block
     /// that can be recovered before applying the host state.
     fn read_uc_levels(&mut self) {
-        if let Ok(d) = self.vendor_in(protocol::req::LEVELS, 0, 0, 4) {
-            if d.len() >= 4 {
-                self.apply_uc_levels(u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
-            }
+        let _ = self.read_uc_levels_strict();
+    }
+
+    fn read_uc_levels_strict(&mut self) -> Result<(), Error> {
+        let d = self.vendor_in(protocol::req::LEVELS, 0, 0, 4)?;
+        if d.len() < 4 {
+            return Err(Error::Io(std::io::Error::other(
+                "short 0x17 read while reading the UC switches and references",
+            )));
         }
+        self.apply_uc_levels(u32::from_le_bytes([d[0], d[1], d[2], d[3]]));
+        Ok(())
+    }
+
+    /// Re-read the UC device-settings group (`0x17` + `0x10`) and return
+    /// it as a readable snapshot. A short or failed read is an error:
+    /// callers must not compare or seed from partial settings.
+    pub fn refresh_uc_device_settings(&mut self) -> Result<ReadableState, Error> {
+        self.read_uc_levels_strict()?;
+        self.read_uc_settings_strict()?;
+        Ok(self.readable_state().unwrap_or_default())
     }
 
     /// Read the UC settings register at open.  Only the bits that map to
     /// `DeviceSettings` are applied; the host scene is written afterwards.
     fn read_uc_settings(&mut self) {
-        if let Ok(d) = self.vendor_in(protocol::req::SETTINGS, 0, 0, 4) {
-            if d.len() >= 2 {
-                let v = u16::from_le_bytes([d[0], d[1]]);
-                self.settings.clock_source = match (v >> 1) & 7 {
-                    0 => "Internal",
-                    1 => "SPDIF Coaxial",
-                    2 => "Optical",
-                    3 => "Word Clock",
-                    _ => "LTC",
-                }
-                .to_string();
-                self.settings.spdif_professional = v & 0x0080 != 0;
-                self.settings.optical_out_spdif = v & 0x0400 != 0;
-                self.settings.word_clock_single_speed = v & 0x0040 != 0;
-                self.settings.word_clock_termination = v & 0x0001 != 0;
-            }
+        let _ = self.read_uc_settings_strict();
+    }
+
+    fn read_uc_settings_strict(&mut self) -> Result<(), Error> {
+        let d = self.vendor_in(protocol::req::SETTINGS, 0, 0, 4)?;
+        if d.len() < 2 {
+            return Err(Error::Io(std::io::Error::other(
+                "short 0x10 read while reading the UC settings",
+            )));
         }
+        let v = u16::from_le_bytes([d[0], d[1]]);
+        self.settings.clock_source = match (v >> 1) & 7 {
+            0 => "Internal",
+            1 => "SPDIF Coaxial",
+            2 => "Optical",
+            3 => "Word Clock",
+            _ => "LTC",
+        }
+        .to_string();
+        self.settings.spdif_professional = v & 0x0080 != 0;
+        self.settings.optical_out_spdif = v & 0x0400 != 0;
+        self.settings.word_clock_single_speed = v & 0x0040 != 0;
+        self.settings.word_clock_termination = v & 0x0001 != 0;
+        Ok(())
     }
 
     /// The UCX options word read form (`0x10` in) returns the options under
@@ -4420,6 +4515,11 @@ impl Fireface {
             clock_source: self.settings.clock_source.clone(),
             optical_out_spdif: self.settings.optical_out_spdif,
             spdif_professional: self.settings.spdif_professional,
+            word_clock_termination: self.settings.word_clock_termination,
+            word_clock_single_speed: self.settings.word_clock_single_speed,
+            line_out_ref: self.settings.line_out_ref,
+            line_in_ref: self.settings.line_in_ref,
+            phones_ref: self.settings.phones_ref,
             phantom: [
                 self.inputs.first().map(|i| i.phantom).unwrap_or(false),
                 self.inputs.get(1).map(|i| i.phantom).unwrap_or(false),
@@ -9497,6 +9597,13 @@ impl RmeDevice for Fireface {
         Ok(())
     }
 
+    fn readable_uc_device_settings(&mut self) -> Result<Option<ReadableState>, Error> {
+        if !self.is_uc() {
+            return Ok(None);
+        }
+        self.refresh_uc_device_settings().map(Some)
+    }
+
     fn capture_scene(&self) -> Scene {
         let mut settings = self.settings.clone();
         settings.dim = self.settings.dim;
@@ -12303,6 +12410,32 @@ mod tests {
             "dry-run scene load wrote device words"
         );
         assert!((dev.outputs()[0].volume - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn uc_device_setting_differences_cover_switches_and_refs_not_gains() {
+        let (dev, _writes) = open(Model::Uc);
+        let scene = dev.capture_scene();
+        let mut state = ReadableState {
+            ucx: false,
+            clock_source: "Optical".into(),
+            word_clock_termination: !scene.settings.word_clock_termination,
+            line_out_ref: (scene.settings.line_out_ref + 1) % 4,
+            line_in_ref: (scene.settings.line_in_ref + 1) % 4,
+            phones_ref: (scene.settings.phones_ref + 1) % 4,
+            phantom: [!scene.inputs[0].phantom, false],
+            ..Default::default()
+        };
+        state.input_gain.push((0, 30));
+        let diffs = state.uc_device_setting_differences(&scene);
+        let joined = diffs.join("\n");
+        assert!(joined.contains("48 V"), "{joined}");
+        assert!(joined.contains("Line Out reference"), "{joined}");
+        assert!(joined.contains("Line In reference"), "{joined}");
+        assert!(joined.contains("Phones reference"), "{joined}");
+        assert!(!joined.contains("Clock source"), "{joined}");
+        assert!(!joined.contains("Word clock"), "{joined}");
+        assert!(!joined.contains("gain"), "{joined}");
     }
 
     #[test]
