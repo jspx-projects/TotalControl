@@ -128,11 +128,7 @@ mod tests {
 
     #[test]
     fn output_volume_is_a_device_readback() {
-        for id in [
-            ProfileId::UcPc,
-            ProfileId::UcxIf0,
-            ProfileId::BabyfaceClassic,
-        ] {
+        for id in [ProfileId::UcPc, ProfileId::UcxIf0] {
             let p = profile(id);
             assert_eq!(
                 p.output_op(Operation::Volume),
@@ -141,6 +137,14 @@ mod tests {
                 id.label()
             );
         }
+        // The Babyface-classic has no output readback: the host model
+        // holds the masters, like its input gains.
+        let bf = profile(ProfileId::BabyfaceClassic);
+        assert_eq!(bf.output_op(Operation::Volume), ReadPolicy::Host);
+        assert_eq!(bf.input_op(Operation::Gain), ReadPolicy::Host);
+        assert!(!bf.globals.contains(crate::profile::GlobalControl::ClockSource));
+        assert!(bf.clock_sources.is_empty());
+        assert!(bf.meters.playback);
     }
 
     #[test]

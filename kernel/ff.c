@@ -1030,9 +1030,8 @@ static const struct ff_device_desc ff_devices[] = {
 		/* ISO audio, MIDI and the IF1 0x85 DSP meter read-back.  The
 		 * IF1 bulk OUT 0x0a carries EQ blocks and is not exposed yet;
 		 * the roles of interfaces 3 (0x09/0x88) and 4 (0x8b) are not
-		 * mapped.  The meter packet length is not known, so the URB
-		 * takes a full 512-byte bulk packet and passes the actual
-		 * length on. */
+		 * mapped.  The meter packet is 456 bytes in a 512-byte URB
+		 * buffer; the actual length is passed on. */
 		.vendor = FF_VENDOR_RME,
 		.product = FF_PRODUCT_ID_E,
 		.iface = 0,

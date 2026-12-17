@@ -40,8 +40,8 @@ implemented by `snd-fireface-uc` and the `BabyfaceClassic` backend.
 The ALSA card ID stays within the 15-character card-ID limit. The longer
 `Babyface-classic` name is used for the card and PCM names.
 
-Input and playback parameters have no device readback.
-Output Volume is the one parameter with a device-readback flag.
+Input, playback and output parameters have no device readback.
+The host model holds every mic gain, output master and mixer cell.
 Mixer cells have no wire readback.
 The kernel exposes the transport and raw EP0 vendor requests.
 TotalControl owns the mixer model and writes it through the hwdep node.
@@ -54,6 +54,8 @@ TotalControl owns the mixer model and writes it through the hwdep node.
 | 1 | `0x85` IN | bulk | DSP meter packets (§5) |
 | 1 | `0x0a` OUT | bulk | DSP EQ blocks; not used by the kernel |
 | 2 | `0x07` OUT, `0x86` IN | bulk | USB-MIDI |
+| 3 | `0x09` OUT, `0x88` IN | bulk | role not mapped |
+| 4 | `0x8b` IN | bulk | role not mapped |
 
 The audio interface uses the UCX packet format and the UCX stream open/close
 words. The alternate settings are:
@@ -68,21 +70,27 @@ At 2× and 4× the USB packet carries fewer words than the ALSA stream. The
 kernel maps the words that are present and leaves the remaining ALSA channels
 silent, so the logical channel count stays constant across rates.
 
-The ISO header is the UCX layout
-([`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md) §12.1):
-bits 0..4 frame count, bits 5..17 position, bits 18..31 phase. At 1x the
-position is a 13-bit counter wrapping at 8192. The phase is a 14-bit
-480 MHz-tick accumulator with modulus 480000000/rate. The position mask and
-ring modulus are the UCX values; only the word counts differ. The
-position-counter width at 2x/4x is an open item as on the UCX. OUT frames
-use the UCX per-frame lead-word format.
+The ISO header uses the kernel AP-mode layout (`ff_iso_layouts` in
+`kernel/ff.c`): bits 0..4 frame count; position at bits 5..17 at 1x
+(13-bit, modulus 8192), bits 5..18 at 2x (14-bit, modulus 16384) and
+bits 5..19 at 4x (15-bit, modulus 32768); phase fixed at bits 21..31
+(11-bit) at every band. The phase value wraps at 60000000/rate: a
+60 MHz tick, so phase/tps is band-independent. OUT frames use the UCX
+per-frame lead-word format.
+
+Open item: the 2x/4x position widening is the kernel layout. Hardware
+verification of the raw header at 2x and 4x is outstanding.
 
 ### 2.1 MIDI
 
 Interface 2 carries one logical MIDI port on bulk OUT `0x07` and bulk IN
-`0x86` (one MIDI in and one MIDI out on the breakout cable). The port count
-comes from the device profile; the normal-mode interface class and jack
-descriptors are not captured. The driver exposes one ALSA rawmidi device.
+`0x86` (one MIDI in and one MIDI out on the breakout cable). The kernel
+takes the port count from the device descriptor when one is present,
+capped at two ports, and falls back to one port without a descriptor.
+The driver exposes one ALSA rawmidi device per port.
+
+Open item: the normal-mode interface class and jack descriptors are not
+captured.
 
 The unit has no stand-alone MIDI control: its stand-alone mode is a
 fixed-routing AD/DA converter mode. In class-compliant mode (firmware 200 and
@@ -111,6 +119,10 @@ bus.
 The kernel does not create ALSA mixer controls. Mixer writes are EP0 vendor
 requests sent through the hwdep vendor ioctl.
 
+The hwdep ENVELOPE ioctl reports the wire channel counts of the rate
+band (capture 12/8/6 and playback 14/10/8 at 1x/2x/4x). The ALSA
+logical counts stay 12 capture and 14 playback at every rate.
+
 ## 4. EP0 requests
 
 The control writes in this section use `bmRequestType 0x40` with no data
@@ -122,20 +134,31 @@ stage.
 | `0x12` | OUT | Matrix crosspoints and output masters (§10) |
 | `0x13` | OUT | Playback mute mask |
 | `0x14` | OUT | Playback unmute mask |
-| `0x16` | OUT | Channel initialization |
-| `0x17` | OUT | Settings/level word flush (48 V here, §11); IN `0x19` is the readiness poll |
+| `0x16` | OUT | Channel initialization (the Linux kernel sends none for this device, §4.1) |
+| `0x17` | OUT | Settings word flush (48 V here, §11) |
 | `0x19` | IN | Readiness poll; model-1 rate readback (flag set) |
 | `0x1a` | OUT | Mic-gain flush (§11) |
 | `0x1b` | OUT | DDS rate words (four, one per base-rate family) |
-| `0x1c` | OUT | Clock source |
+| `0x1c` | IN / OUT | IN: firmware revision. OUT: clock source (encoding unconfirmed, §11) |
 | `0x1d` | OUT | Stream start word |
 | `0x20` | OUT | Global enable |
 
+The kernel originates the stream words, the mute masks, the rate-family
+word and the DDS word. The backend originates `0x12`, `0x17` and `0x1a`
+through the vendor ioctl. The kernel never originates a `0x1c` OUT word.
+
+The flash guard is set for this device (`FF_TCAP_FLASH_GUARD`). Vendor-ioctl
+OUT requests `0x18` and `0x19` are refused with `EPERM`.
+
 ### 4.1 Initialization
 
-The driver sends 18 channel-initialization slot pairs with request `0x16`,
-then `0x10` `wValue 0x0800` / `wIndex 0xb800`, then `0x20` `wValue 0x0001` /
-`wIndex 0x0000`.
+The kernel sends `0x10` `wValue 0x0800` / `wIndex 0xb800`, then `0x20`
+`wValue 0x0001` / `wIndex 0x0000`. The device descriptor carries no
+channel-init table, so the kernel sends no `0x16` slot pairs for this
+device.
+
+Open item: whether the unit requires `0x16` channel-initialization slot
+pairs at native init, and their contents.
 
 ### 4.2 Rate
 
@@ -152,8 +175,13 @@ The Windows driver additionally writes a DDS quad (request `0x1b`), the
 clock source (request `0x1c`), and a combined options+family word
 (request `0x10`, mask `0x5ff`).
 It reads the rate back with request `0x19` IN for driver model 1.
-The Linux driver writes no separate rate commit word for the isochronous
-transport. It follows the host stream rate.
+
+The Linux kernel writes the DDS word (request `0x1b`, the active
+family's word) and the rate-family word (request `0x10`, `wIndex
+0x0030`) on every engine start and resume, and on the idle-rate ioctl.
+It writes no clock-source word and no combined `0x5ff` word.
+Userspace `0x1b` writes are clamped to the active family's band
+ceiling.
 
 ### 4.3 Stream start and stop
 
@@ -164,6 +192,10 @@ Stream start sends:
 3. `0x14` with the playback unmute mask.
 
 Stream stop sends `0x13` with the playback mute mask.
+
+The kernel also mutes at probe time. At engine start it mutes again
+before the first stable delivery (the prefill gate) and unmutes once
+delivery is stable. It repeats the stop mute after stream stop.
 
 ### 4.4 Playback mute mask
 
@@ -205,10 +237,20 @@ power dBFS = 10 · log10(power / 2^55)
 The kernel meter buffer is 512 bytes; each event carries the actual packet
 length.
 
+A raw value of 31 or below marks the channel below range. The backend
+decodes such a value as silence, for peak and power alike. The backend
+exposes power as RMS (`sqrt(power / 2^55)`) and peak as `peak / 2^27`,
+with no over flag. It exposes the 12 matrix playback channels and the
+12 DSP outputs; the reverb-return playback slots and the FX-send output
+slots have no backend meters.
+
 ## 6. hwdep ABI
 
-The device reports model value `3` (`FF_MODEL_BABYFACE_CLASSIC`) in the
-hwdep INFO block. The transport is isochronous (`FF_XPORT_ISO`).
+The hwdep INFO block carries no model field. The backend selects this
+device by the USB product ID in INFO (`0x3fc7`); the kernel maps that
+product ID to the device entry. The transport is isochronous
+(`FF_XPORT_ISO`). INFO also reports caps, rate, firmware, card, vendor,
+product, bcd and serial.
 
 | Field | Value |
 |---|---|
@@ -224,7 +266,8 @@ hwdep INFO block. The transport is isochronous (`FF_XPORT_ISO`).
 
 `inputs` and `channels` include the two FX-send capture channels. `outputs` and
 `playback` include the two host-reverb returns. The hwdep node exposes the
-vendor-request ioctl, the meter event queue and the transport counters.
+vendor-request ioctl, the meter event queue, the transport counters, and
+the ENVELOPE, SET_RATE, SNAPSHOT and DIAGNOSTICS ioctls.
 
 `matrix_sources` 26 is the ALSA-logical count (12 capture + 14 playback).
 The TotalMix FX DSP matrix source total at 1x is 22 (10 inputs + 12 playback).
@@ -244,18 +287,22 @@ The two numbers belong to different domains.
 | ALSA mixer controls | no |
 | Raw EP0 vendor requests through hwdep | yes |
 | Matrix pair routing, faders, mute, solo | yes |
+| Channel trim | yes (host-side, folded into every send) |
 | Per-cell mono matrix | no |
 | Mic gain, 6–60 dB in 3 dB steps | inputs 1/2 |
 | 48 V | inputs 1/2 |
 | PAD, Inst, Level, AutoSet | no |
-| Phase, output balance, stereo split | no |
+| Phase | no |
+| Output balance | yes (host-derived from the output masters; no register) |
+| Stereo split | no |
 | Loopback | no |
 | EQ, Low Cut, dynamics, AutoLevel, FX | no |
 | Dim, Mono, Speaker B, Cue | no |
-| Clock source | yes (Internal, ADAT In, SPDIF In) |
+| Clock source | no (encoding unconfirmed, §11) |
 
 The kernel does not interpret mixer, preamp or scene writes. They are raw EP0
-requests from userspace.
+requests from userspace. The flash guard refuses vendor-ioctl OUT requests
+`0x18` and `0x19` (§4).
 
 ## 8. Code map
 
@@ -294,18 +341,8 @@ Request `0x12` writes one matrix crosspoint or one output master.
 
 | Target | Address |
 |---|---|
-| crosspoint `src` → output `out` | `24 · out + src` (backend address; see note) |
+| crosspoint `src` → output `out` | `24 · out + src` (backend address; see Open items) |
 | output master `out` | `0x3e0 + out` |
-
-The crosspoint stride is unresolved.
-Three formulas exist.
-The backend ships `24 · out + src`.
-The address map lists `36 · out + src` for "Fireface UC; Babyface".
-The Windows driver packer for model 1 transforms its logical index with
-divisor `0x12`, pair stride 24 and odd-block bonus 10.
-The TotalMix FX device-object packing of `(src, family, dest, level)`
-into the driver dword is unknown.
-Indexing inside the 36-slot request-`0x12` table is an open item.
 
 | `src` | Source |
 |---|---|
@@ -320,11 +357,16 @@ wValue = level >> 2
 wIndex = ((level & 3) << 14) | address
 ```
 
+The backend clamps the linear gain to 0..2 (+6 dB) before encoding.
+
 The unit powers up with no playback routed. The backend writes nothing when
 it opens the device. The first full write covers the whole matrix, all output
 masters, both mic gains and both 48 V bits. It happens when the saved scene is
 applied, or when metering starts if there is no saved scene. If a saved scene
 cannot be applied, the backend writes a silent model instead of a default mix.
+If a matrix write fails during a sync, the backend stops that sync and
+writes no preamp values in it. The preamp writes run on the next sync
+whose matrix writes succeed.
 The saved scene includes 48 V, so a scene saved with 48 V on switches it on at
 connect.
 
@@ -344,6 +386,17 @@ Loopback is not a Babyface capability.
 The loopback request `0x15` row in the address map is UC-only.
 The backend exposes no loopback operation for this model.
 
+### Open items
+
+- Crosspoint stride: three formulas exist. The backend ships
+  `24 · out + src`. The address map lists `36 · out + src` for
+  "Fireface UC; Babyface". The Windows driver packer for model 1
+  transforms its logical index with divisor `0x12`, pair stride 24 and
+  odd-block bonus 10.
+- The TotalMix FX device-object packing of `(src, family, dest, level)`
+  into the driver dword is unknown.
+- Indexing inside the 36-slot request-`0x12` table is unresolved.
+
 ## 11. Preamps and settings
 
 | Control | Request | `wValue` | `wIndex` |
@@ -352,25 +405,36 @@ The backend exposes no loopback operation for this model.
 | 48 V | `0x17` | bit mask to set | bit mask to change |
 
 - Mic gain: `gain dB = 6 + 3 · wValue`, 6..60 dB. The unit has no gain
-  readback. The backend snaps the model to the 3 dB grid and writes the gain
-  at the first full write and on every change.
+  readback. The backend snaps the model to the 3 dB grid on every path
+  that can change it (setters, scene apply, polled direct edits) and
+  writes the gain at the first full write and on every change.
 - 48 V: bit 0 = AN1, bit 1 = AN2. The register is write-only. The backend
   writes one bit at a time with the matching mask, so the other bits are
   unchanged, at the first full write and on every change.
-- Sample rate: set by the host stream. The Linux backend writes no rate
-  request and shows the rate from the hwdep INFO block.
+- Trim: host-side, -65..0 dB. It folds into every send of the channel
+  (§10). There is no trim register.
+- Sample rate: set by the host stream. The running-stream backend path
+  writes no rate word and shows the rate from the hwdep INFO block,
+  re-read on poll. The model never stores a requested rate the driver
+  is not running. The idle-rate write goes through the hwdep SET_RATE
+  ioctl; the kernel then writes the DDS and family words (§4.2).
   The Windows driver writes the DDS `0x1b` + clock `0x1c` + family `0x10`
   words in its rate path (§4.2).
-- Clock source: yes. The profile lists Internal, ADAT In, SPDIF In.
+- Clock source: not exposed. The backend returns an error and the
+  profile lists no clock sources.
+
+Open item: the clock-source OUT request and encoding are unconfirmed.
+The UCX settings-register clock field (mask `0x0006`) is not shown to
+apply on this device and must not be assumed.
 - Controls the backend does not implement (Dim, Mono, Speaker B, Cue,
   EQ and others) return an error.
 
 ## 12. State ownership
 
-Input and playback parameters have no device readback.
-Output Volume carries a device-readback flag.
+Input, playback and output parameters have no device readback.
+Output Volume is served from the host model like every other parameter.
 The host owns the mix: the scene model holds
 every fader, pan, mute, solo and master, and the backend sends only the `0x12`
 addresses whose level changed since the last write.
-The cell setter suppresses unchanged writes via a cache compare and
-respects the gate word at model `+0xf7b1c`.
+The same diff rule covers mic gain and 48 V.
+A forced full write clears the sent caches and re-sends the whole model.

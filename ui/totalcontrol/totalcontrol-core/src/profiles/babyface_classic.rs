@@ -59,7 +59,7 @@ const INPUT_OPS: OperationSet = OperationSet::new(
         Operation::Gain,
         Operation::Phantom,
     ],
-    &[Operation::Gain],
+    &[],
 );
 
 const PLAYBACK_OPS: OperationSet = OperationSet::new(
@@ -81,13 +81,10 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
         Operation::Mute,
         Operation::Name,
     ],
-    &[Operation::Volume],
-);
-
-const GLOBALS: GlobalSet = GlobalSet::new(
-    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
     &[],
 );
+
+const GLOBALS: GlobalSet = GlobalSet::new(&[GlobalControl::SampleRate], &[]);
 
 const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
@@ -119,7 +116,7 @@ const PREAMPS: &[PreampSpec] = &[
 const METERS: MeterSpec = MeterSpec {
     layout: MeterLayout::BabyfaceClassic,
     hardware: true,
-    playback: false,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "no-fx" };
@@ -141,7 +138,7 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     playback_ops: PLAYBACK_OPS,
     output_ops: OUTPUT_OPS,
     globals: GLOBALS,
-    clock_sources: &["Internal", "ADAT In", "SPDIF In"],
+    clock_sources: &[],
     preamps: PREAMPS,
     meters: METERS,
     layout: LAYOUT,
