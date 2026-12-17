@@ -824,6 +824,30 @@ pub mod ucx {
         })
     }
 
+    /// The output-block base byte of one internal pair in the state
+    /// dump: the DSP output channel base plus the pair's first DSP
+    /// output.  This is the block the stand-alone input-mix records
+    /// live in.
+    pub fn output_block(pair: usize) -> Option<u16> {
+        output_pair_dsp(pair).map(|dsp| OUTPUT_DSP_BASE as u16 + dsp as u16)
+    }
+
+    /// The level address of the stand-alone input-mix record for one
+    /// hardware input into one internal output pair.  The pan word is
+    /// the next address.  Inputs 0–7 sit at `0xa0 + 2n`, inputs 8–9 at
+    /// `0xc0 + 2(n−8)` and inputs 10–17 at `0xe0 + 2(n−10)` inside the
+    /// pair's output block.
+    pub fn input_mix_record_reg(pair: usize, input: usize) -> Option<u16> {
+        let block = output_block(pair)?;
+        let offset = match input {
+            0..=7 => 0xa0 + (input as u16) * 2,
+            8..=9 => 0xc0 + ((input - 8) as u16) * 2,
+            10..=17 => 0xe0 + ((input - 10) as u16) * 2,
+            _ => return None,
+        };
+        Some((block << 8) | offset)
+    }
+
     /// Map an IF1 input-gain state address (`0x0007`, `0x0107`,
     /// `0x0207`, `0x0307`) to the input index.
     pub fn input_gain_index(addr: u16) -> Option<usize> {

@@ -2668,9 +2668,16 @@ produces one item for each pair-wide difference, not one per side. The
 hardware-input mixer-send group is decoded from the same dump as a typed cell
 comparison. It is offered after the channel choice establishes the link, trim
 and No-Trim predicates.
-The Main Out and Speaker B assignments, the
+The Main Out and Speaker B assignments, the Speaker B switch, Dim, the
+output-mute enable, the Mono flag, the pair links, the reverb and echo
+blocks, the
 External Input and Talkback/Listenback sources, and the Mute FX flag are
-TCS-side and are not device differences. More than six differences are shown
+TCS-side and are not device differences. The pair links and the reverb and
+echo blocks take the unit value under both answers.
+Enter activates the default answer, the TotalControl settings.
+Escape dismissal leaves the default answer.
+One always-answer covers both dialogs.
+More than six differences are shown
 in a fixed-height scrollable list box instead of letting the dialog grow
 beyond the window. A long error is shown in a bounded scrollable box with its
 own copy action.

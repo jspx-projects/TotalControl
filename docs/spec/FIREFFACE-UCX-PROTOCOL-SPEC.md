@@ -438,6 +438,11 @@ Its live level word carries bit 2: `(tenths_db << 4) | 0x4`.  The bit is
 present for both linked and split sources.  The bit is absent on a linked
 destination.  The bit marks the mono cell in the live write form.  A split
 cell pan writes no device word in the live form.  The side is the pan.
+The split fader word updates the addressed side of the stand-alone
+input-mix record.  The word carries the stored send level with the
+destination trim applied.  The pair fader records update both members'
+stand-alone records.  The fader-record words carry stored levels.
+Mute- and solo-effective levels ride the matrix coefficients only.
 
 The stand-alone dump record uses a different split shape.  Bit 3 of the
 dump level word selects the split shape.  A split dump record carries two
@@ -1612,6 +1617,17 @@ covering the hardware inputs, hardware outputs, their stand-alone input-mix
 records and the global FX/monitor words.  The dump is not a live stream; it is
 a connect snapshot.
 
+The host treats a dump as complete when it carries over 1500 unique words
+and word `0x3d46`.
+An incomplete dump is not compared.
+An incomplete dump does not seed the model.
+In 25 repeated captures each complete dump carried exactly 1636 unique
+words.
+Word `0x3d46` was present in every complete capture.
+The only word that varied between captures was the volatile word `0x3f02`.
+The exact terminal rule of the upload is open.
+The position of the final word in the upload order is open.
+
 The table is the observed layout.  “Unknown” means the address is present but
 its meaning has not been confirmed.
 
@@ -1705,7 +1721,9 @@ Each output block carries 18 input records at the following addresses.  This
 is the unit's stand-alone input-mix record, not the live mixer matrix.  A live
 matrix write does not update it, and writing the record does not change the
 audio.  The live matrix is the `0x4000` register family, which the dump does
-not contain.
+not contain.  A direct write to a record address does not change the record
+the dump reports.
+The split fader word and the pair fader records update the record.
 
 | Input index | Record address |
 |---|---|

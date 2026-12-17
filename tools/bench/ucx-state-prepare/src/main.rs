@@ -12,10 +12,11 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use totalcontrol_core::fireface::device::dump_is_complete;
 use totalcontrol_core::fireface::{Fireface, Model, UcxDump};
 use totalcontrol_core::RmeDevice;
-use totalcontrol_server::backend::Backend;
-use totalcontrol_server::core_backend::CoreBackend;
+use totalcontrol::backend::Backend;
+use totalcontrol::core_backend::CoreBackend;
 
 fn raw(words: &HashMap<u16, u16>, addr: u16) -> String {
     words
@@ -86,20 +87,13 @@ fn capture(dev: &mut Fireface) -> HashMap<u16, u16> {
     dev.capture_state_dump(Duration::from_secs(4))
         .expect("state dump");
     let words = dev.state_words().clone();
-    if !dump_complete(&words) {
+    if !dump_is_complete(&words) {
         panic!(
             "incomplete state dump ({} words); refusing to report the prepared state",
             words.len()
         );
     }
     words
-}
-
-/// The capture heuristic the device uses for a complete upload: the end
-/// marker word is present and the upload carries a full word count. A
-/// partial dump must never be reported as the prepared state.
-fn dump_complete(words: &HashMap<u16, u16>) -> bool {
-    words.contains_key(&0x3d00) && words.len() > 1500
 }
 
 /// One validated spec step. Validation runs before the unit is opened, so
@@ -395,8 +389,8 @@ fn main() {
             let dst: u8 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(2);
             let level: f32 = args.get(5).and_then(|v| v.parse().ok()).unwrap_or(-12.0);
             backend.apply(&[(
-                totalcontrol_server::state_map::cell_key(src, dst, 0, 1),
-                totalcontrol_server::record::f32_value(level),
+                totalcontrol::state_map::cell_key(src, dst, 0, 1),
+                totalcontrol::record::f32_value(level),
             )]);
             backend.flush_writes().expect("flush probe write");
             let words = capture(backend.device_mut());
@@ -434,35 +428,35 @@ fn main() {
                 } => {
                     backend.apply(&[
                         (
-                            totalcontrol_server::state_map::cell_key(source, dest, 0, block),
-                            totalcontrol_server::record::f32_value(level),
+                            totalcontrol::state_map::cell_key(source, dest, 0, block),
+                            totalcontrol::record::f32_value(level),
                         ),
                         (
-                            totalcontrol_server::state_map::cell_key(source, dest, 1, block),
-                            totalcontrol_server::record::f32_value(pan),
+                            totalcontrol::state_map::cell_key(source, dest, 1, block),
+                            totalcontrol::record::f32_value(pan),
                         ),
                     ]);
                 }
                 Step::LinkInput { pair, on } => {
                     backend.apply(&[(
-                        totalcontrol_server::state_map::channel_key(
+                        totalcontrol::state_map::channel_key(
                             0,
                             (pair * 2) as u8,
                             0x0000,
                             0,
                         ),
-                        totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
+                        totalcontrol::record::f32_value(if on { 1.0 } else { 0.0 }),
                     )]);
                 }
                 Step::LinkOutput { pair, on } => {
                     backend.apply(&[(
-                        totalcontrol_server::state_map::channel_key(
+                        totalcontrol::state_map::channel_key(
                             2,
                             (pair * 2) as u8,
                             0x0000,
                             0,
                         ),
-                        totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
+                        totalcontrol::record::f32_value(if on { 1.0 } else { 0.0 }),
                     )]);
                 }
                 Step::SoloCell {
@@ -473,14 +467,14 @@ fn main() {
                 } => {
                     let flags = if on { 64.0 } else { 0.0 };
                     backend.apply(&[(
-                        totalcontrol_server::state_map::cell_key(source, dest, 2, block),
-                        totalcontrol_server::record::f32_value(flags),
+                        totalcontrol::state_map::cell_key(source, dest, 2, block),
+                        totalcontrol::record::f32_value(flags),
                     )]);
                 }
                 Step::MuteInput { channel, on } => {
                     backend.apply(&[(
-                        totalcontrol_server::state_map::channel_key(0, channel, 0x0002, 0),
-                        totalcontrol_server::record::f32_value(if on { 1.0 } else { 0.0 }),
+                        totalcontrol::state_map::channel_key(0, channel, 0x0002, 0),
+                        totalcontrol::record::f32_value(if on { 1.0 } else { 0.0 }),
                     )]);
                 }
                 Step::TrimInput { channel, db } => {
@@ -517,8 +511,8 @@ fn main() {
                 .expect("Phones Hi Gain");
         }
         "reverb_pre_delay_200" => {
-            let key = totalcontrol_server::serialize::block3_key(0x002e);
-            backend.apply(&[(key, totalcontrol_server::record::f32_value(200.0))]);
+            let key = totalcontrol::serialize::block3_key(0x002e);
+            backend.apply(&[(key, totalcontrol::record::f32_value(200.0))]);
         }
         "line_in_ref_58_0" => {
             backend
@@ -540,19 +534,19 @@ fn main() {
         }
         "eq_pair" => {
             let key = |channel: usize, property: u16| {
-                totalcontrol_server::state_map::channel_key(0, channel as u8, property, 0)
+                totalcontrol::state_map::channel_key(0, channel as u8, property, 0)
             };
-            backend.apply(&[(key(0, 0x0000), totalcontrol_server::record::f32_value(1.0))]);
+            backend.apply(&[(key(0, 0x0000), totalcontrol::record::f32_value(1.0))]);
             backend.apply(&[
-                (key(0, 0x0016), totalcontrol_server::record::f32_value(1.0)),
-                (key(0, 0x001b), totalcontrol_server::record::f32_value(6.0)),
-                (key(0, 0x0025), totalcontrol_server::record::f32_value(1.0)),
-                (key(0, 0x0029), totalcontrol_server::record::f32_value(3.0)),
+                (key(0, 0x0016), totalcontrol::record::f32_value(1.0)),
+                (key(0, 0x001b), totalcontrol::record::f32_value(6.0)),
+                (key(0, 0x0025), totalcontrol::record::f32_value(1.0)),
+                (key(0, 0x0029), totalcontrol::record::f32_value(3.0)),
             ]);
         }
         "record" => {
-            let key = totalcontrol_server::state_map::channel_key(0, 0, 0x000f, 0);
-            backend.apply(&[(key, totalcontrol_server::record::f32_value(1.0))]);
+            let key = totalcontrol::state_map::channel_key(0, 0, 0x000f, 0);
+            backend.apply(&[(key, totalcontrol::record::f32_value(1.0))]);
         }
         other => panic!("unknown case {other}"),
     }

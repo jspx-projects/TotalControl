@@ -1971,8 +1971,8 @@ assignments and the factory Main Out fallback. The fallback is display channel
 
 A muted input or playback has no device send. The stored cell keeps the saved
 send. The device receives no send write while the source is muted. The startup
-comparison does not compare a muted source's send record. Adoption does not
-overwrite the stored send from a muted record.
+comparison compares the stored send level. Mute and solo state do not enter
+the comparison. Adoption stores the record level like any other source.
 
 The served state follows the pair link. A linked pair serves the even base and
 hides the odd channel; the hidden odd channel carries only strip properties
@@ -2052,8 +2052,11 @@ balance from the records, then rebuild the cells through the cell law.
 The comparator and the inverse run in `CoreBackend` over the authoritative
 cell store. The startup flow offers the Mixer group after the Channel/FX
 group; the channel choice establishes the links, trims and No-Trim predicates
-the cell law uses. An absent record is off. A muted source keeps its stored
-send and is not compared.
+the cell law uses. An absent record carries no evidence for that send.
+The comparison and the adoption skip an absent record. The stored send is
+kept. A present record at the off encoding compares and adopts as off.
+Mute and solo state do not enter the comparison or the adoption.
+A muted source compares and adopts on its stored send level.
 
 Adoption stores the display value the served cell carries:
 
@@ -2063,7 +2066,7 @@ Adoption stores the display value the served cell carries:
 | linked | linked | one source level `V = max(a, b)` and one balance `P` solved from both records; both source cells take `V` and `P` |
 | linked | split | the even source record left side sets the even source cell at the left destination; the odd source record right side sets the odd source cell at the right destination; each level carries the `+6.02 dB` display offset; pan is stored and not compared |
 | split | split | the split record left side sets the even destination cell; the split record right side sets the odd destination cell; the cell keeps its stored pan, which is not compared |
-| any, missing record | any | off: `-300 dB`, or `-293.98 dB` for a split-destination linked source |
+| any, missing record | any | no adoption; the stored send is kept |
 
 The split destination is a two-cell transition. Both side cells are compared
 and adopted for a split source. A linked source writes the even source to the
@@ -2087,12 +2090,15 @@ the binary. A class that is not proven stays non-authoritative.
 | Source | Destination | Law |
 |---|---|---|
 | split | linked | record level is post-trim volume; pan is the source pan; invert to one cell |
-| split | split | the split record left and right sides map to the two destination cells; pan is stored and not compared |
+| split | split | the split record left and right sides map to the two destination cells; each side is post-trim under that side's trim predicate; pan is stored and not compared |
 | linked | linked | two records are the effective left/right; solve `(V,P)`; write both source cells |
-| linked | split | the even record left side maps to the even source and left destination; the odd record right side maps to the odd source and right destination; each carries the `+6.02 dB` display offset |
-| any | any, muted | skip comparison and adoption; retain the stored send |
+| linked | split | the even record left side maps to the even source and left destination; the odd record right side maps to the odd source and right destination; each side is post-trim under that side's trim predicate; each carries the `+6.02 dB` display offset |
+| any | any, muted or soloed | compare and adopt the stored level; mute and solo state do not enter the law |
 | any | any, No-Trim | use the destination side's trim predicate |
-| any | any, missing record | absent is off, not 0 dB |
+| any | any, missing record | skip comparison and adoption; retain the stored send |
+
+A linked source pair compares and adopts as one joint solve.
+Mute state of either member does not skip the pair.
 
 The group compares the hardware-input sends only. It does not compare playback
 sends, the output fader, the output strip leaves or the Main row.
@@ -2346,7 +2352,7 @@ These items need evidence. None changes the model shape.
 | Read-back versus authority axes | Device-backed field | `ObservedMixer` and the per-field `Authority`/`Sync` axes both describe the device relationship. The first slice keeps both. Decide later whether device-backed fields drop the duplicate authority. |
 | Adoption branch closed form | UCX input-mix record | The normal and split record shapes are implemented and verified on the UCX for linked-source and split-source classes at split destinations. Classes on other products have no capture and remain non-authoritative. |
 | Pre-trim or post-trim host matrix | UCX input-mix record | The record is post-trim. The host matrix stores pre-trim fader levels with trim as a separate strip value; the comparison converts to post-trim. Trim matrix variants pass on the UCX. |
-| Solo interaction | Input-mix record | A muted source's record is off at every destination except a solo-flagged one, which carries the post-trim level (measured 2.31 dB against a stored pre-trim 5.37 dB on the UCX). The startup compare and adoption stay clean for the solo-plus-muted case. |
+| Solo interaction | Input-mix record | The record carries the stored post-trim level. Mute and solo state are not part of the record law. The startup comparison and adoption treat a muted source like any other source. |
 | Comparator equivalence | Input-mix record | Shape round-trip is implemented and is the law. Equivalence with the binary comparison is proven per source/destination/link/trim/mute class by differential tests. The classes without that evidence remain non-authoritative. |
 | Playback send read-back | Remote map | The `0x0812` upload carries no software-playback send record: a controlled playback-send write changes exactly one dump word (`0x3f02`, an aggregate over device state) and no level word (verified on the UCX). The `0x4000` matrix is write-only, so playback sends have no readable source at startup. |
 | `write_full_mixer` UC/UCX | Output reference | The server cell store is the writer. The exact UC path and the UCX early-return removal need a device test. |

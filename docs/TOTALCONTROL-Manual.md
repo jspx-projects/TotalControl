@@ -338,7 +338,11 @@ When TCS starts on a unit it compares the unit's stored mix with its own
 current mix. If they differ it shows the startup mismatch card before it
 advertises the unit. The tray presents the card; TotalMix Remote is never
 asked to display it. The same comparison runs when a unit is reconnected
-after a USB removal.
+after a USB removal. Control Room monitor state — the Main and Speaker B
+assignments, Speaker B and Dim — is not a startup difference; it
+comes from TCS-state. After the chosen state is written TCS checks the
+unit again. If that check cannot verify the unit, the tray shows a
+synchronization warning and TCS does not save the new state yet.
 
 Several TotalMix Remote clients can connect at once. They share the current
 mix: a change from one client reaches the others, while each client keeps its
@@ -2389,10 +2393,12 @@ and offer:
 - **Use device settings** — adopt the unit's values in TCS-state and keep
   them on the unit.
 - **Always use TotalControl settings and do not ask again** — write TCS-state
-  and stop asking for this group of settings on this unit.
+  and stop asking on this unit.
 
-An always choice is stored per group and per unit in TCS settings, so that
-group's dialog does not appear again. Change it back any time in the startup
+Enter activates the default answer, the TotalControl settings.
+Pressing Escape to dismiss the dialog leaves the same answer.
+An always choice is stored per unit in TCS settings, so neither dialog
+appears again. Change it back any time in the startup
 settings. The choice is answered in the mixer window, on this computer or
 another one; the tray only shows the **Startup mismatch** status. TotalMix
 Remote never displays this card. While the chosen state is written the
@@ -2405,10 +2411,12 @@ listed, so one pair-wide difference produces one line. A reference group is
 also one line: inputs 5–8 are one item, the three line-output pairs are one
 item, and the Phones pair is one item. The comparison covers
 the channel and FX settings: preamp gain, 48 V, Level, Inst, AutoSet, input
-mute, FX send, phase, M/S and input link; input EQ/low cut and dynamics;
-output volume, balance, mute, FX return, phase, EQ and dynamics; output link;
-and the device-backed Control Room effects (Speaker B, the monitor mutes, Mono
-and Dim). The stored input-mix
+mute, FX send, phase and M/S; input EQ/low cut and dynamics;
+output volume, balance, mute, FX return, phase, EQ and dynamics.
+The input and output pair links and the reverb and echo blocks take the
+unit's values silently; they are not listed as differences.
+Control Room monitor state is not a difference either.
+The stored input-mix
 sends are compared from the same dump as a second group of mixer differences.
 The comparison covers the hardware-input sends; software-playback sends and
 the output fader are not part of it.

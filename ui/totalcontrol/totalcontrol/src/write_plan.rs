@@ -70,6 +70,8 @@ pub enum WriteOp {
         pair: usize,
         linked: bool,
     },
+    /// The global output-mute enable switch (UCX word `0x3d01`).
+    OutputMuteEnable(bool),
     /// Control Room Dim switch.
     Dim(bool),
     /// Control Room Dim with an explicit amount in dB.
@@ -246,7 +248,8 @@ impl WriteOp {
             WriteOp::Solo { .. } | WriteOp::SoloLeaf { .. } | WriteOp::SoloAt { .. } => {
                 "SetSoloScope"
             }
-            WriteOp::Dim(..)
+            WriteOp::OutputMuteEnable(..)
+            | WriteOp::Dim(..)
             | WriteOp::DimWith { .. }
             | WriteOp::Mono(..)
             | WriteOp::MuteFx(..)
@@ -382,6 +385,7 @@ impl WriteOp {
             WriteOp::Channel { .. }
                 | WriteOp::SplitSourceFader { .. }
                 | WriteOp::MatrixCoefficient { .. }
+                | WriteOp::OutputMuteEnable(..)
                 | WriteOp::Dim(..)
                 | WriteOp::DimWith { .. }
                 | WriteOp::Mono(..)
@@ -452,6 +456,7 @@ impl WriteOp {
     /// through their driver row in a plan and are rejected here.
     pub(crate) fn execute_raw<D: RmeDevice>(&self, device: &mut D) -> Result<(), Error> {
         match self {
+            WriteOp::OutputMuteEnable(on) => device.set_output_mute_enable(*on),
             WriteOp::Dim(on) => device.set_dim(*on),
             WriteOp::DimWith { on, amount_db } => device.set_dim_with(*on, *amount_db),
             WriteOp::Mono(on) => device.set_mono(*on),
@@ -602,7 +607,8 @@ impl WriteOp {
                 Family::Playback => device.set_playback_linked(*pair, *linked),
                 Family::Output => device.set_output_linked(*pair, *linked),
             },
-            WriteOp::Dim(..)
+            WriteOp::OutputMuteEnable(..)
+            | WriteOp::Dim(..)
             | WriteOp::DimWith { .. }
             | WriteOp::Mono(..)
             | WriteOp::MuteFx(..)
@@ -690,6 +696,7 @@ impl WriteOp {
             },
             WriteOp::SplitSourceFader { .. }
             | WriteOp::MatrixCoefficient { .. }
+            | WriteOp::OutputMuteEnable(..)
             | WriteOp::Dim(..)
             | WriteOp::DimWith { .. }
             | WriteOp::Mono(..)
