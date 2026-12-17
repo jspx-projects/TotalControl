@@ -29,7 +29,7 @@ use totalcontrol::http::{self, Device};
 use totalcontrol::live_state;
 use totalcontrol::mismatch::{
     Answer, Group as MismatchGroup, Item as MismatchItem, Pending as PendingMismatch,
-    Slot as MismatchSlot, UcxComparison,
+    Slot as MismatchSlot, UcComparison, UcxComparison,
 };
 use totalcontrol::record::{parse_key, Key};
 use totalcontrol::remote_client::{Client, ProbeStep};
@@ -814,6 +814,111 @@ fn load_clean(backend: &dyn Backend) -> Result<(), String> {
     }
 }
 
+/// Wait for the pending question's answer, watching unit presence. The
+/// unit disappearing twice in a row clears the question and fails.
+fn wait_pending_answer(
+    mismatch: &MismatchSlot,
+    presence: Option<&UnitPresence>,
+) -> Result<Answer, String> {
+    let mut misses = 0u8;
+    loop {
+        if let Some(answer) = mismatch.wait_answer(Duration::from_millis(250)) {
+            return Ok(answer);
+        }
+        if let Some(presence) = presence {
+            if unit_present(presence) {
+                misses = 0;
+            } else {
+                misses = misses.saturating_add(1);
+                if misses >= 2 {
+                    mismatch.clear();
+                    return Err(
+                        "the unit disappeared while the startup mismatch was pending".into(),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Offer the UC device-settings group and apply the answer.
+///
+/// The mixer has no readback and is always written from TCS-state; only
+/// the device-settings group (options word, switches, references) is
+/// compared. The unit's single startup policy answers without asking.
+#[allow(clippy::too_many_arguments)]
+fn apply_uc_choice(
+    comparison: &mut UcComparison,
+    mismatch: &MismatchSlot,
+    presence: Option<&UnitPresence>,
+    policy: StartupSync,
+    unit_key: &str,
+    model_name: &str,
+    serial: &str,
+    settings: &Arc<Mutex<TcsSettings>>,
+) -> Result<bool, String> {
+    let items = comparison.differences();
+    if items.is_empty() {
+        return Ok(false);
+    }
+    match policy {
+        StartupSync::Device => {
+            comparison.apply_device();
+            info!(
+                "startup mismatch: {} {} difference(s); adopting the unit",
+                items.len(),
+                MismatchGroup::DeviceSettings.id()
+            );
+            return Ok(true);
+        }
+        StartupSync::TotalControl => {
+            info!(
+                "startup mismatch: {} {} difference(s); writing TCS-state",
+                items.len(),
+                MismatchGroup::DeviceSettings.id()
+            );
+            return Ok(false);
+        }
+        StartupSync::Ask => {}
+    }
+    let count = items.len();
+    let pending = PendingMismatch::new(
+        model_name.to_string(),
+        serial.to_string(),
+        unit_key.to_string(),
+        items
+            .into_iter()
+            .map(|text| MismatchItem {
+                group: MismatchGroup::DeviceSettings,
+                text,
+            })
+            .collect(),
+    );
+    mismatch.publish(pending);
+    info!(
+        "startup mismatch: {} {} difference(s)",
+        count,
+        MismatchGroup::DeviceSettings.id()
+    );
+    let mut adopted = false;
+    match wait_pending_answer(mismatch, presence)? {
+        Answer::Device => {
+            comparison.apply_device();
+            adopted = true;
+        }
+        Answer::AlwaysTotalControl => {
+            if let Ok(mut settings) = settings.lock() {
+                settings.set_policy(unit_key, StartupSync::TotalControl);
+                if let Err(error) = settings.save() {
+                    log::warn!("tcs settings write failed: {error}");
+                }
+            }
+        }
+        Answer::TotalControl => {}
+    }
+    Ok(adopted)
+}
+
 /// Offer the two UCX comparison groups and apply the answers.
 ///
 /// The channel group comes first because it settles the input link state,
@@ -845,10 +950,13 @@ fn apply_ucx_choice(
         let policy = match group {
             MismatchGroup::ChannelFx => policy,
             MismatchGroup::Mixer => mixer_policy,
+            // The UC group is offered by the UC flow only.
+            MismatchGroup::DeviceSettings => policy,
         };
         let items = match group {
             MismatchGroup::ChannelFx => comparison.channel_differences(),
             MismatchGroup::Mixer => comparison.mixer_differences(),
+            MismatchGroup::DeviceSettings => Vec::new(),
         };
         if items.is_empty() {
             continue;
@@ -858,6 +966,7 @@ fn apply_ucx_choice(
                 match group {
                     MismatchGroup::ChannelFx => comparison.apply_channel_device(),
                     MismatchGroup::Mixer => comparison.apply_mixer_device(),
+                    MismatchGroup::DeviceSettings => {}
                 }
                 adopted = true;
                 info!(
@@ -889,38 +998,20 @@ fn apply_ucx_choice(
         );
         mismatch.publish(pending);
         info!("startup mismatch: {} {} difference(s)", count, group.id());
-        let mut misses = 0u8;
-        let answer = loop {
-            if let Some(answer) = mismatch.wait_answer(Duration::from_millis(250)) {
-                break answer;
-            }
-            if let Some(presence) = presence {
-                if unit_present(presence) {
-                    misses = 0;
-                } else {
-                    misses = misses.saturating_add(1);
-                    if misses >= 2 {
-                        mismatch.clear();
-                        return Err(
-                            "the unit disappeared while the startup mismatch was pending"
-                                .into(),
-                        );
-                    }
-                }
-            }
-        };
+        let answer = wait_pending_answer(mismatch, presence)?;
         match answer {
             Answer::Device => {
                 match group {
                     MismatchGroup::ChannelFx => comparison.apply_channel_device(),
                     MismatchGroup::Mixer => comparison.apply_mixer_device(),
+                    MismatchGroup::DeviceSettings => {}
                 }
                 adopted = true;
             }
             Answer::AlwaysTotalControl => {
                 if let Ok(mut settings) = settings.lock() {
                     match group {
-                        MismatchGroup::ChannelFx => {
+                        MismatchGroup::ChannelFx | MismatchGroup::DeviceSettings => {
                             settings.set_policy(unit_key, StartupSync::TotalControl)
                         }
                         MismatchGroup::Mixer => {
@@ -1017,6 +1108,25 @@ fn open_core_unit(
         }
         None => (None, false),
     };
+    // The UC's device-settings group is captured before any write, like
+    // the UCX dump above. A failed or short read aborts the open: the
+    // startup comparison must never run on partial settings, and the
+    // saved state is not written over a unit whose settings are unknown.
+    let uc_snapshot = if unit_model
+        == totalcontrol_core::fireface::device::Model::Uc
+    {
+        match device.capture_uc_device_settings()? {
+            Some(snapshot) => Some(snapshot),
+            None => {
+                return Err(
+                    "the UC device settings could not be read before connecting"
+                        .into(),
+                );
+            }
+        }
+    } else {
+        None
+    };
     if let Some(words) = &pre_connect {
         let dump = totalcontrol_core::fireface::UcxDump::new(words.clone());
         info!(
@@ -1107,6 +1217,8 @@ fn open_core_unit(
     // would then hold requested rather than actual device state, so the
     // startup save is skipped while the difference stays visible.
     let mut write_failed = false;
+    // The UC chosen scene, for the post-write settings comparison.
+    let mut uc_chosen_scene: Option<totalcontrol_core::Scene> = None;
     let changed = if unit_model == totalcontrol_core::fireface::device::Model::Ucx {
         loop {
             let comparison = match pre_connect.clone() {
@@ -1187,9 +1299,40 @@ fn open_core_unit(
                 }
             }
         }
-    } else if matches!(&source, StateSource::Default) {
-        apply_default_state(&mut *backend);
-        Vec::new()
+    } else if unit_model == totalcontrol_core::fireface::device::Model::Uc {
+        // The UC has no mixer readback; its device-settings group is the
+        // startup comparison. The chosen document (TCS-state or adopted
+        // device settings) is then loaded through the same transition as
+        // every other start. A comparison build failure aborts the open
+        // with no device write and no file change.
+        let snapshot = uc_snapshot.expect("UC snapshot captured above");
+        let mut comparison = UcComparison::new(&blob, snapshot).map_err(|error| {
+            format!("cannot load state from {}: {error}", source.label())
+        })?;
+        let policy = settings
+            .lock()
+            .ok()
+            .map(|settings| settings.policy(&unit_key))
+            .unwrap_or_default();
+        let serial_text = presence
+            .as_ref()
+            .map(|presence| presence.identity.serial.clone())
+            .unwrap_or_default();
+        adopted = apply_uc_choice(
+            &mut comparison,
+            mismatch,
+            presence.as_ref(),
+            policy,
+            &unit_key,
+            &opened_name,
+            &serial_text,
+            settings,
+        )?;
+        uc_chosen_scene = Some(comparison.scene().clone());
+        let document = comparison.document()?;
+        let changed = backend.load_live_state(&document)?;
+        load_clean(&*backend)?;
+        changed
     } else {
         backend.reseed_dump_volumes();
         match backend.load_live_state(&blob) {
@@ -1256,6 +1399,39 @@ fn open_core_unit(
         warn!("{text}");
         if sync_error.is_none() {
             sync_error = Some(text);
+        }
+    }
+    if unit_model == totalcontrol_core::fireface::device::Model::Uc
+        && sync_error.is_none()
+    {
+        // Confirm the device settings the chosen document claims: re-read
+        // the group and compare it with the chosen scene. An unreadable
+        // group counts as unconfirmed, like a failed write.
+        match backend.capture_device_settings() {
+            Ok(Some(fresh)) => {
+                if let Some(scene) = &uc_chosen_scene {
+                    let remaining = fresh.uc_device_setting_differences(scene);
+                    if !remaining.is_empty() {
+                        let text = format!(
+                            "the unit device settings still differ from TCS-state after the chosen write:\n{}",
+                            remaining.join("\n")
+                        );
+                        log::warn!("{text}");
+                        sync_error = Some(text);
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                write_failed = true;
+                let text = format!(
+                    "device settings could not be re-read after applying: {error}"
+                );
+                log::warn!("{text}");
+                if sync_error.is_none() {
+                    sync_error = Some(text);
+                }
+            }
         }
     }
     if unit_model == totalcontrol_core::fireface::device::Model::Ucx
@@ -2904,9 +3080,10 @@ fn main() {
 #[cfg(test)]
 mod presence_tests {
     use super::{
-        apply_default_state, apply_ucx_choice, begin_transition, identity_matches,
-        is_config_error, legacy_state_path, open_core_unit, release_unit, Answer, Device,
-        MismatchSlot, StartupSync, TcsSettings, UcxComparison, UnitPresence,
+        apply_default_state, apply_uc_choice, apply_ucx_choice, begin_transition,
+        identity_matches, is_config_error, legacy_state_path, open_core_unit, release_unit,
+        Answer, Device, MismatchSlot, StartupSync, TcsSettings, UcComparison, UcxComparison,
+        UnitPresence,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
@@ -3132,6 +3309,98 @@ mod presence_tests {
         )
         .expect("choice");
         answer.join().expect("answer thread");
+        assert_eq!(
+            settings.lock().unwrap().policy("key"),
+            StartupSync::TotalControl
+        );
+    }
+
+    #[test]
+    fn a_uc_device_answer_adopts_the_device_settings() {
+        let source = CoreBackend::new(MockDevice::open_uc().expect("mock"));
+        let blob = source.persist_live_state();
+        let saved_ref = source.device().settings().line_out_ref;
+        let device = totalcontrol_core::fireface::device::ReadableState {
+            ucx: false,
+            clock_source: "Optical".into(),
+            line_out_ref: (saved_ref + 1) % 4,
+            ..Default::default()
+        };
+        let mut comparison = UcComparison::new(&blob, device).expect("comparison");
+        let waiting = Arc::new(MismatchSlot::new());
+        let answers = Arc::clone(&waiting);
+        let seen_group = Arc::new(Mutex::new(String::new()));
+        let seen = Arc::clone(&seen_group);
+        let settings = Arc::new(Mutex::new(TcsSettings::default()));
+        let answer = std::thread::spawn(move || loop {
+            if let Some(pending) = answers.current() {
+                let json = pending.to_json();
+                *seen.lock().unwrap() =
+                    json["groups"][0]["id"].as_str().unwrap_or("").to_string();
+                answers
+                    .answer(Answer::Device, pending.generation)
+                    .expect("answer");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+        let adopted = apply_uc_choice(
+            &mut comparison,
+            &waiting,
+            None,
+            StartupSync::Ask,
+            "key",
+            "Fireface UC",
+            "unit",
+            &settings,
+        )
+        .expect("choice");
+        answer.join().expect("answer thread");
+        assert!(adopted);
+        assert_eq!(seen_group.lock().unwrap().as_str(), "device_settings");
+        assert_eq!(
+            comparison.scene().settings.line_out_ref,
+            (saved_ref + 1) % 4
+        );
+    }
+
+    #[test]
+    fn a_uc_always_answer_stores_the_unit_policy() {
+        let source = CoreBackend::new(MockDevice::open_uc().expect("mock"));
+        let blob = source.persist_live_state();
+        let saved_ref = source.device().settings().line_out_ref;
+        let device = totalcontrol_core::fireface::device::ReadableState {
+            ucx: false,
+            line_out_ref: (saved_ref + 1) % 4,
+            ..Default::default()
+        };
+        let mut comparison = UcComparison::new(&blob, device).expect("comparison");
+        let waiting = Arc::new(MismatchSlot::new());
+        let answers = Arc::clone(&waiting);
+        let settings = Arc::new(Mutex::new(TcsSettings::default()));
+        let answer = std::thread::spawn(move || loop {
+            if let Some(pending) = answers.current() {
+                answers
+                    .answer(Answer::AlwaysTotalControl, pending.generation)
+                    .expect("answer");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        });
+        let adopted = apply_uc_choice(
+            &mut comparison,
+            &waiting,
+            None,
+            StartupSync::Ask,
+            "key",
+            "Fireface UC",
+            "unit",
+            &settings,
+        )
+        .expect("choice");
+        answer.join().expect("answer thread");
+        assert!(!adopted);
+        assert_eq!(comparison.scene().settings.line_out_ref, saved_ref);
         assert_eq!(
             settings.lock().unwrap().policy("key"),
             StartupSync::TotalControl

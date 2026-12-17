@@ -15,20 +15,23 @@ use std::sync::{Condvar, Mutex};
 
 use serde_json::json;
 
-use totalcontrol_core::fireface::device::Model;
+use totalcontrol_core::fireface::device::{Model, ReadableState};
 use totalcontrol_core::fireface::UcxDump;
 use totalcontrol_core::{MockDevice, RmeDevice, Scene};
 
 use crate::backend::Backend;
 use crate::core_backend::CoreBackend;
 
-/// The two comparison groups, in the order TotalMix FX offers them.
+/// The comparison groups, in the order TotalMix FX offers them. The UC
+/// offers only the device-settings group; it has no mixer readback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     /// Channel and FX settings (first dialog).
     ChannelFx,
     /// Hardware-input mixer sends (second dialog).
     Mixer,
+    /// UC device settings: options word plus switches and references.
+    DeviceSettings,
 }
 
 impl Group {
@@ -36,6 +39,7 @@ impl Group {
         match self {
             Self::ChannelFx => "channel_fx",
             Self::Mixer => "mixer",
+            Self::DeviceSettings => "device_settings",
         }
     }
 
@@ -43,6 +47,7 @@ impl Group {
         match self {
             Self::ChannelFx => "Channel and FX settings",
             Self::Mixer => "Mixer state",
+            Self::DeviceSettings => "Device settings",
         }
     }
 }
@@ -99,7 +104,8 @@ impl Pending {
 
     /// The settings-socket shape.  `answer` is internal and never sent.
     pub fn to_json(&self) -> serde_json::Value {
-        let groups: Vec<serde_json::Value> = [Group::ChannelFx, Group::Mixer]
+        let groups: Vec<serde_json::Value> =
+            [Group::ChannelFx, Group::Mixer, Group::DeviceSettings]
             .into_iter()
             .filter_map(|group| {
                 let items: Vec<&str> = self
@@ -432,6 +438,91 @@ impl UcxComparison {
     }
 }
 
+/// The UC comparison over the captured device-settings snapshot.
+///
+/// The UC has no mixer readback: the mixer is host-owned and always
+/// written from TCS-state. Only the device-settings group (options word,
+/// switches, references) is readable on request, stored in the unit,
+/// and compared. Front-panel gain and output-level moves drained at
+/// open are device-originated changes: they are adopted into the base
+/// scene before anything is compared or written, exactly as a live
+/// front-panel event after the open would be.
+pub struct UcComparison {
+    device: ReadableState,
+    base: Scene,
+    backend: CoreBackend<MockDevice>,
+}
+
+impl UcComparison {
+    pub fn new(state: &[u8], device: ReadableState) -> Result<Self, String> {
+        let mock = MockDevice::open_uc().map_err(|error| error.to_string())?;
+        let mut backend = CoreBackend::new(mock);
+        if !state.is_empty() {
+            backend
+                .load_live_state_seeded(state, None)
+                .map_err(|error| error.to_string())?;
+        }
+        backend.normalize_monitor_links();
+        let mut base = backend.device().capture_scene();
+        for &(idx, gain) in &device.input_gain {
+            if let Some(input) = base.inputs.get_mut(idx) {
+                input.gain = Some(gain);
+            }
+        }
+        for &(idx, volume) in &device.output_volume {
+            if let Some(output) = base.outputs.get_mut(idx) {
+                output.volume = volume;
+            }
+        }
+        Ok(Self {
+            device,
+            base,
+            backend,
+        })
+    }
+
+    /// The device-settings differences against the loaded document.
+    pub fn differences(&self) -> Vec<String> {
+        self.device.uc_device_setting_differences(&self.base)
+    }
+
+    /// Adopt the captured switches and references into the base scene.
+    /// The options fields are device-owned and never document-carried,
+    /// so they are not adopted anywhere.
+    pub fn apply_device(&mut self) {
+        self.base.settings.line_out_ref = self.device.line_out_ref;
+        self.base.settings.line_in_ref = self.device.line_in_ref;
+        self.base.settings.phones_ref = self.device.phones_ref;
+        for i in 0..2 {
+            if let Some(input) = self.base.inputs.get_mut(i) {
+                input.phantom = self.device.phantom[i];
+            }
+        }
+        for (slot, i) in (2..4).enumerate() {
+            if let Some(input) = self.base.inputs.get_mut(i) {
+                input.pad = self.device.pad[slot];
+                input.instrument = self.device.instrument[slot];
+            }
+        }
+    }
+
+    /// The chosen scene, for the post-write comparison.
+    pub fn scene(&self) -> &Scene {
+        &self.base
+    }
+
+    /// The final TCS-state document for the chosen values.
+    pub fn document(&mut self) -> Result<Vec<u8>, String> {
+        let scene = self.base.clone();
+        self.backend
+            .apply_mixer_scene(&scene)
+            .map_err(|error| error.to_string())?;
+        self.backend.refresh_state();
+        self.backend.refresh_link_leaves();
+        Ok(self.backend.persist_live_state())
+    }
+}
+
 /// Project the unit state described by the dump into the mixer model.
 fn seed_mixer(
     model: Model,
@@ -556,6 +647,54 @@ mod tests {
         );
         slot.clear();
         assert!(!slot.is_pending());
+    }
+
+    #[test]
+    fn uc_comparison_adopts_device_settings_and_drained_gains() {
+        let source = CoreBackend::new(MockDevice::open_uc().expect("mock"));
+        let blob = source.persist_live_state();
+        let saved_ref = source.device().settings().line_out_ref;
+        let saved_pad = source.device().inputs()[2].pad;
+        let device = ReadableState {
+            ucx: false,
+            clock_source: "Optical".into(),
+            line_out_ref: (saved_ref + 1) % 4,
+            pad: [!saved_pad, false],
+            input_gain: vec![(0, 30)],
+            ..Default::default()
+        };
+        let mut comparison = UcComparison::new(&blob, device).expect("comparison");
+        // The drained gain is adopted at build: it is not a difference.
+        assert_eq!(comparison.scene().inputs[0].gain, Some(30));
+        let diffs = comparison.differences();
+        let joined = diffs.join("\n");
+        assert!(joined.contains("Line Out reference"), "{joined}");
+        assert!(!joined.contains("Clock source"), "{joined}");
+        assert!(!joined.contains("gain"), "{joined}");
+
+        comparison.apply_device();
+        assert_eq!(
+            comparison.scene().settings.line_out_ref,
+            (saved_ref + 1) % 4
+        );
+        let document = comparison.document().expect("document");
+        let mut restored = CoreBackend::new(MockDevice::open_uc().expect("mock"));
+        restored.load_live_state(&document).expect("load");
+        assert_eq!(
+            restored.device().settings().line_out_ref,
+            (saved_ref + 1) % 4
+        );
+        assert_eq!(restored.device().inputs()[0].gain, Some(30));
+        assert_eq!(restored.device().inputs()[2].pad, !saved_pad);
+    }
+
+    #[test]
+    fn uc_comparison_without_differences_has_no_items() {
+        let source = CoreBackend::new(MockDevice::open_uc().expect("mock"));
+        let blob = source.persist_live_state();
+        let device = source.device().readable_state();
+        let comparison = UcComparison::new(&blob, device).expect("comparison");
+        assert!(comparison.differences().is_empty());
     }
 
     #[test]

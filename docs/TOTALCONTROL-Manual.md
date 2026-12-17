@@ -2426,8 +2426,11 @@ If a decoded difference remains after the chosen state is written, TCS serves
 the unit and shows the remaining fields as a synchronization warning on the
 tray. It does not claim a silent sync.
 
-The UC has no mixer readback. TCS writes TCS-state, then reads the device
-settings and the queued front-panel output levels; there is no startup card.
+The UC has no mixer readback, so the mixer itself is never compared. The
+device settings the unit stores (input switches and reference levels) are
+compared: if they differ from the saved TCS-state, the same startup dialog
+appears for that group, with the same choices. Gain and output-level moves
+made at the front panel while TotalControl was closed are taken over.
 
 ## 18. The UCX front knob
 

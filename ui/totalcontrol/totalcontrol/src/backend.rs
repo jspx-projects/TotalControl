@@ -346,6 +346,16 @@ pub trait Backend: Send {
         Ok(None)
     }
 
+    /// Capture the unit's readable UC device settings (options word and
+    /// switches/references) before any write. `None` when the backend
+    /// has no such readback. A failed or short read is an error; callers
+    /// must not compare from partial settings.
+    fn capture_device_settings(
+        &mut self,
+    ) -> Result<Option<totalcontrol_core::fireface::device::ReadableState>, String> {
+        Ok(None)
+    }
+
     /// The device facts and audio settings the daemon's settings dialogs
     /// show.  `None` when the backend has no device behind it.
     fn audio_snapshot(&self) -> Option<serde_json::Value> {

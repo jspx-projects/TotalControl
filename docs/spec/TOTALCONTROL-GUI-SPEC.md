@@ -2658,6 +2658,8 @@ The comparison, the applied choice and the stored policy stay
 in TCS. The decision is stored per group and per unit in TCS settings.
 
 The startup mismatch dialog lists the decoded differences as a bullet list. On
+the UC it appears when the captured device settings (input switches and
+reference levels) differ from TCS-state; the UC mixer is not compared. On
 the UCX it appears after the pre-connect read-back has been compared. The
 comparison covers the channel and FX settings. It establishes the unit's pair
 link state first, normalises the saved state for that link state, and compares
