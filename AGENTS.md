@@ -224,6 +224,8 @@ Authoritative files:
   the Babyface-classic specification.
 - `docs/spec/FIREFFACE-UFX-II-PROTOCOL-SPEC.md` — UFX II (CUFXP) descriptors,
   flush law and metering geometry.
+- `docs/spec/FIREFFACE-UFX-III-PROTOCOL-SPEC.md` — UFX III differences from
+  the UFX II specification.
 - `docs/spec/FIREFFACE-UCX-II-PROTOCOL-SPEC.md` — UCX II (USBH19) descriptors,
   flush law and metering.
 - `docs/spec/BABYFACE-PRO-FX-PROTOCOL-SPEC.md` — Babyface Pro FX (USBH19)

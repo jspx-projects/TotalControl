@@ -276,12 +276,13 @@ pub enum ProfileId {
     BabyfaceProFx,
     Ufx,
     UfxIi,
+    UfxIii,
     UcxIi,
     DigifaceUsb,
 }
 
 impl ProfileId {
-    pub const ALL: [ProfileId; 11] = [
+    pub const ALL: [ProfileId; 12] = [
         ProfileId::UcPc,
         ProfileId::UcAp,
         ProfileId::UcxIf0,
@@ -291,6 +292,7 @@ impl ProfileId {
         ProfileId::BabyfaceProFx,
         ProfileId::Ufx,
         ProfileId::UfxIi,
+        ProfileId::UfxIii,
         ProfileId::UcxIi,
         ProfileId::DigifaceUsb,
     ];
@@ -306,6 +308,7 @@ impl ProfileId {
             ProfileId::BabyfaceProFx => "babyface_pro_fx",
             ProfileId::Ufx => "ufx",
             ProfileId::UfxIi => "ufx_ii",
+            ProfileId::UfxIii => "ufx_iii",
             ProfileId::UcxIi => "ucx_ii",
             ProfileId::DigifaceUsb => "digiface_usb",
         }

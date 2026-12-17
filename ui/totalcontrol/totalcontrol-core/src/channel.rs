@@ -17,6 +17,7 @@ pub enum ChannelType {
     Line,
     SPDIF,
     ADAT,
+    Madi,
 }
 
 /// A single physical hardware input channel.

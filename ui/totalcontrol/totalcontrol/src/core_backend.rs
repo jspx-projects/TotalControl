@@ -691,6 +691,7 @@ impl Device {
             "babyface_pro_fx" => MockDevice::open_babyface_pro_fx(),
             "ufx" => MockDevice::open_ufx(),
             "ufx_ii" => MockDevice::open_ufx_ii(),
+            "ufx_iii" => MockDevice::open_ufx_iii(),
             "ucx_ii" => MockDevice::open_ucx_ii(),
             "digiface_usb" => MockDevice::open_digiface_usb(),
             other => {

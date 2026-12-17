@@ -37,10 +37,10 @@ No UCX section applies by reference.
 | Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` |
 | Capability word | `0x40000bc`, OR `0x1000` when version > `0x0e` |
 | Cell setter | base-class stub at vtable `+0xd8` (no cad28 level setter) |
-| Strip flush | `FUN_140041200` at vtable `+0xa8` |
-| Pan writer | `FUN_1400424a0` at vtable `+0xe0` |
-| Sync | `FUN_140042660` at vtable `+0xb0` |
-| Patcher | `FUN_140043d70` at vtable `+0x100` |
+| Strip flush | packed flush at vtable `+0xa8` |
+| Pan writer | vtable `+0xe0` |
+| Sync | vtable `+0xb0` |
+| Patcher | vtable `+0x100` |
 | Record arm | yes |
 
 Record arm is yes by the three gates of the UCX specification.
@@ -142,7 +142,7 @@ at model offsets `0xc51c/0xc578`, `0x10234/0x10290` and the paired slots.
 
 ## 6. Flush law
 
-The packed flush `FUN_140041200` writes through device vtable `+0xa8`.
+The packed flush writes through device vtable `+0xa8`.
 
 | Family | Word form |
 |---|---|
@@ -152,9 +152,9 @@ The packed flush `FUN_140041200` writes through device vtable `+0xa8`.
 | RoomEQ | only with capability bit `0x1000`; word includes `(ch + 0x185)·0x200000` |
 | Settings | 0x42 entries; `value + register·0x10000 + 0x30000000`; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` special `+0x30500000`; field `0x2d` adjust +8 if < 7 else −3 |
 
-The input-mix tail `FUN_1400410a0(param, ch, 0/2)` runs for product
+The input-mix tail (destinations 0 and 2) runs for product
 `0x1c`/`0x1f` only with capability bit `0x1000`.
-Its body has no dump in the decode corpus.
+The tail law is open item 2.
 
 ## 7. Clock sources
 
@@ -168,14 +168,14 @@ The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
 ## 8. Metering
 
 The macOS driver geometry for the UFX II is 5 pages of 512 bytes.
-No Windows driver case for TMFX product `0x1f` is decoded.
+No Windows driver model code is assigned to TMFX product `0x1f`.
 Driver model codes are a separate namespace from TMFX products.
 The profile carries no meter layout.
 
 ## 9. Open items
 
 1. UFX II membership in the shared clock table (MADI entries).
-2. Input-mix tail law (`FUN_1400410a0` body).
+2. Input-mix tail law.
 3. Meter page layout (512-byte pages, slot map and scaling).
 4. Preamp presence on inputs 4..7.
 5. Windows driver model code and handler bodies for this product.

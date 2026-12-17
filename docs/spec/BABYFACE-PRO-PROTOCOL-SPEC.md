@@ -116,7 +116,7 @@ The cell setter law, level scale `int(value · 32768 ± 0.5)`, matrix cache
 index `(family·20 + src)·20 + dest`, output cache, gate word and
 device-object call are the CUCBF laws of the classic specification §10.
 
-The flush (`FUN_14003b810` law) writes, for the Babyface Pro:
+The flush writes, for the Babyface Pro:
 
 | Field | Channels | Opcode |
 |---|---|---|
@@ -145,8 +145,7 @@ The per-product subset and the popup order are open item 1.
 ## 8. Metering
 
 The macOS driver geometry for the Babyface Pro is 1 page of 480 bytes.
-The Windows meter handler for model `0x0d` is `FUN_140014920`.
-Its body is not decoded.
+The Windows meter layout for model `0x0d` is unknown (open item 2).
 The profile carries no meter layout (`MeterLayout::None`).
 
 ## 9. Windows driver model
@@ -160,8 +159,8 @@ The classic is model 1.
 | Settings ioctl `0x22604c` switch flush | request `0x17`, mask `0x3f`, plus a 4-byte follow-up write |
 | Gain ioctl `0x226048` channel offset | +4 (classic: +2) |
 | Gain flush `0x1a` | channels < 2 remapped (`v/3`, `v%3` packed) |
-| Meter ioctl `0x226008` handler | `FUN_140014920` |
-| Cell packer ioctl `0x226000` | `FUN_140014ba0`, pair stride 26 |
+| Meter ioctl `0x226008` handler | unknown (§8) |
+| Cell packer ioctl `0x226000` | pair stride 26 |
 
 All EP0 writes are skipped in class-compliant mode.
 
@@ -169,7 +168,7 @@ All EP0 writes are skipped in class-compliant mode.
 
 1. Per-product clock subset (which of Word Clock, LTC, optical are offered).
 2. Meter page layout for the 480-byte page.
-3. Per-parameter `device_read` flags (no support-CSV rows exist for `0x1b`).
+3. Per-parameter `device_read` flags.
 4. Reference-level codes and groups.
 5. Whether the channel 2..3 mask change at version `0xca` changes Pad/Inst support.
 6. Semantics of the model-`0x0d` 4-byte `0x17` follow-up write.

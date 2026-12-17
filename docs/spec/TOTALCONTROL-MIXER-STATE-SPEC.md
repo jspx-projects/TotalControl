@@ -592,7 +592,7 @@ WriteOutcome = Pending | Acked | Confirmed | Rejected | TimedOut
 ```
 
 `Confirmed` requires device evidence: a readback or an observed device effect.
-A decoded law produces `Expected`, not `Confirmed`. `Unverifiable` covers a
+A specified law produces `Expected`, not `Confirmed`. `Unverifiable` covers a
 field with no readback and no observable effect. It is not a pass.
 
 Legal authority and sync combinations:

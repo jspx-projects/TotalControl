@@ -26,6 +26,7 @@ use crate::profiles::ucx::IF0 as UCX_PROFILE;
 use crate::profiles::ucx_ii::PROFILE as UCXII_PROFILE;
 use crate::profiles::ufx::PROFILE as UFX_PROFILE;
 use crate::profiles::ufx_ii::PROFILE as UFXII_PROFILE;
+use crate::profiles::ufx_iii::PROFILE as UFXIII_PROFILE;
 use crate::scene::Scene;
 
 // ── Main struct ─────────────────────────────────────────────────
@@ -179,6 +180,11 @@ impl MockDevice {
     /// The Fireface UFX II simulation (experimental profile).
     pub fn open_ufx_ii() -> Result<Self, Error> {
         Self::open_with(&UFXII_PROFILE)
+    }
+
+    /// The Fireface UFX III simulation (experimental profile).
+    pub fn open_ufx_iii() -> Result<Self, Error> {
+        Self::open_with(&UFXIII_PROFILE)
     }
 
     /// The Fireface UCX II simulation (experimental profile).

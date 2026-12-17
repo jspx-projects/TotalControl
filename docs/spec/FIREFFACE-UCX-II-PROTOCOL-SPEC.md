@@ -8,9 +8,7 @@ The UCX II uses the USBH19 model class.
 The UCX II does not use the CUCXUFX class of the UCX and UFX.
 No UCX section applies by reference.
 
-The USB product ID `0x3f82` is the value in `fireface_usb.inf` 1.2.77
-and 1.2.84.
-The clock table in §7 is the Settings-app table assigned to that ID.
+The clock table in §7 is the Settings-app table for that ID.
 
 ## Contents
 
@@ -32,7 +30,7 @@ The clock table in §7 is the Settings-app table assigned to that ID.
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
-| Cell setter | vtable slot `+0xd8` | `FUN_14004e360`, stride 42. |
+| Cell setter | vtable slot `+0xd8` | stride 42. |
 
 ## 2. Device model
 
@@ -41,11 +39,11 @@ The clock table in §7 is the Settings-app table assigned to that ID.
 | USB product ID | `0x3f82` |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x300008bc` |
-| Cell setter | `FUN_14004e360` at `+0xd8`: level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache at model `+0xf7c78`; `param_3 == 2` writes nothing |
-| Strip flush | `FUN_14004cf40` at `+0xa8` |
-| Sync | `FUN_14004e5d0` at `+0xb0` |
-| Mix receiver | `FUN_14004f6a0` at `+0xf8` |
-| Patcher | `FUN_140050a30` at `+0x100` |
+| Cell setter | at `+0xd8`: level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache at model `+0xf7c78`; `param_3 == 2` writes nothing |
+| Strip flush | at `+0xa8` |
+| Sync | at `+0xb0` |
+| Mix receiver | at `+0xf8` |
+| Patcher | at `+0x100` |
 | Record arm | yes |
 
 Record arm is yes by the three gates.
@@ -156,7 +154,7 @@ Factors match the CUFXP settings table.
 
 ## 6. Flush law
 
-The flush `FUN_14004cf40` returns early when gate word
+The flush returns early when gate word
 model `+0xf7b1c` is nonzero.
 It writes through device vtable `+0xa8`.
 
@@ -168,9 +166,8 @@ It writes through device vtable `+0xa8`.
 | Output-DSP | base `0x34000000`, `+0x200000` per block index |
 | Settings | 0x42 entries; `register·0x10000 + (value & 0xffff)`; field `0x2d` adjust +8 if < 7 else −3; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` base `0x30500000` for `0x25`/`0x2b` |
 
-The `0x25` tail replays dirty input cells through
-`FUN_14004cdf0(param, ch, 0)` and dirty output cells through
-`FUN_14004cdf0(param, ch, 2)`.
+The `0x25` tail replays dirty input cells (destination 0) and
+dirty output cells (destination 2) through the cell replay.
 A trace-ring replay (ring at model `+0x10228c`, stride 6, cap `0x1f41`)
 also runs in this flush.
 
@@ -182,10 +179,10 @@ The profile lists the same five sources in the same order.
 
 ## 8. Metering
 
-Driver model `0x20` (PID `0x3f82`) shares meter handler `FUN_140015340`
-with driver model `0x2b`.
+Driver models `0x20` (PID `0x3f82`) and `0x2b` share one meter
+handler.
 Driver model codes are a separate namespace from TMFX products.
-The handler body is assembly-only in the decode corpus.
+The meter page layout is open item 1.
 The profile carries no meter layout.
 
 ## 9. Open items

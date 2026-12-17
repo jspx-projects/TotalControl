@@ -231,7 +231,7 @@ such a session. The exact command filter and the refusal reply for a
 target outside the allowed submix are open items (§6.8).
 The vendor manual names three rights classes: viewing only, changing a
 specific sub-mix, and full access. The numeric rights-level values for
-viewing only and full access are not decoded.
+viewing only and full access are unknown.
 TCS defines its own filter for all three classes in
 [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10.
 
@@ -791,12 +791,12 @@ membership bit. A term is active when the bit is set and its enable
 property reads on. Effective state is the OR of the active terms. No
 term suppresses another term. Selector 6 (mute) tests bits 1..4 only.
 Bit 0 has no resolver test. How the host GUI implements the global mute
-set is unresolved in the binary evidence: no decoded path tests bit 0,
+set is unresolved: no path tests bit 0,
 and whether the strip-mutewrite, the flush group word, or a table
 selector carries it is not settled. Selector 13 (solo) tests bits 6..10.
 Bit 6 tests against `0x0002` like every other term. Selector 20 (fader)
 tests bits 12..15. Bit 16 has no enable test in the resolver, and no
-read of `0x000f` exists in the decoded setter or follow-up: the free
+read of `0x000f` exists in the setter or follow-up: the free
 move is gated only by bit 16 being present in the leaves. Named-group
 effectiveness is per destination cell. Global mute membership acts on
 every routing of the channel. Global solo membership acts on the cells
@@ -1168,7 +1168,7 @@ index into the client rate table: 0=32k, 1=44.1k, 2=48k, 3=64k, 4=88.2k,
 5=96k, 6=128k, 7=176.4k, 8=192k.  The host writes it from the current device
 rate; a rate change is an ordinary state delta. The same property is also a
 client command property: a client set of `0x0004` dispatches to a host
-handler with the three decoded integers above. The TotalControl server
+handler with the three integers above. The TotalControl server
 stores the record and does not dispatch it (§7.3).
 
 The reset channel names action writes an empty name prefix into every channel
@@ -1422,7 +1422,7 @@ not expose Room EQ.
 | Meter pre/post | `0x001e` is present only on a unit with the capability | The capability test |
 | Empty name bank | The 30 slots at base `0x00c0` carry the name `<Empty>` | Their role and the client action that renames them |
 | Name tail | The bytes after each name terminator are preserved unchanged and vary with the server state | Their fields |
-| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are decoded, property `0x0004` is the sample-rate code, and property `0x0032` is the current submix destination. Properties `0x0001`..`0x0003`, `0x0009`, `0x000d` and `0x0010`..`0x0014` remain unclassified | Their classification and, for DUREC, the transport framing |
+| Action scalars | Snapshot, layout, preset, factory, reset and undo commands are known, property `0x0004` is the sample-rate code, and property `0x0032` is the current submix destination. Properties `0x0001`..`0x0003`, `0x0009`, `0x000d` and `0x0010`..`0x0014` remain unclassified | Their classification and, for DUREC, the transport framing |
 | Page navigation | The client page control scrolls the channel list locally and sends no record | None |
 
 ### 4.13 Block 3 table
@@ -1835,7 +1835,7 @@ it. There is no apply worker and no accept-then-apply split in the host.
 - The registration record (`0x1e`, with the capability present) sets a
   per-session flag and never enters the change log. The host sends no
   registration delta.
-- The device-write consumer that follows the model apply is not decoded
+- The device-write consumer that follows the model apply is unknown
   (§6.8). The model apply itself contains no device call and does not
   wait for one.
 
@@ -2079,7 +2079,7 @@ the pool with dead fetches.
 
 ### 6.1.4 Device change
 
-TotalMix FX behaviour on a device change is not decoded (§6.8). The
+TotalMix FX behaviour on a device change is unknown (§6.8). The
 TotalControl server closes every live session with `11` carrying the
 session nonce when it changes the unit it serves. The client returns to
 the state-fetch state, fetches the state, and registers against the new
@@ -2097,7 +2097,7 @@ The TotalControl server closes every live session with `11` carrying the
 session nonce before it exits. The client returns to the state-fetch
 state. The next server start supplies a new state session and nonce, so
 the client registers against the new process. TotalMix FX shutdown
-closing is not decoded (§6.8); the client watchdog and refetch path
+closing is unknown (§6.8); the client watchdog and refetch path
 recover a restart without it.
 
 ### 6.2 State delta
@@ -2343,21 +2343,21 @@ its 750-tick countdown. A device change closes the sessions; this server sends
 
 | Item | What decides it |
 |---|---|
-| The state-session 750-tick countdown and the live UDP delta path share the ten-session table. A live session held with periodic deltas keeps working past 360 s on the UC. Each HTTP state fetch allocates a new session with the next session id; returned sessions re-enter the pool after the countdown. The tick source and rate of the countdown are not decoded. | A capture that timestamps pool return against a known tick source. |
-| The host flag of block-5 subcommand 5 is read by the client but its server source is not decoded. | Connected capture verified: the record is 1.0 in the served state with a unit held. The disconnected value cannot be captured from a serving state. |
+| The state-session 750-tick countdown and the live UDP delta path share the ten-session table. A live session held with periodic deltas keeps working past 360 s on the UC. Each HTTP state fetch allocates a new session with the next session id; returned sessions re-enter the pool after the countdown. The tick source and rate of the countdown are unknown. | A capture that timestamps pool return against a known tick source. |
+| The host flag of block-5 subcommand 5 is read by the client but its server source is unknown. | Connected capture verified: the record is 1.0 in the served state with a unit held. The disconnected value cannot be captured from a serving state. |
 | Remote group editing | The Remote's Groups card displays and uses the host groups. A 2026-12-04 trace of an attempted Remote group edit sent only heartbeats; the Remote manual states groups are stored only by the host. The host UI writes membership. | None for the Remote; the host group UI is TCS's own. |
-| Authentication: per-submix command filter | A rights-level-1 entry is limited to one submix (§3.2). The exact command set a restricted user may change, and the refusal reply for a target outside the allowed submix, are not decoded. The rights-level values other than 1 are not enumerated. TCS behavior is defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10 (ack, not applied, no delta) pending the capture. | A capture with a restricted user issuing sets inside and outside its submix. |
+| Authentication: per-submix command filter | A rights-level-1 entry is limited to one submix (§3.2). The exact command set a restricted user may change, and the refusal reply for a target outside the allowed submix, are unknown. The rights-level values other than 1 are not enumerated. TCS behavior is defined in [`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §10 (ack, not applied, no delta) pending the capture. | A capture with a restricted user issuing sets inside and outside its submix. |
 | Authentication: polynomial generation | The draw limits and retry rule of the host polynomial generation have no dump in either decompiled set (§3.2). | A dump of host network_init `0x140116f90` and CRC table init `0x140117cb0`. |
-| Device change and shutdown closing | Whether TotalMix FX sends `11` to every session on a device change or on shutdown is not decoded. §6.1.4 and §6.1.5 state TotalControl requirements, not host behaviour. | A host capture across a unit switch and across a host exit. |
+| Device change and shutdown closing | Whether TotalMix FX sends `11` to every session on a device change or on shutdown is unknown. §6.1.4 and §6.1.5 state TotalControl requirements, not host behaviour. | A host capture across a unit switch and across a host exit. |
 | Model concurrency | The host set apply runs on the window thread and the tick on a timer thread behind a try-lock. The exact model lock rule between them is a hypothesis (§5.5.1). | A second body showing lock acquisition on the apply path, or a stress capture. |
-| Device-write consumer | The consumer that turns model dirty words into device writes after a Remote apply is not decoded (§5.5.1). | A dump of the dirty-word consumer reachable from model_setter. |
-| TCP control session | A TCP control path exists only against a non-RME server. Its trigger is not decoded. It is outside the contract of §2 and §7. | A client trace against a non-RME server that records the trigger. |
+| Device-write consumer | The consumer that turns model dirty words into device writes after a Remote apply is unknown (§5.5.1). | A dump of the dirty-word consumer reachable from model_setter. |
+| TCP control session | A TCP control path exists only against a non-RME server. Its trigger is unknown. It is outside the contract of §2 and §7. | A client trace against a non-RME server that records the trigger. |
 | Block-5 command `0x0004` target | The client set dispatches three decoded integers to a host handler (§4.12.3). The handler's target is not named by any dump in the set. | A dump of the handler at the apply case-4 call site with its consumers. |
 | Block-5 subcommand `0x0c` first argument | Cases `0x0a`/`0x0b` pass the preset pool pointer first; the decompile passes the slot variable first and fourth for `0x0c`. | The instruction at `0x1400585ae` in the TotalMix FX 2.1 disassembly. |
 | Block-5 cases `0x00`, `0x01`, `0x09`, `0x0d` names | The targets are decoded as calls; their semantic names are not established (§4.12.3). | Dumps of the four target functions with their model consumers. |
 | Layout mask source fields | `0x0033` is computed from six sub-values of `0x0030` (§4.5.5). The meaning of each sub-value beyond the six layout bits is not stated. | A builder dump naming the six compared floats. |
 | Reset selector exclusions | The Reset Mix law (§4.12.6) leaves excluded family/selector combinations unlisted. | Captures of each excluded combination against the host. |
-| Client scene-load replay order | The client call site that loads a scene into the model, and the resulting blob record order on the next flush, are not decoded. §4.3.1 states the server builder order only. | A dump of the client scene-load entry with its flush trace. |
+| Client scene-load replay order | The client call site that loads a scene into the model, and the resulting blob record order on the next flush, are unknown. §4.3.1 states the server builder order only. | A dump of the client scene-load entry with its flush trace. |
 | Meter trim use-site scale | The client stores trim bytes unscaled at decode (§6.4). The scale applied when the UI consumes them is not re-verified in the current dumps. | The trim consumption site in update_meter_ui and its callees. |
 
 ## 7. Decode status

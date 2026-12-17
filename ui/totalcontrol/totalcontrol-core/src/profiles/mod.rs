@@ -13,6 +13,7 @@ pub mod ucx;
 pub mod ucx_ii;
 pub mod ufx;
 pub mod ufx_ii;
+pub mod ufx_iii;
 
 use crate::profile::{DeviceProfile, ProfileId};
 
@@ -20,7 +21,7 @@ use crate::profile::{DeviceProfile, ProfileId};
 /// The Babyface Pro, Babyface Pro FX, UFX, UFX II, UCX II and Digiface USB
 /// entries are experimental: no kernel driver or hardware backend serves
 /// them yet, and selection reaches them only through the mock simulation.
-pub const ALL: [&DeviceProfile; 11] = [
+pub const ALL: [&DeviceProfile; 12] = [
     &uc::PC,
     &uc::AP,
     &ucx::IF0,
@@ -30,6 +31,7 @@ pub const ALL: [&DeviceProfile; 11] = [
     &babyface_pro_fx::PROFILE,
     &ufx::PROFILE,
     &ufx_ii::PROFILE,
+    &ufx_iii::PROFILE,
     &ucx_ii::PROFILE,
     &digiface_usb::PROFILE,
 ];
@@ -45,6 +47,7 @@ pub fn profile(id: ProfileId) -> &'static DeviceProfile {
         ProfileId::BabyfaceProFx => &babyface_pro_fx::PROFILE,
         ProfileId::Ufx => &ufx::PROFILE,
         ProfileId::UfxIi => &ufx_ii::PROFILE,
+        ProfileId::UfxIii => &ufx_iii::PROFILE,
         ProfileId::UcxIi => &ucx_ii::PROFILE,
         ProfileId::DigifaceUsb => &digiface_usb::PROFILE,
     }

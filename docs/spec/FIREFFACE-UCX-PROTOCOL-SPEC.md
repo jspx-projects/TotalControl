@@ -1171,11 +1171,11 @@ carries the bits in `wValue` and the mask in `wIndex`.
 | 6 | `0x0040` | word-clock output single speed | 0 off, 1 on |
 | 7 | `0x0080` | SPDIF professional | 0 consumer, 1 professional |
 | 8 | `0x0100` | record dry | 0 EQ + D in the record path, 1 dry (raw capture) |
-| 9 | `0x0200` | always 1 in captured words | purpose not decoded |
+| 9 | `0x0200` | always 1 in captured words | purpose unknown |
 | 10 | `0x0400` | optical output | 0 ADAT, 1 SPDIF |
 | 11 | `0x0800` | MIDI on | 0 off, 1 on |
 | 12–13 | `0x3000` | always 0 in captured words | — |
-| 14 | `0x4000` | always 1 in captured words | purpose not decoded |
+| 14 | `0x4000` | always 1 in captured words | purpose unknown |
 | 15 | `0x8000` | large buffer (more than 32 blocks) | 0 ISO, 1 interrupt |
 
 The options mask is `0x05cf` (bits 0–3, 6, 7, 8 and 10). The combined
@@ -1258,7 +1258,7 @@ Open items:
 - Bits 0–1 never asserted in live rate-switch captures (54 µs sampling,
   260k reads), at idle, or with the engine stopped. The busy window, if
   any, is unobserved; a cold-init capture decides it.
-- The meaning of the constant bits 2, 7, 8 is undecoded; they are
+- The meaning of the constant bits 2, 7, 8 is unknown; they are
   invariant across rate and engine state.
 
 ### 11.7 State word rate readback
@@ -1352,7 +1352,7 @@ band, counting 60 MHz ticks (16.667 ns); the value wraps at
 tps, independent of the frame count.  The exact position at the packet
 boundary is `pos + phase/tps` (the device is ahead by the owed fraction;
 the add pays it at the wrap).  The bits between the position field and bit
-21 are not decoded.  The 2x/4x position widening and the phase field need
+21 are unknown.  The 2x/4x position widening and the phase field need
 device confirmation (§12.4).
 
 Output packet:
@@ -1444,13 +1444,13 @@ The playback mask covers channels 2..31. Channel bit `n` is mask bit `n+2`.
    connect sequence, values and the ~110 ms gap are capture-verified
    (§11.3). The captured writes carry bit 11 (`0x0800`) and bit 13
    (`0x2000`); their relation to the options-word fields written under
-   the same masks (§11.5) is undecoded.
+   the same masks (§11.5) is unknown.
 3. The `0x10/0x05ff` connect word varies between captures: `0x0028`
    (40) and `0x0018` (24). Hypothesis: the host streaming buffer or
    latency setting in samples. A capture that varies the host buffer
    setting decides it.
 4. The level word `0x17/0x0fc0`: observed `0x3c00` and `0x3d00`
-   (bit 8 of the word). The bit layout is undecoded; a settings-dialog
+   (bit 8 of the word). The bit layout is unknown; a settings-dialog
    capture changing one level control at a time decides it. The interrupt
    settings apply writes it (`0x3c00`) after the options word and before
    the DDS quad; the TCS settings path does not rewrite it.

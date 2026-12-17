@@ -631,7 +631,7 @@ The value advances with the audio clock.  In one recording 3000 pages arrived
 in 135.4 ms while the 16-bit field advanced about two counts per page, which is
 the sample rate.
 
-The field meanings are not decoded.  Neither the driver, the reference
+The field meanings are unknown.  Neither the driver, the reference
 application nor the Flash Update Tool reads the endpoint.
 
 ## 9. Sample rate and clock
@@ -687,7 +687,7 @@ always sets bits 9 and 14, and otherwise carries the same option bits.
 On the UCX the alias puts word-clock termination at bit 3 and the
 record-dry bit at bit 8 (the inverse of the app's BypassDSP field).  On
 the UC2 firmware at or above 0x85 the alias puts termination at bit 0.
-Bits 9 and 14 have no decoded meaning.
+Bits 9 and 14 have no known meaning.
 
 The Windows reference host (RME driver 1.1.68, firmware 138) writes the whole
 options word with `wIndex 1487` for every settings change, and again 30–45 ms
@@ -718,7 +718,7 @@ word; the PC mode `INT` form reads and rewrites it.
 The read form returns the bits under `0x05cf` as last written.  The
 clock-source bits report the selected source, not the locked one.  Bits
 4–5 carry the active rate family, as in the `wIndex 48` word.  The other
-bits of the read form are not decoded.  Verified on firmware 138, PC
+bits of the read form are unknown.  Verified on firmware 138, PC
 device mode, at 44.1, 48 and 96 kHz, with no signal at the digital inputs.
 
 With clock source SPDIF and no signal at that input, the unit streams at
@@ -801,10 +801,10 @@ Open items:
    clock source at each digital input; deferred.
 2. State word bit 0 pulses low for about 0.5 ms exactly at the rate-index
    change. Bit 4 drops for about 190 ms, 0.5–0.7 s after the switch. The
-   timing matches the engine restart; the meaning is undecoded.
+   timing matches the engine restart; the meaning is unknown.
 3. The UC session-readiness condition. The reference readiness poll
    (`0x19` bits 0–1) passes instantly on the UC, so the condition that
-   ends the capture-derived session gaps is undecoded. The driver TODO
+   ends the capture-derived session gaps is unknown. The driver TODO
    (DRIVER-DESIGN §7) owns the replacement.
 4. Mac UC state-word fields. The macOS settings decode reads rate fields
    at bits 12–23, clamped to 12, and maps clock source from bits 9–11.
@@ -1109,15 +1109,14 @@ init sequence does not set it.
 
 1. Interfaces 3 and 4 in PC mode.  Interface 3 is the firmware
    programming channel and interface 4 carries the page stream.  The field
-   meanings of the page stream are not decoded.
+   meanings of the page stream are unknown.
 2. MIDI port 2 on the wired outputs.  Packets carry port 1 and port 2, and
    the front panel shows activity for both.  The physical output that port 2
    drives is not identified; a loopback on that output decides it.
 3. MIDI in AP mode.  MIDI is interface 2 with the PC endpoint
    addresses (§1.4).  AP MIDI port behaviour is unverified.
 4. The read form of `0x10` outside the options bits and the rate family.
-   §9 decodes the bits under `0x05cf` and bits 4–5; the other bits are not
-   decoded.
+   §9 decodes the bits under `0x05cf` and bits 4–5; the other bits are unknown.
 5. The PC mode `INT` URB size. The host chooses the frame count
    (`uc_pc_frames`, default 16, two 8-frame blocks); the device contract is
    the packet size and the rate class. The transport carries 16/32/64 frames
@@ -1128,7 +1127,7 @@ init sequence does not set it.
    the wider bands.  Isolated add/drop events away from the wrap are
    unattributed.
 7. Status bytes 0 and 1.  "Front-panel events" uses bytes 2 and 3; the roles
-   of bytes 0 and 1 are not decoded.
+   of bytes 0 and 1 are unknown.
 8. The bulk endpoints on interface 0 at 1x and 2x.  `0x03` and `0x84` are
    bulk there and `INT` at 4x; the bulk role is not decoded.
 9. The semantics of `0x17` bits 12–15: stored boolean device settings
@@ -1297,8 +1296,7 @@ record's update window: it reads 0 on the `0xff00`/`0x0000` no-over
 fillers, climbs with the over fraction of the record window (4/8/11/13/15
 at sine peaks of +0.05/+0.25/+0.50/+0.75/+1.00 dB), and saturates: the
 upper nibble carries the count past 15 until both nibbles read `0xff`
-(every window sample over).  Verified against sine and square staircases
-in `docs/work/UC-METER-DECODE.md`.  The device produces this count; no
+(every window sample over).  Verified against sine and square staircases.  The device produces this count; no
 control write sets an over threshold.
 
 ### Playback RMS words
@@ -1464,7 +1462,7 @@ post-fader: the header and RMS-page output RMS words follow the row's
    verified in that mode; the RMS-then-peak pair order is verified live
    in the PC mode `INT` transport and is carried by the same DSP firmware.
    The device-side anchor that makes a positional first-page-RMS
-   read hold in AP mode is not decoded.
+   read hold in AP mode is unknown.
 3. Full inventory of the header's status-slot values and of the RMS
    banks' slot-internal engine fields.  These fields drift within a
    session and do not track the input signal under first-difference

@@ -85,7 +85,7 @@ ADAT 13/14, ADAT 15/16.
 The capability mask has gain and phantom bits only on inputs 8..11.
 Inputs 0..3 carry no mask bits.
 Preamp operation on inputs 0..3 therefore rests on the runtime resolver
-type words and cell existence, which a static decode cannot decide.
+type words and cell existence.
 This is open item 1 in §10.
 
 ## 5. Descriptor patching
@@ -114,7 +114,7 @@ Version `>= 0xa0` continues into the shared patcher tail.
 
 ## 6. Flush differences
 
-The shared flush (`FUN_140047000` law in the UCX specification) differs
+The shared flush of [`FIREFFACE-UCX-PROTOCOL-SPEC.md`](FIREFFACE-UCX-PROTOCOL-SPEC.md) differs
 for product 4 as follows.
 
 | Site | UCX behaviour | UFX behaviour |
@@ -134,7 +134,7 @@ The legacy output form applies below version 158.
 The UFX shares the Settings-app status table with the Fireface 802:
 Internal, Word Clock, AES/EBU In, ADAT1 In, ADAT2 In, SPDIF opt.
 The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
-Popup order and wire order are not decided by the shared table alone.
+Popup order and wire order are open item 4.
 
 ## 8. Metering
 
@@ -148,7 +148,7 @@ The Windows driver assigns the UFX model code 2 (the UCX is model 3).
 
 | Path | UFX (model 2) | UCX (model 3) |
 |---|---|---|
-| Meter ioctl `0x226008` handler | `FUN_1400150f0`, shared with model 8 | `FUN_140015280`, shared with model `0x21` |
+| Meter ioctl `0x226008` handler | shared with model 8 | shared with model `0x21` |
 | Options word | mask `0x7ff`, extra bits `0x200`/`0x100` | termination bit form |
 | Gain flush `0x1a` iterations | 4 | 2 (default) |
 | Error-restart predicate | band != 1 | band == 3 |
@@ -160,7 +160,7 @@ The Windows driver assigns the UFX model code 2 (the UCX is model 3).
    The runtime resolver type words decide presence.
 2. Meter page layout.
    Page geometry is known (5 × 392 B).
-   Slot map and scaling are not decoded.
+   Slot map and scaling are unknown.
 3. Rate-band topology in the profile schema.
    Counts fall 30 → 22 → 18 across bands.
    The profile schema carries only the 1x counts.

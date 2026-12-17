@@ -21,7 +21,7 @@ use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
 /// Preamp rows as the UFX, with gain ranges from the TMFX range law
 /// `FUN_14005dc90` (case 0x1c/0x1f/0x28: ch 0-7 max 12 step 0.5;
 /// ch 8-11 max 75 step 1). Switch flags stay provisional with the ops.
-const PREAMPS: &[PreampSpec] = &[
+pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
         gain_min: 0.0,

@@ -39,15 +39,15 @@ The profile is reachable through the mock simulation only.
 | Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` |
 | Capability word | `0x400020` |
 | Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0x20` |
-| Cell setter | queued `FUN_140033870` at vtable `+0xd8` |
-| Queue drain | `FUN_140033610` (thunk to `FUN_1400336a0`) at `+0xa0` |
-| Strip flush | `FUN_140031dd0` at `+0xa8` (dump exists, law not reduced) |
-| Sync | `FUN_140033ce0` at `+0xb0` (dump exists, law not reduced) |
-| Patcher | `FUN_140036290` at `+0x100` |
+| Cell setter | queued, vtable slot `+0xd8` |
+| Queue drain | vtable slot `+0xa0` |
+| Strip flush | vtable slot `+0xa8`; law unknown (open item 5) |
+| Sync | vtable slot `+0xb0`; law unknown (open item 5) |
+| Patcher | vtable slot `+0x100` |
 | Record arm | no |
 
 Record arm is no by the three gates.
-Gate A: `0x400020 & 0xa020000` passes the drop condition as decoded.
+Gate A: `0x400020 & 0xa020000` passes the drop condition.
 Gate B: product `0x20` is not in the synthetic-bit-35 set.
 Gate C: CHM has no field-15 register entry in either family.
 
@@ -86,7 +86,7 @@ including the phones pair.
 The phones-pair device mechanism is open item 1:
 its mask is 0 yet the profile carries operations there.
 Input and playback presence depends on the runtime resolver type words
-and cell existence. A static decode cannot decide them.
+and cell existence.
 
 ## 5. Descriptor tables
 
@@ -130,7 +130,7 @@ Version > `0x17` also writes the fixed words `0x2a` at model `+0x12adc`,
 
 ## 6. Cell setter and queue drain
 
-The cell setter `FUN_140033870` converts level as
+The cell setter converts level as
 `int(value · 32768.0 ± 0.5)` (sign-dependent rounding).
 A nonzero gate word at model `+0xf7b1c` suppresses all device writes.
 
@@ -147,11 +147,11 @@ On `+0x90` failure with a new entry it clears the entry, restores
 sentinel `0x1001`, rewinds the head and decrements the count.
 A level-0 write removes a queued entry and restores `0x1001`.
 
-Family counts bounding the queue come from `FUN_140033620`:
+Family counts bounding the queue are:
 `min(count-function result, device vtable +0x60 count)`, cached at
 model `+0x14034c`/`+0x140350`/`+0x140354`.
 
-The drain `FUN_140033610` iterates slots `0..0xfff`, bounds-checks each
+The drain iterates slots `0..0xfff`, bounds-checks each
 entry against those family counts, and calls device vtable `+0x90` with
 `(slot, 0, 0, 0)`.
 On success it zeroes the entry word, sets the slot to `0x1001`, lowers
@@ -170,8 +170,6 @@ The EP0 encoding of each source on CHM is open item 3.
 
 ## 8. Transport facts
 
-From the macOS driver decode:
-
 | Fact | Value |
 |---|---|
 | Simple init | one EP0 write `0x10`, `wValue 0x0800` / `wIndex 0x0800` |
@@ -187,10 +185,10 @@ are open item 4.
 
 The macOS driver geometry for the Digiface USB is 3 pages of 1024 bytes
 with no meter pipe entry in the control-interface record.
-No page-content decode exists.
-The Windows corpus has no driver package for PID `0x3fa0`.
-The `FUN_140015340` handler belongs to driver models `0x20`/`0x2b`
-(UCX II / Babyface Pro FX), not to this product.
+The meter page contents are unknown.
+PID `0x3fa0` has no Windows driver model.
+The meter handler shared by driver models `0x20`/`0x2b`
+(UCX II / Babyface Pro FX) does not serve this product.
 The profile carries no meter layout.
 
 ## 10. Open items
@@ -200,9 +198,8 @@ The profile carries no meter layout.
 2. Queue-drain caller and cadence for slot `+0xa0`.
 3. Clock-source EP0 encodings for the five sources.
 4. USB descriptors, streaming format and sample-rate encoding.
-   The macOS `hwGetRate` does not cover `0x3fa0`.
-5. HM strip-flush law (`FUN_140031dd0`) and sync law (`FUN_140033ce0`).
-6. Device-write encoding behind device vtable `+0x90` (Windows driver for `0x3fa0` is not in the corpus).
+5. HM strip-flush law and sync law.
+6. Device-write encoding behind device vtable `+0x90`.
 7. Startup/upload record mapping for CHM.
 8. Meter page layout (3 × 1024 B geometry known, contents unknown).
 9. Reference-level codes, optical SMUX behaviour at 2x/4x, main-display rule.

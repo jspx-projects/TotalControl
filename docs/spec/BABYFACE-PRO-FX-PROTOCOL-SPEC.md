@@ -8,11 +8,6 @@ The Babyface Pro FX uses the USBH19 model class.
 The Babyface Pro FX does not use the CUCBF class of the Babyface Pro.
 No Babyface-classic section applies by reference.
 
-Driver 1.277 names USB product `0x3f87` Babyface Pro II.
-Driver 1.284 names the same product Babyface Pro FX.
-The product ID is unchanged.
-It is one product with a renamed description.
-
 ## Contents
 
 - [1. Terms](#1-terms)
@@ -33,7 +28,7 @@ It is one product with a renamed description.
 | Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
 | Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
 | Capability word | word at model `+0xf68f0` | The class capability word. |
-| Cell setter | vtable slot `+0xd8` | `FUN_14004e360`, stride 42. |
+| Cell setter | vtable slot `+0xd8` | stride 42. |
 
 ## 2. Device model
 
@@ -42,10 +37,10 @@ It is one product with a renamed description.
 | USB product ID | `0x3f87` |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x900008bc`, OR `0x1000` (unconditionally, §5) |
-| Cell setter | `FUN_14004e360` at `+0xd8` (UCX II law in [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §2) |
-| Strip flush | `FUN_14004cf40` at `+0xa8` |
-| Sync | `FUN_14004e5d0` at `+0xb0` |
-| Patcher | `FUN_140050a30` at `+0x100` |
+| Cell setter | at `+0xd8` (UCX II law in [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §2) |
+| Strip flush | at `+0xa8` |
+| Sync | at `+0xb0` |
+| Patcher | at `+0x100` |
 | Record arm | no |
 
 Record arm is no by the three gates.
@@ -128,7 +123,7 @@ The patcher ORs capability bit `0x1000` unconditionally.
 
 ## 6. Flush law
 
-The flush is `FUN_14004cf40` (UCX II law in
+The flush is the UCX II flush (UCX II law in
 [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §6),
 with these product differences.
 
@@ -140,21 +135,20 @@ with these product differences.
 | `0x2b` tail | channel-name block: slot index rotates `&3`; 7 words at base `((slot\|0x6b0)<<0x13)`, `+0x10000` per word; default name `NO FUNCT` |
 | `0x25` tail | does not run for `0x2b` |
 
-No `FUN_14004cdf0` input/output-cell replay runs for this product.
+No input/output-cell replay runs for this product.
 
 ## 7. Clock sources
 
-USB product `0x3f87` does not occur in the corpus Mac Settings app.
-No per-product clock table is assigned to it.
+No per-product clock table is assigned to USB product `0x3f87`.
 The profile lists Internal, ADAT In, SPDIF In (sibling-derived).
 This list is provisional.
 
 ## 8. Metering
 
-Driver model `0x2b` (PID `0x3f87`) shares meter handler `FUN_140015340`
-with driver model `0x20`.
+Driver models `0x2b` (PID `0x3f87`) and `0x20` share one meter
+handler.
 Driver model codes are a separate namespace from TMFX products.
-The handler body is assembly-only in the decode corpus.
+The meter page layout is open item 2.
 The profile carries no meter layout.
 Note: the Babyface Pro (product `0x1b`) meter geometry of 1 × 480 bytes
 does not transfer to this class.
@@ -162,9 +156,9 @@ does not transfer to this class.
 ## 9. Open items
 
 1. Clock-source list and wire encodings (no Settings-app table for `0x3f87`).
-   USB product `0x3f89` has an unassigned Settings table
+   USB product `0x3f89` has a Settings table
    (Internal, AES In, SPDIF In, Optical In).
-   No INF assigns it.
+   Its product is unassigned.
 2. Meter page layout and slot map for driver model `0x2b`.
 3. Reference-level codes and groups.
-4. Capability-word store value re-verification (carried from the class law).
+4. Capability-word value for this product.

@@ -89,6 +89,7 @@ pub fn type_tag(t: ChannelType) -> (&'static str, iced::Color) {
         ChannelType::Line => ("LINE", iced::Color::from_rgb8(0x9d, 0xa3, 0xac)),
         ChannelType::SPDIF => ("SPDIF", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
         ChannelType::ADAT => ("ADAT", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
+        ChannelType::Madi => ("MADI", iced::Color::from_rgb8(0xa2, 0x92, 0xc6)),
     }
 }
 

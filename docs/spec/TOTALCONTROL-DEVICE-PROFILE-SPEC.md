@@ -12,14 +12,14 @@ ranges, defaults, write capability, reset-table reference, evidence and hazard
 Visible behaviour is in
 [`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md). TCS-state, autosave and
 TCS settings are in [`TOTALCONTROL-STATE-SPEC.md`](TOTALCONTROL-STATE-SPEC.md).
-Wire formats, registers, decode laws and transport sequences are in the device
+Wire formats, registers, field laws and transport sequences are in the device
 protocol specifications.
 
 ## 1. Terms
 
 | Term | Meaning |
 |---|---|
-| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`, `babyface_pro`, `babyface_pro_fx`, `ufx`, `ufx_ii`, `ucx_ii`, `digiface_usb`). A scene is compatible by model. |
+| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`, `babyface_pro`, `babyface_pro_fx`, `ufx`, `ufx_ii`, `ufx_iii`, `ucx_ii`, `digiface_usb`). A scene is compatible by model. |
 | Transport | The USB transport the driver reports for the connection: interrupt or isochronous. |
 | Profile | The complete declarative description of one `(model, transport)` connection. |
 | Profile id | The stable identifier of a profile. |
@@ -46,6 +46,7 @@ the code. It contains one entry per supported profile.
 | `babyface_pro_fx` | `babyface_pro_fx` | isochronous | Babyface Pro FX | 1 | experimental |
 | `ufx` | `ufx` | isochronous | Fireface UFX | 2 | experimental |
 | `ufx_ii` | `ufx_ii` | isochronous | Fireface UFX II | 2 | experimental |
+| `ufx_iii` | `ufx_iii` | isochronous | Fireface UFX III | 2 | experimental |
 | `ucx_ii` | `ucx_ii` | isochronous | Fireface UCX II | 2 | experimental |
 | `digiface_usb` | `digiface_usb` | isochronous | Digiface USB | 0 | experimental |
 
@@ -55,26 +56,23 @@ pair each; the device protocol specifications own the wire detail.
 Babyface-classic support is experimental. Its profile covers the implemented
 control surface; the application labels the device as experimental.
 
-The Babyface Pro, Babyface Pro FX, UFX, UFX II, UCX II and Digiface USB
+The Babyface Pro, Babyface Pro FX, UFX, UFX II, UFX III, UCX II and Digiface USB
 profiles are experimental. No kernel driver binds these models yet. No
 hardware backend serves them yet. The profile table carries their topology
 only. The mock simulation selects them. Hardware selection reaches them
 when a driver and a backend land.
 
-The new-model profiles carry decoded 1x channel counts.
-Their factory channel names are decoded from the TotalMix FX name tables.
-Their preamp gain ranges on the profiled rows are decoded from the
-TotalMix FX range law (`FUN_14005dc90`).
-The UCX II clock-source list is decoded from the USB Settings clock
-table for USB product `0x3f82`.
-The product ID comes from the Windows driver configuration
-(`fireface_usb.inf` 1.2.84).
+The new-model profiles carry 1x channel counts.
+Their factory channel names are the TotalMix FX name-table names.
+Their preamp gain ranges on the profiled rows follow the TotalMix FX
+gain-range law.
+The UCX II clock-source list is the clock table for USB product `0x3f82`:
+Internal, Word Clock, SPDIF In, AES In, Optical In.
 The Babyface Pro FX USB product ID is `0x3f87`.
-Driver 1.277 names that product Babyface Pro II.
-Driver 1.284 names it Babyface Pro FX.
+Its alternate description is Babyface Pro II.
 Their meter layouts are none.
 Their operation sets remain provisional.
-The capability-mask decode supplies per-channel masks.
+Per-channel capability masks are in the device protocol specifications.
 Runtime resolver type words and cell existence decide operation presence
 on resolver channels.  Preamp presence on those channels remains
 provisional.
@@ -150,7 +148,7 @@ model's protocol specification owns the read path and the evidence.
 Each profile carries a `record_arm` capability stating whether the unit
 accepts record-enable writes on every family. The UCX profile carries
 `record_arm: true`; the UC and Babyface Classic profiles carry `false`.
-The UFX, UFX II and UCX II profiles carry `true`. The Babyface Pro,
+The UFX, UFX II, UFX III and UCX II profiles carry `true`. The Babyface Pro,
 Babyface Pro FX and Digiface USB profiles carry `false`. The new-model
 values match the three TotalMix FX record-enable gates.  The gates are
 the `model_setter` cap-word test, the field-support bit, and the device
@@ -176,6 +174,7 @@ The Babyface Pro profile maps to product 0x1b.
 The Babyface Pro FX profile maps to product 0x2b.
 The UFX profile maps to product 0x04.
 The UFX II profile maps to product 0x1f.
+The UFX III profile maps to product 0x28.
 The UCX II profile maps to product 0x25.
 The Digiface USB profile maps to product 0x20.
 The new-model mappings carry no version-word source yet.

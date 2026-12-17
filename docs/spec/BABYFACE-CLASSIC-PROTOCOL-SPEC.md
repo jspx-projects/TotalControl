@@ -42,7 +42,7 @@ The ALSA card ID stays within the 15-character card-ID limit. The longer
 
 Input and playback parameters have no device readback.
 Output Volume is the one parameter with a device-readback flag.
-No wire readback of mixer cells is decoded.
+Mixer cells have no wire readback.
 The kernel exposes the transport and raw EP0 vendor requests.
 TotalControl owns the mixer model and writes it through the hwdep node.
 
@@ -297,14 +297,14 @@ Request `0x12` writes one matrix crosspoint or one output master.
 | crosspoint `src` → output `out` | `24 · out + src` (backend address; see note) |
 | output master `out` | `0x3e0 + out` |
 
-The crosspoint stride is unresolved in the decode.
+The crosspoint stride is unresolved.
 Three formulas exist.
 The backend ships `24 · out + src`.
 The address map lists `36 · out + src` for "Fireface UC; Babyface".
 The Windows driver packer for model 1 transforms its logical index with
 divisor `0x12`, pair stride 24 and odd-block bonus 10.
 The TotalMix FX device-object packing of `(src, family, dest, level)`
-into the driver dword is not decoded.
+into the driver dword is unknown.
 Indexing inside the 36-slot request-`0x12` table is an open item.
 
 | `src` | Source |
