@@ -69,13 +69,16 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     order: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
 };
 
-/// Provisional preamp rows for the two mic/line inputs. The input mask
-/// carries the phantom bit (field 13) but no instrument bit (field 14).
+/// Preamp rows for the two mic/line inputs. Gain range from the TMFX
+/// range law `FUN_14005dc90` (case 0x24/0x25: ch 0-1 max 75 step 1;
+/// ch 2-7 carry a 12/24 step-0.5 range law but no preamp presence is
+/// asserted for them yet). The input mask carries the phantom bit
+/// (field 13) but no instrument bit (field 14).
 const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
         gain_min: 0.0,
-        gain_max: 65.0,
+        gain_max: 75.0,
         gain_step: 1.0,
         phantom: true,
         pad: false,
@@ -87,7 +90,7 @@ const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 1,
         gain_min: 0.0,
-        gain_max: 65.0,
+        gain_max: 75.0,
         gain_step: 1.0,
         phantom: true,
         pad: false,

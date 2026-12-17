@@ -128,7 +128,14 @@ pub const PROFILE: DeviceProfile = DeviceProfile {
     playback_ops: PLAYBACK_OPS,
     output_ops: OUTPUT_OPS,
     globals: GLOBALS,
-    clock_sources: &["Internal", "ADAT In"],
+    // Own table in the USB Settings app (timerAction: 0x100010ad0).
+    clock_sources: &[
+        "Internal",
+        "ADAT 1 In",
+        "ADAT 2 In",
+        "ADAT 3 In",
+        "ADAT 4 In",
+    ],
     preamps: &[],
     meters: METERS,
     layout: LAYOUT,

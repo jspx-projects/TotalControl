@@ -95,10 +95,9 @@ const GLOBALS: GlobalSet = GlobalSet::new(
     &[],
 );
 
-/// Provisional preamp ranges, sibling-derived from the Babyface-classic
-/// and UC rows. The binary mask decode does not carry gain ranges; the
-/// upstream Babyface Pro driver reports its own ranges. Verify against
-/// the mask decode or a capture before any hardware backend uses these.
+/// Preamp gain ranges from the TMFX range law `FUN_14005dc90`
+/// (case 0x1b/0x1d/0x2b, shared with the Babyface Pro FX):
+/// ch 0-1 max 65 step 1, ch 2-3 max 9 step 0.5, min 0 throughout.
 pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
@@ -127,7 +126,7 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 2,
         gain_min: 0.0,
-        gain_max: 18.0,
+        gain_max: 9.0,
         gain_step: 0.5,
         phantom: false,
         pad: false,
@@ -139,7 +138,7 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 3,
         gain_min: 0.0,
-        gain_max: 18.0,
+        gain_max: 9.0,
         gain_step: 0.5,
         phantom: false,
         pad: false,

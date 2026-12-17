@@ -12,10 +12,113 @@
 //! reachable through the mock simulation only.
 
 use crate::profile::{
-    DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId, Requirements, RoutingMode,
+    DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId, ReadPolicy,
+    Requirements, RoutingMode,
 };
 
-use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS, PREAMPS};
+use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+
+/// Preamp rows as the UFX, with gain ranges from the TMFX range law
+/// `FUN_14005dc90` (case 0x1c/0x1f/0x28: ch 0-7 max 12 step 0.5;
+/// ch 8-11 max 75 step 1). Switch flags stay provisional with the ops.
+const PREAMPS: &[PreampSpec] = &[
+    PreampSpec {
+        input: 0,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: true,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 1,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: true,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 2,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: true,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 3,
+        gain_min: 0.0,
+        gain_max: 12.0,
+        gain_step: 0.5,
+        phantom: true,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 8,
+        gain_min: 0.0,
+        gain_max: 75.0,
+        gain_step: 1.0,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 9,
+        gain_min: 0.0,
+        gain_max: 75.0,
+        gain_step: 1.0,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 10,
+        gain_min: 0.0,
+        gain_max: 75.0,
+        gain_step: 1.0,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 11,
+        gain_min: 0.0,
+        gain_max: 75.0,
+        gain_step: 1.0,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Device,
+    },
+];
 
 const METERS: MeterSpec = MeterSpec {
     layout: MeterLayout::None,

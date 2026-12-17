@@ -171,8 +171,11 @@ pub(crate) const GLOBALS: GlobalSet = GlobalSet::new(
     &[],
 );
 
-/// Provisional preamp rows: inputs 1-4 and 9-12 carry gain. Gain ranges
-/// are sibling-derived and unverified for this product.
+/// Preamp rows: inputs 1-4 and 9-12 carry gain. Ranges follow the TMFX
+/// range law `FUN_14005dc90` (UFX case 4: ch 8-11 explicit max 65 step 1;
+/// all other channels take the 65/1 default). Presence on ch 0-7 still
+/// rests on the port structure; the mask carries gain bits only on
+/// ch 8-11 and the resolver type words are runtime values.
 pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
