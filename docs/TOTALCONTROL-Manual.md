@@ -1027,11 +1027,13 @@ The mute and solo groups build themselves. You do not have to set anything
 up: every channel you mute joins the global mute group, and every channel you
 solo joins the global solo group. All you need to remember is the button.
 
-`M` is on when TotalControl starts. Press it and the whole mute group switches
-off for the moment: the master and every held channel show the pause mark
-before the `M`, and the channels become audible again. Press `M` again and the
-same channels are muted together. The mute group works on every routing, not
-only the submix you are looking at.
+`M` is on when TotalControl starts. While no channel is muted its face is
+dimmed in its blue; while at least one channel is muted it is bright. Press
+it and the whole mute group switches off for the moment: the master and
+every held channel show the pause mark before the `M`, and the channels
+become audible again. Press `M` again and the same channels are muted
+together. The mute group works on every routing, not only the submix you
+are looking at.
 
 The pause mark means the group is being remembered, not cleared. Clicking a
 channel that is already in the group toggles it and takes it out of the
@@ -1039,13 +1041,15 @@ group; a linked stereo pair goes with it, and the rest of the group is
 unaffected. Muting a channel that is not in the group mutes it as usual and
 adds it, even while the group is off.
 
-`S` works the same way for solos over the current submix. In PFL mode the same
-button becomes the PFL master: it shows `F` while an input or playback strip
-is listening, and pressing it cancels the active PFL rather than restoring it.
+`S` works the same way for solos over the current submix, with the same
+bright and dimmed faces. In PFL mode the same button becomes the PFL
+master: it shows `F` while an input or playback strip is listening, and
+pressing it cancels the active PFL rather than restoring it.
 
 `F` is different: it gangs faders, but has no pause face and stores
 nothing. Shift+click a strip to add it to the global fader group; the first
-member turns `F` on and gives the member's fader cap the group colour. Keep
+member turns `F` on, bright in its colour, and gives the member's fader cap
+the group colour. Keep
 Shift+clicking to add or remove channels. A plain click moves the focused
 strip and leaves the group alone, so you can work on a channel in the middle
 of a group without breaking it. Press `F` off and the group is deleted: the

@@ -90,17 +90,20 @@ Room never disappears however far the window shrinks.
 The global row is `M`, `S`/`F`, `F`.
 
 The left button is the **Mute master**. Membership is automatic: every channel
-mute joins the set, and while the master is lit the channel mutes. The master
-is lit from the first frame with an empty set. A press suspends the set: every
-member unmutes and the master and each held channel show the pause mark;
+mute joins the set, and while the master is engaged the channel mutes. The
+master is engaged from the first frame. Its face is dimmed in its hue while
+the set is empty and bright while at least one channel is muted. A press
+suspends the set: every member unmutes and the master and each held channel
+show the pause mark;
 pressing it again mutes the set. A member click toggles that channel and
 removes it from the set, a linked pair leaving together; muting any other
 channel mutes it and adds it, whatever the master's state. The master can also be switched off while the set
 is empty. The set is global: it silences the channel on every routing.
 
 The middle button is the **Solo master**, the same machine with the pause mark
-after the letter, over the current submix; it is also lit from the first frame
-and its membership is automatic. While it is suspended, an `S` click toggles
+after the letter, over the current submix; it is also engaged from the first
+frame, with the same faces over the solo set, and its membership is
+automatic. While it is suspended, an `S` click toggles
 membership only and never solos the channel. In PFL mode it shows `F` while an input or
 playback strip is listening; a press then cancels the active PFL and does not
 restore it.
@@ -116,12 +119,16 @@ playback faders, and hardware-output faders with hardware-output
 faders. It never affects the stored fader groups `1`–`4`; an empty
 group leaves `F` off.
 
-The three masters are outline switches in the colour of the channel control
-they stand for — mute blue, solo yellow, fader-group colour — and take a muted
-version of that hue while off. They use the normal sidebar button box and
-centre their label in both axes. Mute and solo are lit from the first frame;
-switching one off always shows the pause mark. The pause mark is two short,
-thick bars, half the label height: before the `M`, after the `S`.
+The three masters are switches in the colour of the channel control they
+stand for — mute blue, solo yellow, fader-group colour. While the set acts
+the face is the bright fill in that colour. While engaged with an empty set
+(`M`, `S`) or while no group exists (`F`) the face is a dimmed outline in
+that hue. While suspended (`M`, `S`) the face is the dim tint with the
+pause mark, dimmer than the bright fill. They use the normal sidebar button
+box and centre their label in both axes. Mute and solo are engaged from the
+first frame; switching one off always shows the pause mark. The pause mark
+is two short, thick bars, half the label height: before the `M`, after
+the `S`.
 
 The `groups` card has four rows of storage places: `M1`–`M4` for the mute
 link, `S1`–`S4` for the solo link and `1`–`4` for the fader link, with `edit`

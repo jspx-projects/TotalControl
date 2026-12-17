@@ -619,12 +619,18 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let any_pfl = crate::app::any_channel_pfl(state);
     let has_group = crate::app::temporary_group_exists(state);
     let pfl = state.control_room.pfl_replaces_solo;
-    // Mute and solo start lit and have no idle face: `applied` means the
-    // stored set is switched on, `pause` means it is suspended.
-    let mute_applied = !state.mute_master.suspended;
+    // Mute and solo start engaged and have no idle face. The master
+    // face is bright while the set acts (a channel is muted/soloed),
+    // dimmed in its hue while engaged with an empty set, and the dim
+    // pause tint while suspended.
     let mute_pause = state.mute_master.suspended;
-    let solo_applied = !state.solo_master.suspended;
+    let mute_has_members = crate::app::any_channel_muted(state);
     let solo_pause = !pfl && state.solo_master.suspended;
+    let solo_has_members = if pfl {
+        any_pfl
+    } else {
+        crate::app::any_channel_soloed(state)
+    };
     let fader_color = theme::group_temporary();
     // The normal strip-button presentation, pause marks included.
     let mute_content = centered_master_label(
@@ -653,9 +659,9 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
     let r = row![
         hint(
             master_cell(mute_content, scale)
-                .style(theme::armed_outline_toggle(
-                    mute_applied,
+                .style(theme::master_toggle(
                     mute_pause,
+                    mute_has_members,
                     theme::mute_color(),
                 ))
                 .on_press(Message::GlobalMuteToggle),
@@ -668,9 +674,9 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
         ),
         hint(
             master_cell(solo_content, scale)
-                .style(theme::armed_outline_toggle(
-                    solo_applied,
+                .style(theme::master_toggle(
                     solo_pause,
+                    solo_has_members,
                     theme::solo_color(),
                 ))
                 .on_press(Message::GlobalSoloToggle),
@@ -690,9 +696,9 @@ fn msf_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 centered_label_fixed("F", theme::TEXT_SM * scale),
                 scale,
             )
-            .style(theme::armed_outline_toggle(
-                state.fader_ganged,
+            .style(theme::master_toggle(
                 false,
+                state.fader_ganged,
                 fader_color,
             ))
             .on_press_maybe(has_group.then_some(Message::FaderGroupToggle)),
