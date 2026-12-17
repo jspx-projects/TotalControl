@@ -52,7 +52,7 @@ TotalControl owns the mixer model and writes it through the hwdep node.
 |---|---|---|---|
 | 0 | `0x03` OUT, `0x84` IN | isochronous | audio, UCX packet format |
 | 1 | `0x85` IN | bulk | DSP meter packets (§5) |
-| 1 | `0x0a` OUT | bulk | 64-byte cell pipe (Windows driver IOCTL `0x226054`); not used by the kernel; TotalMix FX populates it through a product-blind shared path whose EQ use on this device is open (§13) |
+| 1 | `0x0a` OUT | bulk | 64-byte cell pipe (Windows driver IOCTL `0x226054`); not used by the kernel; the TotalMix FX parameter profile for this product contains no EQ parameter (§13) |
 | 2 | `0x07` OUT, `0x86` IN | bulk | USB-MIDI |
 | 3 | `0x09` OUT, `0x88` IN | bulk | firmware-style raw bulk channel in the Windows driver; use on this device unconfirmed |
 | 4 | `0x8b` IN | bulk | status packets (Windows driver model-1 parser §2.2); not claimed by the kernel |
@@ -325,7 +325,7 @@ The two numbers belong to different domains.
 | Output balance | yes (host-derived from the output masters; no register) |
 | Stereo split | no |
 | Loopback | no |
-| EQ, Low Cut, dynamics, AutoLevel, FX | no (implemented); EQ existence open (§13) |
+| EQ, Low Cut, dynamics, AutoLevel, FX | no |
 | Dim, Mono, Speaker B, Cue | no |
 | Clock source | yes (§11) |
 
@@ -493,11 +493,12 @@ A forced full write clears the sent caches and re-sends the whole model.
 ## 13. Open items
 
 - EQ cell pipe: TotalMix FX builds 64-byte `0x226054` cells for this
-  settings class with no product comparison on the population or send
-  path, and its capability table returns valid for this device at the
-  low analog channels. Whether the TotalMix FX GUI ever creates EQ
-  strips for this product is not decoded. The backend implements no
-  EQ, Low Cut, dynamics or FX for this device.
+  settings class through a product-blind shared path, and its
+  capability table returns valid at the low analog channels. The
+  TotalMix FX parameter profile for this product contains no EQ, Low
+  Cut, dynamics or FX parameter, so the backend implements none for
+  this device. The Babyface Pro (product `0x1b`) has EQ and FX
+  through the same transport; that does not transfer to this device.
 - Clock encoding in the vendor driver for this model: the settings
   flush that encodes clock bits into the `0x17` word skips models 1
   and `0xd`. The function that consumes the stored clock word for this

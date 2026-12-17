@@ -38,13 +38,14 @@ binaries can settle:
   The same chain with the model-0xd packer gives the Babyface Pro
   law (stride 26, playback base 12). Hardware routing confirmation
   is Q16 below.
-- Q3 open with narrowed scope (see decode table): TMFX builds
-  64-byte `0x226054` cells through a product-blind shared path
-  (classic product 5 and Pro 0x1b share the settings class), and
-  the capability table returns valid for the classic at low analog
-  channels. Neither "classic has EQ" nor "EQ is Pro-only" is proven
-  in TMFX code. The undecided step is GUI strip creation for
-  product 5.
+- Q3 closed negatively: the TMFX parameter profile is the latest
+  and authoritative source, and it lists no EQ (or Low Cut,
+  dynamics, FX) parameter for product 5. The manual (2016) EQ
+  panel text and the firmware update history (218–226: iPad app
+  support, zipper-noise filter, sample-offset and encoder fixes,
+  DriverKit IDs) contain no EQ addition for this device. The
+  `0x226054` cell path is shared product-blind code that this
+  product's profile never populates with EQ.
 - Q4 settled positively: the Hi-Z instrument switch exists on
   input 2 only. TMFX sends field `0x1a + ch`; the channel-1 send
   stores to the device buffer, the driver copies it to the Instr
@@ -70,7 +71,6 @@ binaries can settle:
 |---|---|---|---|
 | Q7 | IF3 (`0x09`/`0x88`) use on this unit. The Windows driver has generic firmware-style IOCTLs for it; no Babyface-specific caller is decoded, and the Mac kext never opens it. | A Windows-driver capture (or FUT tool run) on the unit exercising IF3. | Nothing known today |
 | Q8 | IF2 MIDI descriptors in normal mode (interface class, jacks). The kernel takes the port count from the descriptor when present, capped at two. No descriptor dump exists in any desk store; the INF naming two ports is shared with Babyface Pro and proves nothing for the classic. | A descriptor dump (`lsusb -v`) of the unit in normal mode. | MIDI port count above one |
-| Q3 | EQ on the classic: the `0x226054` cell population (`FUN_14003dbc0`), flush (slot98/slot70 tail) and driver handler carry no product comparison, and the capability table (`FUN_14005df10`, map 0x1a) is valid for product 5 at low channels/rates. Open: whether the TMFX GUI ever sets EQ dirty flags / creates EQ strips for product 5 (strip construction was outside the decode scope). The Babyface Pro (0x1b) has EQ/FX; do not transfer either way without the product-5 strip evidence. | Decode TMFX strip construction for product 5, or a hardware/USB capture of TMFX sending `0x226054` cells to a classic. | EQ support (currently none; backend errors) |
 
 ## Hardware verification items
 

@@ -1028,8 +1028,8 @@ static const struct ff_device_desc ff_devices[] = {
 		.ops = &ff_ucx_if5_ops,
 	}, {
 		/* ISO audio, MIDI and the IF1 0x85 DSP meter read-back.  The
-		 * IF1 bulk OUT 0x0a is a 64-byte cell pipe; whether
-		 * TotalMix FX uses it for EQ on this model is open.
+		 * IF1 bulk OUT 0x0a is a 64-byte cell pipe; the TMFX
+		 * profile for this model has no EQ parameter.
 		 * Interface 4 (0x8b) carries status
 		 * packets in the Windows driver and interface 3 (0x09/0x88)
 		 * is its firmware bulk channel; neither is claimed here.
