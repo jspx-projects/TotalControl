@@ -3080,9 +3080,10 @@ fn main() {
 #[cfg(test)]
 mod presence_tests {
     use super::{
-        apply_default_state, apply_ucx_choice, begin_transition, identity_matches,
-        is_config_error, legacy_state_path, open_core_unit, release_unit, Answer, Device,
-        MismatchSlot, StartupSync, TcsSettings, UcxComparison, UnitPresence,
+        apply_default_state, apply_uc_choice, apply_ucx_choice, begin_transition,
+        identity_matches, is_config_error, legacy_state_path, open_core_unit, release_unit,
+        Answer, Device, MismatchSlot, StartupSync, TcsSettings, UcComparison, UcxComparison,
+        UnitPresence,
     };
     use std::ffi::OsString;
     use std::path::PathBuf;
