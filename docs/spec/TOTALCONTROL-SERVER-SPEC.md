@@ -252,6 +252,9 @@ settings.
 The monitor assignments, the Speaker B switch, Dim and the output-mute
 enable are host-owned runtime state.
 They are not startup differences.
+The live Speaker B switch is seeded from the unit at capture.
+A nonzero `0x3d00` capture word also seeds the Speaker B assignment pair.
+The live Dim switch and Dim level are seeded from the unit at capture.
 The chosen document's monitor state is written by the load.
 The output-mute enable is a persisted field.
 It is seeded from the unit at capture.
@@ -270,6 +273,14 @@ The host answer writes TCS-state without asking.
 Adopting the unit state is a dialog answer only.
 It is never a stored policy.
 The first undo after startup restores the pre-choice document.
+The seeded pre-choice document carries the seed-only adoptions.
+Undoing the choice keeps those adoptions.
+Each dialog group's answer is its own undo step.
+The first undo reverts the mixer answer.
+The next undo reverts the channel answer.
+Undo and redo replay the full mixer to the device.
+A failed chosen load restores the pre-choice document before the error
+propagates.
 
 The UC has no state dump and no mixer readback. Its startup comparison
 covers the device-settings group only: the input switches and reference

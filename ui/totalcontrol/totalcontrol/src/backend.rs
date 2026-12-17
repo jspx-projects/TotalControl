@@ -206,6 +206,18 @@ pub trait Backend: Send {
     /// to the pre-choice document, and redo replays the adoption.
     fn journal_seed_startup(&mut self, _document: &[u8]) {}
 
+    /// Seed the undo stack with several startup documents, oldest first.
+    ///
+    /// The UCX dialog answers two groups in sequence. Each answer is its
+    /// own undo step: the first undo reverts the mixer answer, the next
+    /// reverts the channel answer. The default seeds only the first
+    /// document, as `journal_seed_startup` does.
+    fn journal_seed_startup_groups(&mut self, documents: &[&[u8]]) {
+        if let Some(first) = documents.first() {
+            self.journal_seed_startup(first);
+        }
+    }
+
     /// Undo the newest journal entry.  Returns the records the restore
     /// changed, for journal fan-out to clients.
     fn undo_journal(&mut self) -> Result<Vec<Record>, String> {

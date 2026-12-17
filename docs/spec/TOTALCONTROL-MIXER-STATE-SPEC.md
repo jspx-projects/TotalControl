@@ -1969,8 +1969,9 @@ A Monitor assignment that relinks a pair is `MonitorAssignment` followed by
 assignments and the factory Main Out fallback. The fallback is display channel
 6 on the UCX and 0 on the UC. A Monitor pair is protected from a split.
 
-A muted input or playback has no device send. The stored cell keeps the saved
-send. The device receives no send write while the source is muted. The startup
+A muted input or playback has no audible device send. The stored cell keeps
+the saved send. The stored level still reaches the unit's send record while
+the matrix coefficient stays silent. The startup
 comparison compares the stored send level. Mute and solo state do not enter
 the comparison. Adoption stores the record level like any other source.
 
@@ -2063,7 +2064,7 @@ Adoption stores the display value the served cell carries:
 | Source | Destination | Adopted cell |
 |---|---|---|
 | split | linked | level is the record level divided by the destination trim; pan is the record pan |
-| linked | linked | one source level `V = max(a, b)` and one balance `P` solved from both records; both source cells take `V` and `P` |
+| linked | linked | one source level and one balance solved from both records. Each record side enters at its effective gain (equal-power pan law, untrimmed per record). With M/S coding on, the even record's two sides enter. With M/S coding off, the cross-record sides enter, selected by the host pair pan and divided by `1 ± pan`. The level is the doubled larger side. The balance is the side ratio. Both source cells take the level and the balance |
 | linked | split | the even source record left side sets the even source cell at the left destination; the odd source record right side sets the odd source cell at the right destination; each level carries the `+6.02 dB` display offset; pan is stored and not compared |
 | split | split | the split record left side sets the even destination cell; the split record right side sets the odd destination cell; the cell keeps its stored pan, which is not compared |
 | any, missing record | any | no adoption; the stored send is kept |
@@ -2226,7 +2227,7 @@ same identities.
 | `ResetSolo` | Event | cell and channel solo flags | every solo flag is clear | reset tests |
 | `ResetPostcondition` | Validation | none | the reset mode, routing, monitor and solo postconditions hold | `reset_action` verification |
 | `LoadOrder` | Event | every record in the declared order | Monitor assignments, mutes, links, cell pans and cell levels run in law order | §12.6; load tests |
-| `LoadMuteGate` | Event | muted-source send writes | a muted source receives no device send while its stored send is retained | muted-source load test |
+| `LoadMuteGate` | Event | muted-source send writes | a muted source's matrix send stays silent while its stored level reaches the send record | muted-source load test |
 | `LoadRefusal` | Validation | none | a refused link or a failed plan stops a clean save and serve | refusal tests |
 | `LoadPostcondition` | Validation | none | the device holds the queued state after the drain | drain and load tests |
 | `InputMixForward` | Event | normal and split record words | the input writer produces the record shape the device stores | capture and comparator tests |

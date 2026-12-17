@@ -804,6 +804,32 @@ fn apply_device_settings(backend: &mut dyn Backend) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Load the document the startup choice selected.
+///
+/// A failed or unconfirmed load rolls the device back to the pre-choice
+/// document before the error propagates: the unit must not be left
+/// holding a half-applied adoption while the supervisor retries.
+fn load_chosen(
+    backend: &mut dyn Backend,
+    document: &[u8],
+    rollback: &[u8],
+) -> Result<Vec<totalcontrol_link::record::Record>, String> {
+    let fail = |backend: &mut dyn Backend, error: String| {
+        log::warn!("startup load failed ({error}); restoring the pre-choice document");
+        if let Err(rollback_error) = backend.load_live_state(rollback) {
+            log::warn!("pre-choice rollback also failed: {rollback_error}");
+        }
+        Err(error)
+    };
+    match backend.load_live_state(document) {
+        Ok(changed) => match load_clean(&*backend) {
+            Ok(()) => Ok(changed),
+            Err(error) => fail(backend, error),
+        },
+        Err(error) => fail(backend, error),
+    }
+}
+
 /// Reject a load whose device plan did not complete.
 fn load_clean(backend: &dyn Backend) -> Result<(), String> {
     match backend.load_failure() {
@@ -937,8 +963,9 @@ fn apply_ucx_choice(
     model_name: &str,
     serial: &str,
     settings: &Arc<Mutex<TcsSettings>>,
-) -> Result<bool, String> {
+) -> Result<(bool, Option<Vec<u8>>), String> {
     let mut adopted = false;
+    let mut after_channel_group: Option<Vec<u8>> = None;
     // One persisted policy covers both groups: the host answer or ask.
     // The policy is snapshotted before any dialog answer, so an
     // always-answer in the channel dialog never suppresses the mixer
@@ -988,6 +1015,14 @@ fn apply_ucx_choice(
                     MismatchGroup::DeviceSettings => {}
                 }
                 adopted = true;
+                // The channel answer is its own undo step when a mixer
+                // group follows: snapshot the document between answers
+                // so the first undo reverts only the mixer adoption.
+                if group == MismatchGroup::ChannelFx
+                    && !comparison.mixer_differences().is_empty()
+                {
+                    after_channel_group = comparison.document().ok();
+                }
             }
             Answer::AlwaysTotalControl => {
                 if let Ok(mut settings) = settings.lock() {
@@ -1000,7 +1035,7 @@ fn apply_ucx_choice(
             Answer::TotalControl => {}
         }
     }
-    Ok(adopted)
+    Ok((adopted, after_channel_group))
 }
 
 /// The differences a fresh dump still reports after a chosen state was
@@ -1232,7 +1267,14 @@ fn open_core_unit(
                             .as_ref()
                             .map(|presence| presence.identity.serial.clone())
                             .unwrap_or_default();
-                        adopted = apply_ucx_choice(
+                        // The pre-choice document carries the seed-only
+                        // dump adoptions (links, effects, live leaves) but
+                        // no answer yet. Seeding the journal with it keeps
+                        // those adoptions out of undo: undoing the choice
+                        // must not revert device state the dialog never
+                        // offered.
+                        let seeded = comparison.document().unwrap_or_else(|_| blob.clone());
+                        let (adopted_choice, after_channel_group) = apply_ucx_choice(
                             &mut comparison,
                             mismatch,
                             presence.as_ref(),
@@ -1243,6 +1285,7 @@ fn open_core_unit(
                             &serial_text,
                             settings,
                         )?;
+                        adopted = adopted_choice;
                         let document = comparison.document()?;
                         // Seed from the dump before the load: the chosen
                         // document establishes the postcondition over the
@@ -1251,12 +1294,17 @@ fn open_core_unit(
                         // values in the model, the comparison and the
                         // persisted TCS-state.
                         backend.reseed_dump_volumes();
-                        let changed = backend.load_live_state(&document)?;
-                        load_clean(&*backend)?;
+                        let changed = load_chosen(&mut *backend, &document, &blob)?;
                         // The first undo must reach the pre-choice
                         // document, not the fresh backend the load
-                        // journaled.
-                        backend.journal_seed_startup(&blob);
+                        // journaled. A channel-group adoption adds its
+                        // own step behind the mixer adoption.
+                        match &after_channel_group {
+                            Some(after) => {
+                                backend.journal_seed_startup_groups(&[&seeded, after])
+                            }
+                            None => backend.journal_seed_startup(&seeded),
+                        }
                         break changed;
                     }
                     // No dump: the unit has no readable state to compare.
@@ -1316,6 +1364,10 @@ fn open_core_unit(
             .as_ref()
             .map(|presence| presence.identity.serial.clone())
             .unwrap_or_default();
+        // Drained front-panel gains are adopted into the comparison
+        // before any answer; the seeded pre-choice document carries
+        // them, so undoing the settings choice keeps them.
+        let seeded = comparison.document().unwrap_or_else(|_| blob.clone());
         adopted = apply_uc_choice(
             &mut comparison,
             mismatch,
@@ -1329,9 +1381,8 @@ fn open_core_unit(
         )?;
         uc_chosen_scene = Some(comparison.scene().clone());
         let document = comparison.document()?;
-        let changed = backend.load_live_state(&document)?;
-        load_clean(&*backend)?;
-        backend.journal_seed_startup(&blob);
+        let changed = load_chosen(&mut *backend, &document, &blob)?;
+        backend.journal_seed_startup(&seeded);
         changed
     } else {
         backend.reseed_dump_volumes();

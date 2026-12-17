@@ -557,13 +557,18 @@ pub(crate) fn clock_line(state: &TotalControl, clock_source: &str) -> String {
 /// Flat, and the only two rows here with nothing else to say: an empty
 /// stack now reads as "nothing to do" instead of as two disabled boxes.
 fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
+    // In TC-client mode the server journal is the authority and the
+    // GUI-local stacks stay empty; gate on the local stacks only in
+    // direct mode, or the buttons read dead after a startup adoption.
+    let can_undo = state.tc_client.is_some() || !state.undo_stack.is_empty();
+    let can_redo = state.tc_client.is_some() || !state.redo_stack.is_empty();
     row![
         hint(
             button(centered_label_wide("\u{2039} undo", theme::TEXT_SM * scale))
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
                 .style(theme::ghost_button)
-                .on_press_maybe((!state.undo_stack.is_empty()).then_some(Message::Undo)),
+                .on_press_maybe(can_undo.then_some(Message::Undo)),
             "Undo (Ctrl+Z)",
             scale,
         ),
@@ -572,7 +577,7 @@ fn undo_redo_row(state: &TotalControl, scale: f32) -> Element<'_, Message> {
                 .padding([theme::SPACE_TIGHT * scale, theme::SPACE_SM * scale])
                 .width(Length::Fill)
                 .style(theme::ghost_button)
-                .on_press_maybe((!state.redo_stack.is_empty()).then_some(Message::Redo)),
+                .on_press_maybe(can_redo.then_some(Message::Redo)),
             "Redo (Ctrl+Shift+Z)",
             scale,
         ),

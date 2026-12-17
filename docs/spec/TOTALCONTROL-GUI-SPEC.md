@@ -49,6 +49,9 @@ FX knob, group and snapshot controls, and layout. It stays in the layout as
 the window narrows. Its default width is 140 px; it accepts resizing and has
 its own collapse toggle at the bottom-right corner, below the panels. The
 column carries no title.
+In TotalControl-client mode the Undo/Redo buttons are always enabled.
+The server journal is the authority.
+In direct mode a button is enabled only while its local stack is non-empty.
 
 The window has two regions with separate scales, scrollbars and resizing.
 The left window holds the top bar, the mixer rows, the FX slideout and the

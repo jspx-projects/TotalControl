@@ -784,6 +784,7 @@ pub mod ucx {
 
     pub mod global {
         pub const MUTE_ENABLE: u16 = 0x3d01;
+        pub const DIM_LEVEL: u16 = 0x3d02;
         pub const DIM: u16 = 0x3d03;
         pub const MONITOR_MASK: u16 = 0x3f98;
         pub const MONITOR_FLAGS: u16 = 0x3f9e;
@@ -856,6 +857,24 @@ pub mod ucx {
         }
         let channel = (addr >> 8) as usize;
         (channel < 4).then_some(channel)
+    }
+
+    /// Map a DSP output pair index (the `0x3d00` word value: 0 = AN 1/2,
+    /// 1 = AN 3/4, 2 = AN 5/6, 3 = Phones, 4 = SPDIF, 5 = AS 1/2,
+    /// 6..=8 = ADAT pairs) to TotalControl's Phones-first pair order.
+    pub fn internal_pair_from_dsp_pair(dsp_pair: usize) -> Option<usize> {
+        match dsp_pair {
+            3 => Some(0), // Phones 7/8
+            0 => Some(1), // AN1/2
+            1 => Some(2), // AN3/4
+            2 => Some(3), // AN5/6
+            4 => Some(4), // SPDIF
+            5 => Some(5), // AS 1/2
+            6 => Some(6), // ADAT 3/4
+            7 => Some(7), // ADAT 5/6
+            8 => Some(8), // ADAT 7/8
+            _ => None,
+        }
     }
 
     /// Map an IF1 output-volume state address (channel 0x12..0x23, offset

@@ -483,7 +483,7 @@ change the audio.
 | `0x3c25` | Echo volume | 0.1 dB, signed |
 | `0x3c26` | Echo width | 0..100 (0 = mono, 100 = stereo) |
 | `NN02` | output mode word | bit 0 mute; bit 1 monitor-muted (the inactive Main/Speaker B pair) |
-| `0x3d00` | Speaker B pair index | DSP output pair 0–8 while Speaker B is active; 0 while off |
+| `0x3d00` | Monitor pair selector | DSP pair index 0–8 (0 = AN 1/2, 1 = AN 3/4, 2 = AN 5/6, 3 = Phones, 4 = SPDIF, 5 = AS 1/2, 6–8 = ADAT pairs); a nonzero capture word seeds the Speaker B assignment |
 | `0x3d01` | Output mute enable | 0 = the unit ignores every output mute; 1 = output mutes act |
 | `0x3d02` | Main Dim amount | 0.1 dB, signed |
 | `0x3d03` | Dim active | 0/1 |
@@ -1618,15 +1618,17 @@ records and the global FX/monitor words.  The dump is not a live stream; it is
 a connect snapshot.
 
 The host treats a dump as complete when it carries over 1500 unique words
-and word `0x3d46`.
+and word `0x3d46`, and the upload stream has gone quiet.
+Word `0x3d46` ends the monitor/clock family.
+The status family follows it in the upload.
+No single word terminates the upload.
 An incomplete dump is not compared.
 An incomplete dump does not seed the model.
 In 25 repeated captures each complete dump carried exactly 1636 unique
 words.
 Word `0x3d46` was present in every complete capture.
 The only word that varied between captures was the volatile word `0x3f02`.
-The exact terminal rule of the upload is open.
-The position of the final word in the upload order is open.
+The exact final word in the upload order is open.
 
 The table is the observed layout.  “Unknown” means the address is present but
 its meaning has not been confirmed.
@@ -1745,7 +1747,7 @@ Software-playback sends have no record in this snapshot.
 | `0x3c01`..`0x3c0d` | Reverb parameters |
 | `0x3c20` | Echo enable |
 | `0x3c21`..`0x3c26` | Echo parameters |
-| `0x3d00` | Speaker B pair index while active; 0 while off |
+| `0x3d00` | Monitor pair selector, DSP pair index 0–8 |
 | `0x3d01` | Output mute enable (0 = all output mutes ignored) |
 | `0x3d02` | Main Dim amount |
 | `0x3d03` | Dim active |
