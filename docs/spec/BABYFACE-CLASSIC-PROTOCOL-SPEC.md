@@ -52,10 +52,10 @@ TotalControl owns the mixer model and writes it through the hwdep node.
 |---|---|---|---|
 | 0 | `0x03` OUT, `0x84` IN | isochronous | audio, UCX packet format |
 | 1 | `0x85` IN | bulk | DSP meter packets (§5) |
-| 1 | `0x0a` OUT | bulk | DSP EQ blocks; not used by the kernel |
+| 1 | `0x0a` OUT | bulk | 64-byte cell pipe (Windows driver IOCTL `0x226054`); not used by the kernel; TotalMix FX populates it through a product-blind shared path whose EQ use on this device is open (§13) |
 | 2 | `0x07` OUT, `0x86` IN | bulk | USB-MIDI |
-| 3 | `0x09` OUT, `0x88` IN | bulk | role not mapped |
-| 4 | `0x8b` IN | bulk | role not mapped (the Windows driver parses status packets from this endpoint for this model) |
+| 3 | `0x09` OUT, `0x88` IN | bulk | firmware-style raw bulk channel in the Windows driver; use on this device unconfirmed |
+| 4 | `0x8b` IN | bulk | status packets (Windows driver model-1 parser §2.2); not claimed by the kernel |
 
 The audio interface uses the UCX packet format and the UCX stream open/close
 words. The alternate settings are:
@@ -103,6 +103,31 @@ The MIDI transport is in
 host is in [`midi-controllers/MACKIE_MIDI.md`](midi-controllers/MACKIE_MIDI.md).
 The Babyface differences (one port, cue phones 1–2, input gain CC9 up to 60
 in steps of at least 3 dB) are in its §13.
+
+### 2.2 Status endpoint
+
+Interface 4 bulk IN `0x8b` carries two-dword status packets. The Windows
+driver's model-1 parser reads the second dword as sign-extended fields:
+
+| Bits | Field |
+|---|---|
+| 0..8 | 9-bit value A |
+| 9..17 | 9-bit value B |
+| 17 | flag |
+| 19..23 | mic gain 1 shadow (feeds the `0x1a` flush, §11) |
+| 24..28 | mic gain 2 shadow (feeds the `0x1a` flush, §11) |
+
+The first dword carries the shared tick/error semantics of the driver
+family. The packet therefore reports hardware-originated state,
+including front-panel mic-gain changes, back to the host.
+
+The kernel does not claim interface 4. Open items: the transfer size
+for this model (4 or 8 bytes, model-tabled in the Windows driver), and
+hardware confirmation of the field map.
+
+Interface 3 (`0x09`/`0x88`) is a firmware-style raw bulk channel in the
+Windows driver (256-byte tagged pages). No Babyface-specific use is
+decoded. The kernel does not claim interface 3.
 
 ## 3. PCM streams
 
@@ -292,14 +317,15 @@ The two numbers belong to different domains.
 | Matrix pair routing, faders, mute, solo | yes |
 | Channel trim | yes (host-side, folded into every send) |
 | Per-cell mono matrix | no |
-| Mic gain, 6–60 dB in 3 dB steps | inputs 1/2 |
+| Mic gain, 0 dB and 9–60 dB in 3 dB steps | inputs 1/2 |
 | 48 V | inputs 1/2 |
-| PAD, Inst, Level, AutoSet | no |
+| Hi-Z instrument | input 2 (§11) |
+| PAD, Level, AutoSet | no |
 | Phase | no |
 | Output balance | yes (host-derived from the output masters; no register) |
 | Stereo split | no |
 | Loopback | no |
-| EQ, Low Cut, dynamics, AutoLevel, FX | no |
+| EQ, Low Cut, dynamics, AutoLevel, FX | no (implemented); EQ existence open (§13) |
 | Dim, Mono, Speaker B, Cue | no |
 | Clock source | yes (§11) |
 
@@ -348,12 +374,14 @@ Request `0x12` writes one matrix crosspoint or one output master.
 | output master `out` | `0x3e0 + out` |
 
 The Windows driver model for this device (model 1) does not write that
-address directly. Its packer takes a logical index `n = 18q + s` and
-emits the wire address `s + 24·floor(q/2) + (q odd ? 10 : 0)`, plus
-`0x3e0` for a master. TotalMix FX forms the logical index as
-`block · 36 + source`. The composition of block and source for sources
-past index 17 is open (see Open items). The backend writes the wire
-address directly.
+address directly. TotalMix FX passes `{level, n, master_flag}` to the
+driver, with `n = source + (family + 2·dest) · 18` for a crosspoint
+(family 0 = hardware inputs, 1 = playback) and `n = dest` for a master.
+The driver packer takes `n = 18q + s` and emits the wire address
+`s + 24·floor(q/2) + (q odd ? 10 : 0)`, plus `0x3e0` for a master.
+Composed, a hardware-input crosspoint is `24·dest + source` and a
+playback crosspoint is `24·dest + 10 + source`. That is the backend's
+wire law. The backend writes the wire address directly.
 
 | `src` | Source |
 |---|---|
@@ -386,7 +414,7 @@ Without a saved scene, the model is:
 - playback pair *n* → output pair *n* at 0 dB, centred;
 - every input crosspoint at off;
 - every output master at 0 dB;
-- mic gain 6 dB, 48 V off.
+- mic gain 0 dB, 48 V off, Hi-Z off.
 
 Mic inputs are mono sources panned into both sides of a pair. ADAT inputs and
 playback channels feed only their own side; their pan acts as a balance. Mute,
@@ -399,14 +427,10 @@ The backend exposes no loopback operation for this model.
 
 ### Open items
 
-- Composition: what block and source count on this device. The packer
-  law above is settled; composing it with the TotalMix FX logical index
-  for sources past index 17 is not. The shipped wire law may be off for
-  the later playback crosspoints under one reading.
-- The TotalMix FX device-object packing of `(src, family, dest, level)`
-  into the driver dword is incomplete.
-- A hardware routing test (or a native-mode TotalMix FX capture) decides
-  the composition. Playback 9..12 crosspoints are the test points.
+- Hardware routing confirmation of the composed law is outstanding.
+  The law is settled by the vendor driver and TotalMix FX decodes
+  above; a routing test on playback 9..12 crosspoints confirms it on
+  a unit.
 
 ## 11. Preamps and settings
 
@@ -414,14 +438,27 @@ The backend exposes no loopback operation for this model.
 |---|---|---|---|
 | Mic gain AN1/AN2 | `0x1a` | 0..18 | 0, 1 |
 | 48 V | `0x17` | bit mask to set | bit mask to change |
+| Hi-Z instrument, input 2 only | `0x17` | bit mask to set | bit mask to change |
 
-- Mic gain: `gain dB = 6 + 3 · wValue`, 6..60 dB. The unit has no gain
-  readback. The backend snaps the model to the 3 dB grid on every path
-  that can change it (setters, scene apply, polled direct edits) and
-  writes the gain at the first full write and on every change.
+- Mic gain: `wValue` 0 = 0 dB; `wValue` 1..18 = `6 + 3 · wValue` dB
+  (9..60 dB). Request `0x1a` carries
+  mic gain only, at `wIndex` 0 and 1. The backend has no gain readback.
+  The status endpoint carries front-panel gain state (§2.2); the kernel
+  does not claim it. The backend snaps the model to the 3 dB grid on
+  every path that can change it (setters, scene apply, polled direct
+  edits) and writes the gain at the first full write and on every change.
 - 48 V: bit 0 = AN1, bit 1 = AN2. The register is write-only. The backend
   writes one bit at a time with the matching mask, so the other bits are
   unchanged, at the first full write and on every change.
+- Hi-Z instrument: bit 5, input 2 only. It switches that input between
+  the XLR microphone input and the TRS instrument input. The backend
+  writes that one bit with mask `0x0020` at the first full write and on
+  every change.
+- The device has no pad, level or AutoSet control. Bits 2..3 of the
+  `0x17` word (pad) and bit 4 (instrument, input 1) are not driven. The
+  hardware has one instrument input, on channel 2.
+- TotalMix FX shows no gain-range change when Hi-Z is on. The mic-gain
+  grid above applies in both modes.
 - Trim: host-side, -65..0 dB. It folds into every send of the channel
   (§10). There is no trim register.
 - Sample rate: set by the host stream. The running-stream backend path
@@ -450,5 +487,20 @@ Output Volume is served from the host model like every other parameter.
 The host owns the mix: the scene model holds
 every fader, pan, mute, solo and master, and the backend sends only the `0x12`
 addresses whose level changed since the last write.
-The same diff rule covers mic gain and 48 V.
+The same diff rule covers mic gain, 48 V and Hi-Z.
 A forced full write clears the sent caches and re-sends the whole model.
+
+## 13. Open items
+
+- EQ cell pipe: TotalMix FX builds 64-byte `0x226054` cells for this
+  settings class with no product comparison on the population or send
+  path, and its capability table returns valid for this device at the
+  low analog channels. Whether the TotalMix FX GUI ever creates EQ
+  strips for this product is not decoded. The backend implements no
+  EQ, Low Cut, dynamics or FX for this device.
+- Clock encoding in the vendor driver for this model: the settings
+  flush that encodes clock bits into the `0x17` word skips models 1
+  and `0xd`. The function that consumes the stored clock word for this
+  model is not decoded. The backend's `0x10` options-word field (§11)
+  rests on the vendor options path; hardware confirmation is Q14 in
+  the work note.

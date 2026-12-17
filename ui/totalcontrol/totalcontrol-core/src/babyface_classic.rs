@@ -11,8 +11,9 @@
 //! - output master: `addr = 0x3e0 + out`;
 //! - value: an 18-bit linear level (`0x8000` = 0 dB), sent as
 //!   `wValue = level >> 2`, `wIndex = (level & 3) << 14 | addr`;
-//! - mic gain: `0x1a`, `wIndex` 0/1, `wValue` 0..18 = 6..60 dB in 3 dB
-//!   steps;
+//! - mic gain: `0x1a`, `wIndex` 0/1, `wValue` 0 = 0 dB, 1..18 = 9..60 dB
+//!   in 3 dB steps;
+//! - Hi-Z instrument switch on input 2 only: `0x17` bit 5;
 //! - +48 V: `0x17`, `wValue` = bits, `wIndex` = mask; bit 0 = Mic 1,
 //!   bit 1 = Mic 2;
 //! - clock source: `0x10` options word, bits 1..2 (`wIndex` mask
@@ -60,14 +61,18 @@ const REQ_PGA: u8 = 0x1a;
 const REQ_SETTINGS: u8 = 0x17;
 /// +48 V on Mic 1 / Mic 2: bits 0 / 1 of the settings register.
 const PHANTOM_BIT: [u16; 2] = [0x0001, 0x0002];
+/// Hi-Z instrument switch on input 2 only: bit 5 of the settings register.
+const INSTRUMENT_BIT: u16 = 0x0020;
+const INSTRUMENT_INPUT: usize = 1;
 const STRIDE: u16 = 24;
 const PLAYBACK_BASE: u16 = 10;
 const MASTER_BASE: u16 = 0x3e0;
 const OUTPUTS: usize = 12;
 const INPUTS: usize = 10;
 const UNITY: f32 = 32768.0;
-/// Mic gain: `dB = MIC_GAIN_MIN_DB + 3 * raw`, raw 0..18.
-const MIC_GAIN_MIN_DB: u32 = 6;
+/// Mic gain: raw 0 = 0 dB; raw 1..18 = `6 + 3 * raw` dB (9..60 dB).
+/// The lowest grid value is 0 dB.
+const MIC_GAIN_MIN_DB: u32 = 0;
 const MIC_GAIN_MAX_DB: u32 = 60;
 const MIC_GAIN_STEP_DB: u32 = 3;
 /// How often the stream rate is re-read from the driver.
@@ -125,12 +130,22 @@ fn clock_field(source: &str) -> Result<u16, Error> {
 }
 
 fn mic_gain_raw(db: u32) -> u16 {
-    ((db.clamp(MIC_GAIN_MIN_DB, MIC_GAIN_MAX_DB) - MIC_GAIN_MIN_DB + 1) / MIC_GAIN_STEP_DB) as u16
+    let db = db.min(MIC_GAIN_MAX_DB);
+    if db <= 4 {
+        0
+    } else {
+        (1 + db.saturating_sub(8) / MIC_GAIN_STEP_DB) as u16
+    }
 }
 
 /// The gain the unit actually applies for a requested value.
 fn mic_gain_snap(db: u32) -> u32 {
-    MIC_GAIN_MIN_DB + MIC_GAIN_STEP_DB * mic_gain_raw(db) as u32
+    let raw = mic_gain_raw(db) as u32;
+    if raw == 0 {
+        MIC_GAIN_MIN_DB
+    } else {
+        6 + MIC_GAIN_STEP_DB * raw
+    }
 }
 
 const OUT_NAMES: [&str; 12] = [
@@ -201,6 +216,8 @@ pub struct BabyfaceClassic {
     sent_gain: RefCell<[Option<u16>; 2]>,
     /// Last +48 V state sent per input.
     sent_phantom: RefCell<[Option<bool>; 2]>,
+    /// Last Hi-Z instrument state sent for input 2.
+    sent_instrument: RefCell<Option<bool>>,
     /// Set by the first scene apply or `begin_metering`; nothing is
     /// written before that.
     armed: Cell<bool>,
@@ -338,10 +355,11 @@ impl BabyfaceClassic {
             (!serial.is_empty()).then_some(serial)
         });
         let mut state = MockDevice::open_with(&PROFILE)?;
-        for ch in state.inputs_mut() {
+        for (idx, ch) in state.inputs_mut().iter_mut().enumerate() {
             ch.phantom = false;
             ch.pad = false;
-            ch.has_instrument = false;
+            ch.has_instrument = idx == INSTRUMENT_INPUT;
+            ch.instrument = false;
             ch.eq = None;
             ch.sensitivity = None;
             ch.volumes.iter_mut().for_each(|v| *v = 0.0);
@@ -378,6 +396,7 @@ impl BabyfaceClassic {
             sent: RefCell::new(HashMap::new()),
             sent_gain: RefCell::new([None; 2]),
             sent_phantom: RefCell::new([None; 2]),
+            sent_instrument: RefCell::new(None),
             armed: Cell::new(false),
             last_rate_poll: Cell::new(None),
         };
@@ -416,6 +435,7 @@ impl BabyfaceClassic {
         for ch in self.state.inputs_mut() {
             ch.volumes.iter_mut().for_each(|v| *v = 0.0);
             ch.phantom = false;
+            ch.instrument = false;
             ch.solo = false;
             ch.mute = false;
             if ch.gain.is_some() {
@@ -579,6 +599,28 @@ impl BabyfaceClassic {
                 Err(e) => log::warn!("Babyface-classic: 48V {idx} failed: {e}"),
             }
         }
+        drop(sent_phantom);
+
+        let mut sent_instrument = self.sent_instrument.borrow_mut();
+        if let Some(ch) = self.state.inputs().get(INSTRUMENT_INPUT) {
+            if *sent_instrument != Some(ch.instrument) {
+                let on = ch.instrument;
+                match self.vendor_out(
+                    REQ_SETTINGS,
+                    if on { INSTRUMENT_BIT } else { 0 },
+                    INSTRUMENT_BIT,
+                ) {
+                    Ok(()) => {
+                        log::info!(
+                            "Babyface-classic: Hi-Z instrument on input 2 {}",
+                            if on { "on" } else { "off" }
+                        );
+                        *sent_instrument = Some(on);
+                    }
+                    Err(e) => log::warn!("Babyface-classic: Hi-Z failed: {e}"),
+                }
+            }
+        }
     }
 }
 
@@ -715,6 +757,7 @@ impl RmeDevice for BabyfaceClassic {
         self.sent.borrow_mut().clear();
         *self.sent_gain.borrow_mut() = [None; 2];
         *self.sent_phantom.borrow_mut() = [None; 2];
+        *self.sent_instrument.borrow_mut() = None;
         self.sync();
         Ok(())
     }
@@ -893,12 +936,19 @@ impl RmeDevice for BabyfaceClassic {
         self.state.solo(channel)
     }
 
-    fn set_instrument(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_instrument"))
+    fn set_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if idx != INSTRUMENT_INPUT {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no Hi-Z instrument switch"
+            )));
+        }
+        self.state.set_instrument(idx, on)?;
+        self.sync();
+        Ok(())
     }
 
-    fn set_input_instrument(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_input_instrument"))
+    fn set_input_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.set_instrument(idx, on)
     }
 
     fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
@@ -1347,21 +1397,25 @@ mod tests {
     }
 
     #[test]
-    fn mic_gain_steps_are_3_db_from_6() {
-        assert_eq!(mic_gain_raw(6), 0);
+    fn mic_gain_raw_zero_is_0_db_then_3_db_steps() {
+        assert_eq!(mic_gain_raw(0), 0);
         assert_eq!(mic_gain_raw(9), 1);
         assert_eq!(mic_gain_raw(39), 11);
         assert_eq!(mic_gain_raw(60), 18);
-        assert_eq!(mic_gain_raw(0), 0);
+        assert_eq!(mic_gain_snap(0), 0);
+        assert_eq!(mic_gain_snap(9), 9);
+        assert_eq!(mic_gain_snap(60), 60);
     }
 
     #[test]
     fn mic_gain_snaps_to_the_unit_grid() {
-        assert_eq!(mic_gain_snap(6), 6);
-        assert_eq!(mic_gain_snap(7), 6);
+        assert_eq!(mic_gain_snap(0), 0);
+        assert_eq!(mic_gain_snap(4), 0);
+        assert_eq!(mic_gain_snap(5), 9);
+        assert_eq!(mic_gain_snap(6), 9);
+        assert_eq!(mic_gain_snap(7), 9);
         assert_eq!(mic_gain_snap(8), 9);
         assert_eq!(mic_gain_snap(40), 39);
-        assert_eq!(mic_gain_snap(0), 6);
         assert_eq!(mic_gain_snap(99), 60);
     }
 

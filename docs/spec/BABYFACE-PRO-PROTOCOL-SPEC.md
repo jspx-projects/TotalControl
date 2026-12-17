@@ -134,6 +134,10 @@ Field `0x2d` codes above 3 are remapped: below 7 → +8, else −3.
 The Windows packer for driver model `0x0d` transforms its logical index
 with divisor `0x12`, pair stride 26 and odd-block bonus 12.
 Request `0x12` packing is the common form of the classic specification.
+The TMFX setter chain is shared with the classic (same settings class
+and device-object slot `+0x88`), so the composed wire law is:
+inputs `26·dest + source`, playback `26·dest + 12 + source`, output
+master `0x3e0 + dest`. Hardware confirmation is outstanding.
 
 ## 7. Clock sources
 

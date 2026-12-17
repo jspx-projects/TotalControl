@@ -1028,10 +1028,13 @@ static const struct ff_device_desc ff_devices[] = {
 		.ops = &ff_ucx_if5_ops,
 	}, {
 		/* ISO audio, MIDI and the IF1 0x85 DSP meter read-back.  The
-		 * IF1 bulk OUT 0x0a carries EQ blocks and is not exposed yet;
-		 * the roles of interfaces 3 (0x09/0x88) and 4 (0x8b) are not
-		 * mapped.  The meter packet is 456 bytes in a 512-byte URB
-		 * buffer; the actual length is passed on. */
+		 * IF1 bulk OUT 0x0a is a 64-byte cell pipe; whether
+		 * TotalMix FX uses it for EQ on this model is open.
+		 * Interface 4 (0x8b) carries status
+		 * packets in the Windows driver and interface 3 (0x09/0x88)
+		 * is its firmware bulk channel; neither is claimed here.
+		 * The meter packet is 456 bytes in a 512-byte URB buffer;
+		 * the actual length is passed on. */
 		.vendor = FF_VENDOR_RME,
 		.product = FF_PRODUCT_ID_E,
 		.iface = 0,
