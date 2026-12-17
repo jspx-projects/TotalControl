@@ -564,8 +564,8 @@ literal dB value. The authoritative RME OSC table is
 | `/2/eqQ3` | input/output | `NN4B` | Q × 10 |
 | `/2/compexpEnable` | input/output | `NN60` | 0/1 |
 | `/2/compexpGain` | input/output | `NN61` | 0.1 dB, signed |
-| `/2/compexpAttack` | input/output | `NN62` | ms + 1 |
-| `/2/compexpRelease` | input/output | `NN63` | ms + 1 |
+| `/2/compexpAttack` | input/output | `NN62` | ms, raw |
+| `/2/compexpRelease` | input/output | `NN63` | ms, raw |
 | `/2/compTrsh` | input/output | `NN64` | 0.1 dB, signed |
 | `/2/compRatio` | input/output | `NN65` | × 10 |
 | `/2/expTrsh` | input/output | `NN66` | 0.1 dB, signed |

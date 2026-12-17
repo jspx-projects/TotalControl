@@ -62,12 +62,15 @@ only. The mock simulation selects them. Hardware selection reaches them
 when a driver and a backend land.
 
 The new-model profiles carry decoded 1x channel counts.
-Their factory channel names are provisional.
-Their operation sets are provisional.
-Their preamp ranges are provisional.
+Their factory channel names are decoded from the TotalMix FX name tables.
+Their preamp gain ranges on the profiled rows are decoded from the
+TotalMix FX range law (`FUN_14005dc90`).
 Their meter layouts are none.
-The capability-mask decode decides the operation sets.
-A name-table extraction decides the factory names.
+Their operation sets remain provisional.
+The capability-mask decode supplies per-channel masks.
+Runtime resolver type words and cell existence decide operation presence
+on resolver channels.  Preamp presence on those channels remains
+provisional.
 
 The profile table covers devices controlled through the hwdep vendor interface.
 Profile selection requires the hwdep node.
@@ -142,7 +145,9 @@ accepts record-enable writes on every family. The UCX profile carries
 `record_arm: true`; the UC and Babyface Classic profiles carry `false`.
 The UFX, UFX II and UCX II profiles carry `true`. The Babyface Pro,
 Babyface Pro FX and Digiface USB profiles carry `false`. The new-model
-values are provisional. The capability-mask decode decides them.
+values match the three TotalMix FX record-enable gates.  The gates are
+the `model_setter` cap-word test, the field-support bit, and the device
+flush register.
 Record arm is distinct from DURec storage, which the UC and
 first-generation UCX both lack.
 

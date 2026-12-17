@@ -21963,7 +21963,7 @@ fn dynamics_popover(
                 false,
                 theme::mgreen(),
                 d.exp_threshold_db,
-                (-99.0, -30.0),
+                (-99.0, -20.0),
                 format!("{:.1}", d.exp_threshold_db),
                 -60.0,
                 |d, v| d.exp_threshold_db = v,

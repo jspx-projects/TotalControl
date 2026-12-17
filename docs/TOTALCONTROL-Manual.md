@@ -1414,7 +1414,7 @@ The panel has:
 - shared **gain**, **attack** (0–200 ms) and **release** (100–999 ms) used
   by both compressor and expander;
 - a **compressor** column: threshold −60…0 dB, ratio 1:1…10:1 (red);
-- an **expander** column: threshold −99…−30 dB, ratio 1:1…10:1 (green);
+- an **expander** column: threshold −99…−20 dB, ratio 1:1…10:1 (green);
 - an **auto level** row: on/off, maximum gain 0–18 dB, headroom 3–12 dB and
   rise time 0.1–9.9 s.
 
