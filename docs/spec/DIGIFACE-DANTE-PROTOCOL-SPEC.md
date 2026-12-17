@@ -7,7 +7,6 @@ control protocol.
 The Digiface Dante uses the CDF model class.
 No kernel driver or hardware backend serves this model yet.
 The profile is reachable through the mock simulation only.
-No USB product ID is assigned to this product in any driver configuration.
 
 ## Contents
 
@@ -33,7 +32,8 @@ No USB product ID is assigned to this product in any driver configuration.
 
 | Property | Value |
 |---|---|
-| USB product ID | none assigned (open item 1) |
+| USB product ID | `0x3fa1` and `0x3fa2` |
+| Host connection | USB |
 | Model class | CDF |
 | Capability word | base word OR `0x400000` |
 | Cell setter | vtable slot `+0xd8` |
@@ -41,7 +41,7 @@ No USB product ID is assigned to this product in any driver configuration.
 | Patcher | vtable slot `+0x100` |
 | Record arm | unknown (profile carries false) |
 
-The base capability word value is unknown (open item 2).
+The base capability word value is unknown (open item 1).
 Record arm is unknown.
 Gate B fails: this product receives no synthetic bit 35.
 Gate A depends on the unknown base word.
@@ -93,7 +93,7 @@ The profile grants Volume, Mute, Name and Loopback on all outputs,
 including the phones pair.
 Input and playback presence depends on the runtime resolver type words
 and cell existence.
-The phones-pair device mechanism is open item 3.
+The phones-pair device mechanism is open item 2.
 
 ## 5. Descriptor patching
 
@@ -102,7 +102,7 @@ For the Digiface Dante the patcher also writes the count word `0x80` at model `+
 It writes the queue triple at model `+0xf7b30`/`+0xf7b34`/`+0xf7b38`.
 The triple applies only when the version word exceeds `0x24`.
 The patcher writes no descriptor registers.
-Descriptor base offsets, factors and DSP entries are unknown (open item 4).
+Descriptor base offsets, factors and DSP entries are unknown (open item 3).
 Whether the shared descriptor template applies unchanged is unknown.
 No output-DSP block evidence exists for this class.
 
@@ -112,30 +112,28 @@ The strip flush at vtable slot `+0xa8` walks block structures and clears
 a leaf through the device-object calls.
 It does not walk channel descriptors.
 It is not a register-list flush of the UCX form.
-The flush law for fields, including field 15, is unknown (open item 5).
+The flush law for fields, including field 15, is unknown (open item 4).
 
 ## 7. Clock sources
 
 The clock list for this product is unknown.
 No clock table is assigned to this product.
 The profile lists Internal only.
-Clock sources are open item 6.
+Clock sources are open item 5.
 
 ## 8. Metering
 
-No meter geometry for this product is known.
-No USB product ID exists in any driver configuration checked.
+The macOS driver geometry for this product is 6 pages of 1024 bytes.
+The control interface is 1.
 The profile carries no meter layout (`MeterLayout::None`).
+The page contents and slot map are open items.
 
 ## 9. Open items
 
-1. Transport and USB product ID.
-   No driver configuration assigns one.
-2. Base capability word value and the record-arm gate A verdict.
-3. Phones-pair device mechanism.
+1. Base capability word value and the record-arm gate A verdict.
+2. Phones-pair device mechanism.
    Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
-4. Descriptor tables (input head, output head, DSP loop, settings) for the CDF class.
-5. Strip-flush law at slot `+0xa8`, including field 15.
-6. Clock-source list and wire encodings.
-7. Meter page geometry and layout.
-8. Transport facts (network transport is unproven).
+3. Descriptor tables (input head, output head, DSP loop, settings) for the CDF class.
+4. Strip-flush law at slot `+0xa8`, including field 15.
+5. Clock-source list and wire encodings.
+6. Meter page layout (6 × 1024 B geometry known, contents unknown).

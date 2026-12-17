@@ -79,6 +79,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::MadifacePro,
     model_name: "MADIface Pro",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

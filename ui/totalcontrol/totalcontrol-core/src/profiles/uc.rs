@@ -171,6 +171,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PC: DeviceProfile = DeviceProfile {
     id: ProfileId::UcPc,
     model_name: "Fireface UC",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

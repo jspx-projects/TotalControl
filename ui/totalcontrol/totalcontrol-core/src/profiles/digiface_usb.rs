@@ -122,6 +122,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::DigifaceUsb,
     model_name: "Digiface USB",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

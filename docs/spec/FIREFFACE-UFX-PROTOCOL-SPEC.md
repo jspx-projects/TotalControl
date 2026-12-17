@@ -37,6 +37,7 @@ This document is the complete list of differences.
 | Property | Value |
 |---|---|
 | USB product ID | `0x3fc8` |
+| Host connection | USB |
 | Model class | CUCXUFX, shared with the UCX |
 | Capability word | `0x4003d`, or `0x400bd` when version word > `0x9c` |
 | Record arm | yes |
@@ -134,13 +135,21 @@ The legacy output form applies below version 158.
 The UFX shares the Settings-app status table with the Fireface 802:
 Internal, Word Clock, AES/EBU In, ADAT1 In, ADAT2 In, SPDIF opt.
 The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
-Popup order and wire order are open item 4.
+Popup order and wire order are open item 3.
 
 ## 8. Metering
 
-The macOS driver geometry for the UFX is 5 pages of 392 bytes.
-The page contents and slot map are open item 2.
-The TotalControl profile carries no meter layout (`MeterLayout::None`).
+The meter endpoint is bulk IN `0x85`.
+One read performs one transfer.
+The driver requests `0x200` bytes.
+A transfer shorter than `0x184` bytes yields no page.
+The first `0x184` bytes of the page are copied verbatim.
+No scaling or byte swapping occurs.
+The output buffer is `0x188` bytes.
+Bytes `0x184..0x187` hold the transfer status.
+The macOS driver geometry is 5 pages of 392 bytes.
+The profile carries meter layout `UfxVerbatim`.
+The profile carries hardware meters and playback meters.
 
 ## 9. Windows driver model
 
@@ -158,10 +167,7 @@ The Windows driver assigns the UFX model code 2 (the UCX is model 3).
 1. Preamp presence on inputs 0..3.
    The mask carries no gain or phantom bits there.
    The runtime resolver type words decide presence.
-2. Meter page layout.
-   Page geometry is known (5 × 392 B).
-   Slot map and scaling are unknown.
-3. Rate-band topology in the profile schema.
+2. Rate-band topology in the profile schema.
    Counts fall 30 → 22 → 18 across bands.
    The profile schema carries only the 1x counts.
-4. Clock-source wire encodings for the shared table entries.
+3. Clock-source wire encodings for the shared table entries.

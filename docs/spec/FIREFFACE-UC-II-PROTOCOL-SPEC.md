@@ -36,6 +36,7 @@ The UC II takes the shared-tail descriptor set, not the UCX II set.
 | Property | Value |
 |---|---|
 | USB product IDs | `0x3f81`; a second ID `0x3fcf` appears in the Settings-application name table |
+| Host connection | USB |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100008bc` |
 | Record arm | no |
@@ -146,13 +147,32 @@ The assignment rests on the driver-configuration ID binding.
 
 ## 8. Metering
 
-No meter geometry for this product is known.
-The profile carries no meter layout (`MeterLayout::None`).
+This product shares the UCX meter handler (driver model `0x21`, USB product ID `0x3f81`).
+Driver model codes are a separate namespace from TMFX products.
+The meter endpoint is bulk IN `0x85`.
+One read performs one transfer.
+The driver requests `0x200` bytes.
+A transfer shorter than `0xf4` bytes yields no page.
+Page fields are copied verbatim.
+No scaling or byte swapping occurs.
+The output buffer is `0x188` bytes.
+Bytes `0x184..0x187` hold the transfer status.
+
+| Page bytes | Output bytes |
+|---|---|
+| 20 qwords `0x00..0x98` | identity `0x00..0x98` |
+| 20 dwords `0xa0..0xec` | `0x100..` |
+| dword `0xf0` (ring index) | `0x180..` |
+
+The macOS driver geometry is 5 pages of 248 bytes.
+The profile carries meter layout `UcxIf1`.
+The profile carries hardware meters and playback meters.
 
 ## 9. Open items
 
 1. USB product ID conflict (`0x3f81` vs `0x3fcf`).
-2. Meter page geometry and layout.
-3. Preamp presence on inputs 2..7 (range law values only).
-4. Clock-source wire encodings for this class.
-5. Reference-level codes and groups for this product.
+   The `0x3f81` row shares the UCX meter geometry of §8.
+   The `0x3fcf` row carries UC meter geometry in the older macOS table.
+2. Preamp presence on inputs 2..7 (range law values only).
+3. Clock-source wire encodings for this class.
+4. Reference-level codes and groups for this product.

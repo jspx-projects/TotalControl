@@ -35,6 +35,7 @@ No Babyface-classic section applies by reference.
 | Property | Value |
 |---|---|
 | USB product ID | `0x3f87` |
+| Host connection | USB |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x900008bc`, OR `0x1000` (unconditionally, §5) |
 | Cell setter | at `+0xd8` (UCX II law in [`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §2) |
@@ -145,20 +146,32 @@ This list is provisional.
 
 ## 8. Metering
 
-Driver models `0x2b` (PID `0x3f87`) and `0x20` share one meter
-handler.
+Driver models `0x20` and `0x2b` share one meter handler.
 Driver model codes are a separate namespace from TMFX products.
-The meter page layout is open item 2.
-The profile carries no meter layout.
-Note: the Babyface Pro (product `0x1b`) meter geometry of 1 × 480 bytes
-does not transfer to this class.
+The meter endpoint is bulk IN `0x85`.
+One read performs one transfer.
+The driver requests `0x200` bytes.
+A transfer shorter than `0x10c` bytes yields no page.
+Page fields are copied verbatim.
+No scaling or byte swapping occurs.
+The output buffer is `0x188` bytes.
+Bytes `0x184..0x187` hold the transfer status.
+
+| Page bytes | Output bytes |
+|---|---|
+| 22 qwords `0x00..0xa8` | identity `0x00..0xa8` |
+| 22 dwords `0xb0..0x104` | `0x100..` |
+| dword `0x108` (ring index) | `0x180..` |
+
+The profile carries meter layout `UcxIiRing`.
+The profile carries hardware meters and playback meters.
+The macOS driver carries no meter geometry for this product.
 
 ## 9. Open items
 
 1. Clock-source list and wire encodings (no Settings-app table for `0x3f87`).
    USB product `0x3f89` has a Settings table
    (Internal, AES In, SPDIF In, Optical In).
-   Its product is unassigned.
-2. Meter page layout and slot map for driver model `0x2b`.
-3. Reference-level codes and groups.
-4. Capability-word value for this product.
+   Its product is the Digiface AES (product `0x26`).
+2. Reference-level codes and groups.
+3. Capability-word value for this product.

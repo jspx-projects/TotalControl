@@ -107,6 +107,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::DigifaceDante,
     model_name: "Digiface Dante",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

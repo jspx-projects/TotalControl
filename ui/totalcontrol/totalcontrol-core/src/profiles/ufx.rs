@@ -276,9 +276,9 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
 ];
 
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::UfxVerbatim,
+    hardware: true,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
@@ -293,6 +293,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::Ufx,
     model_name: "Fireface UFX",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

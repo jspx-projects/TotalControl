@@ -138,6 +138,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::UfxIi,
     model_name: "Fireface UFX II",
+    connection: crate::profile::HostConnection::Usb,
     channels: &super::ufx::CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

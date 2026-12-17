@@ -36,6 +36,7 @@ The profile is reachable through the mock simulation only.
 | Property | Value |
 |---|---|
 | USB product ID | `0x3fa0` |
+| Host connection | USB |
 | Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` |
 | Capability word | `0x400020` |
 | Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0x20` |
@@ -183,13 +184,12 @@ are open item 4.
 
 ## 9. Metering
 
-The macOS driver geometry for the Digiface USB is 3 pages of 1024 bytes
-with no meter pipe entry in the control-interface record.
-The meter page contents are unknown.
+The macOS driver geometry for the Digiface USB is 3 pages of 1024 bytes.
+The control interface is 1.
+The macOS driver peak-merge window is at page offset `0x200`, 0x22 dwords.
 PID `0x3fa0` has no Windows driver model.
-The meter handler shared by driver models `0x20`/`0x2b`
-(UCX II / Babyface Pro FX) does not serve this product.
 The profile carries no meter layout.
+The page contents and slot map are open items.
 
 ## 10. Open items
 

@@ -36,6 +36,7 @@ This document is the complete list of differences.
 | Property | Value |
 |---|---|
 | USB product ID | `0x3fc3` |
+| Host connection | USB |
 | Model class | CUCBF, shared with UC, Babyface-classic and Babyface Pro |
 | Capability word | previous value OR `0x8000040` |
 | Count word | model `+0xf8890` = `0x44` (68) |
@@ -135,9 +136,9 @@ Clock sources are open item 1.
 
 The macOS driver geometry for this product is 15 pages of 1024 bytes.
 The control interface is 1.
-The meter pipe entry is none in the control-interface record.
-The page contents and slot map are open item 2.
+The macOS driver peak-merge window covers every third page from page 0 offset, 0x46 dwords.
 The profile carries no meter layout (`MeterLayout::None`).
+The page contents and slot map are open items.
 
 ## 9. Open items
 

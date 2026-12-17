@@ -19,9 +19,9 @@ use super::babyface_pro::PREAMPS as PRO_PREAMPS;
 use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
 
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::UcxIiRing,
+    hardware: true,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
@@ -36,6 +36,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::BabyfaceProFx,
     model_name: "Babyface Pro FX",
+    connection: crate::profile::HostConnection::Usb,
     channels: &super::babyface_pro::CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

@@ -220,6 +220,7 @@ const REQUIRES: Requirements = Requirements {
 pub const IF0: DeviceProfile = DeviceProfile {
     id: ProfileId::UcxIf0,
     model_name: "Fireface UCX",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

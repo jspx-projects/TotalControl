@@ -34,7 +34,8 @@ This product takes the shared-tail descriptor set, not the UCX II set.
 
 | Property | Value |
 |---|---|
-| USB product ID | unknown (open item 1) |
+| USB product ID | `0x3f88` |
+| Host connection | USB |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x100008bc` |
 | Record arm | no |
@@ -140,13 +141,14 @@ The profile lists Internal only.
 
 ## 8. Metering
 
-No meter geometry for this product is known.
+The macOS driver geometry for this product is 5 pages of 1024 bytes.
+The control interface is 1.
 The profile carries no meter layout (`MeterLayout::None`).
+The page contents and slot map are open items.
 
 ## 9. Open items
 
-1. USB product ID.
-2. Clock-source list and wire encodings.
-3. Meter page geometry and layout.
-4. Windows driver model code and handler bodies for this product.
-5. Reference-level codes and groups for this product.
+1. Clock-source list and wire encodings.
+2. Meter page layout (slot map and scaling).
+3. Windows driver model code and handler bodies for this product.
+4. Reference-level codes and groups for this product.

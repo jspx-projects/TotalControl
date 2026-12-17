@@ -34,6 +34,7 @@ This document is the complete list of differences.
 | Property | Value |
 |---|---|
 | USB product ID | `0x3fcc` |
+| Host connection | USB |
 | Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` |
 | Capability word | `0x400024`, OR `0x1000` when version >= `0x20` |
 | Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0xffffffff` |
@@ -113,9 +114,9 @@ Clock sources are open item 1.
 
 The macOS driver geometry for this product is 15 pages of 1024 bytes.
 The control interface is 1.
-The meter pipe entry is none in the control-interface record.
-The page contents are unknown.
+The macOS driver peak-merge window covers every third page from page 0 offset, 0xc6 dwords.
 The profile carries no meter layout (`MeterLayout::None`).
+The page contents and slot map are open items.
 
 ## 9. Open items
 

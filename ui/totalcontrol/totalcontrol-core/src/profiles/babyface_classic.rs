@@ -134,6 +134,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::BabyfaceClassic,
     model_name: "Babyface-classic",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Pair,
     input_ops: INPUT_OPS,

@@ -37,9 +37,9 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     order: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
 };
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
-    playback: false,
+    layout: MeterLayout::UcxIf1,
+    hardware: true,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
@@ -54,6 +54,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::UcIi,
     model_name: "Fireface UC II",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

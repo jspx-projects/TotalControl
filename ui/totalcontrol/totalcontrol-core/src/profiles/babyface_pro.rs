@@ -150,8 +150,8 @@ pub(crate) const PREAMPS: &[PreampSpec] = &[
 ];
 
 const METERS: MeterSpec = MeterSpec {
-    layout: MeterLayout::None,
-    hardware: false,
+    layout: MeterLayout::BabyfaceProExpanded,
+    hardware: true,
     playback: false,
 };
 
@@ -167,6 +167,7 @@ const REQUIRES: Requirements = Requirements {
 pub const PROFILE: DeviceProfile = DeviceProfile {
     id: ProfileId::BabyfacePro,
     model_name: "Babyface Pro",
+    connection: crate::profile::HostConnection::Usb,
     channels: &CHANNELS,
     routing: RoutingMode::Cell,
     input_ops: INPUT_OPS,

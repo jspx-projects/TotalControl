@@ -37,6 +37,7 @@ The clock table in §7 is the Settings-app table for that ID.
 | Property | Value |
 |---|---|
 | USB product ID | `0x3f82` |
+| Host connection | USB |
 | Model class | USBH19, products `0x22..0x26` and `0x2b` |
 | Capability word | `0x300008bc` |
 | Cell setter | at `+0xd8`: level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache at model `+0xf7c78`; `param_3 == 2` writes nothing |
@@ -179,15 +180,29 @@ The profile lists the same five sources in the same order.
 
 ## 8. Metering
 
-Driver models `0x20` (PID `0x3f82`) and `0x2b` share one meter
-handler.
+Driver models `0x20` and `0x2b` share one meter handler.
 Driver model codes are a separate namespace from TMFX products.
-The meter page layout is open item 1.
-The profile carries no meter layout.
+The meter endpoint is bulk IN `0x85`.
+One read performs one transfer.
+The driver requests `0x200` bytes.
+A transfer shorter than `0x10c` bytes yields no page.
+Page fields are copied verbatim.
+No scaling or byte swapping occurs.
+The output buffer is `0x188` bytes.
+Bytes `0x184..0x187` hold the transfer status.
+
+| Page bytes | Output bytes |
+|---|---|
+| 22 qwords `0x00..0xa8` | identity `0x00..0xa8` |
+| 22 dwords `0xb0..0x104` | `0x100..` |
+| dword `0x108` (ring index) | `0x180..` |
+
+The profile carries meter layout `UcxIiRing`.
+The profile carries hardware meters and playback meters.
+The macOS driver geometry is 5 pages of 272 bytes.
 
 ## 9. Open items
 
-1. Meter page layout and slot map for driver model `0x20`.
-2. Preamp presence on inputs 2..7 (range law values exist, mask rows do not decide).
-3. Clock-source wire encodings (options-word bits for this class).
-4. Reference-level codes and groups for this product.
+1. Preamp presence on inputs 2..7 (range law values exist, mask rows do not decide).
+2. Clock-source wire encodings (options-word bits for this class).
+3. Reference-level codes and groups for this product.

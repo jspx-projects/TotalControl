@@ -11,7 +11,7 @@ use totalcontrol_core::presets::Block5Table;
 use totalcontrol_core::RmeDevice;
 use totalcontrol_core::profile::{
     GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec, Operation, OperationSet,
-    PreampSpec, ReadPolicy, Requirements, RoutingMode,
+    HostConnection, PreampSpec, ReadPolicy, Requirements, RoutingMode,
 };
 
 use crate::mixer_model::{
@@ -215,6 +215,8 @@ const fn write_only(field: FieldId, family: Option<Family>) -> StateSpec {
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceProfile {
     pub model: &'static str,
+    /// Host connection to the computer.
+    pub connection: HostConnection,
     pub channels: &'static [ChannelSpec],
     pub matrix: MatrixTopology,
     pub monitor: &'static [MonitorPathSpec],
@@ -991,6 +993,7 @@ static UC_STATE: &[StateSpec] = &[
 /// The Fireface UCX as a device profile.
 pub static UCX: DeviceProfile = DeviceProfile {
     model: "Fireface UCX",
+    connection: HostConnection::Usb,
     channels: UCX_CHANNELS,
     matrix: MatrixTopology {
         sources: 36,
@@ -1043,6 +1046,7 @@ pub fn for_device<D: RmeDevice>(device: &D) -> &'static DeviceProfile {
 /// capabilities, preamps, meters or globals.
 pub static UC: DeviceProfile = DeviceProfile {
     model: "Fireface UC",
+    connection: HostConnection::Usb,
     channels: UCX_CHANNELS,
     matrix: MatrixTopology {
         sources: 36,
@@ -1406,6 +1410,7 @@ mod tests {
         assert_operations(ours.output_ops, core.output_ops);
         assert_globals(ours.globals, core.globals);
         assert_preamps(ours.preamps, core.preamps);
+        assert_eq!(ours.connection, core.connection);
         assert_eq!(ours.meters.layout, core.meters.layout);
         assert_eq!(ours.meters.hardware, core.meters.hardware);
         assert_eq!(ours.meters.playback, core.meters.playback);

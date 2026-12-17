@@ -34,6 +34,8 @@ No UCX section applies by reference.
 
 | Property | Value |
 |---|---|
+| USB product ID | `0x3fc4` |
+| Host connection | USB |
 | Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` |
 | Capability word | `0x40000bc`, OR `0x1000` when version > `0x0e` |
 | Cell setter | base-class stub at vtable `+0xd8` (no cad28 level setter) |
@@ -170,7 +172,9 @@ The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
 The macOS driver geometry for the UFX II is 5 pages of 512 bytes.
 No Windows driver model code is assigned to TMFX product `0x1f`.
 Driver model codes are a separate namespace from TMFX products.
+The macOS driver peak-merge window is at page offset `0x100`, 0x20 dwords.
 The profile carries no meter layout.
+The page contents and slot map are open items.
 
 ## 9. Open items
 

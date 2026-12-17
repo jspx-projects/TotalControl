@@ -233,6 +233,16 @@ pub struct PreampSpec {
     pub read: ReadPolicy,
 }
 
+/// Host connection: the link between the unit and the computer.
+/// Channel interconnects (MADI, AES, SPDIF, ADAT, Dante/network audio)
+/// are per-channel types inside the unit, not the host connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostConnection {
+    Usb,
+    Pcie,
+    Network,
+}
+
 /// Hardware meter capability.
 #[derive(Debug, Clone, Copy)]
 pub struct MeterSpec {
@@ -247,6 +257,9 @@ pub enum MeterLayout {
     UcClass1,
     UcxIf1,
     BabyfaceClassic,
+    BabyfaceProExpanded,
+    UfxVerbatim,
+    UcxIiRing,
 }
 
 /// Layout selection for a profile.
@@ -495,6 +508,8 @@ macro_rules! channel_table {
 pub struct DeviceProfile {
     pub id: ProfileId,
     pub model_name: &'static str,
+    /// Host connection to the computer.
+    pub connection: HostConnection,
     pub channels: &'static ChannelTable,
     pub routing: RoutingMode,
     pub input_ops: OperationSet,

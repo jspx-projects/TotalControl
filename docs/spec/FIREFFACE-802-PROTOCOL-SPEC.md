@@ -40,6 +40,7 @@ specification for product 4.
 | Property | Value |
 |---|---|
 | USB product ID | `0x3fcd`; a second ID `0x3fdd` appears in the Windows driver configuration |
+| Host connection | USB |
 | Model class | CUCXUFX, shared with the UFX and UCX |
 | Capability word | `0x8000bd`, OR `0x1000` when firmware version >= `0x1c` |
 | Record arm | no |
@@ -145,14 +146,21 @@ Popup order and wire order are open item 1.
 
 ## 9. Metering
 
-No meter geometry for this product is known.
-The profile carries no meter layout (`MeterLayout::None`).
+The meter endpoint is bulk IN `0x85`.
+One read performs one transfer.
+The driver requests `0x200` bytes.
+A transfer shorter than `0x184` bytes yields no page.
+The first `0x184` bytes of the page are copied verbatim.
+No scaling or byte swapping occurs.
+The output buffer is `0x188` bytes.
+Bytes `0x184..0x187` hold the transfer status.
+The macOS driver geometry is 5 pages of 392 bytes.
+The profile carries meter layout `UfxVerbatim`.
+The profile carries hardware meters and playback meters.
 
 ## 10. Open items
 
 1. Clock-source wire encodings for the shared table entries.
-2. Meter page geometry and layout.
-3. Personality of the second USB product ID `0x3fdd`.
-4. Windows driver model code and handler bodies for this product.
-5. Preamp presence on inputs 4..7 (range-law values only).
-6. Rate-band topology in the profile schema (30 → 22 → 18).
+2. Personality of the second USB product ID `0x3fdd`.
+3. Preamp presence on inputs 4..7 (range-law values only).
+4. Rate-band topology in the profile schema (30 → 22 → 18).

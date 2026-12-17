@@ -38,10 +38,10 @@ This document is the complete list of differences.
 | Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` |
 | Capability word | `0x40000bc`, OR `0x1000` when version > 9 |
 | Record arm | yes |
-| USB product ID | open item 1 |
+| USB product ID | `0x3f83` and `0x3f84` |
+| Host connection | USB |
 
-No USB product ID is assigned to this product.
-The USB product ID is open item 1.
+The two USB product IDs name the same model.
 
 Record arm is yes by the three gates.
 Gate B grants synthetic bit 35 to product `0x28`.
@@ -151,20 +151,21 @@ For products `0x1c`/`0x1f` it runs only with capability bit `0x1000`.
 The UFX III is in the CUFXP sibling group of the shared Settings-app
 table (Internal, Word Clock, AES In, ADAT 1 In, ADAT 2 In,
 MADI optical, MADI coaxial).
-Membership of the MADI entries for this product is open item 2.
+Membership of the MADI entries for this product is open item 1.
 The profile lists Internal, AES, ADAT 1, ADAT 2, Word Clock.
 
 ## 9. Metering
 
-No meter geometry for this product is known.
+The macOS driver geometry is 15 pages of 512 bytes at USB product ID `0x3f84`
+and 8 pages of 1024 bytes at USB product ID `0x3f83`.
+The control interface is 1.
 The profile carries no meter layout (`MeterLayout::None`).
+The page contents and slot map are open items.
 
 ## 10. Open items
 
-1. USB product ID.
-   No driver configuration assigns one.
-2. Clock-source membership in the shared table (MADI entries).
-3. Meter page geometry and layout.
-4. Windows driver model code and handler bodies for this product.
-5. Preamp presence on inputs 4..7 (range-law values only).
-6. Input-mix tail law, now unconditional here.
+1. Clock-source membership in the shared table (MADI entries).
+2. Meter page layout (slot map and scaling for the 15 × 512 B and 8 × 1024 B geometries).
+3. Windows driver model code and handler bodies for this product.
+4. Preamp presence on inputs 4..7 (range-law values only).
+5. Input-mix tail law, now unconditional here.

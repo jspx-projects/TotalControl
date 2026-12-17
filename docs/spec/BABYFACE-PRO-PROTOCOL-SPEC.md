@@ -36,6 +36,7 @@ This document is the complete list of differences.
 | Property | Value |
 |---|---|
 | USB product ID | `0x3fc0` |
+| Host connection | USB |
 | Model class | CUCBF, shared with UC and Babyface-classic |
 | Capability word | previous value OR `0x2000040` |
 | Record arm | no |
@@ -144,9 +145,28 @@ The per-product subset and the popup order are open item 1.
 
 ## 8. Metering
 
-The macOS driver geometry for the Babyface Pro is 1 page of 480 bytes.
-The Windows meter layout for model `0x0d` is unknown (open item 2).
-The profile carries no meter layout (`MeterLayout::None`).
+The meter endpoint is bulk IN `0x85`.
+One read performs one transfer.
+The driver requests `0x200` bytes.
+A transfer shorter than `0x144` bytes yields no page.
+The output buffer is `0x290` bytes.
+Bytes `0x00..0x03` hold the transfer status.
+Page fields are copied verbatim.
+No scaling or byte swapping occurs.
+The gaps between the groups are zero.
+
+| Page bytes | Output bytes |
+|---|---|
+| qwords `0x00..0x58` | `0x08..` |
+| qwords `0x60..0xc8` | `0x98..` |
+| qwords `0xd0..0x138` | `0x128..` |
+| dwords `0x140..0x16c` | `0x1b8..` |
+| dwords `0x170..0x1a4` | `0x200..` |
+| dwords `0x1a8..0x1dc` | `0x248..` |
+
+The macOS driver geometry is 1 page of 480 bytes.
+The profile carries meter layout `BabyfaceProExpanded`.
+The profile carries hardware meters and no playback meters.
 
 ## 9. Windows driver model
 
@@ -159,7 +179,7 @@ The classic is model 1.
 | Settings ioctl `0x22604c` switch flush | request `0x17`, mask `0x3f`, plus a 4-byte follow-up write |
 | Gain ioctl `0x226048` channel offset | +4 (classic: +2) |
 | Gain flush `0x1a` | channels < 2 remapped (`v/3`, `v%3` packed) |
-| Meter ioctl `0x226008` handler | unknown (§8) |
+| Meter ioctl `0x226008` handler | §8 |
 | Cell packer ioctl `0x226000` | pair stride 26 |
 
 All EP0 writes are skipped in class-compliant mode.
@@ -167,10 +187,9 @@ All EP0 writes are skipped in class-compliant mode.
 ## 10. Open items
 
 1. Per-product clock subset (which of Word Clock, LTC, optical are offered).
-2. Meter page layout for the 480-byte page.
-3. Per-parameter `device_read` flags.
-4. Reference-level codes and groups.
-5. Whether the channel 2..3 mask change at version `0xca` changes Pad/Inst support.
-6. Semantics of the model-`0x0d` 4-byte `0x17` follow-up write.
-7. Bit meaning of the rate-readback register `0x17` IN for the Pro.
-8. Device-object packing of `(src, family, dest, level)` into the driver dword.
+2. Per-parameter `device_read` flags.
+3. Reference-level codes and groups.
+4. Whether the channel 2..3 mask change at version `0xca` changes Pad/Inst support.
+5. Semantics of the model-`0x0d` 4-byte `0x17` follow-up write.
+6. Bit meaning of the rate-readback register `0x17` IN for the Pro.
+7. Device-object packing of `(src, family, dest, level)` into the driver dword.

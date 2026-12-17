@@ -38,6 +38,7 @@ This document is the complete list of differences.
 | Property | Value |
 |---|---|
 | USB product IDs | `0x3fc1` and `0x3fc2` |
+| Host connection | USB |
 | Model class | CUFXP, products `0x1c`/`0x1f`/`0x28` |
 | Capability word | `0x40000bc`, OR `0x1000` when version > `0x2e` |
 | Record arm | yes |
@@ -136,12 +137,15 @@ specification and applies here for the UFX II side only.
 
 ## 9. Metering
 
-No meter geometry for this product is known.
+The macOS driver geometry is 8 pages of 1024 bytes at USB product ID `0x3fc1`
+and 15 pages of 512 bytes at USB product ID `0x3fc2`.
+The control interface is 1.
 The profile carries no meter layout (`MeterLayout::None`).
+The page contents and slot map are open items.
 
 ## 10. Open items
 
-1. Meter page geometry and layout.
+1. Meter page layout (slot map and scaling for the 8 × 1024 B and 15 × 512 B geometries).
 2. Windows driver model code and handler bodies for this product.
 3. Preamp presence on inputs 4..7 (range-law values only).
 4. Clock-source wire encodings for this class.
