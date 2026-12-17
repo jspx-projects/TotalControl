@@ -98,7 +98,7 @@ Finalize the desk-verifiable items today; capture/hardware items follow.
 | C4 | Single meter-reader enforcement (a second hwdep reader breaks the UC pair phase model). | host, UC | open |
 | C5 | Connect policy vs front-panel: connect overwrites front-panel changes made while away. | host | open |
 | C6 | Control read during scene apply: drain events while a vendor read reply is pending. | host | open |
-| C7 | `INFO.outputs` on Babyface-classic: verify ABI field semantics (hardware vs playback count). **2026-12-17:** the kernel descriptor sets outputs=14 including the two reverb returns (spec §6); verify against the running driver's INFO across rate bands. See `BABYFACE-OPEN-QUESTIONS.md` Q12. | Babyface | needs-hardware |
+| C7 | `INFO.outputs` on Babyface-classic: verify ABI field semantics (hardware vs playback count). **2026-12-17:** settled by code read — the kernel fill mirrors `playback` (ALSA-logical 14, band-constant; spec §6), and the `ff-uapi.h` comment is corrected. See `BABYFACE-OPEN-QUESTIONS.md` Q12. | Babyface | done |
 | C8 | Playback underruns at restart / default quantum rule: aim auto/default quantum at ~3× the per-rate floor for wake cushion; floor stays selectable. Verify `out_underruns`/`ring_missed` drop. | host, all | open |
 | C9 | WirePlumber rate-restoration policy: does WP save/restore the device rate on renegotiation/reconnect? Read the WP ALSA policy source. | host | open |
 | C10 | Host stuck-XRUN safety net: desired ≠ actual for > N s with the PCM in XRUN → trigger renegotiation (quantum-toggle workaround verified). | host | open |

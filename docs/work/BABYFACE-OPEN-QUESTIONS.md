@@ -63,26 +63,40 @@ binaries can settle:
   for this device (as for Dim, Mono, Talkback).
 - Q7 (IF4) settled: interface 4 `0x8b` carries two-dword status
   packets; the model-1 parser fields feed the mic-gain shadows.
-  Residuals are Q17 below. IF3 use on this device stays open.
+  Q17 decode resolved: model 1 takes 8-byte transfers (model
+  table), and the 5-bit gain fields carry the raw `0x1a` index
+  verbatim with no driver clamp. IF3 driver side settled: the
+  Windows dispatch and pipe helpers have no model gate. Firmware
+  exposure of IF3 stays open (Q7 row).
+- Q8 closed: one MIDI port. The manual states one MIDI I/O and
+  firmware V176 removed a second class-compliant port. No TMFX
+  table states a port count. The kernel profile now pins
+  `.midi_ports = 1`. The CS_ENDPOINT descriptor capture stays
+  under Q18.
+- Q12 closed by code read: INFO `outputs` mirrors `playback`
+  (ALSA-logical 14, band-constant) in the kernel fill. It is not
+  the 12 hardware outputs. The `ff-uapi.h` comment said otherwise
+  and is corrected. Capture cross-check removed.
+- Q20 closed by decode: the Windows clock consumer is the `0x10`
+  options-word builder (mask `0x5ff`, OR `field << 1`, indices
+  0..3). `FUN_14000d660` is the registry dump. Hardware lock
+  confirmation remains Q14.
 
 ## Decode items
 
 | # | Question | Evidence that decides it | Blocks |
 |---|---|---|---|
-| Q7 | IF3 (`0x09`/`0x88`) use on this unit. The Windows driver has generic firmware-style IOCTLs for it; no Babyface-specific caller is decoded, and the Mac kext never opens it. | A Windows-driver capture (or FUT tool run) on the unit exercising IF3. | Nothing known today |
-| Q8 | IF2 MIDI descriptors in normal mode (interface class, jacks). The kernel takes the port count from the descriptor when present, capped at two. No descriptor dump exists in any desk store; the INF naming two ports is shared with Babyface Pro and proves nothing for the classic. | A descriptor dump (`lsusb -v`) of the unit in normal mode. | MIDI port count above one |
+| Q7 | IF3 (`0x09`/`0x88`) firmware exposure on this unit. The Windows driver can drive IF3 for this model: no model gate in dispatch or pipe helpers, pipes opened lazily by endpoint number. Open: whether the firmware exposes IF3 and answers `futp`/`futr` pages. The Mac kext never opens it. | A descriptor dump (Q18) or a Windows-driver/FUT capture on the unit exercising IF3. | Nothing known today |
 
 ## Hardware verification items
 
 | # | Question | Evidence | TODO |
 |---|---|---|---|
-| Q10 | 2x/4x ISO position widening (bits 5..18 / 5..19) and the fixed phase field at bits 21..31. The kernel layout is implemented and stated in spec §2; the raw header at 2x/4x is not capture-verified. | A raw ISO header capture at 2x and 4x. | B3 |
-| Q12 | `INFO.outputs` semantics: the kernel reports 14 (including the reverb returns). | Read INFO from the running driver across rate bands and compare with the descriptor. | C7 |
-| Q13 | Latency: no calibrated device lead/offset exists for this unit. | A loopback measurement per the A2 method, or reliable vendor data. | A3 |
-| Q14 | Clock field: Internal / SPDIF In / ADAT In as fields 0/1/2 at bits 1..2 of the `0x10` options word (mask `0x0006`). Settled by decode; implemented. | Switch each source on hardware and confirm the unit locks to it. | Nothing if the decode holds |
-| Q15 | The 36 `0x16` init writes: the kernel now sends them, matching the vendor sequence. Necessity is unproven (the kernel previously ran without them). | Confirm on hardware that init with the writes is accepted and audio runs; drop them only on that evidence. | Nothing known today |
+| Q10 | 2x/4x ISO header: position widening (bits 5..18 / 5..19) and fixed phase at bits 21..31 are verified in the vendor Mac kext v335 format code; the kernel layout matches it exactly. Firmware below `0xb4` uses modulus 3072 in that code; the kernel does not implement that exception. Raw classic header at 2x/4x is not capture-verified. | A raw ISO header capture at 2x and 4x. | B3 |
+| Q13 | Latency: no usable per-device constant exists anywhere searched. The Mac kext classic declarations configure CoreAudio host-side only. The kernel lead bias is a shared band formula (12/24/48). Manual figures are documentation, not calibration. | A loopback measurement per the A2 method. | A3 |
+| Q14 | Clock field: Internal / SPDIF In / ADAT In as fields 0/1/2 at bits 1..2 of the `0x10` options word. Settled by decode in both vendor stacks (Mac options path; Windows consumer mask `0x5ff`, OR `field << 1`); implemented with mask `0x0006`. | Switch each source on hardware and confirm the unit locks to it. | Nothing if the decode holds |
+| Q15 | The `0x16` init writes: both vendor stacks send them on this model. Mac/Linux: 36 writes, `wValue` 1 (float wire format), slots 0..17/32..49. Windows: 60 writes, `wValue` 0 (S32), slots 0..29/32..61; only model 9 is excluded. The kernel follows the format pairing. Necessity is unproven (the kernel previously ran without them). | Confirm on hardware that init with the writes is accepted and audio runs; drop them only on that evidence. | Nothing known today |
 | Q16 | Crosspoint routing: the composed wire law is settled by decode (spec §10). | Route playback 9..12 to outputs on hardware and confirm each lands where the law says. | Nothing if the decode holds |
-| Q17 | IF4 status endpoint: transfer size for this model (4 or 8 bytes, model-tabled in the Windows driver) and the 5-bit mic-gain field unit. The kernel does not claim the endpoint. | A `0x8b` packet capture while turning the front-panel gain knob; decode of the driver model table at `0x10db0`. | Front-panel state readback |
-| Q18 | Descriptor dump of the unit in normal mode (settles Q8 and confirms interface map). | One `lsusb -v` capture from an owner. | Q8; port count above one |
+| Q17 | IF4 status readback: transfer size (8 bytes, model table decoded) and field unit (raw `0x1a` index, verbatim, no clamp) are settled by decode. The kernel does not claim the endpoint. Remaining: hardware confirmation of the field map. | A `0x8b` packet capture while turning the front-panel gain knob. | Front-panel state readback |
+| Q18 | Descriptor dump of the unit in normal mode (confirms the interface map and the IF2 CS_ENDPOINT content). | One `lsusb -v` capture from an owner. | Q7 firmware exposure; descriptor confirmation |
 | Q19 | Mic-gain hardware confirmation: raw 0 = 0 dB and raw 1..18 = 9..60 dB, settled by the TMFX slot70 conversion (`x/3`, special case at low x) and its slot78 `(raw+2)·3` readback. Also open: whether Hi-Z changes the usable gain floor on hardware (manual says the Hi-Z range starts at +9 dB; TMFX code shows no such change). | A gain re-measurement with verified wiring (known signal in, measured level out, per step, including raw 0 and Hi-Z on input 2). | Nothing if the decode holds |
-| Q20 | Clock consumer in the vendor driver: the `0x17` flush clock encoding skips models 1 and 0xd, and the function consuming the stored clock word for this model (`FUN_14000d660` candidate) is not decoded. The backend clock field rests on the Mac options-word path. | Decompile the driver clock consumer, or hardware lock test (Q14). | Nothing if Q14 holds |

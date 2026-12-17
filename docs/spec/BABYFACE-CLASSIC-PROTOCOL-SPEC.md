@@ -54,7 +54,7 @@ TotalControl owns the mixer model and writes it through the hwdep node.
 | 1 | `0x85` IN | bulk | DSP meter packets (§5) |
 | 1 | `0x0a` OUT | bulk | 64-byte cell pipe (Windows driver IOCTL `0x226054`); not used by the kernel; the TotalMix FX parameter profile for this product contains no EQ parameter (§13) |
 | 2 | `0x07` OUT, `0x86` IN | bulk | USB-MIDI |
-| 3 | `0x09` OUT, `0x88` IN | bulk | firmware-style raw bulk channel in the Windows driver; use on this device unconfirmed |
+| 3 | `0x09` OUT, `0x88` IN | bulk | firmware-style raw bulk channel; the Windows driver drives it for this model with no model gate (§2.2); firmware answering is open |
 | 4 | `0x8b` IN | bulk | status packets (Windows driver model-1 parser §2.2); not claimed by the kernel |
 
 The audio interface uses the UCX packet format and the UCX stream open/close
@@ -78,15 +78,23 @@ bits 5..19 at 4x (15-bit, modulus 32768); phase fixed at bits 21..31
 60 MHz tick, so phase/tps is band-independent. OUT frames use the UCX
 per-frame lead-word format.
 
-Open item: the 2x/4x position widening is the kernel layout. Hardware
-verification of the raw header at 2x and 4x is outstanding.
+The widening law and the fixed phase position match the vendor Mac
+kext (v335) format code for this device family. Firmware below
+revision `0xb4` is the exception in that code: it uses modulus 3072
+at every band. The kernel implements the widening family.
+
+Open item: hardware verification of the raw header at 2x and 4x is
+outstanding. Support for firmware below `0xb4` is not implemented.
 
 ### 2.1 MIDI
 
 Interface 2 carries one logical MIDI port on bulk OUT `0x07` and bulk IN
-`0x86` (one MIDI in and one MIDI out on the breakout cable). The kernel
-takes the port count from the device descriptor when one is present,
-capped at two ports, and falls back to one port without a descriptor.
+`0x86` (one MIDI in and one MIDI out on the breakout cable). The manual
+states one MIDI I/O. Firmware V176 removed a second class-compliant
+MIDI port. No TotalMix FX table states a per-product MIDI port count.
+The kernel device profile for this model sets one port
+(`.midi_ports = 1`). The port count comes from the CS_ENDPOINT
+descriptor when the interface declares one, else from the profile.
 The driver exposes one ALSA rawmidi device per port.
 
 Open item: the normal-mode interface class and jack descriptors are not
@@ -121,13 +129,21 @@ The first dword carries the shared tick/error semantics of the driver
 family. The packet therefore reports hardware-originated state,
 including front-panel mic-gain changes, back to the host.
 
-The kernel does not claim interface 4. Open items: the transfer size
-for this model (4 or 8 bytes, model-tabled in the Windows driver), and
-hardware confirmation of the field map.
+The transfer size for this model is 8 bytes. The driver model table
+assigns model 1 the 8-byte class. The two mic-gain fields carry the
+raw `0x1a` index. The driver copies the mic-gain shadows verbatim in
+both directions and applies no clamp. TotalMix FX bounds the index
+it sends (0..18, §11).
+
+The kernel does not claim interface 4. Hardware confirmation of the
+field map is outstanding.
 
 Interface 3 (`0x09`/`0x88`) is a firmware-style raw bulk channel in the
-Windows driver (256-byte tagged pages). No Babyface-specific use is
-decoded. The kernel does not claim interface 3.
+Windows driver (256-byte tagged pages). The driver dispatch and pipe
+helpers carry no model gate. The driver opens the pipes lazily by
+endpoint number for this model as well. Whether the firmware exposes
+interface 3 and answers the tagged pages is open. The kernel does not
+claim interface 3.
 
 ## 3. PCM streams
 
@@ -183,6 +199,10 @@ At init the kernel sends the `0x16` channel-initialization writes for
 slots 0..17 and 32..49 (`wValue` 1 for this float32 ISO transport), then
 `0x10` `wValue 0x0800` / `wIndex 0xb800`, then `0x20` `wValue 0x0001` /
 `wIndex 0x0000`. This is the vendor init sequence for this device group.
+The `wValue` follows the resolved wire format. The Windows driver
+sends 60 writes (`wValue` 0 with its S32 wire format, slots 0..29 and
+32..61) on this model. The Mac kext sends the 36-write form the kernel
+uses.
 
 Open item: whether the unit requires the `0x16` writes. The kernel
 previously ran without them. Hardware confirmation is outstanding.
@@ -293,7 +313,10 @@ product, bcd and serial.
 | `status_ep` | 0 |
 
 `inputs` and `channels` include the two FX-send capture channels. `outputs` and
-`playback` include the two host-reverb returns. The hwdep node exposes the
+`playback` include the two host-reverb returns. `outputs` mirrors
+`playback` in the kernel fill. `outputs` is the ALSA-logical count (14),
+not the hardware output count (12). The value is constant across rate
+bands. The per-band wire counts are reported only by ENVELOPE (§3). The hwdep node exposes the
 vendor-request ioctl, the meter event queue, the transport counters, and
 the ENVELOPE, SET_RATE, SNAPSHOT and DIAGNOSTICS ioctls.
 
@@ -473,7 +496,11 @@ The backend exposes no loopback operation for this model.
   `0x0006`. Field values: Internal 0, SPDIF In 1, ADAT In 2. The backend
   writes that word and stores the source in the host model. The unit
   has no clock-source readback. Request `0x1c` is the firmware-revision
-  IN read and carries no clock write.
+  IN read and carries no clock write. The Windows driver's clock
+  consumer writes request `0x10` with mask `0x5ff` and OR value
+  `field << 1` for source indices 0..3. That confirms the field
+  position and encoding. The backend writes only the clock bits
+  (mask `0x0006`).
 
 Open item: hardware verification of the clock field on this device is
 outstanding.
@@ -499,9 +526,12 @@ A forced full write clears the sent caches and re-sends the whole model.
   Cut, dynamics or FX parameter, so the backend implements none for
   this device. The Babyface Pro (product `0x1b`) has EQ and FX
   through the same transport; that does not transfer to this device.
-- Clock encoding in the vendor driver for this model: the settings
-  flush that encodes clock bits into the `0x17` word skips models 1
-  and `0xd`. The function that consumes the stored clock word for this
-  model is not decoded. The backend's `0x10` options-word field (§11)
-  rests on the vendor options path; hardware confirmation is Q14 in
-  the work note.
+- Clock consumer decoded: the Windows driver consumes the clock
+  source index in its `0x10` options-word builder (mask `0x5ff`, OR
+  value `field << 1`). The `0x17` flush clock encoding separately
+  skips models 1 and `0xd`. Hardware lock confirmation is Q14 in the
+  work note.
+- Interface 3: the Windows driver dispatch and pipe helpers carry no
+  model gate, so the driver can drive `0x09`/`0x88` on this model.
+  Whether the firmware exposes interface 3 is open. The kernel claims
+  neither interface 3 nor interface 4.

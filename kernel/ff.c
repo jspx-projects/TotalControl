@@ -1052,6 +1052,7 @@ static const struct ff_device_desc ff_devices[] = {
 		.midi_iface = 2,
 		.midi_out_ep = 0x07,
 		.midi_in_ep = 0x86,
+		.midi_ports = 1,
 		.max_channels = 12,
 		.max_playback = 14,
 		.max_rate = 192000,
