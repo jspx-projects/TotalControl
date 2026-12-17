@@ -1,0 +1,196 @@
+# Fireface UCX II protocol specification
+
+Support status: experimental.
+
+This document defines the Fireface UCX II (TotalMix FX product `0x25`,
+USB product `0x3f82`) control protocol.
+The UCX II uses the USBH19 model class.
+The UCX II does not use the CUCXUFX class of the UCX and UFX.
+No UCX section applies by reference.
+
+The USB product ID `0x3f82` is the value in `fireface_usb.inf` 1.2.77
+and 1.2.84.
+The clock table in §7 is the Settings-app table assigned to that ID.
+
+## Contents
+
+- [1. Terms](#1-terms)
+- [2. Device model](#2-device-model)
+- [3. Channel model](#3-channel-model)
+- [4. Preamps](#4-preamps)
+- [5. Descriptor tables](#5-descriptor-tables)
+- [6. Flush law](#6-flush-law)
+- [7. Clock sources](#7-clock-sources)
+- [8. Metering](#8-metering)
+- [9. Open items](#9-open-items)
+
+## 1. Terms
+
+| Term | Shape | Definition |
+|---|---|---|
+| Product | TotalMix FX product code `0x25` | The UCX II model identity in TotalMix FX. |
+| Version word | word at model `+0xf68ec` | The DSP version reported by the unit. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Cell setter | vtable slot `+0xd8` | `FUN_14004e360`, stride 42. |
+
+## 2. Device model
+
+| Property | Value |
+|---|---|
+| USB product ID | `0x3f82` |
+| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Capability word | `0x300008bc` |
+| Cell setter | `FUN_14004e360` at `+0xd8`: level `×32768 ×8 >>3`, forced 0 if \|scaled\| >= `0x23fff7`, cache at model `+0xf7c78`; `param_3 == 2` writes nothing |
+| Strip flush | `FUN_14004cf40` at `+0xa8` |
+| Sync | `FUN_14004e5d0` at `+0xb0` |
+| Mix receiver | `FUN_14004f6a0` at `+0xf8` |
+| Patcher | `FUN_140050a30` at `+0x100` |
+| Record arm | yes |
+
+Record arm is yes by the three gates.
+Gate B grants synthetic bit 35 to product `0x25`.
+Gate C: the flush writes field 15 for this product.
+
+## 3. Channel model
+
+Channel counts per family fall with the rate band (row `20,16,14`).
+
+| Family | 1x | 2x | 4x |
+|---|---|---|---|
+| Input | 20 | 16 | 14 |
+| Playback | 20 | 16 | 14 |
+| Output | 20 | 16 | 14 |
+
+The profile carries the 1x counts (20/20/20, 10 output pairs).
+
+Factory input names:
+
+| Index | Name | Type |
+|---|---|---|
+| 0..1 | Analog 1, Analog 2 | Mic |
+| 2..7 | Analog 3..Analog 8 | Line |
+| 8..9 | SPDIF L, SPDIF R | SPDIF |
+| 10..11 | AES L, AES R | SPDIF |
+| 12..19 | ADAT 1..ADAT 8 | ADAT |
+
+Factory output and playback pairs, in order:
+Analog 1/2, Analog 3/4, Analog 5/6, Phones L/R, SPDIF L/R, AES L/R,
+ADAT 1/2, ADAT 3/4, ADAT 5/6, ADAT 7/8.
+
+## 4. Preamps
+
+| Input | Gain range | Step | Phantom | Instrument |
+|---|---|---|---|---|
+| 0..1 | 0..75 dB | 1 dB | yes | no |
+
+Inputs 2..7 have range-law values (max 12 step 0.5 below version `0x19`,
+max 24 step 0.5 from `0x19`) but no profile preamp rows.
+The range law alone does not prove preamp presence.
+The profile carries rows on inputs 0..1 only.
+Instrument is false: the channel 0..1 mask has no bit 4.
+
+Operation masks at version 1000:
+
+| Family | Channels | Mask |
+|---|---|---|
+| Input | 0..1 | `0x8200388` |
+| Input | 2..3 | `0x600790` (v < 25), `0x601390` (v >= 25) |
+| Input | 4..7 | `0x4000780` (v < 25) |
+| Playback | all | `0x80` |
+| Output | 0..5 | `0xd0300` |
+| Output | 6 | `0x1c0300` |
+| Output | >= 7 | `0xc0300`, plus bit 28 if v > `0x1b` |
+
+## 5. Descriptor tables
+
+Entries are `(field, register, factor)`.
+Input descriptors at model `+0xb8f0`, output at `+0xf608`,
+settings at `+0x11494`.
+
+Input head (12 entries):
+
+| Field | Register | Factor |
+|---|---|---|
+| `0x02` | `0x00` | 1.0 |
+| `0x0b` | `0x01` | 10.0 |
+| `0x00` | `0x02` | 1.0 |
+| `0x0f` | `0x03` | 1.0 |
+| `0x10` | `0x05` | 1.0 |
+| `0x08` | `0x06` | 1.0 |
+| `0x07` | `0x07` | 1.0 |
+| `0x05` | `0x08` | 10.0 |
+| `0x04` | `0x09` | 1.0 |
+| `0x0d` | `0x09` | 1.0 |
+| `0x06` | `0x0a` | 1.0 |
+| `0x0e` | `0x0b` | 1.0 |
+
+Output head (7 entries):
+`0x02→0x02 ×1.0`, `0x03→0x03 ×10.0`, `0x00→0x04 ×1.0`,
+`0x0f→0x05 ×1.0`, `0x10→0x07 ×1.0`, `0x07→0x08 ×1.0`, `0x04→0x09 ×1.0`.
+
+DSP loop (27 entries, both families).
+Fields in order: `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e,
+0x1c, 0x1d, 0x23, 0x21, 0x1f, 0x20, 0x25, 0x29, 0x2a, 0x2b, 0x2c, 0x2d,
+0x2e, 0x2f, 0x24, 0x26, 0x27, 0x28` → registers `0x0c..0x26`.
+Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20, 0x29, 0x2c,
+0x2d, 0x2e, 0x2f, 0x26, 0x27, 0x28`, else 1.0.
+
+Output-DSP block (31 entries, same field/register/factor list as the
+CUFXP block in [`FIREFFACE-UFX-II-PROTOCOL-SPEC.md`](FIREFFACE-UFX-II-PROTOCOL-SPEC.md) §5).
+For the UCX II the block applies only when version > `0x1b`.
+Version > `0x1b` also adds two output entries
+(`0x34→0x0a ×1.0`, `0x05→0x0b ×100.0`) and ORs capability bit `0x1000`.
+Below version `0x1e` the patcher returns before the fixed float block.
+
+Settings (26 entries, shared `0x25`/`0x2b`).
+Fields in order: `0x2c, 0x2d, 0x2e, 0x2f, 0x34, 0x31, 0x32, 0x33, 0x30,
+0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40,
+0x01, 0x22, 0x1a, 0x1b, 0x1f`
+→ registers `0x3000, 0x3001, 0x3002, 0x3003, 0x3004, 0x3005, 0x3006,
+0x3007, 0x3008, 0x3009, 0x300a, 0x300b, 0x300c, 0x300d, 0x3014, 0x3015,
+0x3016, 0x3017, 0x3018, 0x3019, 0x301a, 0x3053, 0x3051, 0x3055, 0x3054,
+0x3056`.
+The registers carry the `0x3000` base.
+Factors match the CUFXP settings table.
+
+## 6. Flush law
+
+The flush `FUN_14004cf40` returns early when gate word
+model `+0xf7b1c` is nonzero.
+It writes through device vtable `+0xa8`.
+
+| Family | Word form |
+|---|---|
+| Input | channels < input count, fields < `0x33`; flag byte bit 0 skips ch >= 8; register < 0 skips; field `0x0b` clamped; fields 6 and `0x0e` flush only on ch < 4 for products `0x24`/`0x25`; `(value & 0xffff) + register·0x10000 + ch·0x400000`; field `0x00` on even channels writes a second word `+0x400000` |
+| Playback cells | products `0x25`/`0x2b` only; host pan law; cell setter called with destinations `0x1e` then `0x1f` |
+| Output | bound `0x33` (`0x35` with capability bit `0x1000`); `in_count·0x400000 + register·0x10000 + ch·0x400000 + (value & 0xffff)`; field `0x00` even channels second word `+0x400000`; field `0x03` clamped; field `0x0c` via device vtable `+0xe0` |
+| Output-DSP | base `0x34000000`, `+0x200000` per block index |
+| Settings | 0x42 entries; `register·0x10000 + (value & 0xffff)`; field `0x2d` adjust +8 if < 7 else −3; field `0x18` special `+0x3e000000`; fields `0x17`/`0x11`/`0x12` base `0x30500000` for `0x25`/`0x2b` |
+
+The `0x25` tail replays dirty input cells through
+`FUN_14004cdf0(param, ch, 0)` and dirty output cells through
+`FUN_14004cdf0(param, ch, 2)`.
+A trace-ring replay (ring at model `+0x10228c`, stride 6, cap `0x1f41`)
+also runs in this flush.
+
+## 7. Clock sources
+
+The Settings-app clock table for USB product `0x3f82` is:
+Internal, Word Clock, SPDIF In, AES In, Optical In.
+The profile lists the same five sources in the same order.
+
+## 8. Metering
+
+Driver model `0x20` (PID `0x3f82`) shares meter handler `FUN_140015340`
+with driver model `0x2b`.
+Driver model codes are a separate namespace from TMFX products.
+The handler body is assembly-only in the decode corpus.
+The profile carries no meter layout.
+
+## 9. Open items
+
+1. Meter page layout and slot map for driver model `0x20`.
+2. Preamp presence on inputs 2..7 (range law values exist, mask rows do not decide).
+3. Clock-source wire encodings (options-word bits for this class).
+4. Reference-level codes and groups for this product.

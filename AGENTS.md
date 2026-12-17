@@ -218,6 +218,18 @@ Authoritative files:
 - `docs/spec/FIREFFACE-UC-PROTOCOL-SPEC.md` — UC protocol and controls.
 - `docs/spec/BABYFACE-CLASSIC-PROTOCOL-SPEC.md` — Babyface-classic transport,
   channel model, mixer writes, preamps, metering and hwdep ABI.
+- `docs/spec/FIREFFACE-UFX-PROTOCOL-SPEC.md` — UFX differences from the UCX
+  specification.
+- `docs/spec/BABYFACE-PRO-PROTOCOL-SPEC.md` — Babyface Pro differences from
+  the Babyface-classic specification.
+- `docs/spec/FIREFFACE-UFX-II-PROTOCOL-SPEC.md` — UFX II (CUFXP) descriptors,
+  flush law and metering geometry.
+- `docs/spec/FIREFFACE-UCX-II-PROTOCOL-SPEC.md` — UCX II (USBH19) descriptors,
+  flush law and metering.
+- `docs/spec/BABYFACE-PRO-FX-PROTOCOL-SPEC.md` — Babyface Pro FX (USBH19)
+  descriptors, flush law and metering.
+- `docs/spec/DIGIFACE-USB-PROTOCOL-SPEC.md` — Digiface USB (CHM) descriptors,
+  queued cell setter, transport facts and open items.
 - `docs/DEVELOPMENT-TOOLS.md` — development-only backends and tools.
 
 ## UI rules

@@ -1,0 +1,208 @@
+# Digiface USB protocol specification
+
+Support status: experimental.
+
+This document defines the Digiface USB (TotalMix FX product `0x20`,
+USB product `0x3fa0`) control protocol.
+The Digiface USB uses the CHM model class.
+No kernel driver or hardware backend serves this model yet.
+The profile is reachable through the mock simulation only.
+
+## Contents
+
+- [1. Terms](#1-terms)
+- [2. Device model](#2-device-model)
+- [3. Channel model](#3-channel-model)
+- [4. Capability masks](#4-capability-masks)
+- [5. Descriptor tables](#5-descriptor-tables)
+- [6. Cell setter and queue drain](#6-cell-setter-and-queue-drain)
+- [7. Clock sources](#7-clock-sources)
+- [8. Transport facts](#8-transport-facts)
+- [9. Metering](#9-metering)
+- [10. Open items](#10-open-items)
+
+## 1. Terms
+
+| Term | Shape | Definition |
+|---|---|---|
+| Product | TotalMix FX product code `0x20` | The Digiface USB model identity in TotalMix FX. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Capability word | word at model `+0xf68f0` | The class capability word. |
+| Slot table | u16 table at model `+0xffb34` | The queued-cell state table. |
+| Queue words | words at model `+0x13fb34`/`+0x13fb36`/`+0x13fb38` | Queue head, count and tail. |
+
+## 2. Device model
+
+| Property | Value |
+|---|---|
+| USB product ID | `0x3fa0` |
+| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` |
+| Capability word | `0x400020` |
+| Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0x20` |
+| Cell setter | queued `FUN_140033870` at vtable `+0xd8` |
+| Queue drain | `FUN_140033610` (thunk to `FUN_1400336a0`) at `+0xa0` |
+| Strip flush | `FUN_140031dd0` at `+0xa8` (dump exists, law not reduced) |
+| Sync | `FUN_140033ce0` at `+0xb0` (dump exists, law not reduced) |
+| Patcher | `FUN_140036290` at `+0x100` |
+| Record arm | no |
+
+Record arm is no by the three gates.
+Gate A: `0x400020 & 0xa020000` passes the drop condition as decoded.
+Gate B: product `0x20` is not in the synthetic-bit-35 set.
+Gate C: CHM has no field-15 register entry in either family.
+
+No preamps exist on this product.
+The gain law has no case for `0x20` (default 0..65 step 1 applies to
+gain-less channels and proves nothing).
+
+## 3. Channel model
+
+Channel counts per family fall with the rate band.
+
+| Family | 1x | 2x | 4x |
+|---|---|---|---|
+| Input | 32 | 16 | 8 |
+| Playback | 34 | 18 | 10 |
+| Output | 34 | 18 | 10 |
+
+The profile carries the 1x counts (32 inputs, 17 output pairs,
+17 playback pairs).
+
+Factory names: inputs ADAT 1..ADAT 32 (four optical ports of 8).
+Output and playback pairs: ADAT 1/2 .. ADAT 31/32, then PH L/R.
+
+## 4. Capability masks
+
+| Family | Channels | Mask |
+|---|---|---|
+| Input | all | 0 |
+| Playback | all | 0 |
+| Output | 0..31 | `0x80000` (bit 19 only) |
+| Output | >= 32 (phones pair) | 0 |
+
+Bit 19 is the Loopback field bit (field 12 = bit 19).
+The profile grants Volume, Mute, Name and Loopback on all outputs,
+including the phones pair.
+The phones-pair device mechanism is open item 1:
+its mask is 0 yet the profile carries operations there.
+Input and playback presence depends on the runtime resolver type words
+and cell existence. A static decode cannot decide them.
+
+## 5. Descriptor tables
+
+Entries are `(field, register, factor)`.
+Input descriptors at model `+0xb8f0`, output at `+0xf608`,
+settings at `+0x11494`.
+
+Input head (8 entries):
+`0x02→0x00 ×1.0`, `0x0b→0x01 ×10.0`, `0x00→0x02 ×1.0`,
+`0x08→0x03 ×1.0`, `0x07→0x04 ×1.0`, `0x05→0x05 ×10.0`,
+`0x0d→0x06 ×1.0`, `0x06→0x07 ×1.0`.
+
+Output head (4 entries):
+`0x02→0x02 ×1.0`, `0x03→0x03 ×10.0`, `0x00→0x04 ×1.0`, `0x07→0x05 ×1.0`.
+
+DSP loop (27 entries, both families).
+Fields in order: `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e,
+0x1c, 0x1d, 0x23, 0x21, 0x1f, 0x20, 0x25, 0x29, 0x2a, 0x2b, 0x2c, 0x2d,
+0x2e, 0x2f, 0x24, 0x26, 0x27, 0x28` → registers `0x0a..0x24`.
+Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20, 0x29, 0x2c,
+0x2d, 0x2e, 0x2f, 0x26, 0x27, 0x28`, else 1.0.
+
+Settings (20 entries).
+Fields in order: `0x2c, 0x2d, 0x2e, 0x2f, 0x34, 0x31, 0x32, 0x33, 0x30,
+0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3f, 0x40`
+→ registers `0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+0x0a, 0x0b, 0x0c, 0x0d, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b`.
+Factors: 100.0 on fields `0x34` and `0x39`, 100.0 on field `0x40`,
+10.0 on fields `0x35, 0x38, 0x3f`, else 1.0.
+
+Output-DSP block (32 entries).
+Fields in order: `0x36, 0x35, 0x52, 0x39, 0x37, 0x38, 0x3c, 0x3a, 0x3b,
+0x3f, 0x3d, 0x3e, 0x42, 0x40, 0x41, 0x45, 0x43, 0x44, 0x48, 0x46, 0x47,
+0x4b, 0x49, 0x4a, 0x53, 0x4e, 0x4c, 0x4d, 0x54, 0x51, 0x4f, 0x50`
+→ registers `0x00..0x1f`.
+For non-`0x08` products (including `0x20`) the block applies when
+version >= `0x20`, plus one entry `0x34→0x06 ×1.0`, with capability
+bit `0x1000` ORed.
+Version > `0x17` also writes the fixed words `0x2a` at model `+0x12adc`,
+1.0 at `+0x12ae0`, `0x2b` at `+0x12b38`, `0x2c` at `+0x12b94`.
+
+## 6. Cell setter and queue drain
+
+The cell setter `FUN_140033870` converts level as
+`int(value · 32768.0 ± 0.5)` (sign-dependent rounding).
+A nonzero gate word at model `+0xf7b1c` suppresses all device writes.
+
+| Family | Behaviour |
+|---|---|
+| Output (`param_3 > 1`) | writes directly through device vtable `+0x88`; caches at model `+0x13fb3c + dest·4` on success |
+| Input/playback (`param_3` 0/1) | slot index `dest·0x200 + (param_3 ? 0x100 : 0) + src` into the slot table at model `+0xffb34`; sentinel `0x1000` = queued, `0x1001` = empty |
+
+A new queue entry stores the pending value word `0x7fffffff`, family byte,
+source byte and destination byte, and increments the count word.
+The setter calls device vtable `+0x90` immediately after allocating or
+finding the entry.
+On `+0x90` failure with a new entry it clears the entry, restores
+sentinel `0x1001`, rewinds the head and decrements the count.
+A level-0 write removes a queued entry and restores `0x1001`.
+
+Family counts bounding the queue come from `FUN_140033620`:
+`min(count-function result, device vtable +0x60 count)`, cached at
+model `+0x14034c`/`+0x140350`/`+0x140354`.
+
+The drain `FUN_140033610` iterates slots `0..0xfff`, bounds-checks each
+entry against those family counts, and calls device vtable `+0x90` with
+`(slot, 0, 0, 0)`.
+On success it zeroes the entry word, sets the slot to `0x1001`, lowers
+the head word if needed, decrements the count and sets flag bit 2.
+Queue capacity comes from a rate-band table indexed by
+`min(rate_code/3, 2)`, halved for products in mask `0x100100000200`.
+
+Who calls slot `+0xa0`, and at what cadence, is open item 2.
+
+## 7. Clock sources
+
+The Digiface USB has its own Settings-app clock table:
+Internal, ADAT 1 In, ADAT 2 In, ADAT 3 In, ADAT 4 In.
+The profile lists the same five sources.
+The EP0 encoding of each source on CHM is open item 3.
+
+## 8. Transport facts
+
+From the macOS driver decode:
+
+| Fact | Value |
+|---|---|
+| Simple init | one EP0 write `0x10`, `wValue 0x0800` / `wIndex 0x0800` |
+| Mute protection | no `0x13`/`0x14` writes for this group |
+| Alt setting | rate band: 1 = 1x, 2 = 2x, 3 = 4x |
+| Audio pipe order | (0, 1), IN/OUT swapped group |
+| Host-declared latencies (format 1) | input 10, output 10 |
+
+USB descriptors, speed class, endpoint addresses and streaming format
+are open item 4.
+
+## 9. Metering
+
+The macOS driver geometry for the Digiface USB is 3 pages of 1024 bytes
+with no meter pipe entry in the control-interface record.
+No page-content decode exists.
+The Windows corpus has no driver package for PID `0x3fa0`.
+The `FUN_140015340` handler belongs to driver models `0x20`/`0x2b`
+(UCX II / Babyface Pro FX), not to this product.
+The profile carries no meter layout.
+
+## 10. Open items
+
+1. Phones-pair (channels 32..33) device mechanism.
+   Mask is 0. The profile grants Volume/Mute/Name/Loopback there.
+2. Queue-drain caller and cadence for slot `+0xa0`.
+3. Clock-source EP0 encodings for the five sources.
+4. USB descriptors, streaming format and sample-rate encoding.
+   The macOS `hwGetRate` does not cover `0x3fa0`.
+5. HM strip-flush law (`FUN_140031dd0`) and sync law (`FUN_140033ce0`).
+6. Device-write encoding behind device vtable `+0x90` (Windows driver for `0x3fa0` is not in the corpus).
+7. Startup/upload record mapping for CHM.
+8. Meter page layout (3 × 1024 B geometry known, contents unknown).
+9. Reference-level codes, optical SMUX behaviour at 2x/4x, main-display rule.
