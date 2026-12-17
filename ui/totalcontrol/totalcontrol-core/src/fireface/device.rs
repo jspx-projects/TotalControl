@@ -1150,6 +1150,7 @@ pub struct Fireface {
     skip_unchanged_output_state: bool,
     startup_dump_pending: bool,
     startup_dump_started: Instant,
+    startup_dump_last_word: Instant,
     startup_dump_timeout: Duration,
     /// Load a scene into the model without issuing device writes.
     dry_run: bool,
@@ -1165,6 +1166,14 @@ pub struct Fireface {
     /// Mono matrix cells that the per-pair model cannot express. Key is
     /// `(source 0..35, output block 0..17)`; 18..35 are software playbacks.
     matrix_overrides: HashMap<(usize, usize), f32>,
+    /// Stored (pre-staging) volumes of one input pair send while
+    /// `write_input_send` stages the solo/mute-effective volumes for
+    /// the matrix write: `(base, pair, base volume, other volume)`.
+    /// The UCX fader-record words carry the stored levels — the unit
+    /// mirrors them into the stand-alone input-mix record the startup
+    /// comparison reads — while the matrix coefficients carry the
+    /// effective levels.
+    staged_record_volumes: Option<(usize, usize, f32, f32)>,
     /// Pairs a source is actively routed to: `(source 0..35, pair)`.
     /// A matrix cell reports a level only for an active send; a source
     /// fader value in a submix the source is not routed into must not
@@ -1628,12 +1637,14 @@ impl Fireface {
             skip_unchanged_output_state: false,
             startup_dump_pending: false,
             startup_dump_started: Instant::now(),
+            startup_dump_last_word: Instant::now(),
             startup_dump_timeout: Duration::from_millis(2500),
             dry_run: false,
             ucx_heartbeat: 0,
             ucx_heartbeat_due: Instant::now(),
             ignore_output_until: None,
             matrix_overrides: HashMap::new(),
+            staged_record_volumes: None,
             routed_pairs: HashSet::new(),
             write_batch: Arc::new(Mutex::new(None)),
             async_writer: None,
@@ -2448,26 +2459,23 @@ impl Fireface {
         Ok(())
     }
 
-    /// The device's Speaker B pair word: the B pair index while Speaker B is
-    /// active, zero while it is off. The value is a DSP output-pair index,
-    /// not a boolean; the capture with B on pair 6 writes 6.
-    fn ucx_speaker_b_pair_word(&self) -> u16 {
-        self.settings
-            .main_b_out
+    /// The `0x3d00` word: the DSP output-pair index of the active monitor
+    /// pair — the Speaker B pair while Speaker B is on, the Main pair
+    /// while it is off. Speaker B on/off itself has no register; the word
+    /// only names which pair is active.
+    fn ucx_active_pair_word(&self) -> u16 {
+        self.control_room_active_monitor_pair()
             .and_then(ucx::output_pair_dsp)
             .map(|dsp| (dsp / 2) as u16)
             .unwrap_or(0)
     }
 
-    /// Write the device-specific Speaker B active word.  The UC keeps this
-    /// state host-side.
-    fn control_room_write_speaker_b_state(&mut self, on: bool) -> Result<(), Error> {
+    /// Write the device-specific active-pair word.  The UC keeps this
+    /// state host-side.  `on` is the Speaker B state the calling sequence
+    /// has already stored, so the word follows the stored monitor state.
+    fn control_room_write_speaker_b_state(&mut self, _on: bool) -> Result<(), Error> {
         if !self.is_uc() {
-            let value = if on {
-                self.ucx_speaker_b_pair_word()
-            } else {
-                0
-            };
+            let value = self.ucx_active_pair_word();
             self.write_word(0x3d00, value)?;
         }
         Ok(())
@@ -3157,17 +3165,44 @@ impl Fireface {
 
     /// Gains of an input pair into one routing, after trim and balance.
     fn ucx_input_pair_gains(&self, base: usize, pair: usize) -> (f32, f32) {
+        let vol_base = self.inputs[base].volumes.get(pair).copied().unwrap_or(0.0);
+        let vol_other = self.inputs[base ^ 1].volumes.get(pair).copied().unwrap_or(0.0);
+        self.ucx_input_pair_gains_from(base, pair, vol_base, vol_other)
+    }
+
+    /// Pair gains from explicit member volumes: the stored pair pan
+    /// balance and the per-side trims apply either way.
+    fn ucx_input_pair_gains_from(
+        &self,
+        base: usize,
+        pair: usize,
+        vol_base: f32,
+        vol_other: f32,
+    ) -> (f32, f32) {
         let other = base ^ 1;
         let pan = self.inputs[base].pans.get(pair).copied().unwrap_or(0);
-        let left = self.inputs[base].volumes.get(pair).copied().unwrap_or(0.0)
-            * self.dest_trim(ChannelId::Input(base), pair * 2);
-        let right = self.inputs[other].volumes.get(pair).copied().unwrap_or(0.0)
-            * self.dest_trim(ChannelId::Input(other), pair * 2 + 1);
+        let left = vol_base * self.dest_trim(ChannelId::Input(base), pair * 2);
+        let right = vol_other * self.dest_trim(ChannelId::Input(other), pair * 2 + 1);
         let balance = pan.clamp(-100, 100) as f32 / 100.0;
         (
             left * (1.0 - balance.max(0.0)),
             right * (1.0 + balance.min(0.0)),
         )
+    }
+
+    /// The stored volume a fader-record word must carry for one input
+    /// into one pair: the pre-staging volume while `write_input_send`
+    /// stages effective volumes, else the model volume.
+    fn record_volume(&self, idx: usize, pair: usize) -> f32 {
+        if let Some((base, staged_pair, vol_base, vol_other)) = self.staged_record_volumes {
+            if staged_pair == pair && idx == base {
+                return vol_base;
+            }
+            if staged_pair == pair && idx == base ^ 1 {
+                return vol_other;
+            }
+        }
+        self.inputs[idx].volumes.get(pair).copied().unwrap_or(0.0)
     }
 
     /// Rewrite one routing's 2x2 matrix for an input pair, applying the
@@ -3208,8 +3243,9 @@ impl Fireface {
                 self.ucx_write_matrix(dsp as u8, source, l as f64)?;
                 self.ucx_write_matrix(dsp as u8 + 1, source, r as f64)?;
             }
+            let record_volume = self.record_volume(idx, pair);
             let level =
-                ucx::linear_to_tenths(volume * self.dest_trim(ChannelId::Input(idx), pair * 2))
+                ucx::linear_to_tenths(record_volume * self.dest_trim(ChannelId::Input(idx), pair * 2))
                     as i16;
             let pan_word = ucx::fader_pan(pan as i16);
             // The fader table is per output side.  Writing only the left
@@ -3231,18 +3267,29 @@ impl Fireface {
             self.ucx_write_matrix(dsp as u8, Source::Input(base), gl as f64)?;
             self.ucx_write_matrix(dsp as u8 + 1, Source::Input(other), gr as f64)?;
         }
+        // The fader records carry the stored levels (the unit mirrors
+        // them into the stand-alone record); only the matrix above
+        // carries the staged effective levels. Record shape follows the
+        // decoded law: each member record carries its own stored level
+        // and the pair balance as its pan word. The matrix above keeps
+        // the balance-factored gains that carry the audio.
+        let rl = self.record_volume(base, pair)
+            * self.dest_trim(ChannelId::Input(base), pair * 2);
+        let rr = self.record_volume(other, pair)
+            * self.dest_trim(ChannelId::Input(other), pair * 2 + 1);
+        let pan_word = ucx::fader_pan(pan as i16);
         for dsp_side in [dsp, dsp + 1] {
             let t0 = ucx::fader_table_reg(dsp_side as u8, base);
             let t1 = ucx::fader_table_reg(dsp_side as u8, other);
             self.write_fader_record(
                 t0,
-                ucx::fader_level(ucx::linear_to_tenths(gl) as i16),
-                ucx::fader_pan(0),
+                ucx::fader_level(ucx::linear_to_tenths(rl) as i16),
+                pan_word,
             )?;
             self.write_fader_record(
                 t1,
-                ucx::fader_level(ucx::linear_to_tenths(gr) as i16),
-                ucx::fader_pan(0),
+                ucx::fader_level(ucx::linear_to_tenths(rr) as i16),
+                pan_word,
             )?;
         }
         Ok(())
@@ -4186,6 +4233,7 @@ impl Fireface {
         self.pre_connect_words.clear();
         self.startup_dump_pending = true;
         self.startup_dump_started = Instant::now();
+        self.startup_dump_last_word = Instant::now();
         self.startup_dump_timeout = timeout;
         self.write_word(0x3f99, 0x0812)?;
         self.flush_write_batch()
@@ -4330,7 +4378,7 @@ impl Fireface {
 
     /// Decode an input-gain state word.  Inputs 1/2 use whole dB; inputs 3/4
     /// use 0.5 dB steps.
-    fn ucx_gain_from_state(addr: u16, value: u16) -> Option<(usize, u32)> {
+    pub(crate) fn ucx_gain_from_state(addr: u16, value: u16) -> Option<(usize, u32)> {
         let idx = ucx::input_gain_index(addr)?;
         let raw = value as u32;
         let (gain, max) = if idx < 2 {
@@ -4396,8 +4444,7 @@ impl Fireface {
                 last_len = self.state_words.len();
                 last_change = Instant::now();
             }
-            if self.state_words.contains_key(&0x3d00)
-                && self.state_words.len() > 1500
+            if dump_is_complete(&self.state_words)
                 && last_change.elapsed() > Duration::from_millis(120)
             {
                 break;
@@ -4428,7 +4475,7 @@ impl Fireface {
             .map(|(&i, &v)| (i, v))
             .collect();
         if !self.is_uc() {
-            let dump_ready = self.state_words.len() > 1500;
+            let dump_ready = dump_is_complete(&self.state_words);
             if !dump_ready {
                 return Some(ReadableState {
                     ucx: true,
@@ -5464,18 +5511,45 @@ impl Fireface {
         self.state_words.insert(addr, value);
         self.apply_ucx_global_word(addr, value);
         if self.startup_dump_pending {
+            self.startup_dump_last_word = Instant::now();
             // Pre-connect snapshot only.  Do not let late dump words
-            // overwrite the scene loaded into the model.  Speaker B is a
-            // runtime monitor state that survives a scene load, so its
-            // state must be taken from the unit even while the rest of the
-            // dump is only recorded.
+            // overwrite the scene loaded into the model.  Runtime monitor
+            // leaves that survive a scene load are seeded from the unit
+            // even while the rest of the dump is only recorded.  Mono is
+            // seeded for the same reason: the load's Mono op submits only
+            // on a model change, so an unseeded model would leave a
+            // unit-side Mono in place when the chosen document turns it
+            // off.
             if addr == 0x3d00 {
-                self.settings.speaker_b = value != 0;
+                // The word carries the DSP pair index of the active
+                // monitor pair (see `internal_pair_from_dsp_pair`): the
+                // Main pair while Speaker B is off, the Speaker B pair
+                // while it is on. Speaker B on/off itself has no register
+                // and is not named by the word, so only the Main
+                // assignment is seeded from it; the Speaker B state and
+                // assignment stay host state.
+                if let Some(pair) = ucx::internal_pair_from_dsp_pair(value as usize) {
+                    self.settings.main_out = Some(pair);
+                }
+            }
+            if addr == ucx::global::DIM {
+                // Dump walk arms: -1/0 seed dim off, 1/2 seed dim on.
+                self.settings.dim = value == 1 || value == 2;
+            }
+            if addr == ucx::global::DIM_LEVEL {
+                self.settings.dim_amount_db = value as i16 as f32 / 10.0;
+            }
+            if addr == ucx::global::MONITOR_FLAGS {
+                self.settings.mono = value & 0x0002 != 0;
+            }
+            if addr == ucx::global::MUTE_ENABLE {
+                self.settings.output_mute_enable = value != 0;
             }
             self.record_ucx_readable_word(addr, value);
-            if addr == 0x3d46 && dump_is_complete(&self.state_words) {
-                self.finish_startup_dump();
-            }
+            // No word terminates the upload: `0x3d46` ends the
+            // monitor/clock family and the status family follows it.
+            // `poll_events` finishes the snapshot once the word set is
+            // complete and the stream goes quiet.
             return;
         }
         self.apply_ucx_link_word(addr, value);
@@ -5520,7 +5594,14 @@ impl Fireface {
             }
         }
         match addr {
-            0x3d00 => self.settings.speaker_b = value != 0,
+            0x3d00 => {
+                // Live twin of the startup seed: the word names the
+                // active monitor pair; it does not carry Speaker B
+                // on/off or its assignment.
+                if let Some(pair) = ucx::internal_pair_from_dsp_pair(value as usize) {
+                    self.settings.main_out = Some(pair);
+                }
+            }
             ucx::global::DIM => self.settings.dim = value != 0,
             ucx::global::MONITOR_FLAGS => {
                 self.settings.mono = value & 0x02 != 0;
@@ -5666,23 +5747,16 @@ impl Fireface {
         if idx >= self.inputs.len() || output >= PAIRS {
             return Err(Error::InvalidChannel(format!("input {idx}/{output}")));
         }
-        let (base, other) = if idx < 4 {
-            (idx, idx)
-        } else {
-            let base = idx & !1;
-            (base, base ^ 1)
-        };
+        let base = idx & !1;
+        let other = base ^ 1;
         if other >= self.inputs.len() {
             return Err(Error::InvalidChannel(format!("input {idx}/{output}")));
         }
         let saved_base = self.inputs[base].volumes[output];
         let saved_other = self.inputs[other].volumes[output];
         let eff_base = self.input_send_effective(base, output);
-        let eff_other = if other == base {
-            eff_base
-        } else {
-            self.input_send_effective(other, output)
-        };
+        let eff_other = self.input_send_effective(other, output);
+        self.staged_record_volumes = Some((base, output, saved_base, saved_other));
         self.inputs[base].volumes[output] = eff_base;
         self.inputs[other].volumes[output] = eff_other;
         let level = self.input_send_effective(idx, output);
@@ -5691,6 +5765,7 @@ impl Fireface {
         } else {
             self.ucx_write_input(idx, output, level)
         };
+        self.staged_record_volumes = None;
         self.inputs[base].volumes[output] = saved_base;
         self.inputs[other].volumes[output] = saved_other;
         result
@@ -6970,6 +7045,7 @@ impl Fireface {
             self.ucx_write_playback_pair(base, pair)
         }
     }
+
 }
 
 /// Whether a captured UCX state dump is complete enough to compare
@@ -7570,6 +7646,19 @@ impl RmeDevice for Fireface {
                 let volume = self.inputs[idx].volumes[output];
                 if self.is_uc() {
                     self.uc_write_input(idx, output, volume)?;
+                } else if !self.output_linked(output) {
+                    // A split cell pan writes no device word: the
+                    // destination side is the pan, and the split cells
+                    // carry their own gains (written by the cell law).
+                    // Rewriting the pair fader and matrix from the
+                    // pair volumes here would overwrite those cells
+                    // (a stored pan of ∓100 zeroes one member) and the
+                    // unit mirrors the result into the stand-alone
+                    // input-mix record the startup comparison reads.
+                    // The pans leaves above are updated; the device
+                    // write is skipped.  This holds for split sources
+                    // too: their per-side cells already carry the
+                    // gains the pan would split.
                 } else {
                     self.ucx_write_input(idx, output, volume)?;
                 }
@@ -7579,11 +7668,11 @@ impl RmeDevice for Fireface {
                     return Err(Error::InvalidChannel(format!("playback {idx}/{output}")));
                 }
                 self.playbacks[idx].pans[output] = pan;
-                self.clear_pair_overrides(ChannelId::Playback(idx), output);
                 let linked = self.playback_linked(idx / 2);
                 if linked {
                     self.playbacks[idx ^ 1].pans[output] = pan;
                 }
+                self.clear_pair_overrides(ChannelId::Playback(idx), output);
                 if self.muted.contains(&ChannelId::Playback(idx)) {
                     for channel in [idx, if linked { idx ^ 1 } else { idx }] {
                         if let Some((_, pans)) =
@@ -7604,6 +7693,10 @@ impl RmeDevice for Fireface {
                         let volume = self.playbacks[other].volumes[output];
                         self.uc_write_playback(other, output, volume)?;
                     }
+                } else if !self.output_linked(output) {
+                    // Split destination: a split cell pan writes no
+                    // device word; the split cells carry their own
+                    // gains.  See the input branch.
                 } else if linked {
                     // UCX pair gains apply the stored pan at write time
                     // (ucx_write_playback_pair): rewrite the pair matrix.
@@ -7940,17 +8033,18 @@ impl RmeDevice for Fireface {
                         self.inputs[idx].pans.clone(),
                     );
                     self.mute_saved.insert(channel, saved);
-                    // Zero the sends before marking the channel muted.  The
-                    // apply helper records a muted channel's zero in
-                    // `mute_saved` instead of writing it; inserting `muted`
-                    // first therefore saved zeroes and unmuting restored the
-                    // fader to zero.
-                    for p in 0..PAIRS {
-                        let volume = self.inputs[idx].volumes[p];
-                        self.apply_input_volume(idx, p, 0.0)?;
-                        self.inputs[idx].volumes[p] = volume;
-                    }
+                    // Mark muted first so the send staging writes the
+                    // zero-effective sends (silence) while the fader
+                    // records keep the stored levels: the unit mirrors
+                    // the fader records into the stand-alone records the
+                    // startup comparison reads, and a muted channel's
+                    // stored sends must survive a mute/unmute cycle.
                     self.muted.insert(channel);
+                    for p in 0..PAIRS {
+                        self.clear_mono_input_cells(idx);
+                        self.clear_pair_overrides(ChannelId::Input(idx), p);
+                        self.write_input_send(idx, p)?;
+                    }
                 } else {
                     if let Some((volumes, pans)) = self.mute_saved.remove(&channel) {
                         self.muted.remove(&channel);
@@ -8464,6 +8558,18 @@ impl RmeDevice for Fireface {
     fn set_an12(&mut self, on: bool) -> Result<(), Error> {
         self.settings.an12 = on;
         Ok(())
+    }
+
+    fn set_output_mute_enable(&mut self, on: bool) -> Result<(), Error> {
+        if self.is_uc() {
+            return Ok(());
+        }
+        self.settings.output_mute_enable = on;
+        self.write_word(ucx::global::MUTE_ENABLE, on as u16)
+    }
+
+    fn write_active_pair_word(&mut self) -> Result<(), Error> {
+        self.control_room_write_speaker_b_state(self.settings.speaker_b)
     }
 
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
@@ -10025,9 +10131,9 @@ impl RmeDevice for Fireface {
             })();
             self.speaker_b_coupling_suppressed = false;
             restore_outputs?;
-            // TotalMix enables the output mute bits in its connect write.
-            // Without this the NN02 mute bits are stored but ignored.
-            self.write_word(ucx::global::MUTE_ENABLE, 1)?;
+            // The output-mute enable leaf rides the scene recall: while
+            // it is off the unit ignores the NN02 mute bits.
+            self.write_word(ucx::global::MUTE_ENABLE, self.settings.output_mute_enable as u16)?;
             // Refresh the monitor flags too; this clears a stale Main Out
             // mute bit left by an earlier session.
             self.write_monitor_flags()?;
@@ -10244,6 +10350,12 @@ impl RmeDevice for Fireface {
     }
 
     fn poll_events(&mut self) -> Result<(), Error> {
+        if self.startup_dump_pending
+            && dump_is_complete(&self.state_words)
+            && self.startup_dump_last_word.elapsed() > Duration::from_millis(120)
+        {
+            self.finish_startup_dump();
+        }
         if self.startup_dump_pending
             && self.startup_dump_started.elapsed() > self.startup_dump_timeout
         {
@@ -11238,6 +11350,17 @@ mod tests {
 
             writes.lock().unwrap().clear();
             dev.set_pan(ChannelId::Input(0), 1, -100).unwrap();
+            if !output_linked {
+                // A split cell pan writes no device word: the side is
+                // the pan.  The stored pan reaches the matrix on the
+                // next volume flush.
+                let w = written_words(&writes);
+                assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(0, Source::Input(0))));
+                assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(1, Source::Input(0))));
+                assert_eq!(dev.pan(ChannelId::Input(0), 1).unwrap(), -100);
+                writes.lock().unwrap().clear();
+                dev.set_volume(ChannelId::Input(0), 1, 0.5).unwrap();
+            }
             let w = written_words(&writes);
             assert!(w.contains(&(ucx::matrix_reg(0, Source::Input(0)), ucx::matrix_gain(0.5))));
             assert!(w.contains(&(ucx::matrix_reg(1, Source::Input(0)), 0)));
@@ -11264,6 +11387,31 @@ mod tests {
         assert!(!w.iter().any(|(addr, _)| *addr == ucx::matrix_reg(1, Source::Input(0))));
         assert_eq!(dev.matrix_cell(ChannelId::Input(0), 0), Some(0.5));
         assert_eq!(dev.matrix_cell(ChannelId::Input(1), 1), Some(0.25));
+    }
+
+    #[test]
+    fn ucx_solo_excluded_member_keeps_its_stored_fader_record() {
+        let (mut dev, writes) = open(Model::Ucx);
+        dev.set_input_pair_linked(0, true).unwrap();
+        dev.set_volume(ChannelId::Input(0), 0, 0.5).unwrap();
+        dev.set_volume(ChannelId::Input(1), 0, 0.5).unwrap();
+        // Another pair soloed into this submix silences input 1's send
+        // at the matrix, but its stored fader record — mirrored by the
+        // unit into the stand-alone input-mix record — must not move.
+        dev.set_solo_at(ChannelId::Input(2), 0, true).unwrap();
+        writes.lock().unwrap().clear();
+        dev.set_volume(ChannelId::Input(1), 0, 0.5).unwrap();
+        let w = written_words(&writes);
+        let right_dsp = ucx::output_pair_dsp(0).unwrap() + 1;
+        let table = ucx::fader_table_reg(right_dsp as u8, 1);
+        assert!(
+            w.contains(&(table, ucx::fader_level(ucx::linear_to_tenths(0.5) as i16))),
+            "fader record carries the stored level"
+        );
+        assert!(
+            w.contains(&(ucx::matrix_reg(right_dsp as u8, Source::Input(1)), 0)),
+            "matrix coefficient carries the solo-effective level"
+        );
     }
 
     #[test]
@@ -11627,9 +11775,9 @@ mod tests {
     }
 
     #[test]
-    fn ucx_speaker_b_word_carries_the_b_pair_index() {
+    fn ucx_active_pair_word_names_the_active_monitor_pair() {
         let (mut dev, writes) = open(Model::Ucx);
-        dev.set_main_out(Some(1)).unwrap();      // AN 1/2
+        dev.set_main_out(Some(2)).unwrap();      // AN 3/4, DSP pair 1
         dev.set_main_out_b(Some(6)).unwrap();    // B pair index 6
         writes.lock().unwrap().clear();
 
@@ -11644,44 +11792,50 @@ mod tests {
         assert!(writes
             .lock()
             .unwrap()
-            .contains(&Write::Words(vec![(0x3d00, 0)])));
+            .contains(&Write::Words(vec![(0x3d00, 1)])));
     }
 
     #[test]
-    fn ucx_main_out_change_does_not_write_the_speaker_b_word() {
+    fn ucx_main_out_change_writes_the_active_pair_word() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
         dev.set_main_out_b(Some(2)).unwrap();
         dev.set_speaker_b(false).unwrap();
         writes.lock().unwrap().clear();
 
+        // AN 3/4 is DSP pair 1; with Speaker B off it is the active pair.
         dev.set_main_out(Some(2)).unwrap();
-        assert!(!writes
+        assert!(writes
             .lock()
             .unwrap()
-            .iter()
-            .any(|w| matches!(w, Write::Words(v) if v.iter().any(|(r, _)| *r == 0x3d00))));
+            .contains(&Write::Words(vec![(0x3d00, 1)])));
     }
 
     #[test]
-    fn ucx_state_word_reports_speaker_b_active() {
+    fn ucx_state_word_seeds_the_main_pair_only() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.apply_ucx_state_word(0x3d00, 6);
-        assert!(dev.settings().speaker_b);
+        assert_eq!(dev.settings().main_out, Some(6));
+        assert!(!dev.settings().speaker_b);
+        assert_eq!(dev.settings().main_b_out, None);
         dev.apply_ucx_state_word(0x3d00, 0);
+        assert_eq!(dev.settings().main_out, Some(1));
         assert!(!dev.settings().speaker_b);
     }
 
     #[test]
-    fn ucx_startup_dump_reports_speaker_b_active() {
+    fn ucx_startup_dump_seeds_the_main_pair_only() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.startup_dump_pending = true;
-        dev.apply_ucx_state_word(0x3d00, 1);
-        assert!(
-            dev.settings().speaker_b,
-            "the pre-connect dump must expose a Speaker B state set elsewhere"
+        dev.apply_ucx_state_word(0x3d00, 3);
+        assert_eq!(
+            dev.settings().main_out,
+            Some(0),
+            "the pre-connect dump must expose the Main pair set elsewhere"
         );
-        dev.apply_ucx_state_word(0x3d00, 0);
+        assert!(!dev.settings().speaker_b);
+        dev.apply_ucx_state_word(0x3d00, 1);
+        assert_eq!(dev.settings().main_out, Some(2));
         assert!(!dev.settings().speaker_b);
     }
 
@@ -12445,6 +12599,11 @@ mod tests {
         assert_eq!(dev.inputs()[0].gain, before);
         assert_eq!(dev.device_input_gain.get(&0), Some(&30));
         dev.apply_ucx_state_word(0x3d46, 0);
+        // `0x3d46` ends the monitor/clock family, not the upload: the
+        // snapshot finishes only after the stream goes quiet.
+        assert!(dev.startup_dump_pending);
+        dev.startup_dump_last_word = Instant::now() - Duration::from_millis(200);
+        dev.poll_events().expect("poll finishes the quiet snapshot");
         assert!(!dev.startup_dump_pending);
         assert!(dev.pre_connect_words.contains_key(&0x3d46));
         assert_eq!(dev.inputs()[0].gain, before);
@@ -15435,10 +15594,12 @@ mod tests {
     #[test]
     fn ucx_full_dump_supplies_preamp_and_reference_state() {
         let (mut dev, _writes) = open(Model::Ucx);
-        // The full dump is treated as ready above 1500 words.
+        // The full dump is ready under the one completeness criterion:
+        // over 1500 words with the terminal word present.
         for addr in 0..1600u16 {
             dev.state_words.insert(addr, 0);
         }
+        dev.state_words.insert(0x3d46, 0);
         dev.state_words.insert(0x0008, 1);    // AN1 48 V
         dev.state_words.insert(0x0207, 120);  // AN3 gain, 0.1 dB
         dev.state_words.insert(0x0208, 2);    // AN3 LoGain

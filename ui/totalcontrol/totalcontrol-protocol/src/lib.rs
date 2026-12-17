@@ -955,6 +955,7 @@ pub static UCX_MAIN_ASSIGN: Sequence = Sequence {
         Step::ReleaseDimIfActive,
         Step::StoreMainOutAssignment,
         Step::WriteMonitorFlags,
+        Step::WriteSpeakerBState,
         Step::ReconcileControlRoom,
     ],
 };

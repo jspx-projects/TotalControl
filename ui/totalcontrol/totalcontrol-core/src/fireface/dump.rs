@@ -88,6 +88,42 @@ impl UcxDump {
         )
     }
 
+    /// Seed the host-only fields from the dump: the input and output
+    /// pair links and the reverb/echo blocks.  These fields take the
+    /// unit's value silently under both startup answers and are never
+    /// dialog items.  Seeding the comparison base makes the chosen
+    /// document carry the unit values, so a TotalControl answer writes
+    /// the same values back.
+    pub fn seed_host_only(&self, scene: &mut Scene) {
+        for pair in 0..9 {
+            if let Some(word) = self.input(pair * 2, 0x02) {
+                if pair >= scene.settings.input_pair_link.len() {
+                    scene.settings.input_pair_link.resize(pair + 1, true);
+                }
+                scene.settings.input_pair_link[pair] = word != 0;
+            }
+            if let Some(word) = self
+                .words
+                .get(&((OUTPUT_BLOCKS[pair] << 8) | 0x04))
+                .copied()
+            {
+                if pair >= scene.settings.output_link.len() {
+                    scene.settings.output_link.resize(pair + 1, true);
+                }
+                scene.settings.output_link[pair] = word != 0;
+            }
+        }
+        if let Some(reverb) = scene.settings.reverb.as_mut() {
+            apply_reverb(&self.words, reverb);
+        }
+        if let Some(echo) = scene.settings.echo.as_mut() {
+            apply_echo(&self.words, echo);
+        }
+        if let Some(word) = self.words.get(&ucx::global::MUTE_ENABLE).copied() {
+            scene.settings.output_mute_enable = word != 0;
+        }
+    }
+
     fn differences_with(
         &self,
         scene: &mut Scene,
@@ -103,8 +139,9 @@ impl UcxDump {
         // that reports a join must not hide the saved odd strip; a saved join
         // on a unit that reports a split must not lose the unit's odd values.
         // Input stereo/mono link (`0xNN02`).  The dump carries one word per
-        // input channel; both channels of a pair agree.  This is a
-        // channel/FX setting, so it belongs to the first startup dialog.
+        // input channel; both channels of a pair agree.  The link is
+        // seed-only: the unit's link state is taken silently (the base
+        // is seeded in `UcxComparison::build`), never a dialog item.
         let mut link_changes = Vec::new();
         for pair in 0..9 {
             let Some(word) = self.input(pair * 2, 0x02) else {
@@ -118,11 +155,6 @@ impl UcxDump {
                 .copied()
                 .unwrap_or(true);
             if current != linked {
-                out.push(format!(
-                    "AN{}/{} link: device {linked}, TotalControl {current}",
-                    pair * 2 + 1,
-                    pair * 2 + 2
-                ));
                 link_changes.push((pair, linked));
             }
         }
@@ -137,8 +169,8 @@ impl UcxDump {
         }
 
         // Output link (`0xNN04`).  Both sides of the pair carry the word;
-        // the left side is the comparison source.  This is a channel/FX
-        // setting.
+        // the left side is the comparison source.  Seed-only, like the
+        // input links above.
         let mut output_link_changes = Vec::new();
         for pair in 0..9 {
             let Some(word) = self
@@ -156,10 +188,6 @@ impl UcxDump {
                 .copied()
                 .unwrap_or(true);
             if current != linked {
-                out.push(format!(
-                    "{} link: device {linked}, TotalControl {current}",
-                    output_pair_label(pair)
-                ));
                 output_link_changes.push((pair, linked));
             }
         }
@@ -198,11 +226,15 @@ impl UcxDump {
             let hidden = input_links.get(idx).copied().unwrap_or(true) && idx % 2 == 1;
             if idx < 4 {
                 if let Some(word) = self.input(idx, 0x07) {
-                    let gain = if idx < 2 {
-                        word as u32 / 10
-                    } else {
-                        word as u32 / 5
-                    };
+                    // One decoder for wire word 0xNN07: the dump, the live
+                    // state stream and the readable-state projection all
+                    // round to the device step (1 dB on AN1/2, 0.5 dB on
+                    // AN3/4).  Truncating here reported a half-step gain
+                    // the unit does not hold.
+                    let addr = ((idx as u16) << 8) | 0x07;
+                    let gain = super::device::Fireface::ucx_gain_from_state(addr, word)
+                        .map(|(_, gain)| gain)
+                        .unwrap_or(0);
                     if input.gain != Some(gain) {
                         let old = input
                             .gain
@@ -489,122 +521,27 @@ impl UcxDump {
 
         if options.effects {
             if let Some(reverb) = scene.settings.reverb.as_mut() {
-                apply_reverb(&self.words, reverb, &mut out);
+                apply_reverb(&self.words, reverb);
             }
             if let Some(echo) = scene.settings.echo.as_mut() {
-                apply_echo(&self.words, echo, &mut out);
+                apply_echo(&self.words, echo);
             }
         }
 
-        // Control Room. The unit holds the effects of the monitor state; the
-        // Main Out and Speaker B assignments and the talkback/listenback
-        // sources are host-side. Compare only what the dump can read.
-        let expected_b = if scene.settings.speaker_b {
-            scene
-                .settings
-                .main_b_out
-                .and_then(ucx::output_pair_dsp)
-                .map(|dsp| (dsp / 2) as u16)
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        if let Some(word) = self.words.get(&0x3d00).copied() {
-            if word != expected_b {
-                let device = if word == 0 {
-                    "off".to_string()
-                } else {
-                    dsp_pair_label(word)
-                };
-                let total = if expected_b == 0 {
-                    "off".to_string()
-                } else {
-                    dsp_pair_label(expected_b)
-                };
-                out.push(format!(
-                    "Speaker B active: device {device}, TotalControl {total}"
-                ));
-            }
-            if word == 0 {
-                scene.settings.speaker_b = false;
-            } else if let Some(pair) = host_pair_for_dsp(word) {
-                scene.settings.main_b_out = Some(pair);
-                scene.settings.speaker_b = true;
-            }
-        }
-
-        // The inactive monitor pair must be monitor-muted and the active pair
-        // audible. Bit 1 of the output mode word is the monitor mute.
-        let active_monitor = if scene.settings.speaker_b {
-            scene.settings.main_b_out
-        } else {
-            scene.settings.main_out
-        };
-        for pair in [scene.settings.main_out, scene.settings.main_b_out]
-            .into_iter()
-            .flatten()
-        {
-            let expected_muted = Some(pair) != active_monitor;
-            let mut mismatch = false;
-            for side in 0..2 {
-                if let Some(word) = self.output(pair, side, 0x02) {
-                    if (word & 0x0002 != 0) != expected_muted {
-                        mismatch = true;
-                    }
-                }
-            }
-            if mismatch {
-                let (device, total) = if expected_muted {
-                    ("audible", "muted")
-                } else {
-                    ("muted", "audible")
-                };
-                out.push(format!(
-                    "{} monitor mute: device {device}, TotalControl {total}",
-                    output_pair_label(pair)
-                ));
-            }
-        }
-
-        if let Some(flags) = self.words.get(&0x3f9e).copied() {
-            let device_mono = flags & 0x0002 != 0;
-            if device_mono != scene.settings.mono {
-                out.push(format!(
-                    "Mono: device {device_mono}, TotalControl {}",
-                    scene.settings.mono
-                ));
-                scene.settings.mono = device_mono;
-            }
-            if !scene.outputs.iter().any(|output| output.cue) {
-                if let Some(mask) = self.words.get(&0x3f98).copied() {
-                    let expected = if scene.settings.mono { 0x83ff } else { 0xffff };
-                    if mask != expected {
-                        out.push(format!(
-                            "Mono monitor mask: device 0x{mask:04x}, TotalControl 0x{expected:04x}"
-                        ));
-                    }
-                }
-            }
-        }
-
-        if let Some(word) = self.words.get(&0x3d03).copied() {
-            let device_dim = word != 0;
-            if device_dim != scene.settings.dim {
-                out.push(format!(
-                    "Dim: device {device_dim}, TotalControl {}",
-                    scene.settings.dim
-                ));
-                // Not applied: the dump carries the dimmed fader levels, not
-                // the saved undimmed levels.
-            }
-        }
-
-        if let Some(word) = self.words.get(&ucx::global::MUTE_ENABLE).copied() {
-            if word == 0 {
-                out.push("Output mutes: disabled on the unit".into());
-            }
-        }
-
+        // Control Room. The Main Out and Speaker B assignments, the
+        // Speaker B switch, Dim and the output-mute enable are host-owned
+        // runtime state. The upload carries only their resulting words,
+        // and TotalMix FX preserves the host monitor state across an
+        // upload instead of resolving it from the unit. None of them is
+        // a startup difference here: the chosen document's monitor state
+        // is written by the load, and the live Speaker B switch is seeded
+        // from the unit at capture. The output-mute enable is a
+        // persisted leaf seeded from the unit at capture and written
+        // back by the load; it is never a dialog item.
+        //
+        // Mono (`0x3f9e`) is not read here: the host Mono leaf keeps
+        // its document value under both answers, and the live switch
+        // is seeded from the unit at capture.
         out
     }
 
@@ -614,8 +551,12 @@ impl UcxDump {
     /// words `level, pan` at the addresses listed in the UCX protocol
     /// specification, appendix A.
     pub fn input_mix_record(&self, pair: usize, input: usize) -> Option<(u16, u16)> {
-        let block = *OUTPUT_BLOCKS.get(pair)?;
-        self.mix_record(block, input)
+        // The record address law lives in the protocol module so the
+        // writer and this reader cannot drift apart.
+        let level_reg = ucx::input_mix_record_reg(pair, input)?;
+        let level = self.words.get(&level_reg)?;
+        let pan = self.words.get(&(level_reg + 1))?;
+        Some((*level, *pan))
     }
 
     /// Every stored input-mix record as `(input, pair, level_tenths, pan)`.
@@ -636,18 +577,6 @@ impl UcxDump {
             }
         }
         out
-    }
-
-    fn mix_record(&self, block: u16, input: usize) -> Option<(u16, u16)> {
-        let offset = match input {
-            0..=7 => 0xa0 + (input as u16) * 2,
-            8..=9 => 0xc0 + ((input - 8) as u16) * 2,
-            10..=17 => 0xe0 + ((input - 10) as u16) * 2,
-            _ => return None,
-        };
-        let level = self.words.get(&((block << 8) | offset))?;
-        let pan = self.words.get(&((block << 8) | (offset + 1)))?;
-        Some((*level, *pan))
     }
 
     pub fn apply_to_scene(&self, scene: &mut Scene) -> Vec<String> {
@@ -690,30 +619,6 @@ pub fn output_pair_label(pair: usize) -> &'static str {
     }
 }
 
-/// `0x3d00` carries the DSP output pair index (0 = AN 1/2, 3 = Phones).
-fn dsp_pair_label(word: u16) -> String {
-    match host_pair_for_dsp(word) {
-        Some(pair) => output_pair_label(pair).to_string(),
-        None => format!("pair {word}"),
-    }
-}
-
-/// The inverse of `ucx::output_pair_dsp`: DSP pair index to host pair.
-fn host_pair_for_dsp(dsp_pair: u16) -> Option<usize> {
-    match dsp_pair {
-        0 => Some(1), // AN 1/2
-        1 => Some(2), // AN 3/4
-        2 => Some(3), // AN 5/6
-        3 => Some(0), // Phones 7/8
-        4 => Some(4), // SPDIF
-        5 => Some(5), // AS 1/2
-        6 => Some(6), // ADAT 3/4
-        7 => Some(7), // ADAT 5/6
-        8 => Some(8), // ADAT 7/8
-        _ => None,
-    }
-}
-
 fn apply_eq(
     word: &dyn Fn(u16) -> Option<u16>,
     label: &str,
@@ -727,29 +632,31 @@ fn apply_eq(
             eq.low_cut_enabled = on;
         }
     }
-    if let Some(w) = word(0x21) {
-        if eq.low_cut_freq_hz != w {
-            out.push(format!(
-                "{label} low cut frequency: device {w} Hz, TotalControl {} Hz",
-                eq.low_cut_freq_hz
-            ));
-            eq.low_cut_freq_hz = w;
+    {
+        if let Some(w) = word(0x21) {
+            if eq.low_cut_freq_hz != w {
+                out.push(format!(
+                    "{label} low cut frequency: device {w} Hz, TotalControl {} Hz",
+                    eq.low_cut_freq_hz
+                ));
+                eq.low_cut_freq_hz = w;
+            }
         }
-    }
-    if let Some(w) = word(0x22) {
-        let slope = match w {
-            0 => 6,
-            1 => 12,
-            2 => 18,
-            3 => 24,
-            _ => 6,
-        };
-        if eq.low_cut_slope_db_oct != slope {
-            out.push(format!(
-                "{label} low cut slope: device {slope} dB/oct, TotalControl {} dB/oct",
-                eq.low_cut_slope_db_oct
-            ));
-            eq.low_cut_slope_db_oct = slope;
+        if let Some(w) = word(0x22) {
+            let slope = match w {
+                0 => 6,
+                1 => 12,
+                2 => 18,
+                3 => 24,
+                _ => 6,
+            };
+            if eq.low_cut_slope_db_oct != slope {
+                out.push(format!(
+                    "{label} low cut slope: device {slope} dB/oct, TotalControl {} dB/oct",
+                    eq.low_cut_slope_db_oct
+                ));
+                eq.low_cut_slope_db_oct = slope;
+            }
         }
     }
     if let Some(w) = word(0x40) {
@@ -758,12 +665,6 @@ fn apply_eq(
             out.push(format!("{label} EQ: device {on}, TotalControl {}", eq.enabled));
             eq.enabled = on;
         }
-    }
-    // The band registers keep their last type and values while the EQ is
-    // disabled.  They are not part of the active scene then, so a disabled
-    // EQ must not report its retained bands as a mismatch.
-    if !eq.enabled {
-        return;
     }
     for band in 0..3 {
         let (type_off, gain_off, freq_off, q_off) = match band {
@@ -901,35 +802,36 @@ fn apply_dynamics(
             dyn_.auto_level = on;
         }
     }
-    if let Some(w) = word(0x81) {
-        let db = w as f32 / 10.0;
-        if (dyn_.auto_max_gain_db - db).abs() > 0.05 {
-            out.push(format!("{label} AutoLevel max gain: device {db:.1} dB, TotalControl {:.1} dB", dyn_.auto_max_gain_db));
-            dyn_.auto_max_gain_db = db;
+    {
+        if let Some(w) = word(0x81) {
+            let db = w as f32 / 10.0;
+            if (dyn_.auto_max_gain_db - db).abs() > 0.05 {
+                out.push(format!("{label} AutoLevel max gain: device {db:.1} dB, TotalControl {:.1} dB", dyn_.auto_max_gain_db));
+                dyn_.auto_max_gain_db = db;
+            }
         }
-    }
-    if let Some(w) = word(0x82) {
-        let db = w as f32 / 10.0;
-        if (dyn_.auto_headroom_db - db).abs() > 0.05 {
-            out.push(format!("{label} AutoLevel headroom: device {db:.1} dB, TotalControl {:.1} dB", dyn_.auto_headroom_db));
-            dyn_.auto_headroom_db = db;
+        if let Some(w) = word(0x82) {
+            let db = w as f32 / 10.0;
+            if (dyn_.auto_headroom_db - db).abs() > 0.05 {
+                out.push(format!("{label} AutoLevel headroom: device {db:.1} dB, TotalControl {:.1} dB", dyn_.auto_headroom_db));
+                dyn_.auto_headroom_db = db;
+            }
         }
-    }
-    if let Some(w) = word(0x83) {
-        let rise = w as f32 / 10.0;
-        if (dyn_.auto_rise_s - rise).abs() > 0.05 {
-            out.push(format!("{label} AutoLevel rise: device {rise:.1} s, TotalControl {:.1} s", dyn_.auto_rise_s));
-            dyn_.auto_rise_s = rise;
+        if let Some(w) = word(0x83) {
+            let rise = w as f32 / 10.0;
+            if (dyn_.auto_rise_s - rise).abs() > 0.05 {
+                out.push(format!("{label} AutoLevel rise: device {rise:.1} s, TotalControl {:.1} s", dyn_.auto_rise_s));
+                dyn_.auto_rise_s = rise;
+            }
         }
     }
 }
 
-fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb, out: &mut Vec<String>) {
+fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb) {
     let get = |addr: u16| words.get(&addr).copied();
     if let Some(w) = get(0x3c00) {
         let on = w != 0;
         if reverb.on != on {
-            out.push(format!("Reverb: device {on}, TotalControl {}", reverb.on));
             reverb.on = on;
         }
     }
@@ -941,103 +843,88 @@ fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb, out: &mut Vec<St
         let fifteen = crate::presets::reverb_fifteen_name_generation(6, version);
         let kind = crate::presets::algorithm_wire_to_leaf_gen(w as u8, fifteen);
         if reverb.kind != kind {
-            out.push(format!("Reverb type: device {kind}, TotalControl {}", reverb.kind));
             reverb.kind = kind;
         }
     }
     if let Some(w) = get(0x3c02) {
         if reverb.pre_delay_ms != w {
-            out.push(format!("Reverb pre-delay: device {w} ms, TotalControl {} ms", reverb.pre_delay_ms));
             reverb.pre_delay_ms = w;
         }
     }
     if let Some(w) = get(0x3c03) {
         if reverb.low_cut_hz != w {
-            out.push(format!("Reverb low cut: device {w} Hz, TotalControl {} Hz", reverb.low_cut_hz));
             reverb.low_cut_hz = w;
         }
     }
     if let Some(w) = get(0x3c04) {
         let scale = w as f32 / 100.0;
         if (reverb.room_scale - scale).abs() > 0.005 {
-            out.push(format!("Reverb room scale: device {scale:.2}, TotalControl {:.2}", reverb.room_scale));
             reverb.room_scale = scale;
         }
         reverb.room_scale_by_kind[reverb.kind as usize] = reverb.room_scale;
     }
     if let Some(w) = get(0x3c05) {
         if reverb.attack_ms != w {
-            out.push(format!("Reverb attack: device {w} ms, TotalControl {} ms", reverb.attack_ms));
             reverb.attack_ms = w;
         }
     }
     if let Some(w) = get(0x3c06) {
         if reverb.hold_ms != w {
-            out.push(format!("Reverb hold: device {w} ms, TotalControl {} ms", reverb.hold_ms));
             reverb.hold_ms = w;
         }
     }
     if let Some(w) = get(0x3c07) {
         if reverb.release_ms != w {
-            out.push(format!("Reverb release: device {w} ms, TotalControl {} ms", reverb.release_ms));
             reverb.release_ms = w;
         }
     }
     if let Some(w) = get(0x3c08) {
         if reverb.high_cut_hz != w {
-            out.push(format!("Reverb high cut: device {w} Hz, TotalControl {} Hz", reverb.high_cut_hz));
             reverb.high_cut_hz = w;
         }
         reverb.high_cut_by_kind[reverb.kind as usize] = reverb.high_cut_hz as f32;
     }
     if let Some(w) = get(0x3c09) {
         if reverb.reverb_time_ds != w {
-            out.push(format!("Reverb time: device {w} (0.1 s), TotalControl {}", reverb.reverb_time_ds));
             reverb.reverb_time_ds = w;
         }
     }
     if let Some(w) = get(0x3c0a) {
         if reverb.high_damp_hz != w {
-            out.push(format!("Reverb high damp: device {w} Hz, TotalControl {} Hz", reverb.high_damp_hz));
             reverb.high_damp_hz = w;
         }
     }
     if let Some(w) = get(0x3c0b) {
         let smooth = w as u8;
         if reverb.smoothness != smooth {
-            out.push(format!("Reverb smoothness: device {smooth}, TotalControl {}", reverb.smoothness));
             reverb.smoothness = smooth;
         }
     }
     if let Some(w) = get(0x3c0c) {
         let db = (w as i16) as f32 / 10.0;
         if (reverb.volume_db - db).abs() > 0.05 {
-            out.push(format!("Reverb volume: device {db:.1} dB, TotalControl {:.1} dB", reverb.volume_db));
             reverb.volume_db = db;
         }
     }
     if let Some(w) = get(0x3c0d) {
         let width = w as f32;
         if (reverb.width - width).abs() > 0.05 {
-            out.push(format!("Reverb width: device {width:.2}, TotalControl {:.2}", reverb.width));
             reverb.width = width;
         }
     }
 }
 
-fn apply_echo(words: &HashMap<u16, u16>, echo: &mut Echo, out: &mut Vec<String>) {
+fn apply_echo(words: &HashMap<u16, u16>, echo: &mut Echo) {
     let get = |addr: u16| words.get(&addr).copied();
     if let Some(w) = get(0x3c20) {
         let on = w != 0;
         if echo.on != on {
-            out.push(format!("Echo: device {on}, TotalControl {}", echo.on));
             echo.on = on;
         }
     }
     if let Some(w) = get(0x3c21) {
         let kind = w as u8;
         if echo.kind != kind {
-            out.push(format!("Echo type: device {kind}, TotalControl {}", echo.kind));
             echo.kind = kind;
         }
     }
@@ -1045,35 +932,30 @@ fn apply_echo(words: &HashMap<u16, u16>, echo: &mut Echo, out: &mut Vec<String>)
         // Register 0x3c22 is 0.01 s units; the model stores milliseconds.
         let ms = w.saturating_mul(10);
         if echo.delay_ms != ms {
-            out.push(format!("Echo delay: device {ms} ms, TotalControl {} ms", echo.delay_ms));
             echo.delay_ms = ms;
         }
     }
     if let Some(w) = get(0x3c23) {
         let feedback = w as u8;
         if echo.feedback != feedback {
-            out.push(format!("Echo feedback: device {feedback}, TotalControl {}", echo.feedback));
             echo.feedback = feedback;
         }
     }
     if let Some(w) = get(0x3c24) {
         let cut = w as u8;
         if echo.high_cut != cut {
-            out.push(format!("Echo high cut: device {cut}, TotalControl {}", echo.high_cut));
             echo.high_cut = cut;
         }
     }
     if let Some(w) = get(0x3c25) {
         let db = (w as i16) as f32 / 10.0;
         if (echo.volume_db - db).abs() > 0.05 {
-            out.push(format!("Echo volume: device {db:.1} dB, TotalControl {:.1} dB", echo.volume_db));
             echo.volume_db = db;
         }
     }
     if let Some(w) = get(0x3c26) {
         let width = w as f32;
         if (echo.width - width).abs() > 0.05 {
-            out.push(format!("Echo width: device {width:.2}, TotalControl {:.2}", echo.width));
             echo.width = width;
         }
     }
@@ -1132,76 +1014,114 @@ mod tests {
     }
 
     #[test]
-    fn control_room_speaker_b_is_compared_and_applied() {
+    fn control_room_speaker_b_is_host_state_not_a_difference() {
         let mut scene = scene();
         scene.settings.main_out = Some(1);
         scene.settings.main_b_out = Some(2);
         scene.settings.speaker_b = false;
         let mut words = HashMap::new();
-        // DSP pair 1 = AN 3/4 = host pair 2.
+        // DSP pair 1 = AN 3/4 = host pair 2. The assignment and the switch
+        // are host-owned: the upload's resulting word neither reports a
+        // difference nor moves the stored assignment.
         words.insert(0x3d00, 1);
         let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(diff.iter().any(|s| s.contains("Speaker B active")), "{diff:?}");
-        assert!(scene.settings.speaker_b);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(!scene.settings.speaker_b);
         assert_eq!(scene.settings.main_b_out, Some(2));
     }
 
     #[test]
-    fn control_room_monitor_mutes_are_compared() {
+    fn control_room_monitor_mutes_are_not_differences() {
         let mut scene = scene();
         scene.settings.main_out = Some(1);
         scene.settings.main_b_out = Some(2);
         scene.settings.speaker_b = false;
         let mut words = HashMap::new();
-        // Main AN 1/2 audible, Speaker B AN 3/4 also audible: a leak.
+        // Main AN 1/2 audible, Speaker B AN 3/4 also audible. The monitor
+        // mute bits follow from the host assignments and the switch, so
+        // they are derived words, not startup differences.
         for addr in [0x1202, 0x1302, 0x1402, 0x1502] {
             words.insert(addr, 0);
         }
         let diff = UcxDump::new(words).differences_into(&mut scene);
         assert!(
-            diff.iter().any(|s| s.contains("AN 3/4 monitor mute")),
-            "{diff:?}"
-        );
-        assert!(
-            !diff.iter().any(|s| s.contains("AN 1/2 monitor mute")),
+            !diff.iter().any(|s| s.contains("monitor mute")),
             "{diff:?}"
         );
     }
 
     #[test]
-    fn control_room_mono_is_compared_and_applied() {
+    fn control_room_mono_is_not_compared() {
         let mut scene = scene();
         scene.settings.mono = false;
         let mut words = HashMap::new();
         words.insert(0x3f9e, 0x0002);
         words.insert(0x3f98, 0x83ff);
         let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(diff.iter().any(|s| s.contains("Mono: device true")), "{diff:?}");
-        assert!(!diff.iter().any(|s| s.contains("Mono monitor mask")), "{diff:?}");
-        assert!(scene.settings.mono);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert!(!scene.settings.mono);
     }
 
     #[test]
-    fn control_room_output_mute_enable_is_reported() {
+    fn control_room_output_mute_enable_is_not_a_difference() {
         let mut scene = scene();
         let mut words = HashMap::new();
         words.insert(0x3d01, 0);
         let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(
-            diff.iter().any(|s| s.contains("Output mutes: disabled")),
-            "{diff:?}"
-        );
+        assert!(diff.is_empty(), "{diff:?}");
     }
 
     #[test]
-    fn control_room_dim_is_reported_not_applied() {
+    fn control_room_dim_is_host_state_not_a_difference() {
         let mut scene = scene();
         scene.settings.dim = false;
         let mut words = HashMap::new();
         words.insert(0x3d03, 1);
         let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(diff.iter().any(|s| s.contains("Dim: device true")), "{diff:?}");
+        assert!(diff.is_empty(), "{diff:?}");
         assert!(!scene.settings.dim);
+    }
+
+    #[test]
+    fn input_gain_word_rounds_to_the_device_step_like_the_state_stream() {
+        let mut scene = scene();
+        scene.inputs[0].gain = Some(22);
+        scene.inputs[2].gain = Some(12);
+        let mut words = HashMap::new();
+        // 21.5 dB on AN1 rounds to the 22 dB step; 5.8 dB on AN3 rounds
+        // to the 6.0 dB step. Truncation reported both as a step low.
+        words.insert(0x0007, 215);
+        words.insert(0x0207, 58);
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert!(
+            !diff.iter().any(|s| s.contains("gain")),
+            "half-step gain words must not report: {diff:?}"
+        );
+        assert_eq!(scene.inputs[0].gain, Some(22));
+        assert_eq!(scene.inputs[2].gain, Some(12));
+    }
+
+    #[test]
+    fn disabled_dynamics_parameters_are_compared() {
+        let mut scene = scene();
+        scene.settings.input_pair_link = vec![false; 9];
+        scene.settings.output_link = vec![false; 9];
+        scene.inputs[0].dynamics = Some(crate::channel::Dynamics {
+            on: false,
+            gain_db: 3.0,
+            ..Default::default()
+        });
+        let mut words = HashMap::new();
+        // Retained parameters are compared like enabled ones: every
+        // matched word is pre-applied before the enabled word decides.
+        words.insert(0x0060, 0);
+        words.insert(0x0061, 90);
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert!(
+            diff.iter().any(|s| s.contains("dynamics gain")),
+            "{diff:?}"
+        );
+        assert_eq!(scene.inputs[0].dynamics.unwrap().gain_db, 9.0);
     }
 
     #[test]
@@ -1281,7 +1201,10 @@ mod tests {
         words.insert(0x0140, 0);
 
         let diff = UcxDump::new(words).differences_into(&mut scene);
-        assert!(diff.iter().any(|item| item.contains("AN1/2 link")), "{diff:?}");
+        assert!(
+            !diff.iter().any(|item| item.contains("link")),
+            "the link state is seed-only, never an item: {diff:?}"
+        );
         assert_eq!(scene.settings.input_pair_link[0], false);
         assert!(
             !diff.iter().any(|item| item.contains("AN2 EQ")),

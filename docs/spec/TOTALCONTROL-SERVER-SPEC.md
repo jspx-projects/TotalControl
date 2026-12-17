@@ -249,6 +249,41 @@ mixer group reads the normal and split input-mix record shapes and adopts both
 side levels at a split destination. The choice is stored per unit in TotalControl
 settings.
 
+The monitor assignments, the Speaker B switch, Dim and the output-mute
+enable are host-owned runtime state.
+They are not startup differences.
+The live Speaker B switch is seeded from the unit at capture.
+A `0x3d00` capture word seeds the Main assignment pair.
+The word carries no Speaker B state.
+The live Dim switch and Dim level are seeded from the unit at capture.
+The chosen document's monitor state is written by the load.
+The load writes the active-pair word with the chosen active monitor pair.
+The output-mute enable is a persisted field.
+It is seeded from the unit at capture.
+The load writes the seeded value back.
+The Mono flag keeps its document value under both answers.
+The live Mono switch is seeded from the unit at capture.
+The input and output pair links take the unit value silently under both
+answers.
+The reverb and echo blocks take the unit value silently under both
+answers.
+Retained channel parameters compare like enabled ones.
+
+One startup policy covers both groups.
+The policy is `ask` or the host answer.
+The host answer writes TCS-state without asking.
+Adopting the unit state is a dialog answer only.
+It is never a stored policy.
+The first undo after startup restores the pre-choice document.
+The seeded pre-choice document carries the seed-only adoptions.
+Undoing the choice keeps those adoptions.
+Each dialog group's answer is its own undo step.
+The first undo reverts the mixer answer.
+The next undo reverts the channel answer.
+Undo and redo replay the full mixer to the device.
+A failed chosen load restores the pre-choice document before the error
+propagates.
+
 The UC has no state dump and no mixer readback. Its startup comparison
 covers the device-settings group only: the input switches and reference
 levels, read strictly from the unit before any write. A failed or short
@@ -265,6 +300,11 @@ After the chosen state is applied, TotalControl requests a fresh dump and compar
 again. A remaining difference is reported as `sync_error` in the settings
 answer and on the tray status card. TotalControl serves the unit and keeps the difference visible
 rather than claiming a silent sync.
+
+A confirmation dump that is incomplete, or that cannot be captured, leaves
+the chosen write unconfirmed.
+It is reported as `sync_error`.
+The startup save is skipped while it is unconfirmed.
 
 A full-mixer write that is not acknowledged is reported as a write failure,
 not as a state difference. A dump that ends on its timeout with a partial word
@@ -308,6 +348,9 @@ question for status. It does not answer.
 
 A stop request enters `Stopping`. TotalControl stops accepting new requests, runs the
 release transition for a held unit, closes the listeners and exits.
+
+A pending mismatch wait observes the stop request.
+The wait clears the pending question and fails the open.
 
 ## 11. Concurrency
 

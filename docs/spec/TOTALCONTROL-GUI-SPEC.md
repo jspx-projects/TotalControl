@@ -49,6 +49,9 @@ FX knob, group and snapshot controls, and layout. It stays in the layout as
 the window narrows. Its default width is 140 px; it accepts resizing and has
 its own collapse toggle at the bottom-right corner, below the panels. The
 column carries no title.
+In TotalControl-client mode the Undo/Redo buttons are always enabled.
+The server journal is the authority.
+In direct mode a button is enabled only while its local stack is non-empty.
 
 The window has two regions with separate scales, scrollbars and resizing.
 The left window holds the top bar, the mixer rows, the FX slideout and the
@@ -2334,7 +2337,7 @@ destinations in this order, using the same names as the Control Room channels:
 | Destination | Device |
 |---|---|
 | Main | output mode word `0xNN02` bit 1 on the chosen pair |
-| Speaker B | the same bit, plus control-room state word `0x3d00` = the Speaker B pair index while active, 0 while off |
+| Speaker B | the same bit, plus control-room state word `0x3d00` naming the active monitor pair |
 | Phones 1..4 | host-side; the unit receives nothing |
 | Cue/PFL to | host-side; selects the Cue/PFL monitoring target |
 
@@ -2668,9 +2671,16 @@ produces one item for each pair-wide difference, not one per side. The
 hardware-input mixer-send group is decoded from the same dump as a typed cell
 comparison. It is offered after the channel choice establishes the link, trim
 and No-Trim predicates.
-The Main Out and Speaker B assignments, the
+The Main Out and Speaker B assignments, the Speaker B switch, Dim, the
+output-mute enable, the Mono flag, the pair links, the reverb and echo
+blocks, the
 External Input and Talkback/Listenback sources, and the Mute FX flag are
-TCS-side and are not device differences. More than six differences are shown
+TCS-side and are not device differences. The pair links and the reverb and
+echo blocks take the unit value under both answers.
+Enter activates the default answer, the TotalControl settings.
+Escape dismissal leaves the default answer.
+One always-answer covers both dialogs.
+More than six differences are shown
 in a fixed-height scrollable list box instead of letting the dialog grow
 beyond the window. A long error is shown in a bounded scrollable box with its
 own copy action.

@@ -188,6 +188,7 @@ impl Scene {
                 main_out: None,
                 main_b_out: None,
                 mono: false,
+                output_mute_enable: true,
                 mute_fx: false,
                 external_input: false,
                 external_input_channel: None,

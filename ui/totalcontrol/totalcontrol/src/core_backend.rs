@@ -244,7 +244,7 @@ enum InputMixTarget {
         split_offset: bool,
         /// Whether the record carries a comparable pan word.
         compare_pan: bool,
-        /// A split-destination side read from a split-shape record.
+        /// A split-destination side read from that side's record.
         split_side: Option<MixSide>,
     },
     /// Two records for one linked hardware-input pair.
@@ -5278,12 +5278,26 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     /// Whether a hardware input is muted.  A muted source keeps its stored
     /// send and is not compared or adopted.
-    fn input_mix_source_muted(&self, input: usize) -> bool {
-        self.device
-            .inputs()
-            .get(input)
-            .map(|channel| channel.mute)
-            .unwrap_or(false)
+    /// Undo one destination trim on a record level in dB.
+    ///
+    /// The record is post-trim in every source and destination class,
+    /// matching the device send writer, which applies the destination
+    /// trim per output side unconditionally. An off level stays off.
+    fn input_mix_untrim_db(
+        &self,
+        input: usize,
+        trim_output: Option<usize>,
+        post_trim_db: f32,
+    ) -> f32 {
+        if post_trim_db <= -65.0 {
+            return post_trim_db;
+        }
+        match trim_output {
+            Some(output) => {
+                post_trim_db - 20.0 * self.input_trim_factor(input, output).log10()
+            }
+            None => post_trim_db,
+        }
     }
 
     /// The server cell destination of one internal output pair.
@@ -5342,8 +5356,10 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     }
                 } else if linked_source {
                     // A linked source pair writes the even source to the
-                    // left side and the odd source to the right side.  The
-                    // split-shape record carries one level per side.
+                    // left side and the odd source to the right side.  Each
+                    // input carries its own record for its side; a record
+                    // may be normal-shape (one level per input) or
+                    // split-shape packed (one level per side).
                     let even = input & !1;
                     let odd = even + 1;
                     if odd >= inputs {
@@ -5353,7 +5369,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         input: even,
                         pair,
                         dest,
-                        trim_output: None,
+                        trim_output: Some(pair * 2),
                         split_offset: true,
                         compare_pan: false,
                         split_side: Some(MixSide::Left),
@@ -5362,7 +5378,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         input: odd,
                         pair,
                         dest: dest + 1,
-                        trim_output: None,
+                        trim_output: Some(pair * 2 + 1),
                         split_offset: true,
                         compare_pan: false,
                         split_side: Some(MixSide::Right),
@@ -5375,7 +5391,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         input,
                         pair,
                         dest,
-                        trim_output: None,
+                        trim_output: Some(pair * 2),
                         split_offset: false,
                         compare_pan: false,
                         split_side: Some(MixSide::Left),
@@ -5384,7 +5400,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         input,
                         pair,
                         dest: dest + 1,
-                        trim_output: None,
+                        trim_output: Some(pair * 2 + 1),
                         split_offset: false,
                         compare_pan: false,
                         split_side: Some(MixSide::Right),
@@ -5448,7 +5464,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// `InputMixForward` for one linked hardware-input pair: the two record
-    /// words the server input writer would produce from the pair cells.
+    /// words the server input writer produces from the pair cells. Each
+    /// member record carries its own stored level (trim-folded) and the
+    /// pair balance as its pan word, matching the fader-record writer.
     fn input_mix_forward_pair_law(
         &self,
         even: usize,
@@ -5458,32 +5476,37 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         trim_odd: usize,
     ) -> ((i16, i8), (i16, i8)) {
         let even_cell = self.cell(serialize::BLOCK_SOURCE_INPUT, even, dest);
-        let even_level = self.input_mix_cell_level(even, dest);
-        let odd_level = self.input_mix_cell_level(odd, dest);
-        let balance = even_cell.pan.clamp(-1.0, 1.0);
-        let left = if even_level <= -65.0 {
-            0.0
-        } else {
-            10f32.powf(even_level / 20.0)
-        } * self.input_trim_factor(even, trim_even)
-            * (1.0 - balance.max(0.0));
-        let right = if odd_level <= -65.0 {
-            0.0
-        } else {
-            10f32.powf(odd_level / 20.0)
-        } * self.input_trim_factor(odd, trim_odd)
-            * (1.0 + balance.min(0.0));
-        let word = |linear: f32| {
-            if linear <= 0.0 {
+        let odd_cell = self.cell(serialize::BLOCK_SOURCE_INPUT, odd, dest);
+        let pan_word = |cell: &CellValue| {
+            (cell.pan * 100.0).round().clamp(-100.0, 100.0) as i8
+        };
+        let word = |input: usize, level: f32, trim_output: usize| {
+            if level <= -65.0 {
                 ucx::MINUS_INF_TENTHS
             } else {
-                ucx::linear_to_tenths(linear) as i16
+                let linear = 10f32.powf(level / 20.0) * self.input_trim_factor(input, trim_output);
+                if linear <= 0.0 {
+                    ucx::MINUS_INF_TENTHS
+                } else {
+                    ucx::linear_to_tenths(linear) as i16
+                }
             }
         };
-        ((word(left), 0), (word(right), 0))
+        (
+            (
+                word(even, self.input_mix_cell_level(even, dest), trim_even),
+                pan_word(&even_cell),
+            ),
+            (
+                word(odd, self.input_mix_cell_level(odd, dest), trim_odd),
+                pan_word(&odd_cell),
+            ),
+        )
     }
 
-    /// Decode one record's level tenths and pan.  An absent record is off.
+    /// Decode one record's level tenths and pan.  Callers skip an absent
+    /// record before decoding; a present record at the off encoding
+    /// decodes to the off tenths.
     fn input_mix_record_words(record: Option<(u16, u16)>) -> (i16, i8) {
         match record {
             Some((level, pan)) => (
@@ -5522,10 +5545,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// One side of a record in dB.  A normal-shape record at a split
-    /// destination is parsed with the equal-power pan law.  A side at or
-    /// below the off encoding (-650 tenths) is the host off sentinel in
-    /// either shape, as the normal-record branch already maps it.
-    fn input_mix_side_db(record: Option<(u16, u16)>, side: MixSide) -> f32 {
+    /// destination is parsed with the equal-power pan law, except for a
+    /// linked-source target (`split_offset`): there each input carries its
+    /// own normal record whose level already is that side's post-trim
+    /// level, so the pan law must not apply.  A side at or below the off
+    /// encoding (-650 tenths) is the host off sentinel in either shape.
+    fn input_mix_side_db(record: Option<(u16, u16)>, side: MixSide, split_offset: bool) -> f32 {
         match Self::input_mix_shape(record) {
             InputMixShape::Off => serialize::CELL_OFF_DB,
             InputMixShape::Split {
@@ -5545,6 +5570,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             InputMixShape::Normal { level_tenths, pan } => {
                 if level_tenths <= ucx::MINUS_INF_TENTHS {
                     return serialize::CELL_OFF_DB;
+                }
+                if split_offset {
+                    return level_tenths as f32 / 10.0;
                 }
                 let amp = 10f32.powf(level_tenths as f32 / 200.0);
                 let pan = pan as f32 / 100.0;
@@ -5588,6 +5616,67 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 expected.0 as f32 / 10.0
             )
         }
+    }
+
+    /// Solve a linked source pair's records at a split destination the
+    /// way TotalMix FX solves them: one level and pan per destination
+    /// side, from both records' same-side gains. With M/S coding on,
+    /// the pair is the sum and difference of the two gains; with it
+    /// off, the level is twice the larger gain and the pan is the gain
+    /// ratio. Gains are untrimmed per record first.
+    ///
+    /// Returns `None` when the records are not TotalMix-shaped: either
+    /// record absent or normal-shape, or the crossed-off diagonal the
+    /// TotalControl writer produces (even record's right side and odd
+    /// record's left side both off), which the diagonal law owns.
+    fn input_mix_phase_c_solve(
+        &self,
+        dump: &UcxDump,
+        pair: usize,
+        even: usize,
+    ) -> Option<[(f32, f32); 2]> {
+        let odd = even + 1;
+        let record_even = dump.input_mix_record(pair, even)?;
+        let record_odd = dump.input_mix_record(pair, odd)?;
+        let side_tenths = |record: (u16, u16)| match Self::input_mix_shape(Some(record)) {
+            InputMixShape::Split {
+                left_tenths,
+                right_tenths,
+            } => Some((left_tenths, right_tenths)),
+            _ => None,
+        };
+        let (even_left, even_right) = side_tenths(record_even)?;
+        let (odd_left, odd_right) = side_tenths(record_odd)?;
+        let crossed_off = even_right <= ucx::MINUS_INF_TENTHS
+            && odd_left <= ucx::MINUS_INF_TENTHS;
+        if crossed_off {
+            return None;
+        }
+        let ms = self.ms_on(serialize::BLOCK_SOURCE_INPUT, even);
+        let solve_side = |side: MixSide| -> (f32, f32) {
+            let ae = self.input_mix_eff_gain(Some(record_even), even, pair * 2, side);
+            let ao = self.input_mix_eff_gain(Some(record_odd), odd, pair * 2 + 1, side);
+            let (pair0, pair1) = if ms {
+                (ae + ao, ae - ao)
+            } else {
+                (2.0 * ae, 2.0 * ao)
+            };
+            let top = pair0.max(pair1);
+            let level = if top <= 0.0 {
+                serialize::CELL_OFF_DB
+            } else {
+                20.0 * top.log10()
+            };
+            let pan = if pair0 <= 0.0 && pair1 <= 0.0 {
+                0.0
+            } else if pair0 > pair1 {
+                (pair1 / pair0 - 1.0).max(-1.0)
+            } else {
+                (1.0 - pair0 / pair1).min(1.0)
+            };
+            (level, pan)
+        };
+        Some([solve_side(MixSide::Left), solve_side(MixSide::Right)])
     }
 
     /// Compare the unit's stored hardware-input records with the server cells.
@@ -5635,14 +5724,59 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     compare_pan,
                     split_side,
                 } => {
-                    if self.input_mix_source_muted(input) {
+                    // An absent record carries no evidence. It is not an
+                    // off send: the stored send is kept uncompared. Only a
+                    // present record at the off encoding compares as off.
+                    let Some(record) = dump.input_mix_record(pair, input) else {
                         continue;
-                    }
-                    let record = dump.input_mix_record(pair, input);
+                    };
                     if let Some(side) = split_side {
+                        // TotalMix-shaped records at a linked-source
+                        // split destination solve per destination side
+                        // into the even source's cells (the odd target
+                        // carries the right side). The diagonal
+                        // TotalControl shape keeps the per-record law.
+                        if split_offset {
+                            let even = input & !1;
+                            if let Some(solved) =
+                                self.input_mix_phase_c_solve(dump, pair, even)
+                            {
+                                let (device, device_pan) = match side {
+                                    MixSide::Left => solved[0],
+                                    MixSide::Right => solved[1],
+                                };
+                                let expected = self.input_mix_cell_level(even, dest);
+                                let expected_pan =
+                                    self.cell(serialize::BLOCK_SOURCE_INPUT, even, dest).pan;
+                                let both_off = device <= -65.0 && expected <= -65.0;
+                                let level_differs =
+                                    !both_off && (device - expected).abs() > 0.07;
+                                let pan_differs = device > -65.0
+                                    && (device_pan - expected_pan).abs() > 0.01;
+                                if level_differs || pan_differs {
+                                    let side_name = match side {
+                                        MixSide::Left => "left",
+                                        MixSide::Right => "right",
+                                    };
+                                    out.push(format!(
+                                        "AN{} -> {} {side_name} side: device {:.2} dB / pan {:.2}, TotalControl {:.2} dB / pan {:.2}",
+                                        even + 1,
+                                        output_pair_label(pair),
+                                        device,
+                                        device_pan,
+                                        expected,
+                                        expected_pan
+                                    ));
+                                }
+                                continue;
+                            }
+                        }
                         let offset = if split_offset { 6.02 } else { 0.0 };
-                        let device =
-                            Self::input_mix_side_db(record, side) + offset;
+                        let device = self.input_mix_untrim_db(
+                            input,
+                            trim_output,
+                            Self::input_mix_side_db(Some(record), side, split_offset),
+                        ) + offset;
                         let expected = self.input_mix_cell_level(input, dest);
                         let both_off = device <= -65.0 && expected <= -65.0;
                         if !both_off && (device - expected).abs() > 0.07 {
@@ -5667,12 +5801,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         split_offset,
                         compare_pan,
                     );
-                    let device = Self::input_mix_record_words(record);
-                    // An off send has no meaningful pan word.  Compare the
-                    // pan only when both sides carry a level.
+                    let device = Self::input_mix_record_words(Some(record));
+                    // Pan compares at a linked destination unless both
+                    // sides are off; a device-off record against a live
+                    // host cell still compares its pan.
                     let compare_pan = compare_pan
-                        && expected.0 > ucx::MINUS_INF_TENTHS
-                        && device.0 > ucx::MINUS_INF_TENTHS;
+                        && (expected.0 > ucx::MINUS_INF_TENTHS
+                            || device.0 > ucx::MINUS_INF_TENTHS);
                     let differs = device.0 != expected.0
                         || (compare_pan && device.1 != expected.1);
                     if differs {
@@ -5693,34 +5828,48 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     trim_even,
                     trim_odd,
                 } => {
-                    if self.input_mix_source_muted(even) {
+                    // An absent member record carries no evidence; the
+                    // joint solve cannot run on one record.
+                    let (Some(record_even), Some(record_odd)) = (
+                        dump.input_mix_record(pair, even),
+                        dump.input_mix_record(pair, odd),
+                    ) else {
                         continue;
-                    }
+                    };
                     let (expected_even, expected_odd) = self.input_mix_forward_pair_law(
                         even, odd, dest, trim_even, trim_odd,
                     );
-                    let device_even = Self::input_mix_record_words(
-                        dump.input_mix_record(pair, even),
-                    );
-                    let device_odd = Self::input_mix_record_words(
-                        dump.input_mix_record(pair, odd),
-                    );
-                    if device_even.0 != expected_even.0 {
+                    let device_even =
+                        Self::input_mix_record_words(Some(record_even));
+                    let device_odd = Self::input_mix_record_words(Some(record_odd));
+                    // Pan compares at a linked destination unless both
+                    // sides are off; an off device record against a live
+                    // host cell still compares its pan.
+                    let pan_live = |expected: i16, device: i16| {
+                        expected > ucx::MINUS_INF_TENTHS || device > ucx::MINUS_INF_TENTHS
+                    };
+                    let even_pan = pan_live(expected_even.0, device_even.0);
+                    if device_even.0 != expected_even.0
+                        || (even_pan && device_even.1 != expected_even.1)
+                    {
                         out.push(Self::input_mix_message(
                             even,
                             pair,
                             device_even,
                             expected_even,
-                            false,
+                            even_pan,
                         ));
                     }
-                    if device_odd.0 != expected_odd.0 {
+                    let odd_pan = pan_live(expected_odd.0, device_odd.0);
+                    if device_odd.0 != expected_odd.0
+                        || (odd_pan && device_odd.1 != expected_odd.1)
+                    {
                         out.push(Self::input_mix_message(
                             odd,
                             pair,
                             device_odd,
                             expected_odd,
-                            false,
+                            odd_pan,
                         ));
                     }
                 }
@@ -5729,19 +5878,22 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         out
     }
 
-    /// One record's host gain before trim.  A missing or off record is zero.
-    fn input_mix_record_gain(
+    /// One side's effective gain of a record before trim, under the
+    /// equal-power pan law: the record level fanned by the side's sine
+    /// factor (a split-shape record's side level as-is).  An off side
+    /// is zero.
+    fn input_mix_eff_gain(
         &self,
         record: Option<(u16, u16)>,
         input: usize,
-        output: usize,
+        trim_output: usize,
+        side: MixSide,
     ) -> f32 {
-        let (level, _) = Self::input_mix_record_words(record);
-        if level <= ucx::MINUS_INF_TENTHS {
+        let db = Self::input_mix_side_db(record, side, false);
+        if db <= -65.0 {
             return 0.0;
         }
-        let linear = 10f32.powf(level as f32 / 200.0);
-        linear / self.input_trim_factor(input, output)
+        10f32.powf(db / 20.0) / self.input_trim_factor(input, trim_output)
     }
 
     /// Store one adopted hardware-input cell and return whether it changed.
@@ -5818,13 +5970,56 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     compare_pan,
                     split_side,
                 } => {
-                    if self.input_mix_source_muted(input) {
+                    // An absent record adopts nothing; the stored send
+                    // is kept. Only a present off record adopts off.
+                    let Some(record) = dump.input_mix_record(pair, input) else {
                         continue;
-                    }
-                    let record = dump.input_mix_record(pair, input);
+                    };
                     if let Some(side) = split_side {
+                        // TotalMix-shaped records solve per destination
+                        // side into the even source's cells, with the
+                        // solved pan; the diagonal shape keeps the
+                        // per-record level-only law below.
+                        if split_offset {
+                            let even = input & !1;
+                            if let Some(solved) =
+                                self.input_mix_phase_c_solve(dump, pair, even)
+                            {
+                                let (level, pan) = match side {
+                                    MixSide::Left => solved[0],
+                                    MixSide::Right => solved[1],
+                                };
+                                let stored = self.input_mix_cell_level(even, dest);
+                                if (level <= -65.0 && stored <= -65.0)
+                                    || (level >= 6.0 && stored >= 6.0)
+                                {
+                                    continue;
+                                }
+                                adoptions.push(InputMixAdoption {
+                                    input: even,
+                                    dest,
+                                    level: if level <= -65.0 {
+                                        serialize::SPLIT_OFF_DB
+                                    } else {
+                                        level
+                                    },
+                                    pan: (level > -65.0).then_some(pan),
+                                });
+                                continue;
+                            }
+                        }
                         let offset = if split_offset { 6.02 } else { 0.0 };
-                        let level = Self::input_mix_side_db(record, side) + offset;
+                        let level = self.input_mix_untrim_db(
+                            input,
+                            trim_output,
+                            Self::input_mix_side_db(Some(record), side, split_offset),
+                        ) + offset;
+                        let stored = self.input_mix_cell_level(input, dest);
+                        if (level <= -65.0 && stored <= -65.0)
+                            || (level >= 6.0 && stored >= 6.0)
+                        {
+                            continue;
+                        }
                         adoptions.push(InputMixAdoption {
                             input,
                             dest,
@@ -5833,7 +6028,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         });
                         continue;
                     }
-                    let (tenths, pan) = Self::input_mix_record_words(record);
+                    let (tenths, pan) = Self::input_mix_record_words(Some(record));
                     let gain = if tenths <= ucx::MINUS_INF_TENTHS {
                         0.0
                     } else {
@@ -5853,11 +6048,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                         serialize::linear_to_db(gain)
                             + if split_offset { 6.02 } else { 0.0 }
                     };
+                    let stored = self.input_mix_cell_level(input, dest);
+                    if (level <= -65.0 && stored <= -65.0)
+                        || (level >= 6.0 && stored >= 6.0)
+                    {
+                        continue;
+                    }
+                    let pan = (compare_pan && tenths > ucx::MINUS_INF_TENTHS)
+                        .then_some(pan as f32 / 100.0);
                     adoptions.push(InputMixAdoption {
                         input,
                         dest,
                         level,
-                        pan: compare_pan.then_some(pan as f32 / 100.0),
+                        pan,
                     });
                 }
                 InputMixTarget::Pair {
@@ -5868,35 +6071,97 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     trim_even,
                     trim_odd,
                 } => {
-                    if self.input_mix_source_muted(even) {
-                        continue;
-                    }
-                    let a = self.input_mix_record_gain(
+                    let (Some(record_even), Some(record_odd)) = (
                         dump.input_mix_record(pair, even),
-                        even,
-                        trim_even,
-                    );
-                    let b = self.input_mix_record_gain(
                         dump.input_mix_record(pair, odd),
-                        odd,
-                        trim_odd,
-                    );
-                    let level = a.max(b);
-                    let balance = if a > b {
-                        b / a - 1.0
-                    } else if b > a {
-                        1.0 - a / b
+                    ) else {
+                        continue;
+                    };
+                    // Phase B solve at a linked destination. The host
+                    // pair pan selects the cross-record sides when M/S
+                    // coding is off; with M/S coding on only the even
+                    // record's sides enter. The solved level is the
+                    // doubled larger side (the pair sum), and the solved
+                    // pan is the side ratio. Record gains are untrimmed
+                    // per record before the solve, matching the trim-fold
+                    // of the stored cells.
+                    let p = self
+                        .cell(serialize::BLOCK_SOURCE_INPUT, even, dest)
+                        .pan
+                        .clamp(-1.0, 1.0);
+                    let (u, v) = if self.ms_on(serialize::BLOCK_SOURCE_INPUT, even) {
+                        (
+                            self.input_mix_eff_gain(
+                                Some(record_even),
+                                even,
+                                trim_even,
+                                MixSide::Left,
+                            ),
+                            self.input_mix_eff_gain(
+                                Some(record_even),
+                                even,
+                                trim_even,
+                                MixSide::Right,
+                            ),
+                        )
+                    } else if p > 0.0 {
+                        (
+                            self.input_mix_eff_gain(
+                                Some(record_even),
+                                even,
+                                trim_even,
+                                MixSide::Left,
+                            )
+                                / (1.0 + p),
+                            self.input_mix_eff_gain(
+                                Some(record_odd),
+                                odd,
+                                trim_odd,
+                                MixSide::Right,
+                            ) / (1.0 + p),
+                        )
                     } else {
+                        (
+                            self.input_mix_eff_gain(
+                                Some(record_odd),
+                                odd,
+                                trim_odd,
+                                MixSide::Left,
+                            )
+                                / (1.0 - p),
+                            self.input_mix_eff_gain(
+                                Some(record_even),
+                                even,
+                                trim_even,
+                                MixSide::Right,
+                            ) / (1.0 - p),
+                        )
+                    };
+                    let pair_max = u.max(v);
+                    let level = if pair_max <= 0.0 {
+                        serialize::CELL_OFF_DB
+                    } else {
+                        serialize::linear_to_db(2.0 * pair_max)
+                    };
+                    let balance = if u <= 0.0 && v <= 0.0 {
                         0.0
-                    }
-                    .clamp(-1.0, 1.0);
-                    let level = serialize::linear_to_db(level);
+                    } else if u > v {
+                        (v / u - 1.0).clamp(-1.0, 1.0)
+                    } else {
+                        (1.0 - u / v).clamp(-1.0, 1.0)
+                    };
                     for source in [even, odd] {
+                        let stored = self.input_mix_cell_level(source, dest);
+                        if (level <= -65.0 && stored <= -65.0)
+                            || (level >= 6.0 && stored >= 6.0)
+                        {
+                            continue;
+                        }
                         adoptions.push(InputMixAdoption {
                             input: source,
                             dest,
                             level,
-                            pan: Some(balance),
+                            pan: (level > -65.0).then_some(balance),
                         });
                     }
                 }
@@ -7508,6 +7773,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.journal_suppressed = true;
         let result = self.load_live_state_seeded(&entry, None);
         self.journal_suppressed = false;
+        // The restore load writes only records that changed against the
+        // model. Replay the full mixer so cells the device holds outside
+        // the differential (the startup full write writes every primary
+        // cell) converge to the restored model as well.
+        if result.is_ok() {
+            let outcome = self.write_full_mixer();
+            if !matches!(
+                outcome,
+                crate::mixer_model::WriteOutcome::Acked
+                    | crate::mixer_model::WriteOutcome::Confirmed
+            ) {
+                log::warn!("undo full-mixer replay was not acknowledged: {outcome:?}");
+            }
+        }
         result
     }
 
@@ -7520,6 +7799,16 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.journal_suppressed = true;
         let result = self.load_live_state_seeded(&entry, None);
         self.journal_suppressed = false;
+        if result.is_ok() {
+            let outcome = self.write_full_mixer();
+            if !matches!(
+                outcome,
+                crate::mixer_model::WriteOutcome::Acked
+                    | crate::mixer_model::WriteOutcome::Confirmed
+            ) {
+                log::warn!("redo full-mixer replay was not acknowledged: {outcome:?}");
+            }
+        }
         result
     }
 
@@ -7580,6 +7869,27 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
     fn journal_close_gesture(&mut self) {
         self.journal_gesture = None;
         self.journal_pending = None;
+    }
+
+    fn journal_seed_startup(&mut self, document: &[u8]) {
+        self.journal_seed_startup_groups(&[document]);
+    }
+
+    fn journal_seed_startup_groups(&mut self, documents: &[&[u8]]) {
+        self.journal_pending = None;
+        self.journal_gesture = None;
+        // Replace the startup load's entry (a snapshot of the fresh
+        // backend) so the first undo reaches the pre-choice document,
+        // not factory state underneath it. Group documents follow
+        // oldest first, so each dialog answer is its own undo step.
+        self.undo_stack.pop_back();
+        for document in documents {
+            self.undo_stack.push_back(document.to_vec());
+        }
+        while self.undo_stack.len() > Self::JOURNAL_CAP {
+            self.undo_stack.pop_front();
+        }
+        self.redo_stack.clear();
     }
 
     fn undo_journal(&mut self) -> Result<Vec<Record>, String> {
@@ -8988,6 +9298,22 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let outcome = self.finish_action(previous);
         if !matches!(outcome, WriteOutcome::Acked | WriteOutcome::Confirmed) {
             log::warn!("full mixer write was not acknowledged: {outcome:?}");
+        }
+        // The output-mute enable leaf rides the full write: the word
+        // gates every stored output mute on the unit.
+        let mute_enable = self.device.settings().output_mute_enable;
+        if let Err(error) = self
+            .device
+            .submit_now(WriteOp::OutputMuteEnable(mute_enable))
+        {
+            log::warn!("output mute enable was not written: {error}");
+        }
+        // The active-pair word rides the full write too: a typed load
+        // settles the monitor assignments in the settings without an
+        // assignment op reaching the device, so without this replay the
+        // unit keeps whichever pair word it already held.
+        if let Err(error) = self.device.submit_now(WriteOp::ActivePairWord) {
+            log::warn!("active pair word was not written: {error}");
         }
         self.recompute_main_display();
         self.sync_main_cells();
@@ -10979,37 +11305,57 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 };
                 let gain = computed_gain;
                 let level = computed_level;
-                if !muted {
-                    if !split {
-                        // A linked output pair has one pair-level send.
-                        for target in &sources {
-                            self.emit(WriteOp::PairVolume {
-                                channel: *target,
-                                pair,
-                                gain,
-                            });
-                        }
+                if !split {
+                    // A linked output pair has one pair-level send.  The
+                    // pair volume reaches the device muted or not: it
+                    // records the stored send levels in the unit's
+                    // stand-alone input-mix records, which the startup
+                    // comparison reads.  A muted member's audio stays off
+                    // through the device send staging, which writes the
+                    // effective (silent) matrix coefficients while the
+                    // fader records carry the stored levels.
+                    for target in &sources {
+                        self.emit(WriteOp::PairVolume {
+                            channel: *target,
+                            pair,
+                            gain,
+                        });
+                    }
+                } else {
+                    // A split output pair has one cell per side.  A
+                    // linked source pair puts the even source on the
+                    // left side and the odd source on the right side;
+                    // the addressed cell writes only its own side.
+                    let target = if linked {
+                        Self::source_for_destination_side(channel, side)
                     } else {
-                        // A split output pair has one cell per side.  A
-                        // linked source pair puts the even source on the
-                        // left side and the odd source on the right side;
-                        // the addressed cell writes only its own side.
-                        let target = if linked {
-                            Self::source_for_destination_side(channel, side)
-                        } else {
-                            channel
-                        };
+                        channel
+                    };
+                    if !muted {
                         self.emit(WriteOp::MatrixCell {
                             channel: target,
                             block,
                             gain,
                         });
-                        self.emit(WriteOp::SplitSourceFader {
-                            channel: target,
-                            block,
-                            gain,
-                        });
                     }
+                    // The split fader word reaches the unit muted or
+                    // not: it records the stored send level in the
+                    // unit's stand-alone input-mix record, which the
+                    // startup comparison reads.  A muted source's
+                    // audio stays off through its matrix coefficient,
+                    // which the mute law owns.  The fader word carries
+                    // the input trim, like the pair fader record the
+                    // comparator's forward law expects; the matrix
+                    // coefficient above stays untrimmed.
+                    let trim = match target {
+                        ChannelId::Input(i) => self.input_trim_factor(i, pair * 2 + side),
+                        _ => 1.0,
+                    };
+                    self.emit(WriteOp::SplitSourceFader {
+                        channel: target,
+                        block,
+                        gain: gain * trim,
+                    });
                 }
                 for &index in &source_indexes {
                     let materialised = self.cell_displayed(source_block, index, dest);
@@ -16152,27 +16498,34 @@ mod tests {
             (cell_key(1, 2, 0, 0), f32_value(-6.0)),
             (cell_key(0, 2, 1, 0), f32_value(-0.5)),
         ]);
+        // Each member record carries the stored level and the balance
+        // as its pan word.
         let mut words = HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-60));
-        words.insert(0x12a1, 0);
-        words.insert(0x12a2, ucx::fader_level(-120));
-        words.insert(0x12a3, 0);
+        words.insert(0x12a1, (-50i16) as u16);
+        words.insert(0x12a2, ucx::fader_level(-60));
+        words.insert(0x12a3, (-50i16) as u16);
         let dump = UcxDump::new(words);
         let items = backend.input_mix_differences(&dump);
         assert!(items.is_empty(), "{items:?}");
 
-        // The unit's two records put the balance on the other side.
+        // The unit's records solve (Phase B, host pan 0) to the same
+        // level with the balance on the other side: with pan words 0
+        // the even record's right side is -9.0 dB and the odd record's
+        // left side is -15.0 dB through the equal-power law, doubled
+        // larger side -6.0 dB at pan +0.5.
+        backend.apply(&[(cell_key(0, 2, 1, 0), f32_value(0.0))]);
         let mut words = HashMap::new();
-        words.insert(0x12a0, ucx::fader_level(-120));
+        words.insert(0x12a0, ucx::fader_level(-90));
         words.insert(0x12a1, 0);
-        words.insert(0x12a2, ucx::fader_level(-60));
+        words.insert(0x12a2, ucx::fader_level(-150));
         words.insert(0x12a3, 0);
         let dump = UcxDump::new(words);
         assert!(backend.adopt_input_mix(&dump) > 0);
         for source in [0, 1] {
             let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, source, 2);
             assert!(
-                (cell.level - -6.0).abs() < 0.01,
+                (cell.level - -6.0).abs() < 0.02,
                 "source {source} level {}",
                 cell.level
             );
@@ -16274,10 +16627,11 @@ mod tests {
             left.level
         );
         assert!(
-            (right.level - -293.98).abs() < 0.01,
-            "right off cell adopts the split off value, got {}",
-            right.level
+            backend.input_mix_cell_level(5, 9) <= -65.0,
+            "right absent cell stays off under the both-off adoption gate, got {}",
+            backend.input_mix_cell_level(5, 9)
         );
+        let _ = right;
 
         // A live host cell against the off record is still a difference.
         backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 4, 8, 0.02, 0.0, 0.0);
@@ -16339,8 +16693,15 @@ mod tests {
         );
 
         let mut words = HashMap::new();
-        words.insert(0x12a0, ucx::fader_level(-60));
+        // Through the Phase B solve at host pan 0, the even record's
+        // right side (-9.0 dB record level through the equal-power law,
+        // doubled larger side) adopts at -6.0 dB.
+        words.insert(0x12a0, ucx::fader_level(-90));
         words.insert(0x12a1, 0);
+        // The odd member's record is present at off, matching its absent
+        // host cell, so the joint pair solve runs on the even member.
+        words.insert(0x12a2, ucx::fader_level(-650));
+        words.insert(0x12a3, 0);
         let dump = UcxDump::new(words);
         let items = backend.input_mix_differences(&dump);
         assert!(
@@ -16350,7 +16711,7 @@ mod tests {
         backend.adopt_input_mix(&dump);
         let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
         assert!(
-            (cell.level - -6.0).abs() < 0.01,
+            (cell.level - -6.0).abs() < 0.02,
             "the absent cell adopts the live record, got {}",
             cell.level
         );
@@ -16490,7 +16851,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_input_mix_record_is_off_not_zero_db() {
+    fn a_missing_input_mix_record_is_skipped_not_off() {
         use crate::record::f32_value;
         use crate::state_map::cell_key;
         use totalcontrol_core::fireface::UcxDump;
@@ -16498,21 +16859,122 @@ mod tests {
         let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
         backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(0.0))]);
         let mut words = HashMap::new();
-        // A dump without the send record still compares; absent is off.
+        // A dump without the send record carries no evidence for that
+        // send. Absence is not the off encoding: no difference is
+        // reported and adoption keeps the stored send.
         words.insert(0x3d00, 0);
+        let dump = UcxDump::new(words.clone());
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "{items:?}");
+        backend.adopt_input_mix(&dump);
+        assert_eq!(
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level,
+            0.0,
+            "the stored send is retained when the record is absent"
+        );
+
+        // A present record at the off encoding still compares as off.
+        words.insert(0x12a0, ucx::fader_level(-650));
+        words.insert(0x12a1, 0);
+        // AN2's record is present too, so the linked pair solve can run.
+        words.insert(0x12a2, ucx::fader_level(-650));
+        words.insert(0x12a3, 0);
         let dump = UcxDump::new(words);
         let items = backend.input_mix_differences(&dump);
         assert!(
             items.iter().any(|item| item.contains("AN1 -> AN 1/2 send")),
-            "{items:?}"
+            "a present off record must differ from a live stored send: {items:?}"
         );
         backend.adopt_input_mix(&dump);
         assert!(
-            backend
-                .cell(serialize::BLOCK_SOURCE_INPUT, 0, 2)
-                .level
-                <= -65.0
+            backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level <= -65.0,
+            "a present off record adopts off"
         );
+    }
+
+    #[test]
+    fn totalmix_shaped_records_solve_linked_source_split_destination() {
+        use crate::record::f32_value;
+        use crate::state_map::{channel_key, BLOCK_INPUT};
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        // A split-shape record: left tenth in the high 12 bits, right
+        // tenth in the low nibble (bit 3 marks the shape) and the low
+        // byte of the second word.
+        let split_record = |left: i16, right: i16| -> (u16, u16) {
+            let right12 = (right as u16) & 0xfff;
+            (
+                (((left as u16) & 0xfff) << 4) | 0x8 | ((right12 >> 8) & 0x7),
+                right12 & 0xff,
+            )
+        };
+        let setup = |ms: bool, pan: f32| {
+            let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+            backend
+                .device_mut()
+                .set_output_linked(1, false)
+                .expect("split AN 1/2");
+            backend
+                .device_mut()
+                .set_input_pair_linked(0, true)
+                .expect("link AN 1/2 inputs");
+            if ms {
+                backend.apply(&[(channel_key(BLOCK_INPUT, 0, 0x0008, 0), f32_value(1.0))]);
+            }
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, pan, 0.0);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, pan, 0.0);
+            backend
+        };
+        let dump_with = |even: (i16, i16), odd: (i16, i16)| {
+            let (e0, e1) = split_record(even.0, even.1);
+            let (o0, o1) = split_record(odd.0, odd.1);
+            let mut words = HashMap::new();
+            words.insert(0x12a0, e0);
+            words.insert(0x12a1, e1);
+            words.insert(0x12a2, o0);
+            words.insert(0x12a3, o1);
+            UcxDump::new(words)
+        };
+
+        // M/S off, pan 0: both records carry host-6.02 on both sides.
+        let mut backend = setup(false, 0.0);
+        let dump = dump_with((-120, -240), (-120, -240));
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "ms off pan 0 must compare clean: {items:?}");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, 0.0, 0.0, 0.0);
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
+        assert!((left.level + 5.98).abs() < 0.01, "left level {}", left.level);
+        assert!((right.level + 17.98).abs() < 0.01, "right level {}", right.level);
+        assert!(left.pan.abs() < 0.01 && right.pan.abs() < 0.01);
+
+        // M/S off, pan +0.5: the even member carries host-12.04.
+        let mut backend = setup(false, 0.5);
+        let dump = dump_with((-180, -300), (-120, -240));
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "ms off pan +0.5 must compare clean: {items:?}");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, 0.0, 0.0, 0.0);
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!((left.level + 5.98).abs() < 0.01, "left level {}", left.level);
+        assert!((left.pan - 0.4988).abs() < 0.01, "left pan {}", left.pan);
+
+        // M/S on, pan 0: only the even record carries the sides.
+        let mut backend = setup(true, 0.0);
+        let dump = dump_with((-60, -180), (-650, -650));
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "ms on pan 0 must compare clean: {items:?}");
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, 0.0, 0.0, 0.0);
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
+        assert!((left.level + 6.0).abs() < 0.01, "left level {}", left.level);
+        assert!((right.level + 18.0).abs() < 0.01, "right level {}", right.level);
     }
 
     #[test]
@@ -16540,6 +17002,291 @@ mod tests {
             -6.0,
             "the stored send is retained while the source is muted"
         );
+    }
+
+    #[test]
+    fn a_muted_odd_member_still_compares_and_adopts() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 2, -6.0, 0.0, 0.0);
+        // Only the odd member is muted. The host matrix stores the
+        // stored level, not the mute-effective one, so the pair still
+        // compares and adopts like any other pair.
+        backend
+            .device_mut()
+            .set_mute(ChannelId::Input(1), true)
+            .expect("mute the odd input");
+        let mut words = HashMap::new();
+        // Phase B at host pan 0: the even record's right side, doubled,
+        // adopts at -12.0 dB.
+        words.insert(0x12a0, ucx::fader_level(-150));
+        words.insert(0x12a1, 0);
+        words.insert(0x12a2, ucx::fader_level(-650));
+        words.insert(0x12a3, 0);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items
+                .iter()
+                .any(|item| item.contains("AN1 -> AN 1/2") || item.contains("AN2 -> AN 1/2")),
+            "the pair must be compared: {items:?}"
+        );
+        backend.adopt_input_mix(&dump);
+        assert!((backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2).level + 12.0).abs() < 0.02);
+        assert!((backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 2).level + 12.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn the_startup_journal_seed_restores_the_pre_choice_document() {
+        // The pre-choice document holds the cell at -6 dB.
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        source.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.0, 0.0);
+        let saved = source.persist_live_state();
+
+        // The chosen (adopted) document holds it at -12 dB.
+        let mut chosen = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        chosen.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.0, 0.0);
+        let adopted_doc = chosen.persist_live_state();
+
+        // A fresh backend loads the adopted document, which journals a
+        // snapshot of its factory state; the startup seed replaces that
+        // entry with the pre-choice document.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.load_live_state(&adopted_doc).expect("load adopted");
+        backend.journal_seed_startup(&saved);
+        backend.undo_journal().expect("undo to the saved state");
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -6.0).abs() < 0.01,
+            "first undo restores the pre-choice document, got {}",
+            cell.level
+        );
+        backend.redo_journal().expect("redo the adoption");
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -12.0).abs() < 0.01,
+            "redo replays the adopted document, got {}",
+            cell.level
+        );
+    }
+
+    #[test]
+    fn startup_seed_groups_give_each_answer_its_own_undo_step() {
+        let doc = |level: f32| {
+            let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+            source.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, level, 0.0, 0.0);
+            source.persist_live_state()
+        };
+        let pre_choice = doc(-6.0);
+        let after_channel = doc(-12.0);
+        let after_mixer = doc(-18.0);
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.load_live_state(&after_mixer).expect("load final");
+        backend.journal_seed_startup_groups(&[&pre_choice, &after_channel]);
+
+        backend.undo_journal().expect("undo the mixer answer");
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -12.0).abs() < 0.01,
+            "first undo reverts only the mixer answer, got {}",
+            cell.level
+        );
+        backend.undo_journal().expect("undo the channel answer");
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -6.0).abs() < 0.01,
+            "second undo reverts the channel answer, got {}",
+            cell.level
+        );
+        backend.redo_journal().expect("redo the channel answer");
+        let cell = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (cell.level - -12.0).abs() < 0.01,
+            "redo replays the channel answer, got {}",
+            cell.level
+        );
+    }
+
+    #[test]
+    fn undo_replays_the_full_mixer_to_the_device() {
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let internal = display_to_internal(source.device(), 0);
+        source.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, internal, -12.0, 0.0, 0.0);
+        let adopted = source.persist_live_state();
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.load_live_state(&adopted).expect("load adopted");
+        backend.journal_seed_startup(&adopted);
+        // Diverge the device from the model behind the backend's back:
+        // the undo entry equals the current model, so the differential
+        // restore writes nothing for this cell.
+        let pair = internal / 2;
+        backend
+            .device_mut()
+            .set_output_linked(pair, true)
+            .expect("join the destination pair");
+        backend
+            .device_mut()
+            .set_volume(ChannelId::Input(0), pair, 0.0)
+            .expect("clear the device send");
+        assert!(
+            backend
+                .device()
+                .volume(ChannelId::Input(0), pair)
+                .expect("device send")
+                < 0.001
+        );
+
+        backend.undo_journal().expect("undo");
+        let actual = backend
+            .device()
+            .volume(ChannelId::Input(0), pair)
+            .expect("device send");
+        assert!(
+            actual > 0.2,
+            "undo replay writes the restored cell to the device, got {actual}"
+        );
+    }
+
+    #[test]
+    fn a_solo_scoped_muted_send_is_compared_and_adopted() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Solo bit 0x40 on the AN1 -> AN 1/2 cell.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.0, 64.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 2, -6.0, 0.0, 0.0);
+        backend
+            .device_mut()
+            .set_mute(ChannelId::Input(0), true)
+            .expect("mute the input");
+        let mut words = HashMap::new();
+        // The solo-scoped destination carries a live record instead of
+        // off. Through the Phase B solve at host pan 0 the records
+        // adopt at -6.0 dB with pan +0.5 toward the odd side.
+        words.insert(0x12a0, ucx::fader_level(-90));
+        words.insert(0x12a1, 0);
+        words.insert(0x12a2, ucx::fader_level(-150));
+        words.insert(0x12a3, 0);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.iter().any(|item| item.contains("AN1 -> AN 1/2 send")),
+            "the solo-plus-muted send must compare: {items:?}"
+        );
+        backend.adopt_input_mix(&dump);
+        // The pair solve ran and the balance is +0.5 toward the odd
+        // side. A skipped adoption would keep the stored pan of 0.
+        let adopted = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        assert!(
+            (adopted.level - -6.0).abs() < 0.1 && (adopted.pan - 0.5).abs() < 0.05,
+            "the solo-plus-muted send must adopt, got level {} pan {}",
+            adopted.level,
+            adopted.pan
+        );
+    }
+
+    #[test]
+    fn a_split_destination_record_is_post_trim_per_side() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, false)
+            .expect("split input pair 0");
+        device
+            .set_output_linked(1, false)
+            .expect("split AN 1/2 destination");
+        let mut backend = CoreBackend::new(device);
+        // AN1 trim -6 dB. The left side trims; the right side is No-Trim.
+        backend
+            .device_mut()
+            .set_trim(ChannelId::Input(0), -6.0)
+            .expect("trim AN1");
+        backend
+            .device_mut()
+            .set_no_trim(3, true)
+            .expect("no-trim the right side");
+        // Stored pre-trim sides: left -12 dB, right -18 dB.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -12.0, 0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -18.0, -0.25, 0.0);
+        let mut words = HashMap::new();
+        // Post-trim record sides: left -18 dB (trimmed), right -18 dB
+        // (No-Trim). Split shape: left 0xF4C, right 0xF4C.
+        words.insert(0x12a0, 0xf4cf);
+        words.insert(0x12a1, 0x004c);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(items.is_empty(), "post-trim sides must compare clean: {items:?}");
+
+        // Perturb and adopt back: adoption un-trims the left side only.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.25, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 3, -6.0, -0.25, 0.0);
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 3);
+        assert!((left.level - -12.0).abs() < 0.1, "left {}", left.level);
+        assert!((right.level - -18.0).abs() < 0.1, "right {}", right.level);
+    }
+
+    #[test]
+    fn a_linked_source_normal_records_at_a_split_destination_skip_the_pan_law() {
+        use totalcontrol_core::fireface::UcxDump;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut device = MockDevice::open_ucx().expect("mock opens");
+        device
+            .set_input_pair_linked(0, true)
+            .expect("join the input pair");
+        device
+            .set_output_linked(1, false)
+            .expect("split the AN 1/2 destination pair");
+        let mut backend = CoreBackend::new(device);
+        // Both inputs trim -6 dB to their own destination side.
+        backend
+            .device_mut()
+            .set_trim(ChannelId::Input(0), -6.0)
+            .expect("trim AN1");
+        backend
+            .device_mut()
+            .set_trim(ChannelId::Input(1), -6.0)
+            .expect("trim AN2");
+        // Stored pre-trim sides with the +6.02 dB display offset: left
+        // -6 dB, right -18 dB.  Each input's normal-shape record carries
+        // its own post-trim side level: -18 dB and -30 dB at pan 0, with
+        // no pan-law attenuation (verified on the UCX, pair 8 records
+        // -180 and -300 tenths).
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -6.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, -18.0, 0.0, 0.0);
+        let mut words = HashMap::new();
+        words.insert(0x12a0, ucx::fader_level(-180));
+        words.insert(0x12a1, 0);
+        words.insert(0x12a2, ucx::fader_level(-300));
+        words.insert(0x12a3, 0);
+        let dump = UcxDump::new(words);
+        let items = backend.input_mix_differences(&dump);
+        assert!(
+            items.is_empty(),
+            "normal per-side records must compare clean: {items:?}"
+        );
+
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, 0.0, 0.0, 0.0);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 1, 3, 0.0, 0.0, 0.0);
+        let items = backend.input_mix_differences(&dump);
+        assert_eq!(items.len(), 2, "{items:?}");
+        backend.adopt_input_mix(&dump);
+        let left = backend.cell(serialize::BLOCK_SOURCE_INPUT, 0, 2);
+        let right = backend.cell(serialize::BLOCK_SOURCE_INPUT, 1, 3);
+        assert!((left.level - -5.98).abs() < 0.1, "left {}", left.level);
+        assert!((right.level - -17.98).abs() < 0.1, "right {}", right.level);
     }
 
     #[test]

@@ -258,6 +258,12 @@ pub struct DeviceSettings {
     /// scene.
     #[serde(default)]
     pub mono: bool,
+    /// Global output-mute enable (UCX word `0x3d01`): while off the unit
+    /// ignores every output mute.  A persisted leaf seeded from the
+    /// unit at connect and written back by the load; documents that
+    /// predate the leaf default to on, matching the connect write.
+    #[serde(default = "default_output_mute_enable")]
+    pub output_mute_enable: bool,
     /// Control-room Mute FX.  Device-backed by writing the monitored
     /// outputs' FX-return levels, and part of the mixer scene.
     #[serde(default)]
@@ -401,6 +407,10 @@ fn default_sample_rate() -> u32 {
 /// Serde default for [`DeviceSettings::dim_amount_db`].
 fn default_dim_amount_db() -> f32 {
     -20.0
+}
+
+fn default_output_mute_enable() -> bool {
+    true
 }
 
 /// Serde default for [`DeviceSettings::talkback_dim_db`].
@@ -1372,6 +1382,22 @@ pub trait RmeDevice {
         Err(Error::InvalidChannel(
             "AN 1>2 is not supported on this backend".into(),
         ))
+    }
+
+    /// The global output-mute enable switch. On the UCX this is the
+    /// `0x3d01` word: while it is off the unit ignores every output mute.
+    /// Backends without the word accept the call as a no-op, because
+    /// their output mutes need no enable.
+    fn set_output_mute_enable(&mut self, _on: bool) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Write the active-monitor-pair word from the current assignments:
+    /// on the UCX this is `0x3d00` naming the Speaker B pair while
+    /// Speaker B is on and the Main pair while it is off. Backends
+    /// without the word accept the call as a no-op.
+    fn write_active_pair_word(&mut self) -> Result<(), Error> {
+        Ok(())
     }
 
     /// Dim the Main Out by the configured amount, independent of its

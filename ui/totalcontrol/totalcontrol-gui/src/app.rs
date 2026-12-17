@@ -11198,6 +11198,15 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
 }
 
 pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
+    // The mismatch dialog's default answer is the TotalControl side:
+    // Enter activates it, and Escape (dismissal) leaves it there too.
+    let message = if matches!(message, Message::EscapePressed)
+        && (state.startup_mismatch.is_some() || state.tc_dialog.is_some())
+    {
+        Message::MismatchUseTotalcontrol
+    } else {
+        message
+    };
     // The TotalControl settings dialog is modal over the mixer.  Ignore the
     // keyboard shortcuts that would otherwise edit or navigate the mixer
     // behind the scrim; Escape and the settings shortcut still work.
@@ -12232,14 +12241,16 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             Err(e) => log::warn!("Could not change the autostart entry: {e}"),
         },
         Message::MismatchUseTotalcontrol => {
+            // Enter reaches here with no dialog open; only an answered
+            // dialog may move the sync direction.
             if let Some(mismatch) = state.startup_mismatch.take() {
                 if mismatch.ucx_dump.is_some() {
                     apply_startup_scene(state, &mismatch.totalcontrol_scene);
                 } else {
                     apply_totalcontrol_mismatch(state, &mismatch);
                 }
+                state.sync_direction = SyncDirection::GuiToDevice;
             }
-            state.sync_direction = SyncDirection::GuiToDevice;
         }
         Message::MismatchUseDevice => {
             if let Some(mismatch) = state.startup_mismatch.take() {
@@ -15394,20 +15405,20 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
             }
             TcSync::Startup => {
-                let policy = if state.always_init_device {
+                // One host-only always policy covers both dialog
+                // groups; every other state asks.
+                let policy = if state.always_init_device
+                    || state.sync_direction == SyncDirection::GuiToDevice
+                {
                     "totalcontrol"
                 } else {
-                    match state.sync_direction {
-                        SyncDirection::GuiToDevice => "totalcontrol",
-                        SyncDirection::DeviceToGui => "device",
-                    }
+                    "ask"
                 };
                 if let Some(link) = &state.tc_client {
                     link.settings_set(
                         "startup",
                         serde_json::json!({
                             "policy": policy,
-                            "policy_mixer": policy,
                             "ovr_samples": state.host_settings.ovr_sample_count(),
                             "audio_performance": state.audio_performance,
                             "audio_perf_max_sleep_us": state.audio_perf_us,
@@ -15879,6 +15890,14 @@ fn handle_global_event(
                 }
             }
             match key {
+                // Enter activates the mismatch dialog's default
+                // (TotalControl) answer.  With no dialog open the
+                // message is a no-op in `update`.
+                Key::Named(keyboard::key::Named::Enter)
+                    if status == iced::event::Status::Ignored =>
+                {
+                    Some(Message::MismatchUseTotalcontrol)
+                }
                 Key::Named(keyboard::key::Named::ArrowUp)
                     if status == iced::event::Status::Ignored =>
                 {
@@ -17483,25 +17502,6 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
         .spacing(theme::SPACE_SM * scale)
         .width(Length::Fill);
     if !state.device.is_uc_model() {
-        sync = sync.push(
-            row![
-                text("On first connect")
-                    .color(theme::text_primary())
-                    .size(text_size),
-                radio_choice(
-                    "Device → GUI",
-                    state.sync_direction == SyncDirection::DeviceToGui,
-                    Message::SetSyncDirection(SyncDirection::DeviceToGui),
-                ),
-                radio_choice(
-                    "GUI → device",
-                    state.sync_direction == SyncDirection::GuiToDevice,
-                    Message::SetSyncDirection(SyncDirection::GuiToDevice),
-                ),
-            ]
-            .spacing(theme::SPACE_MD * scale)
-            .align_y(iced::Alignment::Center),
-        );
         sync = sync.push(check(
             "Always init the device with TotalControl settings",
             state.always_init_device,

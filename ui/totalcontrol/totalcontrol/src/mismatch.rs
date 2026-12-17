@@ -340,7 +340,10 @@ impl UcxComparison {
         // A Main/Phones pair is linked by definition.  A saved split is
         // stale host state; normalize it before comparing or saving.
         backend.normalize_monitor_links();
-        let base = backend.device().capture_scene();
+        let mut base = backend.device().capture_scene();
+        if !dump.words.is_empty() {
+            dump.seed_host_only(&mut base);
+        }
         Ok(Self {
             dump,
             base,
@@ -743,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn the_startup_comparison_includes_the_effect_block() {
+    fn the_effect_block_is_seeded_not_compared() {
         use crate::record::f32_value;
         use crate::serialize::block3_key;
         use totalcontrol_core::RmeDevice as _;
@@ -758,8 +761,13 @@ mod tests {
             .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
-            items.iter().any(|item| item.contains("Reverb pre-delay")),
-            "{items:?}"
+            !items.iter().any(|item| item.contains("Reverb")),
+            "the effect block is seed-only: {items:?}"
+        );
+        assert_eq!(
+            comparison.base.settings.reverb.as_ref().map(|r| r.pre_delay_ms),
+            Some(200),
+            "the base carries the device effect value under both answers"
         );
     }
 
@@ -811,8 +819,13 @@ mod tests {
                 .expect("comparison");
         let items = comparison.channel_differences();
         assert!(
-            items.iter().any(|item| item.contains("Reverb pre-delay")),
-            "a current document's absent field is its default: {items:?}"
+            !items.iter().any(|item| item.contains("Reverb")),
+            "the effect block is seed-only: {items:?}"
+        );
+        assert_eq!(
+            comparison.base.settings.reverb.as_ref().map(|r| r.pre_delay_ms),
+            Some(200),
+            "the absent field takes the device value silently: {items:?}"
         );
     }
 

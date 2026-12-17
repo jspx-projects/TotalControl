@@ -382,8 +382,7 @@ for a separate USB card. The controller model is in
 
 | Setting | Contents |
 |---|---|
-| `startup_sync` | Channel/FX group's startup policy: `ask` (compare and present the question), `device` (adopt the unit without asking) or `totalcontrol` (write TCS-state without asking) |
-| `startup_sync_mixer` | Mixer group's startup policy, same values. Absent means it follows `startup_sync` |
+| `startup_sync` | The startup policy for both dialog groups: `ask` (compare and present the question) or `totalcontrol` (write TCS-state without asking). Stored values from older files (`device`, and the retired per-group mixer field) read as `ask`; the mixer field is dropped on load |
 | State key | The unit key that names the TCS-state file |
 
 TCS settings may carry other unit-specific operational values. They must not

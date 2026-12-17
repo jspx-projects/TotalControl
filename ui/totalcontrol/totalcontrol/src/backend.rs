@@ -197,6 +197,27 @@ pub trait Backend: Send {
     /// Close any open gesture (timeout or session close).
     fn journal_close_gesture(&mut self) {}
 
+    /// Seed the undo stack with the pre-choice startup document.
+    ///
+    /// The startup load's own journal entry snapshots the fresh backend,
+    /// so an unseeded first undo would restore factory state instead of
+    /// the saved TCS-state the mismatch choice was made against. The
+    /// seed replaces that top entry: one undo after an adoption returns
+    /// to the pre-choice document, and redo replays the adoption.
+    fn journal_seed_startup(&mut self, _document: &[u8]) {}
+
+    /// Seed the undo stack with several startup documents, oldest first.
+    ///
+    /// The UCX dialog answers two groups in sequence. Each answer is its
+    /// own undo step: the first undo reverts the mixer answer, the next
+    /// reverts the channel answer. The default seeds only the first
+    /// document, as `journal_seed_startup` does.
+    fn journal_seed_startup_groups(&mut self, documents: &[&[u8]]) {
+        if let Some(first) = documents.first() {
+            self.journal_seed_startup(first);
+        }
+    }
+
     /// Undo the newest journal entry.  Returns the records the restore
     /// changed, for journal fan-out to clients.
     fn undo_journal(&mut self) -> Result<Vec<Record>, String> {

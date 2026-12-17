@@ -1969,7 +1969,6 @@ fn settings_page_data(
             let key = served_unit_key(backend);
             serde_json::json!({
                 "policy": s.policy(&key).as_str(),
-                "policy_mixer": s.policy_mixer(&key).as_str(),
                 "ovr_samples": s.ovr_samples(),
                 "audio_performance": s.extra.get("audio_performance").cloned().unwrap_or(serde_json::json!(false)),
                 "audio_perf_max_sleep_us": s.extra.get("audio_perf_max_sleep_us").cloned().unwrap_or(serde_json::json!(10)),
@@ -2055,18 +2054,17 @@ fn apply_settings_page(
             let mut state = settings.lock().unwrap();
             let key = served_unit_key(backend);
             let parse_policy = |value: &serde_json::Value| match value.as_str() {
-                Some("ask") => Ok(crate::tcs_settings::StartupSync::Ask),
-                Some("device") => Ok(crate::tcs_settings::StartupSync::Device),
+                // `device` is the retired persisted policy; a legacy
+                // client asking for it gets `ask`.
+                Some("ask") | Some("device") => {
+                    Ok(crate::tcs_settings::StartupSync::Ask)
+                }
                 Some("totalcontrol") => Ok(crate::tcs_settings::StartupSync::TotalControl),
-                _ => Err("policy must be ask, device, or totalcontrol".to_string()),
+                _ => Err("policy must be ask or totalcontrol".to_string()),
             };
             if let Some(policy) = obj.get("policy") {
                 let policy = parse_policy(policy)?;
                 state.set_policy(&key, policy);
-            }
-            if let Some(policy) = obj.get("policy_mixer") {
-                let policy = parse_policy(policy)?;
-                state.set_policy_mixer(&key, policy);
             }
             if let Some(ovr) = obj.get("ovr_samples") {
                 let ovr = ovr.as_u64().ok_or("ovr_samples must be a number")?;
@@ -2555,7 +2553,9 @@ mod tests {
             match client.events.recv_timeout(Duration::from_millis(200)) {
                 Ok(ClientEvent::SettingsResult(r)) if r.request_id == 2 => {
                     assert!(r.ok, "set ok: {:?}", r.errors);
-                    assert_eq!(r.data.as_ref().and_then(|d| d.get("policy")).and_then(|v| v.as_str()), Some("device"));
+                    // The retired `device` policy normalizes to `ask`:
+                    // only the host answer persists.
+                    assert_eq!(r.data.as_ref().and_then(|d| d.get("policy")).and_then(|v| v.as_str()), Some("ask"));
                     assert_eq!(r.data.as_ref().and_then(|d| d.get("ovr_samples")).and_then(|v| v.as_u64()), Some(5));
                     got_set = true;
                 }

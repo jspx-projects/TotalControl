@@ -165,8 +165,11 @@ model: the default state is not written to the unit and the saved file is
 not replaced.
 
 The dialog offers the TotalControl settings (default), the device state, or
-always the TotalControl settings. The choice is stored per unit in TCS
-settings and is used when no UI is attached. “Use device state” replaces the
+always the TotalControl settings. Enter activates the default answer.
+Escape dismissal leaves the default answer.
+One stored policy covers both groups: `ask`, or always the TotalControl
+settings. The choice is stored per unit in TCS settings and is used when no
+UI is attached. “Use device state” replaces the
 device-owned groups in TCS-state and saves it. “Use TotalControl settings”
 writes TCS-state to the unit.
 

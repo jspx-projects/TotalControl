@@ -18,25 +18,41 @@ use serde_json::{Map, Value};
 pub const SCHEMA: u32 = 1;
 
 /// How TCS answers the startup comparison for one unit.
+///
+/// One policy covers both dialog groups. The only persisted answer is
+/// the host side: `TotalControl` (always write TCS-state without asking)
+/// or `Ask`. Adopting the unit state stays a per-declaration dialog
+/// answer and is never persisted. Values from older settings files
+/// (`device`, and the retired per-group mixer field) normalize to
+/// `Ask` on read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartupSync {
     /// Compare and ask when the decoded state differs.
     #[default]
     Ask,
-    /// Adopt the unit's state without asking.
-    Device,
     /// Write TCS-state without asking.
     #[serde(rename = "totalcontrol")]
     TotalControl,
+    /// Any unrecognized stored value (including the retired `device`
+    /// policy). Normalizes to `Ask` wherever the policy is read.
+    #[serde(other)]
+    Unknown,
 }
 
 impl StartupSync {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Ask => "ask",
-            Self::Device => "device",
+            Self::Ask | Self::Unknown => "ask",
             Self::TotalControl => "totalcontrol",
+        }
+    }
+
+    /// The effective policy: anything but the host answer asks.
+    pub fn effective(self) -> Self {
+        match self {
+            Self::TotalControl => Self::TotalControl,
+            _ => Self::Ask,
         }
     }
 }
@@ -61,11 +77,6 @@ pub struct EngineSettings {
 pub struct UnitSettings {
     #[serde(default)]
     pub startup_sync: StartupSync,
-    /// The Mixer group's startup policy. `None` inherits `startup_sync`;
-    /// an always-answer in the mixer dialog (or the startup settings)
-    /// stores its own value here so the two groups can differ.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub startup_sync_mixer: Option<StartupSync>,
     /// Keys this module does not model, carried through unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -127,16 +138,23 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        std::fs::read_to_string(path)
+        let mut settings: Self = std::fs::read_to_string(path)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Retired per-group field from older files: one policy covers
+        // both groups now, so drop it instead of carrying it forever.
+        for unit in settings.units.values_mut() {
+            unit.extra.remove("startup_sync_mixer");
+            unit.startup_sync = unit.startup_sync.effective();
+        }
+        settings
     }
 
     pub fn policy(&self, unit_key: &str) -> StartupSync {
         self.units
             .get(unit_key)
-            .map(|unit| unit.startup_sync)
+            .map(|unit| unit.startup_sync.effective())
             .unwrap_or_default()
     }
 
@@ -144,23 +162,7 @@ impl Settings {
         self.units
             .entry(unit_key.to_string())
             .or_default()
-            .startup_sync = policy;
-    }
-
-    /// The Mixer group's policy: its own stored value, or the unit's
-    /// Channel/FX policy while unset.
-    pub fn policy_mixer(&self, unit_key: &str) -> StartupSync {
-        self.units
-            .get(unit_key)
-            .and_then(|unit| unit.startup_sync_mixer)
-            .unwrap_or_else(|| self.policy(unit_key))
-    }
-
-    pub fn set_policy_mixer(&mut self, unit_key: &str, policy: StartupSync) {
-        self.units
-            .entry(unit_key.to_string())
-            .or_default()
-            .startup_sync_mixer = Some(policy);
+            .startup_sync = policy.effective();
     }
 
     /// The desired idle/default rate.
@@ -310,7 +312,7 @@ mod tests {
         .unwrap();
         let mut settings = Settings::load_from(&temp.path());
         assert_eq!(settings.extra.get("keep"), Some(&serde_json::json!(7)));
-        assert_eq!(settings.policy("u"), StartupSync::Device);
+        assert_eq!(settings.policy("u"), StartupSync::Ask);
         settings.set_policy("v", StartupSync::TotalControl);
         settings.save_to(&temp.path()).expect("save");
         let text = std::fs::read_to_string(temp.path()).unwrap();
@@ -318,6 +320,23 @@ mod tests {
         assert_eq!(value["keep"], 7);
         assert_eq!(value["units"]["u"]["other"], 2);
         assert_eq!(value["units"]["v"]["startup_sync"], "totalcontrol");
+    }
+
+    #[test]
+    fn a_retired_mixer_policy_is_dropped_on_load() {
+        let temp = TempEnv::new("retired-mixer");
+        std::fs::create_dir_all(temp.path().parent().unwrap()).unwrap();
+        std::fs::write(
+            temp.path(),
+            r#"{"schema":1,"units":{"u":{"startup_sync":"totalcontrol","startup_sync_mixer":"device"}}}"#,
+        )
+        .unwrap();
+        let settings = Settings::load_from(&temp.path());
+        assert_eq!(settings.policy("u"), StartupSync::TotalControl);
+        settings.save_to(&temp.path()).expect("save");
+        let text = std::fs::read_to_string(temp.path()).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert!(value["units"]["u"].get("startup_sync_mixer").is_none());
     }
 }
 

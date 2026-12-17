@@ -804,6 +804,32 @@ fn apply_device_settings(backend: &mut dyn Backend) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Load the document the startup choice selected.
+///
+/// A failed or unconfirmed load rolls the device back to the pre-choice
+/// document before the error propagates: the unit must not be left
+/// holding a half-applied adoption while the supervisor retries.
+fn load_chosen(
+    backend: &mut dyn Backend,
+    document: &[u8],
+    rollback: &[u8],
+) -> Result<Vec<totalcontrol_link::record::Record>, String> {
+    let fail = |backend: &mut dyn Backend, error: String| {
+        log::warn!("startup load failed ({error}); restoring the pre-choice document");
+        if let Err(rollback_error) = backend.load_live_state(rollback) {
+            log::warn!("pre-choice rollback also failed: {rollback_error}");
+        }
+        Err(error)
+    };
+    match backend.load_live_state(document) {
+        Ok(changed) => match load_clean(&*backend) {
+            Ok(()) => Ok(changed),
+            Err(error) => fail(backend, error),
+        },
+        Err(error) => fail(backend, error),
+    }
+}
+
 /// Reject a load whose device plan did not complete.
 fn load_clean(backend: &dyn Backend) -> Result<(), String> {
     match backend.load_failure() {
@@ -814,16 +840,26 @@ fn load_clean(backend: &dyn Backend) -> Result<(), String> {
     }
 }
 
-/// Wait for the pending question's answer, watching unit presence. The
-/// unit disappearing twice in a row clears the question and fails.
+/// Wait for the pending question's answer, watching unit presence, a
+/// cleared question and shutdown. The unit disappearing twice in a row
+/// clears the question and fails. Shutdown clears the question and
+/// fails, so a stop request can break a pending mismatch wait.
 fn wait_pending_answer(
     mismatch: &MismatchSlot,
     presence: Option<&UnitPresence>,
+    shutdown: &AtomicBool,
 ) -> Result<Answer, String> {
     let mut misses = 0u8;
     loop {
+        if shutdown.load(Ordering::SeqCst) {
+            mismatch.clear();
+            return Err("shutdown while the startup mismatch was pending".into());
+        }
         if let Some(answer) = mismatch.wait_answer(Duration::from_millis(250)) {
             return Ok(answer);
+        }
+        if !mismatch.is_pending() {
+            return Err("the startup mismatch question was cleared while pending".into());
         }
         if let Some(presence) = presence {
             if unit_present(presence) {
@@ -851,6 +887,7 @@ fn apply_uc_choice(
     comparison: &mut UcComparison,
     mismatch: &MismatchSlot,
     presence: Option<&UnitPresence>,
+    shutdown: &AtomicBool,
     policy: StartupSync,
     unit_key: &str,
     model_name: &str,
@@ -861,16 +898,7 @@ fn apply_uc_choice(
     if items.is_empty() {
         return Ok(false);
     }
-    match policy {
-        StartupSync::Device => {
-            comparison.apply_device();
-            info!(
-                "startup mismatch: {} {} difference(s); adopting the unit",
-                items.len(),
-                MismatchGroup::DeviceSettings.id()
-            );
-            return Ok(true);
-        }
+    match policy.effective() {
         StartupSync::TotalControl => {
             info!(
                 "startup mismatch: {} {} difference(s); writing TCS-state",
@@ -879,7 +907,7 @@ fn apply_uc_choice(
             );
             return Ok(false);
         }
-        StartupSync::Ask => {}
+        _ => {}
     }
     let count = items.len();
     let pending = PendingMismatch::new(
@@ -901,7 +929,7 @@ fn apply_uc_choice(
         MismatchGroup::DeviceSettings.id()
     );
     let mut adopted = false;
-    match wait_pending_answer(mismatch, presence)? {
+    match wait_pending_answer(mismatch, presence, shutdown)? {
         Answer::Device => {
             comparison.apply_device();
             adopted = true;
@@ -929,30 +957,24 @@ fn apply_ucx_choice(
     comparison: &mut UcxComparison,
     mismatch: &MismatchSlot,
     presence: Option<&UnitPresence>,
+    shutdown: &AtomicBool,
     policy: StartupSync,
     unit_key: &str,
     model_name: &str,
     serial: &str,
     settings: &Arc<Mutex<TcsSettings>>,
-) -> Result<bool, String> {
+) -> Result<(bool, Option<Vec<u8>>), String> {
     let mut adopted = false;
-    // Each group carries its own persisted policy. The mixer snapshot is
-    // taken before any dialog answer, so an always-answer in the channel
-    // dialog never suppresses the mixer question in this same start.
-    let mixer_policy = settings
-        .lock()
-        .map(|state| state.policy_mixer(unit_key))
-        .unwrap_or(policy);
+    let mut after_channel_group: Option<Vec<u8>> = None;
+    // One persisted policy covers both groups: the host answer or ask.
+    // The policy is snapshotted before any dialog answer, so an
+    // always-answer in the channel dialog never suppresses the mixer
+    // question in this same start.
+    let policy = policy.effective();
     // The channel/FX group settles the input link state, which decides how
     // the device stores each mixer send.  The mixer group then compares the
     // stored input records with the typed cell store.
     for group in [MismatchGroup::ChannelFx, MismatchGroup::Mixer] {
-        let policy = match group {
-            MismatchGroup::ChannelFx => policy,
-            MismatchGroup::Mixer => mixer_policy,
-            // The UC group is offered by the UC flow only.
-            MismatchGroup::DeviceSettings => policy,
-        };
         let items = match group {
             MismatchGroup::ChannelFx => comparison.channel_differences(),
             MismatchGroup::Mixer => comparison.mixer_differences(),
@@ -962,20 +984,6 @@ fn apply_ucx_choice(
             continue;
         }
         match policy {
-            StartupSync::Device => {
-                match group {
-                    MismatchGroup::ChannelFx => comparison.apply_channel_device(),
-                    MismatchGroup::Mixer => comparison.apply_mixer_device(),
-                    MismatchGroup::DeviceSettings => {}
-                }
-                adopted = true;
-                info!(
-                    "startup mismatch: {} {} difference(s); adopting the unit",
-                    items.len(),
-                    group.id()
-                );
-                continue;
-            }
             StartupSync::TotalControl => {
                 info!(
                     "startup mismatch: {} {} difference(s); writing TCS-state",
@@ -984,7 +992,7 @@ fn apply_ucx_choice(
                 );
                 continue;
             }
-            StartupSync::Ask => {}
+            _ => {}
         }
         let count = items.len();
         let pending = PendingMismatch::new(
@@ -998,7 +1006,7 @@ fn apply_ucx_choice(
         );
         mismatch.publish(pending);
         info!("startup mismatch: {} {} difference(s)", count, group.id());
-        let answer = wait_pending_answer(mismatch, presence)?;
+        let answer = wait_pending_answer(mismatch, presence, shutdown)?;
         match answer {
             Answer::Device => {
                 match group {
@@ -1007,17 +1015,18 @@ fn apply_ucx_choice(
                     MismatchGroup::DeviceSettings => {}
                 }
                 adopted = true;
+                // The channel answer is its own undo step when a mixer
+                // group follows: snapshot the document between answers
+                // so the first undo reverts only the mixer adoption.
+                if group == MismatchGroup::ChannelFx
+                    && !comparison.mixer_differences().is_empty()
+                {
+                    after_channel_group = comparison.document().ok();
+                }
             }
             Answer::AlwaysTotalControl => {
                 if let Ok(mut settings) = settings.lock() {
-                    match group {
-                        MismatchGroup::ChannelFx | MismatchGroup::DeviceSettings => {
-                            settings.set_policy(unit_key, StartupSync::TotalControl)
-                        }
-                        MismatchGroup::Mixer => {
-                            settings.set_policy_mixer(unit_key, StartupSync::TotalControl)
-                        }
-                    }
+                    settings.set_policy(unit_key, StartupSync::TotalControl);
                     if let Err(error) = settings.save() {
                         log::warn!("tcs settings write failed: {error}");
                     }
@@ -1026,29 +1035,48 @@ fn apply_ucx_choice(
             Answer::TotalControl => {}
         }
     }
-    Ok(adopted)
+    Ok((adopted, after_channel_group))
 }
 
 /// The differences a fresh dump still reports after a chosen state was
-/// written.  A `None` means the unit has no fresh dump to compare.
+/// written.
+///
+/// `Ok(None)` means the backend has no dump to compare, or the fresh dump
+/// confirms the chosen state cleanly. `Ok(Some(items))` is a remaining
+/// difference. `Err(text)` means the chosen write could not be confirmed:
+/// the confirmation capture failed, the dump was incomplete, or the
+/// comparison could not be built. An unconfirmed write is reported as a
+/// sync error, never served as clean.
 fn ucx_remaining(
     backend: &mut dyn Backend,
     model: totalcontrol_core::fireface::device::Model,
-) -> Option<Vec<String>> {
-    let (fresh, complete) = backend.capture_pre_connect().ok().flatten()?;
+) -> Result<Option<Vec<String>>, String> {
+    let (fresh, complete) = match backend.capture_pre_connect() {
+        Ok(Some(captured)) => captured,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "the confirmation state dump could not be captured after the chosen write: {error}"
+            ));
+        }
+    };
     if !complete {
-        log::warn!(
-            "the confirmation state dump was incomplete; the post-write comparison is skipped"
-        );
-        return None;
+        return Err(format!(
+            "the confirmation state dump was incomplete ({} words); the unit state after the chosen write could not be verified",
+            fresh.len()
+        ));
     }
     let document = backend.persist_live_state();
-    let mut comparison = UcxComparison::new_with_dump(model, &document, fresh).ok()?;
+    let mut comparison = UcxComparison::new_with_dump(model, &document, fresh).map_err(|error| {
+        format!(
+            "the confirmation comparison could not be built after the chosen write: {error}"
+        )
+    })?;
     let items = comparison.remaining();
     if items.is_empty() {
-        None
+        Ok(None)
     } else {
-        Some(items)
+        Ok(Some(items))
     }
 }
 
@@ -1239,16 +1267,25 @@ fn open_core_unit(
                             .as_ref()
                             .map(|presence| presence.identity.serial.clone())
                             .unwrap_or_default();
-                        adopted = apply_ucx_choice(
+                        // The pre-choice document carries the seed-only
+                        // dump adoptions (links, effects, live leaves) but
+                        // no answer yet. Seeding the journal with it keeps
+                        // those adoptions out of undo: undoing the choice
+                        // must not revert device state the dialog never
+                        // offered.
+                        let seeded = comparison.document().unwrap_or_else(|_| blob.clone());
+                        let (adopted_choice, after_channel_group) = apply_ucx_choice(
                             &mut comparison,
                             mismatch,
                             presence.as_ref(),
+                            &SHUTDOWN,
                             policy,
                             &unit_key,
                             &opened_name,
                             &serial_text,
                             settings,
                         )?;
+                        adopted = adopted_choice;
                         let document = comparison.document()?;
                         // Seed from the dump before the load: the chosen
                         // document establishes the postcondition over the
@@ -1257,8 +1294,17 @@ fn open_core_unit(
                         // values in the model, the comparison and the
                         // persisted TCS-state.
                         backend.reseed_dump_volumes();
-                        let changed = backend.load_live_state(&document)?;
-                        load_clean(&*backend)?;
+                        let changed = load_chosen(&mut *backend, &document, &blob)?;
+                        // The first undo must reach the pre-choice
+                        // document, not the fresh backend the load
+                        // journaled. A channel-group adoption adds its
+                        // own step behind the mixer adoption.
+                        match &after_channel_group {
+                            Some(after) => {
+                                backend.journal_seed_startup_groups(&[&seeded, after])
+                            }
+                            None => backend.journal_seed_startup(&seeded),
+                        }
                         break changed;
                     }
                     // No dump: the unit has no readable state to compare.
@@ -1318,10 +1364,15 @@ fn open_core_unit(
             .as_ref()
             .map(|presence| presence.identity.serial.clone())
             .unwrap_or_default();
+        // Drained front-panel gains are adopted into the comparison
+        // before any answer; the seeded pre-choice document carries
+        // them, so undoing the settings choice keeps them.
+        let seeded = comparison.document().unwrap_or_else(|_| blob.clone());
         adopted = apply_uc_choice(
             &mut comparison,
             mismatch,
             presence.as_ref(),
+            &SHUTDOWN,
             policy,
             &unit_key,
             &opened_name,
@@ -1330,8 +1381,8 @@ fn open_core_unit(
         )?;
         uc_chosen_scene = Some(comparison.scene().clone());
         let document = comparison.document()?;
-        let changed = backend.load_live_state(&document)?;
-        load_clean(&*backend)?;
+        let changed = load_chosen(&mut *backend, &document, &blob)?;
+        backend.journal_seed_startup(&seeded);
         changed
     } else {
         backend.reseed_dump_volumes();
@@ -1437,13 +1488,25 @@ fn open_core_unit(
     if unit_model == totalcontrol_core::fireface::device::Model::Ucx
         && sync_error.is_none()
     {
-        if let Some(remaining) = ucx_remaining(&mut *backend, unit_model) {
-            let text = format!(
-                "the unit still differs from TCS-state after the chosen write:\n{}",
-                remaining.join("\n")
-            );
-            log::warn!("{text}");
-            sync_error = Some(text);
+        match ucx_remaining(&mut *backend, unit_model) {
+            Ok(Some(remaining)) => {
+                let text = format!(
+                    "the unit still differs from TCS-state after the chosen write:\n{}",
+                    remaining.join("\n")
+                );
+                log::warn!("{text}");
+                sync_error = Some(text);
+            }
+            Ok(None) => {}
+            Err(text) => {
+                // An incomplete or failed confirmation dump leaves the
+                // chosen write unconfirmed, like a failed re-read: the
+                // difference stays visible and the startup save is
+                // skipped below.
+                write_failed = true;
+                log::warn!("{text}");
+                sync_error = Some(text);
+            }
         }
     }
     if write_failed {
@@ -3214,8 +3277,12 @@ mod presence_tests {
     fn the_adopted_mixer_sends_survive_the_document() {
         use totalcontrol_core::fireface::protocol::ucx;
 
-        let state = CoreBackend::new(MockDevice::open_ucx().expect("mock"))
-            .persist_live_state();
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        source
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split the input pair");
+        let state = source.persist_live_state();
         let mut words = std::collections::HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-60));
         words.insert(0x12a1, 0);
@@ -3262,6 +3329,7 @@ mod presence_tests {
             &mut comparison,
             &waiting,
             None,
+            &AtomicBool::new(false),
             StartupSync::Ask,
             "key",
             "Fireface UCX",
@@ -3301,6 +3369,7 @@ mod presence_tests {
             &mut comparison,
             &waiting,
             None,
+            &AtomicBool::new(false),
             StartupSync::Ask,
             "key",
             "Fireface UCX",
@@ -3348,6 +3417,7 @@ mod presence_tests {
             &mut comparison,
             &waiting,
             None,
+            &AtomicBool::new(false),
             StartupSync::Ask,
             "key",
             "Fireface UC",
@@ -3391,6 +3461,7 @@ mod presence_tests {
             &mut comparison,
             &waiting,
             None,
+            &AtomicBool::new(false),
             StartupSync::Ask,
             "key",
             "Fireface UC",
@@ -3405,6 +3476,54 @@ mod presence_tests {
             settings.lock().unwrap().policy("key"),
             StartupSync::TotalControl
         );
+    }
+
+    #[test]
+    fn a_shutdown_breaks_the_pending_answer_wait() {
+        use super::{wait_pending_answer, MismatchGroup, MismatchItem, PendingMismatch};
+
+        let slot = Arc::new(MismatchSlot::new());
+        slot.publish(PendingMismatch::new(
+            "Fireface UCX".into(),
+            "serial".into(),
+            "key".into(),
+            vec![MismatchItem {
+                group: MismatchGroup::ChannelFx,
+                text: "difference".into(),
+            }],
+        ));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&shutdown);
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let error = wait_pending_answer(&slot, None, &shutdown)
+            .expect_err("shutdown must end the wait");
+        stopper.join().expect("stopper thread");
+        assert!(error.contains("shutdown"), "{error}");
+        assert!(!slot.is_pending());
+    }
+
+    #[test]
+    fn a_cleared_question_ends_the_pending_answer_wait() {
+        use super::{wait_pending_answer, MismatchGroup, MismatchItem, PendingMismatch};
+
+        let slot = MismatchSlot::new();
+        slot.publish(PendingMismatch::new(
+            "Fireface UCX".into(),
+            "serial".into(),
+            "key".into(),
+            vec![MismatchItem {
+                group: MismatchGroup::ChannelFx,
+                text: "difference".into(),
+            }],
+        ));
+        slot.clear();
+        let shutdown = AtomicBool::new(false);
+        let error = wait_pending_answer(&slot, None, &shutdown)
+            .expect_err("a cleared question must end the wait");
+        assert!(error.contains("cleared"), "{error}");
     }
 
     #[test]

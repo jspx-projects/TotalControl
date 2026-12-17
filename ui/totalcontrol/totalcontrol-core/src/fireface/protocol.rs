@@ -784,6 +784,7 @@ pub mod ucx {
 
     pub mod global {
         pub const MUTE_ENABLE: u16 = 0x3d01;
+        pub const DIM_LEVEL: u16 = 0x3d02;
         pub const DIM: u16 = 0x3d03;
         pub const MONITOR_MASK: u16 = 0x3f98;
         pub const MONITOR_FLAGS: u16 = 0x3f9e;
@@ -824,6 +825,30 @@ pub mod ucx {
         })
     }
 
+    /// The output-block base byte of one internal pair in the state
+    /// dump: the DSP output channel base plus the pair's first DSP
+    /// output.  This is the block the stand-alone input-mix records
+    /// live in.
+    pub fn output_block(pair: usize) -> Option<u16> {
+        output_pair_dsp(pair).map(|dsp| OUTPUT_DSP_BASE as u16 + dsp as u16)
+    }
+
+    /// The level address of the stand-alone input-mix record for one
+    /// hardware input into one internal output pair.  The pan word is
+    /// the next address.  Inputs 0–7 sit at `0xa0 + 2n`, inputs 8–9 at
+    /// `0xc0 + 2(n−8)` and inputs 10–17 at `0xe0 + 2(n−10)` inside the
+    /// pair's output block.
+    pub fn input_mix_record_reg(pair: usize, input: usize) -> Option<u16> {
+        let block = output_block(pair)?;
+        let offset = match input {
+            0..=7 => 0xa0 + (input as u16) * 2,
+            8..=9 => 0xc0 + ((input - 8) as u16) * 2,
+            10..=17 => 0xe0 + ((input - 10) as u16) * 2,
+            _ => return None,
+        };
+        Some((block << 8) | offset)
+    }
+
     /// Map an IF1 input-gain state address (`0x0007`, `0x0107`,
     /// `0x0207`, `0x0307`) to the input index.
     pub fn input_gain_index(addr: u16) -> Option<usize> {
@@ -832,6 +857,24 @@ pub mod ucx {
         }
         let channel = (addr >> 8) as usize;
         (channel < 4).then_some(channel)
+    }
+
+    /// Map a DSP output pair index (the `0x3d00` word value: 0 = AN 1/2,
+    /// 1 = AN 3/4, 2 = AN 5/6, 3 = Phones, 4 = SPDIF, 5 = AS 1/2,
+    /// 6..=8 = ADAT pairs) to TotalControl's Phones-first pair order.
+    pub fn internal_pair_from_dsp_pair(dsp_pair: usize) -> Option<usize> {
+        match dsp_pair {
+            3 => Some(0), // Phones 7/8
+            0 => Some(1), // AN1/2
+            1 => Some(2), // AN3/4
+            2 => Some(3), // AN5/6
+            4 => Some(4), // SPDIF
+            5 => Some(5), // AS 1/2
+            6 => Some(6), // ADAT 3/4
+            7 => Some(7), // ADAT 5/6
+            8 => Some(8), // ADAT 7/8
+            _ => None,
+        }
     }
 
     /// Map an IF1 output-volume state address (channel 0x12..0x23, offset
