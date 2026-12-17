@@ -67,8 +67,11 @@ Their preamp gain ranges on the profiled rows are decoded from the
 TotalMix FX range law (`FUN_14005dc90`).
 The UCX II clock-source list is decoded from the USB Settings clock
 table for USB product `0x3f82`.
-The product ID comes from the installed Windows driver configuration
-(`fireface_usb.inf` 1.2.77).
+The product ID comes from the Windows driver configuration
+(`fireface_usb.inf` 1.2.84).
+The Babyface Pro FX USB product ID is `0x3f87`.
+Driver 1.277 names that product Babyface Pro II.
+Driver 1.284 names it Babyface Pro FX.
 Their meter layouts are none.
 Their operation sets remain provisional.
 The capability-mask decode supplies per-channel masks.

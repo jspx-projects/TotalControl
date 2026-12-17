@@ -1213,9 +1213,11 @@ not write the level word.
 
 The group-write shape is verified.  Inputs 4–7 rewrite on a group-0 write
 of 4 or more.  Outputs 0–5 rewrite on a group-2 write below 6.  The
-TotalMix FX descriptor register for output field 4 is register 6.  The
-offset arithmetic from register 6 to the `0x1208` family is open.  A USB
-capture of a reference-level change decides it.
+TotalMix FX descriptor register for output field 4 is register 6.  A USB
+capture of an output reference-level change shows one frame carrying
+registers `0x1208` through `0x1708` with one shared index value (0, 1 or
+2).  The device-object packing maps descriptor register 6 onto the
+`0x1208` family.
 
 The settings dialog applies each option as a full-word write under
 `0x05cf`. A USBPcap capture records individual toggles of bits 3, 6, 7, 8
@@ -1467,6 +1469,8 @@ The playback mask covers channels 2..31. Channel bit `n` is mask bit `n+2`.
 ## 13. Metering
 
 The meter endpoint is IF1 IN `0x85`. A packet is 244 bytes.
+A capture on the current USB firmware (49) shows 244-byte transfers
+throughout. The packet length did not grow with the firmware update.
 
 The device publishes the five banks continuously at about 30 Hz per bank
 (about 149 packets/s, USBPcap capture); the host consumes at its own rate.
@@ -1574,7 +1578,7 @@ MainB and Phones reset to −20 dB.  The other outputs reset to 0 dB.
 | Output balance | yes |
 | FX Return | yes |
 | Reverb and Echo | yes |
-| Output reference Level | yes; group writes verified, register offset arithmetic open (§11.5) |
+| Output reference Level | yes; group writes and register offsets verified by capture (§11.5) |
 | Pitch | yes, four `0x1b` DDS words when clock master |
 | Width | host-computed 2x2 matrix |
 | MS processing | yes, `NN05` and matrix |
