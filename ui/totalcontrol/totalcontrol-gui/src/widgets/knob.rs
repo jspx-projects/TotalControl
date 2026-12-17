@@ -591,7 +591,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // arc below don't need their own dragging-only color flip to stay
             // readable — one visual state to reason about, not two.
             const DRAG_LIGHTEN: f32 = 0.24;
-            const HOVER_LIGHTEN: f32 = 0.16;
+            const HOVER_LIGHTEN: f32 = 0.08;
             let face_color = if state.dragging {
                 theme::blend(theme::knob_face(), Color::WHITE, DRAG_LIGHTEN)
             } else if state.hover != HoverTarget::None {
@@ -604,7 +604,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // ring swamped the value arc drawn on it (the default
             // arc colour is white itself).
             let border_color = if self.interactive && state.hover != HoverTarget::None {
-                theme::blend(theme::knob_border(), theme::text_sec(), 0.35)
+                theme::blend(theme::knob_border(), theme::text_sec(), 0.18)
             } else {
                 Color { a: dim, ..theme::knob_border() }
             };
@@ -715,7 +715,9 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
             // own readout instead of a separate text element below it.
             // A linked gain pair prints two lines; each line is drawn from
             // the same measured cell used by the wheel hit test. The line
-            // under the pointer lights up white; the other dims.
+            // under the pointer lights up white; the other dims. At rest
+            // a line sits in the secondary text colour, the brightness
+            // of a slideout tab's glyph at rest.
             let (primary, secondary) = self.label_parts();
             let layout = self.label_layout(Self::local_bounds(bounds));
             let alpha = |is_secondary: bool| {
@@ -738,7 +740,7 @@ impl<Message> canvas::Program<Message> for Knob<Message> {
                 let base = if lit(is_secondary) {
                     Color::WHITE
                 } else {
-                    theme::text_primary()
+                    theme::text_sec()
                 };
                 frame.fill_text(canvas::Text {
                     content: line.to_owned(),

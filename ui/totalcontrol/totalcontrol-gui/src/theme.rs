@@ -874,6 +874,52 @@ pub fn armed_outline_toggle(
     }
 }
 
+/// The sidebar master face in three states, as in TotalMix: while
+/// suspended (`paused`) the dim tint with the pause mark; while engaged
+/// with members acting (`has_members`) the bright outline of the Stereo
+/// switch, with no fill; while engaged with an empty set the dimmed
+/// outline in the same hue. The bright outline is brighter than the
+/// paused state.
+pub fn master_toggle(
+    paused: bool,
+    has_members: bool,
+    active_color: Color,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        if paused {
+            return armed_outline_toggle(false, true, active_color)(theme, status);
+        }
+        if has_members {
+            // The lit letter and edge sit a little above the plain
+            // outline colour, lightened toward white.
+            const MASTER_BRIGHTEN: f32 = 0.10;
+            let bright = blend(active_color, Color::WHITE, MASTER_BRIGHTEN);
+            return outline_toggle(true, bright)(theme, status);
+        }
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let pressed = matches!(status, button::Status::Pressed);
+        let mut background = if hovered { SURFACE_HI } else { button_face() };
+        if pressed {
+            background = blend(background, Color::BLACK, PRESS_DARKEN);
+        }
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: if matches!(status, button::Status::Disabled) {
+                disabled_text()
+            } else {
+                blend(text_sec(), active_color, 0.65)
+            },
+            border: Border {
+                color: blend(border(), active_color, 0.6),
+                width: 1.0,
+                radius: RADIUS_SM.into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
 fn plain_toggle(
     active: bool,
     active_color: Color,

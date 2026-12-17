@@ -671,7 +671,7 @@ fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<
     let field = container(
         text(label)
             .size(theme::TEXT_XS * scale)
-            .color(theme::text_primary())
+            .color(theme::text_sec())
             .wrapping(advanced_text::Wrapping::None),
     )
     .width(Length::Fixed(READOUT_FIELD_W * scale))
@@ -1113,8 +1113,10 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             scale,
             if p.mackie_remote {
                 theme::MACKIE_NAME
-            } else {
+            } else if p.hovered {
                 theme::text_primary()
+            } else {
+                theme::text_sec()
             },
         ),
         mute_btn,
@@ -1241,8 +1243,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         p.name_custom,
         if p.mackie_remote {
             theme::MACKIE_NAME
-        } else {
+        } else if p.hovered {
             theme::text_primary()
+        } else {
+            theme::text_sec()
         },
         p.type_tag,
         p.renameable,
@@ -1657,7 +1661,11 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         };
         mouse_area(
             text(db_readout_text(p.vol))
-                .color(theme::text_primary())
+                .color(theme::blend(
+                    theme::text_sec(),
+                    theme::text_primary(),
+                    0.35,
+                ))
                 .size(theme::TEXT_XS * scale)
                 .wrapping(advanced_text::Wrapping::None),
         )

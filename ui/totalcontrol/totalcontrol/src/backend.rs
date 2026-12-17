@@ -300,7 +300,12 @@ pub trait Backend: Send {
         0
     }
 
-    /// Apply records and return the ones that actually changed.
+    /// Apply records and return the ones that actually changed, plus
+    /// the served value of any written key whose served value differs
+    /// from what was requested — a law that substituted the value or
+    /// rejected the write leaves no diff record, and the writing
+    /// client needs the served value to reconcile its provisional
+    /// state. The added records are not state changes.
     fn apply(&mut self, records: &[Record]) -> Vec<Record>;
 
     /// Load a saved state into the model and return the records that

@@ -587,6 +587,9 @@ pub struct State {
     meter_cache: canvas::Cache,
     meter_key: std::cell::Cell<u64>,
     dragging: bool,
+    /// The pointer is over the track side (not the meter column) and no
+    /// drag is running: the cap brightens slightly, like a hovered knob.
+    hover: bool,
     last_click: Option<Instant>,
     /// A Shift+press on the track, held until it either becomes a fine drag
     /// (the pointer moves) or a group click (it is released in place):
@@ -662,6 +665,11 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 1.0 - ((y - bounds.y - track_top) / track_height).clamp(0.0, 1.0);
             let (t_lo, t_hi) = (vol_to_t(lo), vol_to_t(hi));
             t_to_vol(t_lo + screen_t * (t_hi - t_lo))
+        };
+        let over_track = |cursor: mouse::Cursor| {
+            cursor
+                .position_over(bounds)
+                .is_some_and(|pos| self.is_over_track(pos.x, bounds.x, bounds.width))
         };
 
         match event {
@@ -789,7 +797,12 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     );
                 }
                 if !state.dragging {
-                    return None;
+                    let hover = over_track(cursor);
+                    if hover == state.hover {
+                        return None;
+                    }
+                    state.hover = hover;
+                    return Some(canvas::Action::request_redraw());
                 }
                 // A drag whose release was lost long ago: this move is
                 // plain hover now, not a continuation. Clear the stale
@@ -804,7 +817,10 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     state.drag_pos = None;
                     state.drag_t = None;
                     state.last_drag_move = None;
-                    return None;
+                    // The stale drag-lit cap must go and the plain
+                    // hover now applies.
+                    state.hover = over_track(cursor);
+                    return Some(canvas::Action::request_redraw());
                 }
                 let pos = cursor.land().position()?;
                 let prev_y = state.drag_pos.unwrap_or(pos.y);
@@ -827,6 +843,10 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 Some(canvas::Action::publish((self.on_drag)(t_to_vol(t))).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                // Hover was not tracked during the drag; the pointer
+                // is (almost always) still over the track, so the cap
+                // falls back to the hover colour, not the rest colour.
+                state.hover = over_track(cursor);
                 if state.pending_double.take().is_some() {
                     // Released in place: the double-click reset.
                     state.dragging = false;
@@ -860,6 +880,8 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                 Some(canvas::Action::publish((self.on_release)()).and_capture())
             }
             canvas::Event::Mouse(mouse::Event::CursorLeft) => {
+                let was_hover = state.hover;
+                state.hover = false;
                 // The pointer left after going quiet: evaluate the
                 // same lost-release recovery here instead of waiting
                 // for a redraw that an idle window may not schedule.
@@ -873,6 +895,9 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     state.drag_pos = None;
                     state.drag_t = None;
                     state.last_drag_move = None;
+                    return Some(canvas::Action::request_redraw());
+                }
+                if was_hover {
                     return Some(canvas::Action::request_redraw());
                 }
                 None
@@ -1179,7 +1204,8 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     .hash(h);
                 (display_value.to_bits(), self.default_value.to_bits()).hash(h);
                 (self.range.0.to_bits(), self.range.1.to_bits()).hash(h);
-                (state.dragging, track_x.to_bits(), marks_left.to_bits()).hash(h);
+                (state.dragging, state.hover, track_x.to_bits(), marks_left.to_bits())
+                    .hash(h);
                 // The cap carries the group colour, so a change must
                 // invalidate the cached rail layer.
                 self.cap_tint
@@ -1214,6 +1240,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     self.default_value,
                     self.range,
                     state.dragging,
+                    state.hover,
                     self.scale,
                     self.fill,
                     self.show_meter,
@@ -1586,6 +1613,7 @@ fn draw_track(
     default_value: f32,
     range: (f32, f32),
     dragging: bool,
+    hover: bool,
     scale: f32,
     fill_color: Color,
     show_scale: bool,
@@ -1707,13 +1735,21 @@ fn draw_track(
     // plain cap flashes white under the pointer. A thin fader's plain
     // cap rests in the secondary text gray instead of the main
     // fader's light silver — muted, and still readable on both the
-    // normal and the active channel surface.
-    let body_color = match cap_tint {
+    // normal and the active channel surface. Hover (no drag) brightens
+    // the cap slightly for every variant — main, thin and tinted alike
+    // — well below the drag-lit colour, as on a knob.
+    const HOVER_LIGHTEN: f32 = 0.15;
+    let base_color = match cap_tint {
         Some(tint) => tint,
         None if dragging && show_scale => Color::from_rgb8(0xf0, 0xf1, 0xf4),
         None if dragging => theme::blend(theme::text_sec(), theme::text_primary(), 0.45),
         None if show_scale => theme::FADER,
         None => theme::text_sec(),
+    };
+    let body_color = if hover && !dragging {
+        theme::blend(base_color, Color::WHITE, HOVER_LIGHTEN)
+    } else {
+        base_color
     };
     frame.fill(&body, body_color);
 

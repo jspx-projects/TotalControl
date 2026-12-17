@@ -90,17 +90,20 @@ Room never disappears however far the window shrinks.
 The global row is `M`, `S`/`F`, `F`.
 
 The left button is the **Mute master**. Membership is automatic: every channel
-mute joins the set, and while the master is lit the channel mutes. The master
-is lit from the first frame with an empty set. A press suspends the set: every
-member unmutes and the master and each held channel show the pause mark;
+mute joins the set, and while the master is engaged the channel mutes. The
+master is engaged from the first frame. Its face is dimmed in its hue while
+the set is empty and bright while at least one channel is muted. A press
+suspends the set: every member unmutes and the master and each held channel
+show the pause mark;
 pressing it again mutes the set. A member click toggles that channel and
 removes it from the set, a linked pair leaving together; muting any other
 channel mutes it and adds it, whatever the master's state. The master can also be switched off while the set
 is empty. The set is global: it silences the channel on every routing.
 
 The middle button is the **Solo master**, the same machine with the pause mark
-after the letter, over the current submix; it is also lit from the first frame
-and its membership is automatic. While it is suspended, an `S` click toggles
+after the letter, over the current submix; it is also engaged from the first
+frame, with the same faces over the solo set, and its membership is
+automatic. While it is suspended, an `S` click toggles
 membership only and never solos the channel. In PFL mode it shows `F` while an input or
 playback strip is listening; a press then cancels the active PFL and does not
 restore it.
@@ -116,12 +119,19 @@ playback faders, and hardware-output faders with hardware-output
 faders. It never affects the stored fader groups `1`–`4`; an empty
 group leaves `F` off.
 
-The three masters are outline switches in the colour of the channel control
-they stand for — mute blue, solo yellow, fader-group colour — and take a muted
-version of that hue while off. They use the normal sidebar button box and
-centre their label in both axes. Mute and solo are lit from the first frame;
-switching one off always shows the pause mark. The pause mark is two short,
-thick bars, half the label height: before the `M`, after the `S`.
+The three masters are switches in the colour of the channel control they
+stand for — mute blue, solo yellow, fader-group colour. They are outline
+switches like the Stereo switch, with no fill. While the set acts the
+outline and label take that colour lightened a little toward white. While
+engaged with
+an empty set (`M`, `S`) or while no group exists (`F`) the outline is
+dimmed in that hue. While suspended (`M`, `S`) the face is the dim tint
+with the pause mark, dimmer than the bright outline. They use the normal
+sidebar button
+box and centre their label in both axes. Mute and solo are engaged from the
+first frame; switching one off always shows the pause mark. The pause mark
+is two short, thick bars, half the label height: before the `M`, after
+the `S`.
 
 The `groups` card has four rows of storage places: `M1`–`M4` for the mute
 link, `S1`–`S4` for the solo link and `1`–`4` for the fader link, with `edit`
@@ -560,7 +570,8 @@ readouts keeps both values visible at every value, including when the values
 are equal or both at a range limit.
 
 Hovering a knob brightens its rim only slightly, by a blend toward the
-secondary text gray. The value arc and tick keep their functional colour
+secondary text gray. At rest the printed lines take the secondary text
+colour. The value arc and tick keep their functional colour
 and stay fully visible over the rim. With two readouts, each printed line is its
 own hover target: the line under the pointer is drawn at full opacity and the
 other line is dimmed. The highlight follows the pointer and is not a
@@ -654,8 +665,10 @@ channels) shares the strip's control width; an output never shows `M` alone.
 - The dB readout under the main fader has its decimal point on the fader
   track centre line for every value and has
   no unit suffix; the numeric scale is printed inside the VU element, and
-  the level marks run from its right edge to the track. The collapse button
-  sits at the right edge of the readout row.
+  the level marks run from its right edge to the track. The numeric strength
+  readouts take the secondary text colour. The dB readout sits slightly
+  brighter, partway toward the primary text colour. The collapse
+  button sits at the right edge of the readout row.
 
 ### 2.6 Pointer gestures
 
@@ -873,6 +886,8 @@ Wheel over the strip dB readout adjusts nothing.
 The readout is display only.
 A drag whose release was lost clears itself when no input arrives
 for over 400 ms and the pointer is gone from the widget.
+Hovering over a fader track brightens its cap slightly.
+The hover brightening is below the drag-lit cap colour.
 Wheel input during a stuck drag moves the cap with the wheel.
 The recovery applies to faders, the pitch slider and matrix cells.
 The horizontal scrollbar appears only when the mixer body is wider
@@ -2417,7 +2432,9 @@ The selected channel is the target for cursor-key nudges and typed values, and
 it never joins or clears the global fader group.
 
 Hovering a strip draws its 1 px silver outline and soft glow, so the click
-target is clear before the click. The outline follows the pointer and is not a
+target is clear before the click. The channel name takes the primary text
+colour while its strip is hovered. At rest the channel name takes the
+secondary text colour. The outline follows the pointer and is not a
 persistent selection. The meaningful multi-channel selection is the global
 fader group, shown by its members' cap colour.
 
