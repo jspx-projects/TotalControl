@@ -249,6 +249,18 @@ mixer group reads the normal and split input-mix record shapes and adopts both
 side levels at a split destination. The choice is stored per unit in TotalControl
 settings.
 
+The UC has no state dump and no mixer readback. Its startup comparison
+covers the device-settings group only: the input switches and reference
+levels, read strictly from the unit before any write. A failed or short
+read aborts the open. The unit's startup policy answers the group without
+publishing a question. Front-panel gain and output-level moves queued
+while TotalControl was closed are adopted into the loaded state. The UC
+options fields (clock, optical, S/PDIF, word clock) are device-owned: they
+are read at open and written back, never compared and never persisted.
+After the chosen state is applied, the group is re-read and compared; a
+remaining difference is reported as `sync_error`, and a failed re-read
+counts as an unconfirmed write.
+
 After the chosen state is applied, TotalControl requests a fresh dump and compares it
 again. A remaining difference is reported as `sync_error` in the settings
 answer and on the tray status card. TotalControl serves the unit and keeps the difference visible
@@ -326,5 +338,6 @@ belongs to an older epoch.
 | Per-unit startup policy in TCS settings | implemented |
 | Channel and FX startup group | implemented |
 | Hardware-input mixer-send startup group | implemented: normal and split record shapes; both split sides adopted |
+| UC device-settings startup group | implemented: switches and references compared; drained front-panel gains adopted; options fields device-owned |
 | TODO: split `host-settings.json` into TCS settings, tray config and GUI config | not implemented |
 | Save TCS-state on the 60-second interval, release, switch and clean shutdown | implemented |

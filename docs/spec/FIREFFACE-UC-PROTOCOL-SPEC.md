@@ -559,13 +559,19 @@ Request `0x17` is a 16-bit register:
 | 6–7 | Line output reference |
 | 8–9 | Line input reference |
 | 10–11 | Phones reference |
-| 12 | Pair-link field Link0 |
-| 13 | Pair-link field Link1 |
+| 12, 13 | Stored boolean device settings (semantics open) |
+| 14, 15 | Stored bits (semantics open) |
 
 Switch writes use mask `0xf03f`.  Reference writes use mask `0x0fc0`.
 The word is composed in full from host model state and written
 under the mask, with no preceding register read on the Windows
 path.  The device-side mask preserves the fields outside the mask.
+
+The read form is request `0x17` IN with a four-byte data stage; the
+register is the low 16 bits. Bits 0–13 are retained across a USB
+reset and a cold power cycle (verified on firmware 127). Bit 14
+reads 1 at power-on. Hosts preserve bits 12–15 read-modify-write and
+do not interpret them.
 
 Reference codes:
 
@@ -862,8 +868,10 @@ sections use.
 
 ### 11.1 State ownership
 
-The device group is read from the unit at connect: input gain, 48 V, PAD,
-Inst, reference levels, clock source and optical format.
+The device group is read from the unit at connect: 48 V, PAD, Inst and
+reference levels from `0x17` (§6), clock source and optical format from
+`0x10` (§9). Input gain has no readback; it arrives as front-panel
+events (§4.3).
 
 The mixer group is written from the host scene: matrix, pans, faders,
 mutes, loopback, output levels and output balance.  The kernel probe writes
@@ -1123,8 +1131,11 @@ init sequence does not set it.
    of bytes 0 and 1 are not decoded.
 8. The bulk endpoints on interface 0 at 1x and 2x.  `0x03` and `0x84` are
    bulk there and `INT` at 4x; the bulk role is not decoded.
-9. The `0x17` read length.  Reads in the implementation request four
-   bytes and use the low 16 bits.  No decoded host path reads `0x17`.
+9. The semantics of `0x17` bits 12–15: stored boolean device settings
+   with no decoded host meaning. No RME host path reads `0x17` on the
+   UC (the Windows driver readback dispatcher serves other models).
+   Deciding evidence: a capture in which a settings toggle moves the
+   bits, or the parameter name table for block fields 40/41.
 
 ## 12. Metering
 

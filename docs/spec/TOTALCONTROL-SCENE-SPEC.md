@@ -155,7 +155,7 @@ TCS compares TCS-state with the unit where the unit can report state.
 
 | Model | Comparison | Prompt |
 |---|---|---|
-| UC | No mixer readback. Write TCS-state, then read the device settings and the queued front-panel output levels. | None |
+| UC | No mixer readback. Compare the captured device settings (input switches and reference levels) with TCS-state. Queued front-panel gain and output-level moves are adopted. Write TCS-state. | Show the mismatch dialog when the device settings differ. |
 | UCX | Compare the decoded pre-connect dump subset with TCS-state. | Show the mismatch dialog when the subset differs. |
 
 If TCS-state is missing or invalid, TCS builds the default TCS-state before
@@ -171,8 +171,11 @@ device-owned groups in TCS-state and saves it. “Use TotalControl settings”
 writes TCS-state to the unit.
 
 The channel and FX group is implemented. The hardware-input mixer-send group
-is decoded from the same dump; its typed cell comparison is open, so the
-server does not offer it yet.
+is decoded from the same dump; its typed cell comparison is implemented.
+On the UC the compared group is the device settings (switches and
+references). The UC options fields (clock, optical, S/PDIF, word clock) are
+device-owned and never document-carried; they are read at open and written
+back without a choice.
 
 TCS does not advertise the unit until the chosen state is confirmed. A
 remaining decoded difference is reported as a synchronization warning while
@@ -185,4 +188,4 @@ TCS serves the unit.
 | TCS-state file and API | TCS | Implemented for the per-unit file, autosave and `apply_scene`. |
 | Default Control Room values | Model | The exact default assignments for each model are taken from its factory state |
 | Snapshot, layout and group libraries | TCS-state | The typed host store does not yet carry the snapshot library. TODO. |
-| Startup mismatch dialogs | TCS | The comparison, pending-dialog state and per-unit policy are not implemented. TODO. |
+| Startup mismatch dialogs | TCS | Implemented: UCX channel/FX and mixer groups, UC device-settings group, pending-dialog state and per-unit policy. |
