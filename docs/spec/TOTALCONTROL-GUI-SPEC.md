@@ -567,7 +567,8 @@ readouts keeps both values visible at every value, including when the values
 are equal or both at a range limit.
 
 Hovering a knob brightens its rim only slightly, by a blend toward the
-secondary text gray. The value arc and tick keep their functional colour
+secondary text gray. At rest the printed lines take the secondary text
+colour. The value arc and tick keep their functional colour
 and stay fully visible over the rim. With two readouts, each printed line is its
 own hover target: the line under the pointer is drawn at full opacity and the
 other line is dimmed. The highlight follows the pointer and is not a
@@ -2426,7 +2427,9 @@ The selected channel is the target for cursor-key nudges and typed values, and
 it never joins or clears the global fader group.
 
 Hovering a strip draws its 1 px silver outline and soft glow, so the click
-target is clear before the click. The outline follows the pointer and is not a
+target is clear before the click. The channel name takes the primary text
+colour while its strip is hovered. At rest the channel name takes the
+secondary text colour. The outline follows the pointer and is not a
 persistent selection. The meaningful multi-channel selection is the global
 fader group, shown by its members' cap colour.
 

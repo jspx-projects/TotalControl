@@ -1113,8 +1113,10 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             scale,
             if p.mackie_remote {
                 theme::MACKIE_NAME
-            } else {
+            } else if p.hovered {
                 theme::text_primary()
+            } else {
+                theme::text_sec()
             },
         ),
         mute_btn,
@@ -1241,8 +1243,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         p.name_custom,
         if p.mackie_remote {
             theme::MACKIE_NAME
-        } else {
+        } else if p.hovered {
             theme::text_primary()
+        } else {
+            theme::text_sec()
         },
         p.type_tag,
         p.renameable,
