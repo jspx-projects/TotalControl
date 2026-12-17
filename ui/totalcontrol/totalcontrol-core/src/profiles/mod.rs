@@ -5,18 +5,33 @@
 //! mocks build their channels from it, so they cannot drift apart.
 
 pub mod babyface_classic;
+pub mod babyface_pro;
+pub mod babyface_pro_fx;
+pub mod digiface_usb;
 pub mod uc;
 pub mod ucx;
+pub mod ucx_ii;
+pub mod ufx;
+pub mod ufx_ii;
 
 use crate::profile::{DeviceProfile, ProfileId};
 
 /// The compiled profile table. One entry per supported `(model, transport)`.
-pub const ALL: [&DeviceProfile; 5] = [
+/// The Babyface Pro, Babyface Pro FX, UFX, UFX II, UCX II and Digiface USB
+/// entries are experimental: no kernel driver or hardware backend serves
+/// them yet, and selection reaches them only through the mock simulation.
+pub const ALL: [&DeviceProfile; 11] = [
     &uc::PC,
     &uc::AP,
     &ucx::IF0,
     &ucx::IF5,
     &babyface_classic::PROFILE,
+    &babyface_pro::PROFILE,
+    &babyface_pro_fx::PROFILE,
+    &ufx::PROFILE,
+    &ufx_ii::PROFILE,
+    &ucx_ii::PROFILE,
+    &digiface_usb::PROFILE,
 ];
 
 pub fn profile(id: ProfileId) -> &'static DeviceProfile {
@@ -26,6 +41,12 @@ pub fn profile(id: ProfileId) -> &'static DeviceProfile {
         ProfileId::UcxIf0 => &ucx::IF0,
         ProfileId::UcxIf5 => &ucx::IF5,
         ProfileId::BabyfaceClassic => &babyface_classic::PROFILE,
+        ProfileId::BabyfacePro => &babyface_pro::PROFILE,
+        ProfileId::BabyfaceProFx => &babyface_pro_fx::PROFILE,
+        ProfileId::Ufx => &ufx::PROFILE,
+        ProfileId::UfxIi => &ufx_ii::PROFILE,
+        ProfileId::UcxIi => &ucx_ii::PROFILE,
+        ProfileId::DigifaceUsb => &digiface_usb::PROFILE,
     }
 }
 

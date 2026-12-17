@@ -19,7 +19,7 @@ protocol specifications.
 
 | Term | Meaning |
 |---|---|
-| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`). A scene is compatible by model. |
+| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`, `babyface_pro`, `babyface_pro_fx`, `ufx`, `ufx_ii`, `ucx_ii`, `digiface_usb`). A scene is compatible by model. |
 | Transport | The USB transport the driver reports for the connection: interrupt or isochronous. |
 | Profile | The complete declarative description of one `(model, transport)` connection. |
 | Profile id | The stable identifier of a profile. |
@@ -42,12 +42,32 @@ the code. It contains one entry per supported profile.
 | `ucx_if0` | `ucx` | isochronous | Fireface UCX | 2 | production |
 | `ucx_if5` | `ucx` | interrupt | Fireface UCX, IF5 | 2 | production |
 | `babyface_classic` | `babyface_classic` | isochronous | Babyface-classic | 1 | experimental |
+| `babyface_pro` | `babyface_pro` | isochronous | Babyface Pro | 1 | experimental |
+| `babyface_pro_fx` | `babyface_pro_fx` | isochronous | Babyface Pro FX | 1 | experimental |
+| `ufx` | `ufx` | isochronous | Fireface UFX | 2 | experimental |
+| `ufx_ii` | `ufx_ii` | isochronous | Fireface UFX II | 2 | experimental |
+| `ucx_ii` | `ucx_ii` | isochronous | Fireface UCX II | 2 | experimental |
+| `digiface_usb` | `digiface_usb` | isochronous | Digiface USB | 0 | experimental |
 
 The MIDI ports column is the count of logical MIDI ports, one DIN in/out
 pair each; the device protocol specifications own the wire detail.
 
 Babyface-classic support is experimental. Its profile covers the implemented
 control surface; the application labels the device as experimental.
+
+The Babyface Pro, Babyface Pro FX, UFX, UFX II, UCX II and Digiface USB
+profiles are experimental. No kernel driver binds these models yet. No
+hardware backend serves them yet. The profile table carries their topology
+only. The mock simulation selects them. Hardware selection reaches them
+when a driver and a backend land.
+
+The new-model profiles carry decoded 1x channel counts.
+Their factory channel names are provisional.
+Their operation sets are provisional.
+Their preamp ranges are provisional.
+Their meter layouts are none.
+The capability-mask decode decides the operation sets.
+A name-table extraction decides the factory names.
 
 The profile table covers devices controlled through the hwdep vendor interface.
 Profile selection requires the hwdep node.
@@ -120,6 +140,9 @@ model's protocol specification owns the read path and the evidence.
 Each profile carries a `record_arm` capability stating whether the unit
 accepts record-enable writes on every family. The UCX profile carries
 `record_arm: true`; the UC and Babyface Classic profiles carry `false`.
+The UFX, UFX II and UCX II profiles carry `true`. The Babyface Pro,
+Babyface Pro FX and Digiface USB profiles carry `false`. The new-model
+values are provisional. The capability-mask decode decides them.
 Record arm is distinct from DURec storage, which the UC and
 first-generation UCX both lack.
 
@@ -137,6 +160,14 @@ The profile owns the product id interpretation for its model.
 The UCX profile maps to product 6.
 The UC profile maps to product 3.
 The Babyface-classic profile maps to product 5.
+The Babyface Pro profile maps to product 0x1b.
+The Babyface Pro FX profile maps to product 0x2b.
+The UFX profile maps to product 0x04.
+The UFX II profile maps to product 0x1f.
+The UCX II profile maps to product 0x25.
+The Digiface USB profile maps to product 0x20.
+The new-model mappings carry no version-word source yet.
+The default-current rule applies to them.
 An unmapped model name maps to product 0.
 Product 0 takes the current generation on every version word.
 

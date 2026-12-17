@@ -1,0 +1,66 @@
+//! Fireface UFX II device profile (TotalMix FX product 0x1f).
+//!
+//! Topology counts are decoded from the TotalMix FX 2.1 binary
+//! (30/30/30 at 1x, the same count row as the UFX). The settings class
+//! differs from the UFX: this product uses the packed-flush class
+//! shared with the UFX+ and UFX III, not the UCX class. Channel
+//! structure and names are taken over from the UFX port layout and are
+//! provisional. Operations are the UCX sibling set, provisional until
+//! the per-product capability-mask bits are differential-decoded. No
+//! kernel driver or hardware backend exists yet; this profile is
+//! reachable through the mock simulation only.
+
+use crate::profile::{
+    DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId, Requirements, RoutingMode,
+};
+
+use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS, PREAMPS};
+
+const METERS: MeterSpec = MeterSpec {
+    layout: MeterLayout::None,
+    hardware: false,
+    playback: false,
+};
+
+const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
+
+const REQUIRES: Requirements = Requirements {
+    min_inputs: 30,
+    min_outputs: 30,
+    min_playback: 30,
+    meter_len: None,
+};
+
+pub const PROFILE: DeviceProfile = DeviceProfile {
+    id: ProfileId::UfxIi,
+    model_name: "Fireface UFX II",
+    channels: &super::ufx::CHANNELS,
+    routing: RoutingMode::Cell,
+    input_ops: INPUT_OPS,
+    playback_ops: PLAYBACK_OPS,
+    output_ops: OUTPUT_OPS,
+    globals: GLOBALS,
+    clock_sources: &["Internal", "AES", "ADAT 1", "ADAT 2", "Word Clock"],
+    preamps: PREAMPS,
+    meters: METERS,
+    layout: LAYOUT,
+    device_layout: None,
+    main_display_pairs: None,
+    requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
+    phase_without_eq: false,
+    channel_width: true,
+    dsp: true,
+    record_arm: true,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::PROFILE;
+
+    #[test]
+    fn shares_the_ufx_topology_counts() {
+        assert_eq!(PROFILE.input_count(), 30);
+        assert_eq!(PROFILE.output_pair_count(), 15);
+    }
+}

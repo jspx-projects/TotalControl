@@ -1,0 +1,67 @@
+//! Babyface Pro FX device profile (TotalMix FX product 0x2b).
+//!
+//! Topology counts are decoded from the TotalMix FX 2.1 binary
+//! (12/12/12 at 1x, the same count row as the Babyface Pro). The
+//! settings class is the USBH19 class, not the UC/Babyface-Pro class.
+//! The channel table is taken over from the Babyface Pro and is
+//! provisional. Operations are the UCX sibling set (this model has a
+//! DSP effects section), provisional until the per-product
+//! capability-mask bits are differential-decoded. No kernel driver or
+//! hardware backend exists yet; this profile is reachable through the
+//! mock simulation only.
+
+use crate::profile::{
+    DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, ProfileId, Requirements, RoutingMode,
+};
+
+use super::babyface_pro::PREAMPS as PRO_PREAMPS;
+use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+
+const METERS: MeterSpec = MeterSpec {
+    layout: MeterLayout::None,
+    hardware: false,
+    playback: false,
+};
+
+const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
+
+const REQUIRES: Requirements = Requirements {
+    min_inputs: 12,
+    min_outputs: 12,
+    min_playback: 12,
+    meter_len: None,
+};
+
+pub const PROFILE: DeviceProfile = DeviceProfile {
+    id: ProfileId::BabyfaceProFx,
+    model_name: "Babyface Pro FX",
+    channels: &super::babyface_pro::CHANNELS,
+    routing: RoutingMode::Cell,
+    input_ops: INPUT_OPS,
+    playback_ops: PLAYBACK_OPS,
+    output_ops: OUTPUT_OPS,
+    globals: GLOBALS,
+    clock_sources: &["Internal", "ADAT In", "SPDIF In"],
+    preamps: PRO_PREAMPS,
+    meters: METERS,
+    layout: LAYOUT,
+    device_layout: None,
+    main_display_pairs: None,
+    requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
+    phase_without_eq: false,
+    channel_width: true,
+    dsp: true,
+    record_arm: false,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::PROFILE;
+
+    #[test]
+    fn shares_the_babyface_pro_topology_counts() {
+        assert_eq!(PROFILE.input_count(), 12);
+        assert_eq!(PROFILE.output_pair_count(), 6);
+    }
+}

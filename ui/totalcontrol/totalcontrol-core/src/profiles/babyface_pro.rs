@@ -1,0 +1,210 @@
+//! Babyface Pro device profile (TotalMix FX product 0x1b).
+//!
+//! Topology counts are decoded from the TotalMix FX 2.1 binary
+//! (12 inputs / 12 playback / 12 outputs at 1x). The settings class is
+//! the shared UC/Babyface-classic class. Channel names and types follow
+//! the upstream Babyface Pro FS topology (AN 1/2 mic, IN 3/4 instrument).
+//! Operations are provisional: the per-product capability-mask bits
+//! (`FUN_14005d3d0`) are not yet differential-decoded for this product.
+//! No kernel driver or hardware backend exists yet; this profile is
+//! reachable through the mock simulation only.
+
+use crate::channel::ChannelType;
+use crate::profile::{
+    ChannelTable, DeviceProfile, GlobalControl, GlobalSet, LayoutSpec, MeterLayout, MeterSpec,
+    Operation, OperationSet, PreampSpec, ProfileId, ReadPolicy, Requirements, RoutingMode,
+};
+
+pub const CHANNELS: ChannelTable = crate::channel_table! {
+    inputs: [
+        ("AN 1", Mic),
+        ("AN 2", Mic),
+        ("IN 3", Instrument),
+        ("IN 4", Instrument),
+        ("AS 1", ADAT),
+        ("AS 2", ADAT),
+        ("ADAT 3", ADAT),
+        ("ADAT 4", ADAT),
+        ("ADAT 5", ADAT),
+        ("ADAT 6", ADAT),
+        ("ADAT 7", ADAT),
+        ("ADAT 8", ADAT),
+    ],
+    outputs: [
+        ("AN 1", "AN 2"),
+        ("PH 3", "PH 4"),
+        ("AS 1", "AS 2"),
+        ("ADAT 3", "ADAT 4"),
+        ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
+    ],
+    playback: [
+        ("AN 1", "AN 2"),
+        ("PH 3", "PH 4"),
+        ("AS 1", "AS 2"),
+        ("ADAT 3", "ADAT 4"),
+        ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
+    ],
+    order: &[0, 1, 2, 3, 4, 5],
+};
+
+const INPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Trim,
+        Operation::Name,
+        Operation::Eq,
+        Operation::LowCut,
+        Operation::Gain,
+        Operation::Phantom,
+        Operation::Pad,
+        Operation::Instrument,
+    ],
+    &[Operation::Gain],
+);
+
+const PLAYBACK_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Send,
+        Operation::Pan,
+        Operation::Mute,
+        Operation::Solo,
+        Operation::Trim,
+        Operation::Name,
+    ],
+    &[],
+);
+
+const OUTPUT_OPS: OperationSet = OperationSet::new(
+    &[
+        Operation::Volume,
+        Operation::Balance,
+        Operation::Mute,
+        Operation::Name,
+        Operation::Eq,
+        Operation::LowCut,
+    ],
+    &[Operation::Volume],
+);
+
+const GLOBALS: GlobalSet = GlobalSet::new(
+    &[GlobalControl::ClockSource, GlobalControl::SampleRate],
+    &[],
+);
+
+/// Provisional preamp ranges, sibling-derived from the Babyface-classic
+/// and UC rows. The binary mask decode does not carry gain ranges; the
+/// upstream Babyface Pro driver reports its own ranges. Verify against
+/// the mask decode or a capture before any hardware backend uses these.
+pub(crate) const PREAMPS: &[PreampSpec] = &[
+    PreampSpec {
+        input: 0,
+        gain_min: 0.0,
+        gain_max: 65.0,
+        gain_step: 1.0,
+        phantom: true,
+        pad: true,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Host,
+    },
+    PreampSpec {
+        input: 1,
+        gain_min: 0.0,
+        gain_max: 65.0,
+        gain_step: 1.0,
+        phantom: true,
+        pad: true,
+        instrument: false,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Host,
+    },
+    PreampSpec {
+        input: 2,
+        gain_min: 0.0,
+        gain_max: 18.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Host,
+    },
+    PreampSpec {
+        input: 3,
+        gain_min: 0.0,
+        gain_max: 18.0,
+        gain_step: 0.5,
+        phantom: false,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: false,
+        read: ReadPolicy::Host,
+    },
+];
+
+const METERS: MeterSpec = MeterSpec {
+    layout: MeterLayout::None,
+    hardware: false,
+    playback: false,
+};
+
+const LAYOUT: LayoutSpec = LayoutSpec { template: "no-fx" };
+
+const REQUIRES: Requirements = Requirements {
+    min_inputs: 12,
+    min_outputs: 12,
+    min_playback: 12,
+    meter_len: None,
+};
+
+pub const PROFILE: DeviceProfile = DeviceProfile {
+    id: ProfileId::BabyfacePro,
+    model_name: "Babyface Pro",
+    channels: &CHANNELS,
+    routing: RoutingMode::Cell,
+    input_ops: INPUT_OPS,
+    playback_ops: PLAYBACK_OPS,
+    output_ops: OUTPUT_OPS,
+    globals: GLOBALS,
+    clock_sources: &["Internal", "ADAT In", "SPDIF In"],
+    preamps: PREAMPS,
+    meters: METERS,
+    layout: LAYOUT,
+    device_layout: None,
+    main_display_pairs: None,
+    requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
+    phase_without_eq: false,
+    channel_width: false,
+    dsp: false,
+    record_arm: false,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::CHANNELS;
+    use crate::channel::ChannelType;
+
+    #[test]
+    fn topology_is_twelve_by_twelve_by_twelve() {
+        assert_eq!(CHANNELS.input_count(), 12);
+        assert_eq!(CHANNELS.output_pair_count(), 6);
+        assert_eq!(CHANNELS.playback_pairs.len(), 6);
+    }
+
+    #[test]
+    fn inputs_3_and_4_are_instrument_inputs() {
+        assert_eq!(CHANNELS.inputs[0].channel_type, ChannelType::Mic);
+        assert_eq!(CHANNELS.inputs[2].channel_type, ChannelType::Instrument);
+        assert_eq!(CHANNELS.inputs[3].channel_type, ChannelType::Instrument);
+    }
+}

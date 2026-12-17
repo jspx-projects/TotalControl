@@ -1,0 +1,148 @@
+//! Fireface UCX II device profile (TotalMix FX product 0x25).
+//!
+//! Topology counts are decoded from the TotalMix FX 2.1 binary
+//! (20/20/20 at 1x). The settings class is the USBH19 class, not the
+//! UCX class. Channel structure by port: 8 analog inputs (2 mic/line
+//! preamps, 6 line), SPDIF coax pair, AES pair, one ADAT port of 8;
+//! outputs are 6 rear line outs, phones (analog 7/8), SPDIF, AES and
+//! ADAT. Channel names follow that port structure and the UCX naming
+//! scheme (the optical pair is AS 1/2); factory name strings are not
+//! extracted in the decode corpus yet. Operations are the UCX sibling
+//! set, provisional until the per-product capability-mask bits are
+//! differential-decoded. No kernel driver or hardware backend exists
+//! yet; this profile is reachable through the mock simulation only.
+
+use crate::profile::{
+    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,
+    ReadPolicy, Requirements, RoutingMode,
+};
+
+use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+
+pub const CHANNELS: ChannelTable = crate::channel_table! {
+    inputs: [
+        ("AN 1", Mic),
+        ("AN 2", Mic),
+        ("AN 3", Line),
+        ("AN 4", Line),
+        ("AN 5", Line),
+        ("AN 6", Line),
+        ("AN 7", Line),
+        ("AN 8", Line),
+        ("SPDIF L", SPDIF),
+        ("SPDIF R", SPDIF),
+        ("AES L", SPDIF),
+        ("AES R", SPDIF),
+        ("AS 1", ADAT),
+        ("AS 2", ADAT),
+        ("ADAT 3", ADAT),
+        ("ADAT 4", ADAT),
+        ("ADAT 5", ADAT),
+        ("ADAT 6", ADAT),
+        ("ADAT 7", ADAT),
+        ("ADAT 8", ADAT),
+    ],
+    outputs: [
+        ("AN 1", "AN 2"),
+        ("AN 3", "AN 4"),
+        ("AN 5", "AN 6"),
+        ("PH 7", "PH 8"),
+        ("SPDIF L", "SPDIF R"),
+        ("AES L", "AES R"),
+        ("AS 1", "AS 2"),
+        ("ADAT 3", "ADAT 4"),
+        ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
+    ],
+    playback: [
+        ("AN 1", "AN 2"),
+        ("AN 3", "AN 4"),
+        ("AN 5", "AN 6"),
+        ("PH 7", "PH 8"),
+        ("SPDIF L", "SPDIF R"),
+        ("AES L", "AES R"),
+        ("AS 1", "AS 2"),
+        ("ADAT 3", "ADAT 4"),
+        ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
+    ],
+    order: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+};
+
+/// Provisional preamp rows for the two mic/line inputs.
+const PREAMPS: &[PreampSpec] = &[
+    PreampSpec {
+        input: 0,
+        gain_min: 0.0,
+        gain_max: 65.0,
+        gain_step: 1.0,
+        phantom: true,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+    PreampSpec {
+        input: 1,
+        gain_min: 0.0,
+        gain_max: 65.0,
+        gain_step: 1.0,
+        phantom: true,
+        pad: false,
+        instrument: true,
+        level: false,
+        autoset: true,
+        read: ReadPolicy::Device,
+    },
+];
+
+const METERS: MeterSpec = MeterSpec {
+    layout: MeterLayout::None,
+    hardware: false,
+    playback: false,
+};
+
+const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
+
+const REQUIRES: Requirements = Requirements {
+    min_inputs: 20,
+    min_outputs: 20,
+    min_playback: 20,
+    meter_len: None,
+};
+
+pub const PROFILE: DeviceProfile = DeviceProfile {
+    id: ProfileId::UcxIi,
+    model_name: "Fireface UCX II",
+    channels: &CHANNELS,
+    routing: RoutingMode::Cell,
+    input_ops: INPUT_OPS,
+    playback_ops: PLAYBACK_OPS,
+    output_ops: OUTPUT_OPS,
+    globals: GLOBALS,
+    clock_sources: &["Internal", "SPDIF Coaxial", "AES", "Optical", "Word Clock"],
+    preamps: PREAMPS,
+    meters: METERS,
+    layout: LAYOUT,
+    device_layout: None,
+    main_display_pairs: None,
+    requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
+    phase_without_eq: false,
+    channel_width: true,
+    dsp: true,
+    record_arm: true,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::CHANNELS;
+
+    #[test]
+    fn topology_is_twenty_by_twenty_by_twenty() {
+        assert_eq!(CHANNELS.input_count(), 20);
+        assert_eq!(CHANNELS.output_pair_count(), 10);
+        assert_eq!(CHANNELS.playback_pairs.len(), 10);
+    }
+}

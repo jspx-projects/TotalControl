@@ -687,6 +687,12 @@ impl Device {
         let device = match model.unwrap_or("ucx") {
             "ucx" => MockDevice::open_ucx(),
             "uc" => MockDevice::open_uc(),
+            "babyface_pro" => MockDevice::open_babyface_pro(),
+            "babyface_pro_fx" => MockDevice::open_babyface_pro_fx(),
+            "ufx" => MockDevice::open_ufx(),
+            "ufx_ii" => MockDevice::open_ufx_ii(),
+            "ucx_ii" => MockDevice::open_ucx_ii(),
+            "digiface_usb" => MockDevice::open_digiface_usb(),
             other => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

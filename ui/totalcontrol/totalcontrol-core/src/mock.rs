@@ -18,8 +18,14 @@ use crate::channel::*;
 use crate::device::{DeviceSettings, RmeDevice};
 use crate::error::Error;
 use crate::profiles::babyface_classic::PROFILE as CLASSIC_PROFILE;
+use crate::profiles::babyface_pro::PROFILE as BFPRO_PROFILE;
+use crate::profiles::babyface_pro_fx::PROFILE as BFPROFX_PROFILE;
+use crate::profiles::digiface_usb::PROFILE as DIGIFACE_PROFILE;
 use crate::profiles::uc::PC as UC_PROFILE;
 use crate::profiles::ucx::IF0 as UCX_PROFILE;
+use crate::profiles::ucx_ii::PROFILE as UCXII_PROFILE;
+use crate::profiles::ufx::PROFILE as UFX_PROFILE;
+use crate::profiles::ufx_ii::PROFILE as UFXII_PROFILE;
 use crate::scene::Scene;
 
 // ── Main struct ─────────────────────────────────────────────────
@@ -153,6 +159,36 @@ impl MockDevice {
     /// The Babyface-classic simulation.
     pub fn open_babyface_classic() -> Result<Self, Error> {
         Self::open_with(&CLASSIC_PROFILE)
+    }
+
+    /// The Babyface Pro simulation (experimental profile).
+    pub fn open_babyface_pro() -> Result<Self, Error> {
+        Self::open_with(&BFPRO_PROFILE)
+    }
+
+    /// The Babyface Pro FX simulation (experimental profile).
+    pub fn open_babyface_pro_fx() -> Result<Self, Error> {
+        Self::open_with(&BFPROFX_PROFILE)
+    }
+
+    /// The Fireface UFX simulation (experimental profile).
+    pub fn open_ufx() -> Result<Self, Error> {
+        Self::open_with(&UFX_PROFILE)
+    }
+
+    /// The Fireface UFX II simulation (experimental profile).
+    pub fn open_ufx_ii() -> Result<Self, Error> {
+        Self::open_with(&UFXII_PROFILE)
+    }
+
+    /// The Fireface UCX II simulation (experimental profile).
+    pub fn open_ucx_ii() -> Result<Self, Error> {
+        Self::open_with(&UCXII_PROFILE)
+    }
+
+    /// The Digiface USB simulation (experimental profile).
+    pub fn open_digiface_usb() -> Result<Self, Error> {
+        Self::open_with(&DIGIFACE_PROFILE)
     }
 
     pub(crate) fn open_with(

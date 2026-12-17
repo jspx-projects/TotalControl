@@ -272,15 +272,27 @@ pub enum ProfileId {
     UcxIf0,
     UcxIf5,
     BabyfaceClassic,
+    BabyfacePro,
+    BabyfaceProFx,
+    Ufx,
+    UfxIi,
+    UcxIi,
+    DigifaceUsb,
 }
 
 impl ProfileId {
-    pub const ALL: [ProfileId; 5] = [
+    pub const ALL: [ProfileId; 11] = [
         ProfileId::UcPc,
         ProfileId::UcAp,
         ProfileId::UcxIf0,
         ProfileId::UcxIf5,
         ProfileId::BabyfaceClassic,
+        ProfileId::BabyfacePro,
+        ProfileId::BabyfaceProFx,
+        ProfileId::Ufx,
+        ProfileId::UfxIi,
+        ProfileId::UcxIi,
+        ProfileId::DigifaceUsb,
     ];
 
     pub fn label(self) -> &'static str {
@@ -290,6 +302,12 @@ impl ProfileId {
             ProfileId::UcxIf0 => "ucx_if0",
             ProfileId::UcxIf5 => "ucx_if5",
             ProfileId::BabyfaceClassic => "babyface_classic",
+            ProfileId::BabyfacePro => "babyface_pro",
+            ProfileId::BabyfaceProFx => "babyface_pro_fx",
+            ProfileId::Ufx => "ufx",
+            ProfileId::UfxIi => "ufx_ii",
+            ProfileId::UcxIi => "ucx_ii",
+            ProfileId::DigifaceUsb => "digiface_usb",
         }
     }
 }
