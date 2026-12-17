@@ -890,7 +890,11 @@ pub fn master_toggle(
             return armed_outline_toggle(false, true, active_color)(theme, status);
         }
         if has_members {
-            return outline_toggle(true, active_color)(theme, status);
+            // The lit letter and edge sit a little above the plain
+            // outline colour, lightened toward white.
+            const MASTER_BRIGHTEN: f32 = 0.10;
+            let bright = blend(active_color, Color::WHITE, MASTER_BRIGHTEN);
+            return outline_toggle(true, bright)(theme, status);
         }
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let pressed = matches!(status, button::Status::Pressed);

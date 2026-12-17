@@ -122,7 +122,8 @@ group leaves `F` off.
 The three masters are switches in the colour of the channel control they
 stand for — mute blue, solo yellow, fader-group colour. They are outline
 switches like the Stereo switch, with no fill. While the set acts the
-outline and label take that colour at full brightness. While engaged with
+outline and label take that colour lightened a little toward white. While
+engaged with
 an empty set (`M`, `S`) or while no group exists (`F`) the outline is
 dimmed in that hue. While suspended (`M`, `S`) the face is the dim tint
 with the pause mark, dimmer than the bright outline. They use the normal
