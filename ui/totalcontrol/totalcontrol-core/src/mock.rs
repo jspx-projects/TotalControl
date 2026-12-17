@@ -74,6 +74,10 @@ pub struct MockDevice {
     /// (`settings.pitch_percent`). `write_pitch_clock` moves this without
     /// touching the saved setting, mirroring the Fireface backend.
     clock_pitch: f32,
+    /// Front-panel moves queued while the host was away, as the real
+    /// backend's event drain reports them. Only `simulate_*` writes here.
+    drained_gains: std::collections::HashMap<usize, u32>,
+    drained_volumes: std::collections::HashMap<usize, f32>,
 }
 
 impl MockDevice {
@@ -341,6 +345,8 @@ impl MockDevice {
             main_coefficients: std::collections::HashMap::new(),
             soloed_at: std::collections::HashSet::new(),
             clock_pitch: 0.0,
+            drained_gains: std::collections::HashMap::new(),
+            drained_volumes: std::collections::HashMap::new(),
         })
     }
     /// Point this mock at the class-compliant personality's feature set, or
@@ -353,6 +359,61 @@ impl MockDevice {
     /// comment.
     pub fn set_connected(&mut self, on: bool) {
         self.connected = on;
+    }
+
+    /// Queue a front-panel gain move as the real backend's drain would
+    /// report it (the move also lands on the model, as an event does).
+    pub fn simulate_drained_gain(&mut self, idx: usize, gain: u32) {
+        self.drained_gains.insert(idx, gain);
+        if let Some(input) = self.inputs.get_mut(idx) {
+            input.gain = Some(gain);
+        }
+    }
+
+    /// Queue a front-panel output-level move, as above.
+    pub fn simulate_drained_volume(&mut self, idx: usize, volume: f32) {
+        self.drained_volumes.insert(idx, volume);
+        if let Some(output) = self.outputs.get_mut(idx) {
+            output.volume = volume;
+        }
+    }
+
+    /// The readable device-settings snapshot: settings and switches from
+    /// the model, gains and volumes only where a front-panel move was
+    /// simulated as drained. Mirrors the UC branch of the real backend.
+    pub fn readable_state(&self) -> crate::fireface::device::ReadableState {
+        let mut input_gain: Vec<(usize, u32)> =
+            self.drained_gains.iter().map(|(&i, &g)| (i, g)).collect();
+        input_gain.sort_unstable_by_key(|(i, _)| *i);
+        let mut output_volume: Vec<(usize, f32)> =
+            self.drained_volumes.iter().map(|(&i, &v)| (i, v)).collect();
+        output_volume.sort_unstable_by_key(|(i, _)| *i);
+        crate::fireface::device::ReadableState {
+            ucx: !self.is_uc(),
+            clock_source: self.settings.clock_source.clone(),
+            optical_out_spdif: self.settings.optical_out_spdif,
+            spdif_professional: self.settings.spdif_professional,
+            word_clock_termination: self.settings.word_clock_termination,
+            word_clock_single_speed: self.settings.word_clock_single_speed,
+            line_out_ref: self.settings.line_out_ref,
+            line_in_ref: self.settings.line_in_ref,
+            phones_ref: self.settings.phones_ref,
+            phantom: [
+                self.inputs.first().map(|i| i.phantom).unwrap_or(false),
+                self.inputs.get(1).map(|i| i.phantom).unwrap_or(false),
+            ],
+            pad: [
+                self.inputs.get(2).map(|i| i.pad).unwrap_or(false),
+                self.inputs.get(3).map(|i| i.pad).unwrap_or(false),
+            ],
+            instrument: [
+                self.inputs.get(2).map(|i| i.instrument).unwrap_or(false),
+                self.inputs.get(3).map(|i| i.instrument).unwrap_or(false),
+            ],
+            input_gain,
+            output_volume,
+            ..Default::default()
+        }
     }
 
     fn update_meters(&mut self) {
@@ -1236,7 +1297,9 @@ impl RmeDevice for MockDevice {
             .inputs
             .get_mut(idx)
             .ok_or_else(|| Error::InvalidChannel(format!("Input {}", idx)))?;
-        if inp.channel_type != ChannelType::Mic {
+        // Mic inputs carry the model pad field; the UC instrument
+        // inputs 3/4 have a real pad switch per their profile.
+        if inp.channel_type != ChannelType::Mic && !inp.has_pad {
             return Err(Error::InvalidChannel(format!(
                 "Input {} has no pad switch",
                 idx
@@ -1925,6 +1988,15 @@ impl RmeDevice for MockDevice {
         }
         self.settings.clock_source = source.to_string();
         Ok(())
+    }
+
+    fn readable_uc_device_settings(
+        &mut self,
+    ) -> Result<Option<crate::fireface::device::ReadableState>, Error> {
+        if self.is_ucx() {
+            return Ok(None);
+        }
+        Ok(Some(self.readable_state()))
     }
 
     fn capture_scene(&self) -> Scene {

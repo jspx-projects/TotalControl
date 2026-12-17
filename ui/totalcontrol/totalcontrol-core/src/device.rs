@@ -2357,6 +2357,17 @@ pub trait RmeDevice {
     /// Read the full hardware state into a [`Scene`].
     fn capture_scene(&self) -> Scene;
 
+    /// Re-read the UC device-settings group (`0x10` options plus the
+    /// `0x17` switches/references) as a readable snapshot. Backends
+    /// without that readback return `None`. A failed or short read is
+    /// an error; callers must not compare from partial settings.
+    fn readable_uc_device_settings(
+        &mut self,
+    ) -> Result<Option<crate::fireface::device::ReadableState>, Error> {
+        let _ = self;
+        Ok(None)
+    }
+
     /// Apply a previously captured [`Scene`] to the hardware.
     fn apply_scene(&mut self, scene: &Scene) -> Result<(), Error>;
 
