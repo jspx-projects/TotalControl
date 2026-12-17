@@ -4,8 +4,10 @@
 //! (32 inputs / 34 playback / 34 outputs at 1x). The settings class is
 //! the MADIface class. Channel structure by port: four optical ports
 //! of 8 ADAT channels each, plus one analog phones pair as the last
-//! output pair. Channel names follow that port structure and are
-//! provisional. Operations are a minimal provisional set (no preamps,
+//! output pair. Channel names are the TotalMix FX factory display
+//! names (branch B of `FUN_14005e140`, generated ADAT 1..32 array at
+//! `0x1401b2870` plus PH L/R). Operations are a minimal provisional
+//! set (no preamps,
 //! no DSP section); the per-product capability-mask bits are not yet
 //! differential-decoded. Audio streams through the mainline USB audio
 //! driver; the control interface is a separate future driver. No
@@ -41,7 +43,7 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
             ("ADAT 13", "ADAT 14"), ("ADAT 15", "ADAT 16"), ("ADAT 17", "ADAT 18"),
             ("ADAT 19", "ADAT 20"), ("ADAT 21", "ADAT 22"), ("ADAT 23", "ADAT 24"),
             ("ADAT 25", "ADAT 26"), ("ADAT 27", "ADAT 28"), ("ADAT 29", "ADAT 30"),
-            ("ADAT 31", "ADAT 32"), ("PH 33", "PH 34"),
+            ("ADAT 31", "ADAT 32"), ("PH L", "PH R"),
         ]
     ),
     playback: (
@@ -51,7 +53,7 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
             ("ADAT 13", "ADAT 14"), ("ADAT 15", "ADAT 16"), ("ADAT 17", "ADAT 18"),
             ("ADAT 19", "ADAT 20"), ("ADAT 21", "ADAT 22"), ("ADAT 23", "ADAT 24"),
             ("ADAT 25", "ADAT 26"), ("ADAT 27", "ADAT 28"), ("ADAT 29", "ADAT 30"),
-            ("ADAT 31", "ADAT 32"), ("PH 33", "PH 34"),
+            ("ADAT 31", "ADAT 32"), ("PH L", "PH R"),
         ]
     ),
     order: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
@@ -85,8 +87,15 @@ const PLAYBACK_OPS: OperationSet = OperationSet::new(
     &[],
 );
 
+/// The output mask is bit 19 only (`0x80000`, field 12), the Loopback
+/// field bit of the UC/UCX outputs.
 const OUTPUT_OPS: OperationSet = OperationSet::new(
-    &[Operation::Volume, Operation::Mute, Operation::Name],
+    &[
+        Operation::Volume,
+        Operation::Mute,
+        Operation::Name,
+        Operation::Loopback,
+    ],
     &[Operation::Volume],
 );
 

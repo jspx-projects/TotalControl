@@ -4,10 +4,10 @@
 //! (20/20/20 at 1x). The settings class is the USBH19 class, not the
 //! UCX class. Channel structure by port: 8 analog inputs (2 mic/line
 //! preamps, 6 line), SPDIF coax pair, AES pair, one ADAT port of 8;
-//! outputs are 6 rear line outs, phones (analog 7/8), SPDIF, AES and
-//! ADAT. Channel names follow that port structure and the UCX naming
-//! scheme (the optical pair is AS 1/2); factory name strings are not
-//! extracted in the decode corpus yet. Operations are the UCX sibling
+//! outputs are 6 rear line outs, phones L/R, SPDIF, AES and ADAT.
+//! Channel names are the TotalMix FX factory display names (branch B
+//! of `FUN_14005e140`, asm-verified tables `0x140199460` input /
+//! `0x1401a8b60` output). Operations are the UCX sibling
 //! set, provisional until the per-product capability-mask bits are
 //! differential-decoded. No kernel driver or hardware backend exists
 //! yet; this profile is reachable through the mock simulation only.
@@ -21,20 +21,20 @@ use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
 
 pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
-        ("AN 1", Mic),
-        ("AN 2", Mic),
-        ("AN 3", Line),
-        ("AN 4", Line),
-        ("AN 5", Line),
-        ("AN 6", Line),
-        ("AN 7", Line),
-        ("AN 8", Line),
+        ("Analog 1", Mic),
+        ("Analog 2", Mic),
+        ("Analog 3", Line),
+        ("Analog 4", Line),
+        ("Analog 5", Line),
+        ("Analog 6", Line),
+        ("Analog 7", Line),
+        ("Analog 8", Line),
         ("SPDIF L", SPDIF),
         ("SPDIF R", SPDIF),
         ("AES L", SPDIF),
         ("AES R", SPDIF),
-        ("AS 1", ADAT),
-        ("AS 2", ADAT),
+        ("ADAT 1", ADAT),
+        ("ADAT 2", ADAT),
         ("ADAT 3", ADAT),
         ("ADAT 4", ADAT),
         ("ADAT 5", ADAT),
@@ -43,25 +43,25 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
         ("ADAT 8", ADAT),
     ],
     outputs: [
-        ("AN 1", "AN 2"),
-        ("AN 3", "AN 4"),
-        ("AN 5", "AN 6"),
-        ("PH 7", "PH 8"),
+        ("Analog 1", "Analog 2"),
+        ("Analog 3", "Analog 4"),
+        ("Analog 5", "Analog 6"),
+        ("Phones L", "Phones R"),
         ("SPDIF L", "SPDIF R"),
         ("AES L", "AES R"),
-        ("AS 1", "AS 2"),
+        ("ADAT 1", "ADAT 2"),
         ("ADAT 3", "ADAT 4"),
         ("ADAT 5", "ADAT 6"),
         ("ADAT 7", "ADAT 8"),
     ],
     playback: [
-        ("AN 1", "AN 2"),
-        ("AN 3", "AN 4"),
-        ("AN 5", "AN 6"),
-        ("PH 7", "PH 8"),
+        ("Analog 1", "Analog 2"),
+        ("Analog 3", "Analog 4"),
+        ("Analog 5", "Analog 6"),
+        ("Phones L", "Phones R"),
         ("SPDIF L", "SPDIF R"),
         ("AES L", "AES R"),
-        ("AS 1", "AS 2"),
+        ("ADAT 1", "ADAT 2"),
         ("ADAT 3", "ADAT 4"),
         ("ADAT 5", "ADAT 6"),
         ("ADAT 7", "ADAT 8"),
@@ -69,7 +69,8 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     order: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
 };
 
-/// Provisional preamp rows for the two mic/line inputs.
+/// Provisional preamp rows for the two mic/line inputs. The input mask
+/// carries the phantom bit (field 13) but no instrument bit (field 14).
 const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
@@ -78,7 +79,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_step: 1.0,
         phantom: true,
         pad: false,
-        instrument: true,
+        instrument: false,
         level: false,
         autoset: true,
         read: ReadPolicy::Device,
@@ -90,7 +91,7 @@ const PREAMPS: &[PreampSpec] = &[
         gain_step: 1.0,
         phantom: true,
         pad: false,
-        instrument: true,
+        instrument: false,
         level: false,
         autoset: true,
         read: ReadPolicy::Device,

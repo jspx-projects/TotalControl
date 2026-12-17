@@ -6,8 +6,9 @@
 //! 12 analog inputs (4 mic/instrument preamps, 4 line, 4 mic/instrument),
 //! AES pair, two ADAT ports of 8; outputs are 8 rear line outs, two
 //! phones pairs (9/10, 11/12), AES and the two ADAT ports. Channel
-//! names follow that port structure; the exact TotalMix FX factory
-//! name strings are not extracted in the decode corpus yet.
+//! names are the TotalMix FX factory display names (branch B of the
+//! mono name function `FUN_14005e140`, tables `DAT_1401b1030` input /
+//! `DAT_140191290` output, shared with the UFX II).
 //! Operations are the UCX sibling set, provisional until the
 //! per-product capability-mask bits are differential-decoded. No
 //! kernel driver or hardware backend exists yet; this profile is
@@ -28,10 +29,10 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
         ("AN 6", Line),
         ("AN 7", Line),
         ("AN 8", Line),
-        ("AN 9", Mic),
-        ("AN 10", Mic),
-        ("AN 11", Mic),
-        ("AN 12", Mic),
+        ("Mic 9", Mic),
+        ("Mic 10", Mic),
+        ("Mic 11", Mic),
+        ("Mic 12", Mic),
         ("AES L", SPDIF),
         ("AES R", SPDIF),
         ("ADAT 1", ADAT),

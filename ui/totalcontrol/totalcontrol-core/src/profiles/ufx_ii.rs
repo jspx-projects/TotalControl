@@ -4,8 +4,9 @@
 //! (30/30/30 at 1x, the same count row as the UFX). The settings class
 //! differs from the UFX: this product uses the packed-flush class
 //! shared with the UFX+ and UFX III, not the UCX class. Channel
-//! structure and names are taken over from the UFX port layout and are
-//! provisional. Operations are the UCX sibling set, provisional until
+//! structure and names are taken over from the UFX port layout (the
+//! name function places both products in the same case).
+//! Operations are the UCX sibling set, provisional until
 //! the per-product capability-mask bits are differential-decoded. No
 //! kernel driver or hardware backend exists yet; this profile is
 //! reachable through the mock simulation only.

@@ -3,9 +3,12 @@
 //! Topology counts are decoded from the TotalMix FX 2.1 binary
 //! (12 inputs / 12 playback / 12 outputs at 1x). The settings class is
 //! the shared UC/Babyface-classic class. Channel names and types follow
-//! the upstream Babyface Pro FS topology (AN 1/2 mic, IN 3/4 instrument).
-//! Operations are provisional: the per-product capability-mask bits
-//! (`FUN_14005d3d0`) are not yet differential-decoded for this product.
+//! the upstream Babyface Pro FS topology (AN 1/2 mic, Instr. 3/4
+//! instrument). Channel names are the TotalMix FX factory display
+//! names (branch B of `FUN_14005e140`, tables `DAT_1401987e0` input /
+//! `DAT_14017f420` output, shared with the Babyface Pro FX).
+//! Operations follow the shared CUCBF class of the Babyface classic:
+//! no EQ and no Dynamics despite bit 8 in the capability mask.
 //! No kernel driver or hardware backend exists yet; this profile is
 //! reachable through the mock simulation only.
 
@@ -19,8 +22,8 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     inputs: [
         ("AN 1", Mic),
         ("AN 2", Mic),
-        ("IN 3", Instrument),
-        ("IN 4", Instrument),
+        ("Instr. 3", Instrument),
+        ("Instr. 4", Instrument),
         ("AS 1", ADAT),
         ("AS 2", ADAT),
         ("ADAT 3", ADAT),
@@ -57,8 +60,6 @@ const INPUT_OPS: OperationSet = OperationSet::new(
         Operation::Solo,
         Operation::Trim,
         Operation::Name,
-        Operation::Eq,
-        Operation::LowCut,
         Operation::Gain,
         Operation::Phantom,
         Operation::Pad,
@@ -85,8 +86,6 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
         Operation::Balance,
         Operation::Mute,
         Operation::Name,
-        Operation::Eq,
-        Operation::LowCut,
     ],
     &[Operation::Volume],
 );

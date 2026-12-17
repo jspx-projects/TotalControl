@@ -3,8 +3,9 @@
 //! Topology counts are decoded from the TotalMix FX 2.1 binary
 //! (12/12/12 at 1x, the same count row as the Babyface Pro). The
 //! settings class is the USBH19 class, not the UC/Babyface-Pro class.
-//! The channel table is taken over from the Babyface Pro and is
-//! provisional. Operations are the UCX sibling set (this model has a
+//! The channel table is taken over from the Babyface Pro (the name
+//! function places both products in the same case).
+//! Operations are the UCX sibling set (this model has a
 //! DSP effects section), provisional until the per-product
 //! capability-mask bits are differential-decoded. No kernel driver or
 //! hardware backend exists yet; this profile is reachable through the
