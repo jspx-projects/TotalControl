@@ -1661,7 +1661,11 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         };
         mouse_area(
             text(db_readout_text(p.vol))
-                .color(theme::text_sec())
+                .color(theme::blend(
+                    theme::text_sec(),
+                    theme::text_primary(),
+                    0.35,
+                ))
                 .size(theme::TEXT_XS * scale)
                 .wrapping(advanced_text::Wrapping::None),
         )
