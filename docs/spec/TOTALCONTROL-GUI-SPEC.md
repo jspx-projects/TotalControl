@@ -662,8 +662,9 @@ channels) shares the strip's control width; an output never shows `M` alone.
 - The dB readout under the main fader has its decimal point on the fader
   track centre line for every value and has
   no unit suffix; the numeric scale is printed inside the VU element, and
-  the level marks run from its right edge to the track. The collapse button
-  sits at the right edge of the readout row.
+  the level marks run from its right edge to the track. The dB readout and
+  the numeric strength readouts take the secondary text colour. The collapse
+  button sits at the right edge of the readout row.
 
 ### 2.6 Pointer gestures
 

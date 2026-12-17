@@ -671,7 +671,7 @@ fn strength_cell<'a>(value: Option<f32>, w: f32, h: f32, scale: f32) -> Element<
     let field = container(
         text(label)
             .size(theme::TEXT_XS * scale)
-            .color(theme::text_primary())
+            .color(theme::text_sec())
             .wrapping(advanced_text::Wrapping::None),
     )
     .width(Length::Fixed(READOUT_FIELD_W * scale))
@@ -1661,7 +1661,7 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         };
         mouse_area(
             text(db_readout_text(p.vol))
-                .color(theme::text_primary())
+                .color(theme::text_sec())
                 .size(theme::TEXT_XS * scale)
                 .wrapping(advanced_text::Wrapping::None),
         )
