@@ -1392,6 +1392,14 @@ pub trait RmeDevice {
         Ok(())
     }
 
+    /// Write the active-monitor-pair word from the current assignments:
+    /// on the UCX this is `0x3d00` naming the Speaker B pair while
+    /// Speaker B is on and the Main pair while it is off. Backends
+    /// without the word accept the call as a no-op.
+    fn write_active_pair_word(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Dim the Main Out by the configured amount, independent of its
     /// current master volume (disengage restores the pre-dim level).
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {

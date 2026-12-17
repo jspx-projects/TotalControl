@@ -253,9 +253,11 @@ The monitor assignments, the Speaker B switch, Dim and the output-mute
 enable are host-owned runtime state.
 They are not startup differences.
 The live Speaker B switch is seeded from the unit at capture.
-A nonzero `0x3d00` capture word also seeds the Speaker B assignment pair.
+A `0x3d00` capture word seeds the Main assignment pair.
+The word carries no Speaker B state.
 The live Dim switch and Dim level are seeded from the unit at capture.
 The chosen document's monitor state is written by the load.
+The load writes the active-pair word with the chosen active monitor pair.
 The output-mute enable is a persisted field.
 It is seeded from the unit at capture.
 The load writes the seeded value back.

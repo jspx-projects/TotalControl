@@ -483,7 +483,7 @@ change the audio.
 | `0x3c25` | Echo volume | 0.1 dB, signed |
 | `0x3c26` | Echo width | 0..100 (0 = mono, 100 = stereo) |
 | `NN02` | output mode word | bit 0 mute; bit 1 monitor-muted (the inactive Main/Speaker B pair) |
-| `0x3d00` | Monitor pair selector | DSP pair index 0–8 (0 = AN 1/2, 1 = AN 3/4, 2 = AN 5/6, 3 = Phones, 4 = SPDIF, 5 = AS 1/2, 6–8 = ADAT pairs); a nonzero capture word seeds the Speaker B assignment |
+| `0x3d00` | Monitor pair selector | DSP pair index 0–8 (0 = AN 1/2, 1 = AN 3/4, 2 = AN 5/6, 3 = Phones, 4 = SPDIF, 5 = AS 1/2, 6–8 = ADAT pairs) naming the active monitor pair; a capture word seeds the Main assignment pair |
 | `0x3d01` | Output mute enable | 0 = the unit ignores every output mute; 1 = output mutes act |
 | `0x3d02` | Main Dim amount | 0.1 dB, signed |
 | `0x3d03` | Dim active | 0/1 |
@@ -535,19 +535,23 @@ Recall writes the Main output fader values (`0x1200`/`0x1300`) to the Main
 Recall level in `0x3d04`; it has no trigger register. Speaker B follows only
 while Link to Main is enabled.
 
-Main Out and Speaker B assignment are host-side monitor bookkeeping. They
-write no assignment word. A change writes the monitor-mute bit 1 of the
-affected `NN02` mode words. `0x3d00` carries the Speaker B pair index while
-Speaker B is active; it is zero while Speaker B is off.
+Main Out and Speaker B assignment are host-side monitor bookkeeping.
+Word `0x3d00` names the active monitor pair: the Main pair while Speaker B
+is off and the Speaker B pair while Speaker B is on.
+The unit stores the word verbatim.
+A Main assignment change writes the word with the Main pair index.
+A Speaker B assignment change also writes the word with the active pair.
+A capture word seeds only the Main assignment pair.
+Speaker B on/off and the Speaker B assignment carry no register.
+A change writes the monitor-mute bit 1 of the affected `NN02` mode words.
 
 Switching Speaker B on writes `NN02` bit 1 on the Main pair and clears it on
 the Speaker B pair, then writes `0x3d00` with the Speaker B pair index.
 Switching it off clears bit 1 on the Main pair and sets it on the Speaker B
-pair, then writes `0x3d00 = 0`. Assigning Speaker B while inactive sets bit 1
-on the new pair. Clearing or moving the assignment clears bit 1 on the old
-pair. Bit 0 is the output mute and is preserved in every mode-word write.
-The read-back of `0x3d00` seeds only the MainChannel leaf.  The send of
-`0x3d00` encodes the combined Main and Speaker B state.
+pair, then writes `0x3d00` with the Main pair index.
+Assigning Speaker B while inactive sets bit 1 on the new pair.
+Clearing or moving the assignment clears bit 1 on the old pair.
+Bit 0 is the output mute and is preserved in every mode-word write.
 
 Mute FX is host-driven.  In the TotalMix FX model law it writes the Main
 FX-return leaf only.  Speaker B follows the Main FX return through the
@@ -1617,18 +1621,20 @@ covering the hardware inputs, hardware outputs, their stand-alone input-mix
 records and the global FX/monitor words.  The dump is not a live stream; it is
 a connect snapshot.
 
+The dump ends with word `0x3f50 = 0x0000`.
+The penultimate word is `0x3f10 = 0x7070`.
+Word `0x3d46` is third-to-last.
+The repeating live cycle follows the dump at once: `0x3f00`, then
+`0x3f01` or `0x3f03`, then `0x3f02`, then `0x3f10`, then `0x3f50`.
+Word `0x3f50` recurs in the live cycle.
 The host treats a dump as complete when it carries over 1500 unique words
 and word `0x3d46`, and the upload stream has gone quiet.
-Word `0x3d46` ends the monitor/clock family.
-The status family follows it in the upload.
-No single word terminates the upload.
 An incomplete dump is not compared.
 An incomplete dump does not seed the model.
 In 25 repeated captures each complete dump carried exactly 1636 unique
 words.
 Word `0x3d46` was present in every complete capture.
 The only word that varied between captures was the volatile word `0x3f02`.
-The exact final word in the upload order is open.
 
 The table is the observed layout.  “Unknown” means the address is present but
 its meaning has not been confirmed.

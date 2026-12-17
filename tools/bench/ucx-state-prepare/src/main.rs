@@ -8,6 +8,8 @@
 //!   cargo run --release -- prepare_state <state> <backup> <case> [card]
 //!   cargo run --release -- prepare_spec <state> <backup> <spec> [card]
 //!   cargo run --release -- restore_state <state> [card]
+//!   cargo run --release -- dump_words [card]
+//!   cargo run --release -- write_words <card> <addr>=<value>...
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -374,10 +376,33 @@ fn main() {
             return;
         }
         "dump_words" => {
+            if let Some(value) = args.next() {
+                card = value.parse().expect("card");
+            }
             let mut dev = open(card);
             let words = capture(&mut dev);
             for (addr, value) in words.iter().collect::<Vec<_>>() {
                 println!("{addr:04x} {value:04x}");
+            }
+            return;
+        }
+        "write_words" => {
+            // Raw word-only probe writes (no model): the caller dumps
+            // before/after with dump_words to observe firmware effects.
+            let card: i32 = args.next().expect("card").parse().expect("card");
+            let parse = |text: &str| -> u16 {
+                let text = text.strip_prefix("0x").unwrap_or(text);
+                u16::from_str_radix(text, 16).expect("hex word")
+            };
+            let mut words = Vec::new();
+            for pair in args {
+                let (addr, value) = pair.split_once('=').expect("addr=value");
+                words.push((parse(addr), parse(value)));
+            }
+            let hw = totalcontrol_core::fireface::Hwdep::open(card).expect("open hwdep");
+            hw.write_words(&words).expect("write words");
+            for (addr, value) in &words {
+                println!("wrote {addr:04x} {value:04x}");
             }
             return;
         }

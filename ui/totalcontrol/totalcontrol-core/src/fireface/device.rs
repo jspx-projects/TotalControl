@@ -2459,26 +2459,23 @@ impl Fireface {
         Ok(())
     }
 
-    /// The device's Speaker B pair word: the B pair index while Speaker B is
-    /// active, zero while it is off. The value is a DSP output-pair index,
-    /// not a boolean; the capture with B on pair 6 writes 6.
-    fn ucx_speaker_b_pair_word(&self) -> u16 {
-        self.settings
-            .main_b_out
+    /// The `0x3d00` word: the DSP output-pair index of the active monitor
+    /// pair — the Speaker B pair while Speaker B is on, the Main pair
+    /// while it is off. Speaker B on/off itself has no register; the word
+    /// only names which pair is active.
+    fn ucx_active_pair_word(&self) -> u16 {
+        self.control_room_active_monitor_pair()
             .and_then(ucx::output_pair_dsp)
             .map(|dsp| (dsp / 2) as u16)
             .unwrap_or(0)
     }
 
-    /// Write the device-specific Speaker B active word.  The UC keeps this
-    /// state host-side.
-    fn control_room_write_speaker_b_state(&mut self, on: bool) -> Result<(), Error> {
+    /// Write the device-specific active-pair word.  The UC keeps this
+    /// state host-side.  `on` is the Speaker B state the calling sequence
+    /// has already stored, so the word follows the stored monitor state.
+    fn control_room_write_speaker_b_state(&mut self, _on: bool) -> Result<(), Error> {
         if !self.is_uc() {
-            let value = if on {
-                self.ucx_speaker_b_pair_word()
-            } else {
-                0
-            };
+            let value = self.ucx_active_pair_word();
             self.write_word(0x3d00, value)?;
         }
         Ok(())
@@ -5524,14 +5521,15 @@ impl Fireface {
             // unit-side Mono in place when the chosen document turns it
             // off.
             if addr == 0x3d00 {
-                // The word carries a DSP pair index (see
-                // `internal_pair_from_dsp_pair`). Under the unit's send
-                // law a nonzero word names the active Speaker B pair;
-                // zero means Speaker B is off.
-                self.settings.speaker_b = value != 0;
-                if value != 0 {
-                    self.settings.main_b_out =
-                        ucx::internal_pair_from_dsp_pair(value as usize);
+                // The word carries the DSP pair index of the active
+                // monitor pair (see `internal_pair_from_dsp_pair`): the
+                // Main pair while Speaker B is off, the Speaker B pair
+                // while it is on. Speaker B on/off itself has no register
+                // and is not named by the word, so only the Main
+                // assignment is seeded from it; the Speaker B state and
+                // assignment stay host state.
+                if let Some(pair) = ucx::internal_pair_from_dsp_pair(value as usize) {
+                    self.settings.main_out = Some(pair);
                 }
             }
             if addr == ucx::global::DIM {
@@ -5597,10 +5595,11 @@ impl Fireface {
         }
         match addr {
             0x3d00 => {
-                self.settings.speaker_b = value != 0;
-                if value != 0 {
-                    self.settings.main_b_out =
-                        ucx::internal_pair_from_dsp_pair(value as usize);
+                // Live twin of the startup seed: the word names the
+                // active monitor pair; it does not carry Speaker B
+                // on/off or its assignment.
+                if let Some(pair) = ucx::internal_pair_from_dsp_pair(value as usize) {
+                    self.settings.main_out = Some(pair);
                 }
             }
             ucx::global::DIM => self.settings.dim = value != 0,
@@ -8567,6 +8566,10 @@ impl RmeDevice for Fireface {
         }
         self.settings.output_mute_enable = on;
         self.write_word(ucx::global::MUTE_ENABLE, on as u16)
+    }
+
+    fn write_active_pair_word(&mut self) -> Result<(), Error> {
+        self.control_room_write_speaker_b_state(self.settings.speaker_b)
     }
 
     fn set_dim(&mut self, on: bool) -> Result<(), Error> {
@@ -11772,9 +11775,9 @@ mod tests {
     }
 
     #[test]
-    fn ucx_speaker_b_word_carries_the_b_pair_index() {
+    fn ucx_active_pair_word_names_the_active_monitor_pair() {
         let (mut dev, writes) = open(Model::Ucx);
-        dev.set_main_out(Some(1)).unwrap();      // AN 1/2
+        dev.set_main_out(Some(2)).unwrap();      // AN 3/4, DSP pair 1
         dev.set_main_out_b(Some(6)).unwrap();    // B pair index 6
         writes.lock().unwrap().clear();
 
@@ -11789,44 +11792,50 @@ mod tests {
         assert!(writes
             .lock()
             .unwrap()
-            .contains(&Write::Words(vec![(0x3d00, 0)])));
+            .contains(&Write::Words(vec![(0x3d00, 1)])));
     }
 
     #[test]
-    fn ucx_main_out_change_does_not_write_the_speaker_b_word() {
+    fn ucx_main_out_change_writes_the_active_pair_word() {
         let (mut dev, writes) = open(Model::Ucx);
         dev.set_main_out(Some(1)).unwrap();
         dev.set_main_out_b(Some(2)).unwrap();
         dev.set_speaker_b(false).unwrap();
         writes.lock().unwrap().clear();
 
+        // AN 3/4 is DSP pair 1; with Speaker B off it is the active pair.
         dev.set_main_out(Some(2)).unwrap();
-        assert!(!writes
+        assert!(writes
             .lock()
             .unwrap()
-            .iter()
-            .any(|w| matches!(w, Write::Words(v) if v.iter().any(|(r, _)| *r == 0x3d00))));
+            .contains(&Write::Words(vec![(0x3d00, 1)])));
     }
 
     #[test]
-    fn ucx_state_word_reports_speaker_b_active() {
+    fn ucx_state_word_seeds_the_main_pair_only() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.apply_ucx_state_word(0x3d00, 6);
-        assert!(dev.settings().speaker_b);
+        assert_eq!(dev.settings().main_out, Some(6));
+        assert!(!dev.settings().speaker_b);
+        assert_eq!(dev.settings().main_b_out, None);
         dev.apply_ucx_state_word(0x3d00, 0);
+        assert_eq!(dev.settings().main_out, Some(1));
         assert!(!dev.settings().speaker_b);
     }
 
     #[test]
-    fn ucx_startup_dump_reports_speaker_b_active() {
+    fn ucx_startup_dump_seeds_the_main_pair_only() {
         let (mut dev, _writes) = open(Model::Ucx);
         dev.startup_dump_pending = true;
-        dev.apply_ucx_state_word(0x3d00, 1);
-        assert!(
-            dev.settings().speaker_b,
-            "the pre-connect dump must expose a Speaker B state set elsewhere"
+        dev.apply_ucx_state_word(0x3d00, 3);
+        assert_eq!(
+            dev.settings().main_out,
+            Some(0),
+            "the pre-connect dump must expose the Main pair set elsewhere"
         );
-        dev.apply_ucx_state_word(0x3d00, 0);
+        assert!(!dev.settings().speaker_b);
+        dev.apply_ucx_state_word(0x3d00, 1);
+        assert_eq!(dev.settings().main_out, Some(2));
         assert!(!dev.settings().speaker_b);
     }
 

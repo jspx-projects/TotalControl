@@ -2065,14 +2065,18 @@ Adoption stores the display value the served cell carries:
 |---|---|---|
 | split | linked | level is the record level divided by the destination trim; pan is the record pan |
 | linked | linked | one source level and one balance solved from both records. Each record side enters at its effective gain (equal-power pan law, untrimmed per record). With M/S coding on, the even record's two sides enter. With M/S coding off, the cross-record sides enter, selected by the host pair pan and divided by `1 ± pan`. The level is the doubled larger side. The balance is the side ratio. Both source cells take the level and the balance |
-| linked | split | the even source record left side sets the even source cell at the left destination; the odd source record right side sets the odd source cell at the right destination; each level carries the `+6.02 dB` display offset; pan is stored and not compared |
+| linked | split | split-shape records solve per destination side from both records' same-side gains, untrimmed per record; with M/S coding on the level is the gain sum and the pan is the sum/difference ratio; with M/S coding off the level is twice the larger gain and the pan is the gain ratio; the solved level and pan set the even source cell at that destination. Crossed-off diagonal records — even record right side and odd record left side both off — keep the diagonal law: the even record left side sets the even source cell at the left destination and the odd record right side sets the odd source cell at the right destination; each level carries the `+6.02 dB` display offset; pan is stored and not compared |
 | split | split | the split record left side sets the even destination cell; the split record right side sets the odd destination cell; the cell keeps its stored pan, which is not compared |
 | any, missing record | any | no adoption; the stored send is kept |
 
 The split destination is a two-cell transition. Both side cells are compared
 and adopted for a split source. A linked source writes the even source to the
-left side and the odd source to the right side. The pan is a stored host value
-at a split destination and has no record field.
+left side and the odd source to the right side on the diagonal law.
+Split-shape records outside the crossed-off diagonal solve per destination
+side into the even source cells at the left and right destinations.
+The solved pan is compared and adopted with the solved level.
+The diagonal pan is a stored host value at a split destination.
+The diagonal pan has no record field.
 
 Equivalence with the binary comparison is a differential-test claim, not a
 design assumption. Every source/destination/link/trim/mute class needs a
@@ -2093,7 +2097,7 @@ the binary. A class that is not proven stays non-authoritative.
 | split | linked | record level is post-trim volume; pan is the source pan; invert to one cell |
 | split | split | the split record left and right sides map to the two destination cells; each side is post-trim under that side's trim predicate; pan is stored and not compared |
 | linked | linked | two records are the effective left/right; solve `(V,P)`; write both source cells |
-| linked | split | the even record left side maps to the even source and left destination; the odd record right side maps to the odd source and right destination; each side is post-trim under that side's trim predicate; each carries the `+6.02 dB` display offset |
+| linked | split | split-shape records solve per destination side from both records' same-side effective gains; M/S on: gain sum level, sum/difference ratio pan; M/S off: twice-the-larger gain level, gain-ratio pan; the solved values map to the even source cells. Crossed-off diagonal records keep the diagonal mapping: the even record left side maps to the even source and left destination; the odd record right side maps to the odd source and right destination; each side is post-trim under that side's trim predicate; each carries the `+6.02 dB` display offset |
 | any | any, muted or soloed | compare and adopt the stored level; mute and solo state do not enter the law |
 | any | any, No-Trim | use the destination side's trim predicate |
 | any | any, missing record | skip comparison and adoption; retain the stored send |

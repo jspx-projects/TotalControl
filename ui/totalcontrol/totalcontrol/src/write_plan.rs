@@ -72,6 +72,9 @@ pub enum WriteOp {
     },
     /// The global output-mute enable switch (UCX word `0x3d01`).
     OutputMuteEnable(bool),
+    /// The active-monitor-pair word (UCX word `0x3d00`), written from
+    /// the current Main/Speaker B assignments and switch state.
+    ActivePairWord,
     /// Control Room Dim switch.
     Dim(bool),
     /// Control Room Dim with an explicit amount in dB.
@@ -249,6 +252,7 @@ impl WriteOp {
                 "SetSoloScope"
             }
             WriteOp::OutputMuteEnable(..)
+            | WriteOp::ActivePairWord
             | WriteOp::Dim(..)
             | WriteOp::DimWith { .. }
             | WriteOp::Mono(..)
@@ -386,6 +390,7 @@ impl WriteOp {
                 | WriteOp::SplitSourceFader { .. }
                 | WriteOp::MatrixCoefficient { .. }
                 | WriteOp::OutputMuteEnable(..)
+                | WriteOp::ActivePairWord
                 | WriteOp::Dim(..)
                 | WriteOp::DimWith { .. }
                 | WriteOp::Mono(..)
@@ -457,6 +462,7 @@ impl WriteOp {
     pub(crate) fn execute_raw<D: RmeDevice>(&self, device: &mut D) -> Result<(), Error> {
         match self {
             WriteOp::OutputMuteEnable(on) => device.set_output_mute_enable(*on),
+            WriteOp::ActivePairWord => device.write_active_pair_word(),
             WriteOp::Dim(on) => device.set_dim(*on),
             WriteOp::DimWith { on, amount_db } => device.set_dim_with(*on, *amount_db),
             WriteOp::Mono(on) => device.set_mono(*on),
@@ -608,6 +614,7 @@ impl WriteOp {
                 Family::Output => device.set_output_linked(*pair, *linked),
             },
             WriteOp::OutputMuteEnable(..)
+            | WriteOp::ActivePairWord
             | WriteOp::Dim(..)
             | WriteOp::DimWith { .. }
             | WriteOp::Mono(..)
@@ -697,6 +704,7 @@ impl WriteOp {
             WriteOp::SplitSourceFader { .. }
             | WriteOp::MatrixCoefficient { .. }
             | WriteOp::OutputMuteEnable(..)
+            | WriteOp::ActivePairWord
             | WriteOp::Dim(..)
             | WriteOp::DimWith { .. }
             | WriteOp::Mono(..)
