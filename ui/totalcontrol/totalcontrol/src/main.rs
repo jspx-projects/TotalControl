@@ -3277,8 +3277,12 @@ mod presence_tests {
     fn the_adopted_mixer_sends_survive_the_document() {
         use totalcontrol_core::fireface::protocol::ucx;
 
-        let state = CoreBackend::new(MockDevice::open_ucx().expect("mock"))
-            .persist_live_state();
+        let mut source = CoreBackend::new(MockDevice::open_ucx().expect("mock"));
+        source
+            .device_mut()
+            .set_input_pair_linked(0, false)
+            .expect("split the input pair");
+        let state = source.persist_live_state();
         let mut words = std::collections::HashMap::new();
         words.insert(0x12a0, ucx::fader_level(-60));
         words.insert(0x12a1, 0);
