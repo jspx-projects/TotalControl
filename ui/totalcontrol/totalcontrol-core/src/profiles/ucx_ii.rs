@@ -74,7 +74,7 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
 /// ch 2-7 carry a 12/24 step-0.5 range law but no preamp presence is
 /// asserted for them yet). The input mask carries the phantom bit
 /// (field 13) but no instrument bit (field 14).
-const PREAMPS: &[PreampSpec] = &[
+pub(crate) const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
         gain_min: 0.0,

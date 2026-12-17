@@ -1,0 +1,128 @@
+# MADIface USB protocol specification
+
+Support status: experimental.
+
+This document defines the MADIface USB (TotalMix FX product `0x09`,
+USB product `0x3fcc`) control protocol.
+The MADIface USB uses the CHM model class.
+[`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md)
+applies to the MADIface USB unless this document states a difference.
+This document is the complete list of differences.
+
+## Contents
+
+- [1. Terms](#1-terms)
+- [2. Device model](#2-device-model)
+- [3. Channel model](#3-channel-model)
+- [4. Capability masks](#4-capability-masks)
+- [5. Descriptor tables](#5-descriptor-tables)
+- [6. Cell setter and queue drain](#6-cell-setter-and-queue-drain)
+- [7. Clock sources](#7-clock-sources)
+- [8. Metering](#8-metering)
+- [9. Open items](#9-open-items)
+
+## 1. Terms
+
+| Term | Shape | Definition |
+|---|---|---|
+| Product | TotalMix FX product code `0x09` | The MADIface USB model identity in TotalMix FX. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Capability word | word at model `+0xf68f0` | The class capability word. |
+
+## 2. Device model
+
+| Property | Value |
+|---|---|
+| USB product ID | `0x3fcc` |
+| Model class | CHM, products `0x07`/`0x08`/`0x09`/`0x20` |
+| Capability word | `0x400024`, OR `0x1000` when version >= `0x20` |
+| Family-count words | model `+0x14034c` = `0xc4`, `+0x140350` = `0xc6`, `+0x140354` = `0xffffffff` |
+| Record arm | no |
+
+Record arm is no by the three gates.
+Gate A passes: `0x400024 & 0xa020000` clears gate A.
+Gate B fails: product `0x09` receives no synthetic bit 35.
+Gate C fails: CHM has no field-15 register entry in either family.
+The profile sets `record_arm: false`.
+
+No preamps exist on this product.
+The gain law has no case for `0x09`.
+
+## 3. Channel model
+
+Channel counts per family fall with the rate band.
+
+| Family | 1x | 2x | 4x |
+|---|---|---|---|
+| Input | 128 | 64 | 32 |
+| Playback | 128 | 64 | 32 |
+| Output | 128 | 64 | 32 |
+
+The profile carries the 1x counts (128/128/128, 64 output pairs,
+64 playback pairs).
+
+Every factory name is generated.
+With the MADI-naming option on, names are bank-indexed:
+M1-1..M2-64 at 1x (bank = channel / 64 + 1, index = channel % 64 + 1).
+The divisor is 64, 32 or 16 at 1x, 2x and 4x.
+With the option off, names are bare numbers (channel + 1).
+Input, playback and output names follow the same rule.
+
+## 4. Capability masks
+
+| Family | Channels | Mask |
+|---|---|---|
+| Input | all | 0 |
+| Playback | all | 0 |
+| Output | 0..127 | `0x80000` (bit 19 only) |
+
+Bit 19 is the Loopback field bit.
+The profile grants Volume, Mute, Name and Loopback on all outputs.
+Input and playback presence depends on the runtime resolver type words
+and cell existence.
+
+## 5. Descriptor tables
+
+The shared CHM tables of
+[`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §5 apply
+unchanged: input head (8 entries), output head (4 entries),
+DSP loop (27 entries), settings (20 entries).
+No register increments apply to this product.
+
+The output-DSP block applies when version >= `0x20`, with capability
+bit `0x1000` ORed and one tail entry.
+Version > `0x17` writes the fixed words `0x2a` at model `+0x12adc`,
+1.0 at `+0x12ae0`, `0x2b` at `+0x12b38`, `0x2c` at `+0x12b94`.
+The product-`0x08` settings-extra block and tail do not apply.
+The product-`0x20` count-cache word does not apply.
+
+## 6. Cell setter and queue drain
+
+The queued cell setter and queue drain of
+[`DIGIFACE-USB-PROTOCOL-SPEC.md`](DIGIFACE-USB-PROTOCOL-SPEC.md) §6 apply.
+Family counts bounding the queue come from the count words of §2.
+
+## 7. Clock sources
+
+The clock list for this product is unknown.
+The Digiface USB clock table does not cover this product.
+The profile lists Internal only.
+Clock sources are open item 1.
+
+## 8. Metering
+
+The macOS driver geometry for this product is 15 pages of 1024 bytes.
+The control interface is 1.
+The meter pipe entry is none in the control-interface record.
+The page contents are unknown.
+The profile carries no meter layout (`MeterLayout::None`).
+
+## 9. Open items
+
+1. Clock-source list and EP0 encodings.
+2. Meter page layout (15 × 1024 B geometry known, contents unknown).
+3. Queue-drain caller and cadence for slot `+0xa0`.
+4. HM strip-flush law and sync law.
+5. Device-write encoding behind device vtable `+0x90`.
+6. USB descriptors, streaming format and sample-rate encoding.
+7. Default of the MADI-naming option in the profile.

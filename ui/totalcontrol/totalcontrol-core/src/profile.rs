@@ -277,12 +277,22 @@ pub enum ProfileId {
     Ufx,
     UfxIi,
     UfxIii,
+    UfxPlus,
+    Fireface802,
     UcxIi,
+    UcIi,
+    MadifacePro,
+    MadifaceUsb,
     DigifaceUsb,
+    DigifaceAes,
+    DigifaceDante,
+    DigifaceRavenna,
+    MultifaceIii,
+    MultifaceDante,
 }
 
 impl ProfileId {
-    pub const ALL: [ProfileId; 12] = [
+    pub const ALL: [ProfileId; 22] = [
         ProfileId::UcPc,
         ProfileId::UcAp,
         ProfileId::UcxIf0,
@@ -293,8 +303,18 @@ impl ProfileId {
         ProfileId::Ufx,
         ProfileId::UfxIi,
         ProfileId::UfxIii,
+        ProfileId::UfxPlus,
+        ProfileId::Fireface802,
         ProfileId::UcxIi,
+        ProfileId::UcIi,
+        ProfileId::MadifacePro,
+        ProfileId::MadifaceUsb,
         ProfileId::DigifaceUsb,
+        ProfileId::DigifaceAes,
+        ProfileId::DigifaceDante,
+        ProfileId::DigifaceRavenna,
+        ProfileId::MultifaceIii,
+        ProfileId::MultifaceDante,
     ];
 
     pub fn label(self) -> &'static str {
@@ -309,8 +329,18 @@ impl ProfileId {
             ProfileId::Ufx => "ufx",
             ProfileId::UfxIi => "ufx_ii",
             ProfileId::UfxIii => "ufx_iii",
+            ProfileId::UfxPlus => "ufx_plus",
+            ProfileId::Fireface802 => "fireface_802",
             ProfileId::UcxIi => "ucx_ii",
+            ProfileId::UcIi => "uc_ii",
+            ProfileId::MadifacePro => "madiface_pro",
+            ProfileId::MadifaceUsb => "madiface_usb",
             ProfileId::DigifaceUsb => "digiface_usb",
+            ProfileId::DigifaceAes => "digiface_aes",
+            ProfileId::DigifaceDante => "digiface_dante",
+            ProfileId::DigifaceRavenna => "digiface_ravenna",
+            ProfileId::MultifaceIii => "multiface_iii",
+            ProfileId::MultifaceDante => "multiface_dante",
         }
     }
 }

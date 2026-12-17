@@ -59,7 +59,7 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     order: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
 };
 
-const INPUT_OPS: OperationSet = OperationSet::new(
+pub(crate) const INPUT_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Send,
         Operation::Routing,
@@ -73,7 +73,7 @@ const INPUT_OPS: OperationSet = OperationSet::new(
     &[],
 );
 
-const PLAYBACK_OPS: OperationSet = OperationSet::new(
+pub(crate) const PLAYBACK_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Send,
         Operation::Routing,
@@ -89,7 +89,7 @@ const PLAYBACK_OPS: OperationSet = OperationSet::new(
 
 /// The output mask is bit 19 only (`0x80000`, field 12), the Loopback
 /// field bit of the UC/UCX outputs.
-const OUTPUT_OPS: OperationSet = OperationSet::new(
+pub(crate) const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Volume,
         Operation::Mute,
@@ -99,7 +99,7 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[Operation::Volume],
 );
 
-const GLOBALS: GlobalSet = GlobalSet::new(
+pub(crate) const GLOBALS: GlobalSet = GlobalSet::new(
     &[GlobalControl::ClockSource, GlobalControl::SampleRate],
     &[],
 );

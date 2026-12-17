@@ -1,0 +1,152 @@
+# Multiface III protocol specification
+
+Support status: experimental.
+
+This document defines the Multiface III (TotalMix FX product `0x22`)
+control protocol.
+The Multiface III uses the USBH19 model class.
+[`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md)
+defines the class laws (cell setter, flush word forms).
+This document states the Multiface III differences.
+This product takes the shared-tail descriptor set, not the UCX II set.
+
+## Contents
+
+- [1. Terms](#1-terms)
+- [2. Device model](#2-device-model)
+- [3. Channel model](#3-channel-model)
+- [4. Preamps](#4-preamps)
+- [5. Descriptor tables](#5-descriptor-tables)
+- [6. Flush law](#6-flush-law)
+- [7. Clock sources](#7-clock-sources)
+- [8. Metering](#8-metering)
+- [9. Open items](#9-open-items)
+
+## 1. Terms
+
+| Term | Shape | Definition |
+|---|---|---|
+| Product | TotalMix FX product code `0x22` | The Multiface III model identity in TotalMix FX. |
+| Descriptor entry | `[i32 field][u16 register][u16 pad][f32 factor]` | One patcher table row, stride 12 bytes. |
+| Capability word | word at model `+0xf68f0` | The class capability word. |
+
+## 2. Device model
+
+| Property | Value |
+|---|---|
+| USB product ID | unknown (open item 1) |
+| Model class | USBH19, products `0x22..0x26` and `0x2b` |
+| Capability word | `0x100008bc` |
+| Record arm | no |
+
+Record arm is no.
+Gate A passes: `0x100008bc & 0xa020000` clears gate A.
+Gate B fails: product `0x22` receives no synthetic bit 35.
+Gate C fails: neither head carries a field-15 entry.
+The profile sets `record_arm: false`.
+
+## 3. Channel model
+
+Channel counts per family fall with the rate band.
+
+| Family | 1x | 2x | 4x |
+|---|---|---|---|
+| Input | 24 | 16 | 12 |
+| Playback | 24 | 16 | 12 |
+| Output | 26 | 18 | 14 |
+
+The profile carries the 1x counts (24 inputs, 13 output pairs,
+12 playback pairs).
+The two extra outputs over inputs are the phones pair.
+
+Factory input names:
+
+| Index | Name | Type |
+|---|---|---|
+| 0..7 | AN 1..AN 8 | Mic |
+| 8..23 | ADAT 1..ADAT 16 | ADAT |
+
+Factory output and playback pairs, in order:
+AN 1/2, AN 3/4, AN 5/6, AN 7/8,
+ADAT 1/2, ADAT 3/4, ADAT 5/6, ADAT 7/8,
+ADAT 9/10, ADAT 11/12, ADAT 13/14, ADAT 15/16,
+PH L/R (output only).
+
+## 4. Preamps
+
+| Input | Gain range | Step | Phantom | Instrument |
+|---|---|---|---|---|
+| 0..7 | 0..12 dB | 0.5 dB | yes | no |
+
+All other inputs carry the default range-law values and no preamp rows.
+The profile carries rows on inputs 0..7 only.
+
+Operation masks at version 1000:
+
+| Family | Channels | Mask |
+|---|---|---|
+| Input | 0..7 | `0x4000500` |
+| Input | >= 8 | `0x100` |
+| Playback | all | 0 |
+| Output | 0..7 | `0x90100` |
+| Output | 8..23 | `0x80100` |
+| Output | 24 (first phones channel) | `0x100100` |
+| Output | >= 25 | `0x100` |
+
+## 5. Descriptor tables
+
+Entries are `(field, register, factor)`.
+Input descriptors at model `+0xb8f0`, output at `+0xf608`,
+settings at `+0x11494`.
+
+Input head (shared tail, 6 entries for the Multiface products,
+9 entries for the UC II):
+`0x02→0x00 ×1.0`, `0x00→0x01 ×1.0`, `0x08→0x02 ×1.0`,
+`0x07→0x03 ×1.0`, `0x05→0x04 ×10.0`, `0x04→0x05 ×1.0`.
+
+Output head (shared tail, 4 entries):
+`0x02→0x02 ×1.0`, `0x00→0x03 ×1.0`, `0x07→0x04 ×1.0`, `0x04→0x05 ×1.0`.
+
+DSP loop (shared tail, 15 entries, both families), registers `0x10..0x14`
+and `0x20..0x2b`:
+Fields in order: `0x15, 0x18, 0x17, 0x16, 0x22, 0x1b, 0x19, 0x1a, 0x1e,
+0x1c, 0x1d, 0x23, 0x21, 0x1f, 0x20`.
+Factors 10.0 on fields `0x1b, 0x1a, 0x1e, 0x1d, 0x21, 0x20`, else 1.0.
+
+Settings tail (shared, 5 entries):
+`0x22→0x3001 ×1.0`, `0x01→0x3003 ×1.0`, `0x1b→0x3004 ×10.0`,
+`0x1a→0x3005 ×1.0`, `0x1f→0x3006 ×10.0`.
+
+No output-DSP block applies.
+No fixed float writes apply.
+No field-15 entry exists in either head.
+
+The UCX II input entries for fields `0x0b`, `0x0f`, `0x10` do not apply.
+The UCX II output entries for fields `0x03`, `0x0f`, `0x10` do not apply.
+The 27-entry DSP loop and 26-entry settings table of the UCX II do not apply.
+
+## 6. Flush law
+
+The flush word forms of
+[`FIREFFACE-UCX-II-PROTOCOL-SPEC.md`](FIREFFACE-UCX-II-PROTOCOL-SPEC.md) §6
+apply.
+The playback-cell block and the tail replay are products `0x25`/`0x2b` only.
+
+## 7. Clock sources
+
+The clock list for this product is unknown.
+No clock table is assigned to this product.
+The profile lists Internal only.
+
+## 8. Metering
+
+No meter geometry for this product is known.
+The profile carries no meter layout (`MeterLayout::None`).
+
+## 9. Open items
+
+1. USB product ID.
+2. Clock-source list and wire encodings.
+3. Meter page geometry and layout.
+4. Windows driver model code and handler bodies for this product.
+5. Reference-level codes and groups for this product.

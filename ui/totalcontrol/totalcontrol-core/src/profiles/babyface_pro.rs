@@ -52,7 +52,7 @@ pub const CHANNELS: ChannelTable = crate::channel_table! {
     order: &[0, 1, 2, 3, 4, 5],
 };
 
-const INPUT_OPS: OperationSet = OperationSet::new(
+pub(crate) const INPUT_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Send,
         Operation::Pan,
@@ -68,7 +68,7 @@ const INPUT_OPS: OperationSet = OperationSet::new(
     &[Operation::Gain],
 );
 
-const PLAYBACK_OPS: OperationSet = OperationSet::new(
+pub(crate) const PLAYBACK_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Send,
         Operation::Pan,
@@ -80,7 +80,7 @@ const PLAYBACK_OPS: OperationSet = OperationSet::new(
     &[],
 );
 
-const OUTPUT_OPS: OperationSet = OperationSet::new(
+pub(crate) const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[
         Operation::Volume,
         Operation::Balance,
@@ -90,7 +90,7 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
     &[Operation::Volume],
 );
 
-const GLOBALS: GlobalSet = GlobalSet::new(
+pub(crate) const GLOBALS: GlobalSet = GlobalSet::new(
     &[GlobalControl::ClockSource, GlobalControl::SampleRate],
     &[],
 );

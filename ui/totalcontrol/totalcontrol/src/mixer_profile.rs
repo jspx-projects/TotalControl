@@ -1329,6 +1329,7 @@ mod tests {
             ChannelType::SPDIF => ChannelKind::Digital(DigitalTransport::Spdif),
             ChannelType::ADAT => ChannelKind::Digital(DigitalTransport::Adat),
             ChannelType::Madi => ChannelKind::Digital(DigitalTransport::Madi),
+            ChannelType::Network => ChannelKind::Digital(DigitalTransport::Network),
         }
     }
 

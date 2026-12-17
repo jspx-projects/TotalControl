@@ -1,0 +1,87 @@
+//! Fireface UC II device profile (TotalMix FX product 0x24).
+//!
+//! Topology counts are decoded from the TotalMix FX 2.1 binary
+//! (18/18/18 at 1x). The settings class is USBH19 but this product
+//! takes the shared-tail descriptor set (input head of 9, output
+//! head of 4, DSP loop of 15, settings tail of 5; no output-DSP
+//! block and no field-15 entry), not the UCX II set. Channel names
+//! are the TotalMix FX factory display names. Preamp rows are the
+//! UCX II rows (inputs 0..1, max 75). Operations are the UCX sibling
+//! set, provisional. Record arm is false. No kernel driver or
+//! hardware backend exists yet; this profile is reachable through
+//! the mock simulation only.
+
+use crate::profile::{
+    ChannelTable, DeviceProfile, LayoutSpec, MeterLayout, MeterSpec, PreampSpec, ProfileId,
+    ReadPolicy, Requirements, RoutingMode,
+};
+use super::ufx::{GLOBALS, INPUT_OPS, OUTPUT_OPS, PLAYBACK_OPS};
+pub const CHANNELS: ChannelTable = crate::channel_table! {
+    inputs: [
+        ("Mic 1", Mic), ("Mic 2", Mic), ("AN 3", Line), ("AN 4", Line),
+        ("AN 5", Line), ("AN 6", Line), ("AN 7", Line), ("AN 8", Line),
+        ("SPDIF L", SPDIF), ("SPDIF R", SPDIF), ("AS 1", ADAT), ("AS 2", ADAT),
+        ("ADAT 3", ADAT), ("ADAT 4", ADAT), ("ADAT 5", ADAT), ("ADAT 6", ADAT),
+        ("ADAT 7", ADAT), ("ADAT 8", ADAT),
+    ],
+    outputs: [
+        ("AN 1", "AN 2"), ("AN 3", "AN 4"), ("AN 5", "AN 6"), ("PH 7", "PH 8"),
+        ("SPDIF L", "SPDIF R"), ("AS 1", "AS 2"), ("ADAT 3", "ADAT 4"), ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
+    ],
+    playback: [
+        ("AN 1", "AN 2"), ("AN 3", "AN 4"), ("AN 5", "AN 6"), ("PH 7", "PH 8"),
+        ("SPDIF L", "SPDIF R"), ("AS 1", "AS 2"), ("ADAT 3", "ADAT 4"), ("ADAT 5", "ADAT 6"),
+        ("ADAT 7", "ADAT 8"),
+    ],
+    order: &[0, 1, 2, 3, 4, 5, 6, 7, 8],
+};
+const METERS: MeterSpec = MeterSpec {
+    layout: MeterLayout::None,
+    hardware: false,
+    playback: false,
+};
+
+const LAYOUT: LayoutSpec = LayoutSpec { template: "fx" };
+
+const REQUIRES: Requirements = Requirements {
+    min_inputs: 18,
+    min_outputs: 18,
+    min_playback: 18,
+    meter_len: None,
+};
+
+pub const PROFILE: DeviceProfile = DeviceProfile {
+    id: ProfileId::UcIi,
+    model_name: "Fireface UC II",
+    channels: &CHANNELS,
+    routing: RoutingMode::Cell,
+    input_ops: INPUT_OPS,
+    playback_ops: PLAYBACK_OPS,
+    output_ops: OUTPUT_OPS,
+    globals: GLOBALS,
+    clock_sources: &["Internal", "Word Clock", "SPDIF In", "Optical In"],
+    preamps: super::ucx_ii::PREAMPS,
+    meters: METERS,
+    layout: LAYOUT,
+    device_layout: None,
+    main_display_pairs: None,
+    requires: REQUIRES,
+    block5: crate::presets::DEFAULT_BLOCK5_TABLES,
+    phase_without_eq: false,
+    channel_width: true,
+    dsp: true,
+    record_arm: false,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::CHANNELS;
+
+    #[test]
+    fn topology_counts() {
+        assert_eq!(CHANNELS.input_count(), 18);
+        assert_eq!(CHANNELS.output_pair_count(), 9);
+        assert_eq!(CHANNELS.playback_pairs.len(), 9);
+    }
+}

@@ -19,7 +19,7 @@ protocol specifications.
 
 | Term | Meaning |
 |---|---|
-| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`, `babyface_pro`, `babyface_pro_fx`, `ufx`, `ufx_ii`, `ufx_iii`, `ucx_ii`, `digiface_usb`). A scene is compatible by model. |
+| Model | The compatibility name of the unit (`uc`, `ucx`, `babyface_classic`, `babyface_pro`, `babyface_pro_fx`, `ufx`, `ufx_ii`, `ufx_iii`, `ufx_plus`, `fireface_802`, `ucx_ii`, `uc_ii`, `madiface_pro`, `madiface_usb`, `digiface_usb`, `digiface_aes`, `digiface_dante`, `digiface_ravenna`, `multiface_iii`, `multiface_dante`). A scene is compatible by model. |
 | Transport | The USB transport the driver reports for the connection: interrupt or isochronous. |
 | Profile | The complete declarative description of one `(model, transport)` connection. |
 | Profile id | The stable identifier of a profile. |
@@ -49,6 +49,16 @@ the code. It contains one entry per supported profile.
 | `ufx_iii` | `ufx_iii` | isochronous | Fireface UFX III | 2 | experimental |
 | `ucx_ii` | `ucx_ii` | isochronous | Fireface UCX II | 2 | experimental |
 | `digiface_usb` | `digiface_usb` | isochronous | Digiface USB | 0 | experimental |
+| `ufx_plus` | `ufx_plus` | isochronous | Fireface UFX+ | 1 | experimental |
+| `fireface_802` | `fireface_802` | isochronous | Fireface 802 | 1 | experimental |
+| `uc_ii` | `uc_ii` | isochronous | Fireface UC II | 1 | experimental |
+| `madiface_pro` | `madiface_pro` | isochronous | MADIface Pro | 0 | experimental |
+| `madiface_usb` | `madiface_usb` | isochronous | MADIface USB | 0 | experimental |
+| `digiface_aes` | `digiface_aes` | isochronous | Digiface AES | 0 | experimental |
+| `digiface_dante` | `digiface_dante` | isochronous | Digiface Dante | 0 | experimental |
+| `digiface_ravenna` | `digiface_ravenna` | isochronous | Digiface Ravenna | 0 | experimental |
+| `multiface_iii` | `multiface_iii` | isochronous | Multiface III | 0 | experimental |
+| `multiface_dante` | `multiface_dante` | isochronous | Multiface Dante | 0 | experimental |
 
 The MIDI ports column is the count of logical MIDI ports, one DIN in/out
 pair each; the device protocol specifications own the wire detail.
@@ -56,7 +66,9 @@ pair each; the device protocol specifications own the wire detail.
 Babyface-classic support is experimental. Its profile covers the implemented
 control surface; the application labels the device as experimental.
 
-The Babyface Pro, Babyface Pro FX, UFX, UFX II, UFX III, UCX II and Digiface USB
+The Babyface Pro, Babyface Pro FX, UFX, UFX II, UFX III, UFX+, Fireface 802,
+UCX II, UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
+Digiface Dante, Digiface Ravenna, Multiface III and Multiface Dante
 profiles are experimental. No kernel driver binds these models yet. No
 hardware backend serves them yet. The profile table carries their topology
 only. The mock simulation selects them. Hardware selection reaches them
@@ -148,8 +160,11 @@ model's protocol specification owns the read path and the evidence.
 Each profile carries a `record_arm` capability stating whether the unit
 accepts record-enable writes on every family. The UCX profile carries
 `record_arm: true`; the UC and Babyface Classic profiles carry `false`.
-The UFX, UFX II, UFX III and UCX II profiles carry `true`. The Babyface Pro,
-Babyface Pro FX and Digiface USB profiles carry `false`. The new-model
+The UFX, UFX II, UFX III, UFX+ and UCX II profiles carry `true`. The Babyface Pro,
+Babyface Pro FX, Fireface 802, UC II, MADIface Pro, MADIface USB, Digiface USB,
+Digiface AES, Multiface III and Multiface Dante profiles carry `false`.
+The Digiface Dante and Digiface Ravenna record-arm values are unknown and
+carry `false`. The new-model
 values match the three TotalMix FX record-enable gates.  The gates are
 the `model_setter` cap-word test, the field-support bit, and the device
 flush register.
@@ -177,6 +192,16 @@ The UFX II profile maps to product 0x1f.
 The UFX III profile maps to product 0x28.
 The UCX II profile maps to product 0x25.
 The Digiface USB profile maps to product 0x20.
+The UFX+ profile maps to product 0x1c.
+The Fireface 802 profile maps to product 0x0a.
+The UC II profile maps to product 0x24.
+The MADIface Pro profile maps to product 0x1d.
+The MADIface USB profile maps to product 0x09.
+The Digiface AES profile maps to product 0x26.
+The Digiface Dante profile maps to product 0x21.
+The Digiface Ravenna profile maps to product 0x27.
+The Multiface III profile maps to product 0x22.
+The Multiface Dante profile maps to product 0x23.
 The new-model mappings carry no version-word source yet.
 The default-current rule applies to them.
 An unmapped model name maps to product 0.

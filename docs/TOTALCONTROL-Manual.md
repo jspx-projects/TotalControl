@@ -62,8 +62,10 @@ reduced control set.
 The supported devices are the Fireface UC and Fireface UCX. Babyface-classic
 support is experimental: it uses the same kernel driver and covers the controls
 described in its protocol specification. Profiles for the Babyface Pro,
-Babyface Pro FX, Fireface UFX, Fireface UFX II, Fireface UFX III, Fireface UCX II and Digiface
-USB exist for simulation. Hardware support for them is not implemented.
+Babyface Pro FX, Fireface UFX, Fireface UFX II, Fireface UFX III, Fireface UFX+, Fireface 802,
+Fireface UCX II, Fireface UC II, MADIface Pro, MADIface USB, Digiface USB, Digiface AES,
+Digiface Dante, Digiface Ravenna, Multiface III and Multiface Dante
+exist for simulation. Hardware support for them is not implemented.
 
 For a device whose audio already works in the standard kernel driver,
 TCS uses that driver for the audio and adds a small second driver for the

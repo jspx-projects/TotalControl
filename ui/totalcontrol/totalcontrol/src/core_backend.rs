@@ -693,7 +693,17 @@ impl Device {
             "ufx_ii" => MockDevice::open_ufx_ii(),
             "ufx_iii" => MockDevice::open_ufx_iii(),
             "ucx_ii" => MockDevice::open_ucx_ii(),
+            "ufx_plus" => MockDevice::open_ufx_plus(),
+            "fireface_802" => MockDevice::open_fireface_802(),
+            "uc_ii" => MockDevice::open_uc_ii(),
+            "madiface_pro" => MockDevice::open_madiface_pro(),
+            "madiface_usb" => MockDevice::open_madiface_usb(),
             "digiface_usb" => MockDevice::open_digiface_usb(),
+            "digiface_aes" => MockDevice::open_digiface_aes(),
+            "digiface_dante" => MockDevice::open_digiface_dante(),
+            "digiface_ravenna" => MockDevice::open_digiface_ravenna(),
+            "multiface_iii" => MockDevice::open_multiface_iii(),
+            "multiface_dante" => MockDevice::open_multiface_dante(),
             other => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
