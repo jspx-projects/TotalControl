@@ -283,6 +283,10 @@ pub const TEXT_MD: f32 = 13.0;
 /// One size for menu items and dialog text, matching the Control Room
 /// Settings dialog.
 pub const TEXT_DIALOG: f32 = 16.0;
+/// The menu dialog's fixed text size (GUI-SPEC §16.11.1): slightly
+/// below `TEXT_DIALOG`, never scaled with the mixer. The menu dialog
+/// defines the standard settings-dialog text size.
+pub const TEXT_MENU: f32 = 14.0;
 /// The "TotalControl" wordmark.
 pub const TEXT_XL: f32 = 22.0;
 
@@ -468,7 +472,7 @@ pub fn dialog(_theme: &iced::Theme) -> container::Style {
         background: Some(Background::Color(surface())),
         border: Border {
             color: border(),
-            width: 1.0,
+            width: MENU_DIALOG_OUTLINE,
             radius: RADIUS_MD.into(),
         },
         text_color: Some(text_primary()),
@@ -1070,6 +1074,21 @@ pub fn settings_tab(
     }
 }
 
+/// The outline width of a menu dialog card. A dialog body that
+/// fills its card to the edges paints over the outline, so the
+/// card insets its body by this width and the outline stands
+/// clear on all four sides. Two pixels, not the panel's one: the
+/// card stands centred at a fractional position, where a 1 px
+/// border anti-aliases away, corners first.
+pub const MENU_DIALOG_OUTLINE: f32 = 2.0;
+
+/// The standard distance a dialog's footer actions stand from the
+/// card's right and bottom edges. The standard settings dialogs
+/// get it from their card padding (`centered_dialog`). A menu
+/// dialog card insets its body only by `MENU_DIALOG_OUTLINE`, so a
+/// menu dialog footer adds this guard itself.
+pub const DIALOG_EDGE_PAD: f32 = SPACE_XL;
+
 /// The card of a menu dialog: the deep background with a thin
 /// gray outline around the whole tabbed area. The gray surface
 /// stands only in the header band on top (`menu_header`); the
@@ -1080,7 +1099,7 @@ pub fn menu_dialog_card(_theme: &iced::Theme) -> container::Style {
         background: Some(Background::Color(bg_deep())),
         border: Border {
             color: border(),
-            width: 1.0,
+            width: MENU_DIALOG_OUTLINE,
             radius: RADIUS_MD.into(),
         },
         text_color: Some(text_primary()),
@@ -1107,7 +1126,18 @@ pub fn menu_dialog_card(_theme: &iced::Theme) -> container::Style {
 pub fn tabbed_backing(_theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(bg_deep())),
-        border: Border::default(),
+        // Bottom corners rounded concentric with the dialog card
+        // outline, so the square backing corner cannot paint over
+        // the outline arc.
+        border: Border {
+            radius: iced::border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_left: RADIUS_MD - MENU_DIALOG_OUTLINE,
+                bottom_right: RADIUS_MD - MENU_DIALOG_OUTLINE,
+            },
+            ..Border::default()
+        },
         text_color: Some(text_primary()),
         shadow: Shadow::default(),
         snap: false,
@@ -1121,9 +1151,10 @@ pub fn menu_header(_theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(surface())),
         border: Border {
+            // Concentric with the dialog card outline arc.
             radius: iced::border::Radius {
-                top_left: RADIUS_MD,
-                top_right: RADIUS_MD,
+                top_left: RADIUS_MD - MENU_DIALOG_OUTLINE,
+                top_right: RADIUS_MD - MENU_DIALOG_OUTLINE,
                 bottom_left: 0.0,
                 bottom_right: 0.0,
             },

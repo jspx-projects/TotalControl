@@ -246,10 +246,13 @@ fn connect_session(target: &str, hello: Hello) -> Result<Session, String> {
     }
 }
 
-/// One handshake against TCS at `target`: connect, HelloAck, and the
-/// first snapshot when TCS sends one. A startup mismatch withholds
-/// the snapshot; the empty record set is returned then and the
-/// session thread delivers the snapshot when the question resolves.
+/// One handshake against TCS at `target`: connect and HelloAck. The
+/// first snapshot is not waited for here: it arrives as an event on
+/// the session loop, which also handles a startup mismatch dialog
+/// offer. Waiting here would discard every non-snapshot event that
+/// arrives during the wait, including the dialog offer itself. A
+/// startup mismatch withholds the snapshot server-side; the session
+/// loop applies it when the question resolves.
 fn connect_raw(
     target: &str,
 ) -> Result<
@@ -284,33 +287,10 @@ fn connect_raw(
     } else {
         hello_ack.device.model.clone()
     };
-    // First snapshot, synchronously.
-    let mut records: BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value> =
+    // No synchronous snapshot wait: the session loop consumes the
+    // snapshot (and any dialog offer) from the event channel.
+    let records: BTreeMap<totalcontrol_link::record::Key, totalcontrol_link::record::Value> =
         BTreeMap::new();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match session.events.recv_timeout(Duration::from_millis(250)) {
-            Ok(ClientEvent::Snapshot { records: snap, .. }) => {
-                for (k, v) in snap {
-                    records.insert(k, v);
-                }
-                break;
-            }
-            Ok(ClientEvent::Closed(e)) => return Err(format!("link closed during snapshot: {e}")),
-            Ok(_) => {}
-            Err(_) => {
-                if Instant::now() >= deadline {
-                    // No snapshot yet: TCS is holding the startup
-                    // mismatch question and withholds state until it
-                    // is answered.  Connected with an empty model;
-                    // the session thread delivers the snapshot when
-                    // the question resolves.
-                    log::info!("link: connected, snapshot pending (mismatch?)");
-                    break;
-                }
-            }
-        }
-    }
     Ok((session, hello_ack, records, model))
 }
 

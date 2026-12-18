@@ -3513,6 +3513,10 @@ pub struct TotalControl {
     pub show_main: bool,
     /// The unit TCS currently serves, as last reported by TCS.
     pub tc_served: Option<totalcontrol_link::payload::DeviceIdentity>,
+    /// Launched by TCS as its GUI child (`--served-by`): this GUI exits
+    /// with its server. On the disconnect that follows the server's
+    /// death it saves its workspace first, then exits.
+    pub served_by: bool,
     /// Shared meter values for the canvases (stage 3).
     pub meter_bus: Option<std::sync::Arc<std::sync::Mutex<crate::device_service::MeterSnapshot>>>,
     /// The kernel driver's period floor (`urb_frames` for the UC), read at
@@ -4178,6 +4182,7 @@ fn new_with_device_handle(
         tc_endpoint_label: None,
         show_main: false,
         tc_served: None,
+        served_by: false,
         tc_dialog: None,
         tc_latency_out: None,
         tc_latency_in: None,
@@ -4969,6 +4974,75 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.workspace_name = workspace.name.clone();
 }
 
+/// Apply the live window to the geometry a workspace restore put in
+/// state: size, position and fullscreen. Every restore path (file open,
+/// startup, device switch, served-unit change) goes through here, so a
+/// workspace's window never needs a manual rescale after it is applied.
+fn workspace_geometry_task(state: &TotalControl) -> Task<Message> {
+    let Some(id) = state.window_id else {
+        return Task::none();
+    };
+    let mut tasks = Vec::new();
+    if let Some((w, h)) = state.window_size {
+        tasks.push(window::resize(
+            id,
+            iced::Size::new(w.max(MIN_WINDOW.0), h.max(MIN_WINDOW.1)),
+        ));
+    }
+    if !state.fullscreen {
+        if let Some((x, y)) = state.window_position {
+            tasks.push(window::move_to(id, iced::Point::new(x as f32, y as f32)));
+        }
+    }
+    tasks.push(window::set_mode(
+        id,
+        if state.fullscreen {
+            window::Mode::Fullscreen
+        } else {
+            window::Mode::Windowed
+        },
+    ));
+    Task::batch(tasks)
+}
+
+/// Load the served unit's current workspace (GUI config) into state
+/// and apply its window geometry to the live window. The TC-client
+/// window opens before the served unit is known, so its saved size,
+/// position and fullscreen state arrive here, on the transition into
+/// a served unit.
+fn restore_served_geometry(
+    state: &mut TotalControl,
+    served: &totalcontrol_link::payload::DeviceIdentity,
+) -> Task<Message> {
+    if served.mock {
+        return Task::none();
+    }
+    let key = totalcontrol_core::workspace::unit_key(
+        &served.model,
+        (!served.serial.is_empty()).then_some(served.serial.as_str()),
+    );
+    let path = state
+        .host_settings
+        .current_workspace(&key)
+        .unwrap_or_else(|| totalcontrol_core::workspace::current_path(&key));
+    // The GUI owns its workspace file: record the path now so the GUI's
+    // own lifecycle saves (close, hide, disconnect, autosave) write it,
+    // whatever happens to the server.
+    state.current_unit_key = Some(key);
+    state.current_workspace_path = Some(path.clone());
+    if let Ok(workspace) = workspaces::load(&path) {
+        // Restore the whole GUI config, not only the geometry: the
+        // path recorded above makes this GUI's lifecycle saves write
+        // this file, and a capture of never-restored default view
+        // state would overwrite the user's labels and layout. Served
+        // mixer state (assignments, Control Room, groups) is re-adopted
+        // from the next update either way.
+        apply_workspace_gui(state, &workspace);
+        return workspace_geometry_task(state);
+    }
+    Task::none()
+}
+
 /// Shared apply path for file-backed and built-in workspaces.  A built-in
 /// workspace has no file and starts dirty, so Save opens Save As.
 fn apply_workspace_state(
@@ -5492,9 +5566,9 @@ fn open_workspace_after_confirm(state: &mut TotalControl) -> Task<Message> {
                 format!("Opened workspace {}", path.display()),
                 Instant::now(),
             ));
-            if let (Some(id), Some((w, h))) = (state.window_id, state.window_size) {
-                return window::resize(id, iced::Size::new(w, h));
-            }
+            // The opened workspace carries its window geometry: apply
+            // its saved size, position and fullscreen state live.
+            return workspace_geometry_task(state);
         }
         Err(e) => {
             log::warn!("Could not open workspace {}: {e}", path.display());
@@ -11024,7 +11098,11 @@ fn apply_engine_status(state: &mut TotalControl, status: &serde_json::Value) {
 
 /// Pull one link session publication into the application state:
 /// mirror scene, snapshot names, TCS settings cache, dialog offer.
-fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::TcClientUpdate) {
+fn apply_tc_client_update(
+    state: &mut TotalControl,
+    update: crate::tc_client::TcClientUpdate,
+) -> Task<Message> {
+    let mut geometry_task = Task::none();
     // Control Room assignments are served state. The GUI-local copy
     // follows the served unit across switches; a stale assignment
     // from the previous unit mislabels Main and the phones slots.
@@ -11100,6 +11178,40 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
     if let Some(endpoint) = &update.endpoint {
         if !endpoint.is_empty() {
             state.tc_endpoint_label = Some(endpoint.clone());
+        }
+    }
+    // A served-unit change is a new server session for this GUI: page
+    // revisions restart, and a dialog id from the old session is
+    // stale. Drop both, and re-fetch the pages of any dialog open on
+    // screen, so a dialog restored open at startup (or left open
+    // across a server swap) cannot keep showing the previous unit's
+    // (or an empty) page. The transition into a served unit counts,
+    // not only a change between two known units: on a fresh GUI
+    // start `tc_served` goes `None -> Some`, and a restored-open ARC
+    // dialog would otherwise never be fetched.
+    let served_changed =
+        update.served.is_some() && update.served != state.tc_served;
+    if served_changed {
+        if let Some(served) = &update.served {
+            geometry_task = restore_served_geometry(state, served);
+        }
+        state.tc_applied_revs.clear();
+        if state.startup_mismatch.is_none() {
+            state.tc_dialog = None;
+        }
+        state.arc_page = serde_json::json!({});
+        if let Some(link) = &state.tc_client {
+            if state.show_arc_function_keys {
+                link.settings_get("arc");
+            }
+            if state.show_settings {
+                link.settings_get("startup");
+                link.settings_get("audio_engine");
+            }
+            if state.show_midi_osc {
+                link.settings_get("osc");
+                link.settings_get("midi");
+            }
         }
     }
     if update.served.is_some() || state.tc_client.is_some() {
@@ -11215,7 +11327,18 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
     }
     match &update.dialog {
         Some((id, page, payload)) if page == "mismatch" => {
-            if state.startup_mismatch.is_none() && state.tc_dialog.is_none() {
+            // A pending startup mismatch always presents, in the main
+            // window, above every other dialog. A dialog id left over
+            // from a previous server session must not suppress it:
+            // the new presentation replaces the stale id. Other modal
+            // dialogs close so the mismatch is the one dialog on
+            // screen, and the mixer stays blocked behind its scrim
+            // until it is answered.
+            if state.startup_mismatch.is_none() {
+                state.show_settings = false;
+                state.show_midi_osc = false;
+                state.show_arc_function_keys = false;
+                state.show_about = false;
                 let mut items = Vec::new();
                 let mut group_label: Option<String> = None;
                 if let Some(groups) = payload.get("groups").and_then(|v| v.as_array()) {
@@ -11257,6 +11380,7 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
             }
         }
     }
+    geometry_task
 }
 
 pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
@@ -11276,6 +11400,28 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         && matches!(
             &message,
             Message::Undo | Message::Redo | Message::NudgeVolume(_) | Message::TabPressed
+        )
+    {
+        return Task::none();
+    }
+    // While a startup mismatch is pending it is the only dialog: the
+    // mixer shortcuts behind its scrim do nothing, and no other
+    // settings dialog opens over it. Answering it (including the
+    // Escape default above) still works.
+    if state.startup_mismatch.is_some()
+        && matches!(
+            &message,
+            Message::Undo
+                | Message::Redo
+                | Message::NudgeVolume(_)
+                | Message::TabPressed
+                | Message::OptionsSettings
+                | Message::ToggleSettings
+                | Message::OptionsMidiOsc
+                | Message::ToggleMidiOsc
+                | Message::OptionsArcFunctionKeys
+                | Message::ToggleArcFunctionKeys
+                | Message::OptionsAudio
         )
     {
         return Task::none();
@@ -11711,6 +11857,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.redo_stack.clear();
         }
     }
+    // A restore inside the Tick arm (served-unit change, reconnect)
+    // applies its window geometry through this task, returned at the
+    // end of `update`.
+    let mut restored_geometry = Task::none();
     match message {
         Message::ToggleFullscreen(id) => {
             state.fullscreen = !state.fullscreen;
@@ -11769,7 +11919,17 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 }
                 let update = state.tc_client.as_ref().and_then(|l| l.take_update());
                 if let Some(update) = update {
-                    apply_tc_client_update(state, update);
+                    let was_connected = state.connected;
+                    let update_connected = update.connected;
+                    restored_geometry = apply_tc_client_update(state, update);
+                    // A GUI launched by its server (`--served-by`) dies
+                    // with it — but through its own lifecycle, so the
+                    // workspace is saved first. The watcher thread that
+                    // used to `process::exit` here bypassed every save.
+                    if state.served_by && was_connected && !update_connected {
+                        save_current_workspace(state);
+                        return Task::batch([restored_geometry, iced::exit()]);
+                    }
                     // Remote-originated movement counts as activity:
                     // keep the fast tick alive while it streams.
                     state.last_activity = Instant::now();
@@ -11974,6 +12134,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                             // loaded instead.
                             let scene = if fallback_mock {
                                 restore_startup_workspace(state);
+                                restored_geometry = workspace_geometry_task(state);
                                 state.startup_workspace_scene.take()
                             } else {
                                 state
@@ -12425,8 +12586,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 );
                 return Task::none();
             }
-            if let Err(e) = switch_device(state, target) {
-                fail(state, "switch device", &e);
+            match switch_device(state, target) {
+                Ok(()) => return workspace_geometry_task(state),
+                Err(e) => fail(state, "switch device", &e),
             }
         }
         Message::QuickChannelSelected(cid) => state.quick_channel = cid,
@@ -15640,7 +15802,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             TcSync::None => {}
         }
     }
-    Task::none()
+    restored_geometry
 }
 
 /// Merge one host-originated change into the saved scene.  Only the fields
@@ -16830,7 +16992,7 @@ fn centered_dialog<'a>(
     let card = opaque(
         container(body)
             .style(theme::dialog)
-            .padding(theme::SPACE_XL * scale)
+            .padding(theme::DIALOG_EDGE_PAD * scale)
             .width(Length::Fixed(width * scale)),
     );
     let top = (theme::TOP_BAR_H + theme::SPACE_TIGHT) * scale;
@@ -17489,9 +17651,7 @@ fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
     use crate::widgets::dialog;
     let scale = state.ui_scale;
     let text_size = theme::TEXT_DIALOG * scale;
-    let header = text("MIDI and OSC")
-        .color(theme::text_primary())
-        .size(text_size);
+    let header = dialog::header("MIDI and OSC", text_size);
 
     // ---- MIDI (grayed out until enabled) ------------------------------
     let midi_part = midi_controller_part(state);
@@ -17766,10 +17926,6 @@ fn arc_choice_display(choice: &serde_json::Value) -> String {
     }
 }
 
-/// The menu dialog's fixed text size (GUI-SPEC §16.11): the settings
-/// dialog size, never scaled with the mixer.
-const ARC_MENU_FONT: f32 = theme::TEXT_DIALOG;
-
 /// Gap between two stacks of one column, unscaled (§16.11.1 standard).
 const ARC_STACK_GAP: f32 = theme::SPACE_XXXL;
 
@@ -17778,7 +17934,7 @@ const ARC_STACK_GAP: f32 = theme::SPACE_XXXL;
 const ARC_PICK_PAD: f32 = 44.0;
 
 /// Measured rendered width of one line of menu text at
-/// [`ARC_MENU_FONT`], in the default sans font. Measured with the
+/// [`theme::TEXT_MENU`], in the default sans font. Measured with the
 /// same shaper iced/wgpu renders with (cosmic-text), so a stack is
 /// exactly as wide as its longest entry, and no wider
 /// (GUI-SPEC §16.11.1). Results are cached per string; the font
@@ -17801,7 +17957,7 @@ fn arc_text_width(text: &str) -> f32 {
     let (font_system, widths) = &mut *guard;
     let mut buffer = cosmic_text::Buffer::new(
         font_system,
-        cosmic_text::Metrics::new(ARC_MENU_FONT, ARC_MENU_FONT * 1.25),
+        cosmic_text::Metrics::new(theme::TEXT_MENU, theme::TEXT_MENU * 1.25),
     );
     buffer.set_size(font_system, None, None);
     buffer.set_text(
@@ -17820,7 +17976,7 @@ fn arc_text_width(text: &str) -> f32 {
     let width = if width > 0.0 {
         width
     } else {
-        text.chars().count() as f32 * ARC_MENU_FONT * 0.5
+        text.chars().count() as f32 * theme::TEXT_MENU * 0.5
     };
     widths.insert(text.to_string(), width);
     width
@@ -18072,7 +18228,7 @@ fn arc_choice_pick<'a>(
         return text(current_label.unwrap_or_default())
             .font(iced::Font::DEFAULT)
             .color(theme::disabled_text())
-            .size(ARC_MENU_FONT)
+            .size(theme::TEXT_MENU)
             .into();
     }
     let labels: Vec<String> = options.iter().map(|(label, _)| label.clone()).collect();
@@ -18090,7 +18246,7 @@ fn arc_choice_pick<'a>(
     })
     .font(iced::Font::DEFAULT)
     .style(theme::pick_list)
-    .text_size(ARC_MENU_FONT)
+    .text_size(theme::TEXT_MENU)
     .width(Length::Fixed(width))
     .into()
 }
@@ -18101,9 +18257,9 @@ fn arc_choice_pick<'a>(
 fn arc_menu_label<'a>(s: impl Into<String>) -> Element<'a, Message> {
     text(s.into())
         .font(iced::Font::DEFAULT)
-        .size(ARC_MENU_FONT)
+        .size(theme::TEXT_MENU)
         .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
-            ARC_MENU_FONT,
+            theme::TEXT_MENU,
         )))
         .center()
         .into()
@@ -18147,7 +18303,7 @@ fn arc_side_control<'a>(
             let mut cb = checkbox(current)
                 .font(iced::Font::DEFAULT)
                 .label(label)
-                .text_size(ARC_MENU_FONT)
+                .text_size(theme::TEXT_MENU)
                 .style(theme::checkbox);
             if enabled && !value_path.is_empty() {
                 let path = value_path.to_string();
@@ -18193,7 +18349,7 @@ fn arc_cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Messag
 
 /// An empty stack cell of the given width.
 fn arc_empty_cell<'a>(width: f32) -> Element<'a, Message> {
-    container(text("").size(ARC_MENU_FONT))
+    container(text("").size(theme::TEXT_MENU))
         .width(Length::Fixed(width))
         .into()
 }
@@ -18225,7 +18381,7 @@ fn arc_setting_row<'a>(
     let label_text = text(label.clone())
         .font(iced::Font::DEFAULT)
         .color(label_color)
-        .size(ARC_MENU_FONT);
+        .size(theme::TEXT_MENU);
     let value_path = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
     let current_string = arc_value_at(&state.arc_page, value_path)
         .and_then(|v| v.as_str())
@@ -18245,7 +18401,7 @@ fn arc_setting_row<'a>(
             let mut cb = checkbox(current)
                 .font(iced::Font::DEFAULT)
                 .label(label)
-                .text_size(ARC_MENU_FONT)
+                .text_size(theme::TEXT_MENU)
                 .style(theme::checkbox);
             if enabled {
                 let path = value_path.to_string();
@@ -18309,7 +18465,7 @@ fn arc_setting_row<'a>(
                             })
                             .font(iced::Font::DEFAULT)
                             .size(16.0)
-                            .text_size(ARC_MENU_FONT)
+                            .text_size(theme::TEXT_MENU)
                             .style(theme::radio),
                         );
                     } else {
@@ -18321,7 +18477,7 @@ fn arc_setting_row<'a>(
                             ))
                             .font(iced::Font::DEFAULT)
                             .color(theme::disabled_text())
-                            .size(ARC_MENU_FONT),
+                            .size(theme::TEXT_MENU),
                         );
                     }
                 }
@@ -18376,7 +18532,7 @@ fn arc_setting_row<'a>(
                     text(shown)
                         .font(iced::Font::DEFAULT)
                         .color(theme::text_sec())
-                        .size(ARC_MENU_FONT)
+                        .size(theme::TEXT_MENU)
                         .into(),
                 ),
                 None,
@@ -18386,7 +18542,7 @@ fn arc_setting_row<'a>(
             let mut input = text_input("", &current_string)
                 .font(iced::Font::DEFAULT)
                 .width(Length::Fixed(stacks.main.max(180.0)))
-                .size(ARC_MENU_FONT);
+                .size(theme::TEXT_MENU);
             if enabled {
                 let path = value_path.to_string();
                 input = input.on_input(move |next: String| Message::ArcMenuValueSet {
@@ -18402,14 +18558,17 @@ fn arc_setting_row<'a>(
                 text(current_string)
                     .font(iced::Font::DEFAULT)
                     .color(theme::text_sec())
-                    .size(ARC_MENU_FONT)
+                    .size(theme::TEXT_MENU)
                     .into(),
             ),
             None,
         ),
     };
 
-    let mut cells = row![].spacing(ARC_STACK_GAP).align_y(iced::Alignment::Start);
+    // The cells centre vertically in the row: the row takes the
+    // height of its tallest cell (the listbox), so a stack's label
+    // aligns with the text inside the listbox, not with its top.
+    let mut cells = row![].spacing(ARC_STACK_GAP).align_y(iced::Alignment::Center);
     if arc_setting_spans(setting) {
         // One wide cell over the first two stacks; the label cell
         // is part of it. Side controls keep the third stack.
@@ -18455,7 +18614,8 @@ fn arc_menu_section<'a>(
     menu: &serde_json::Value,
     section: &serde_json::Value,
     stacks: &ArcStacks,
-) -> Element<'a, Message> {
+    first_heading: bool,
+) -> (Element<'a, Message>, bool) {
     let mut column = column![]
         .spacing(theme::SPACE_SM)
         .width(Length::Fixed(stacks.width()));
@@ -18464,17 +18624,28 @@ fn arc_menu_section<'a>(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    let mut heading_rendered = false;
     if let Some(title) = section.get("title").and_then(|v| v.as_str()) {
         // A heading that repeats the label of the section's only
         // setting is not shown: the label alone says it (§16.11).
         let repeats_label = settings.len() == 1
             && settings[0].get("label").and_then(|v| v.as_str()) == Some(title);
         if !title.is_empty() && !repeats_label {
+            heading_rendered = true;
+            // A heading after the first in its column carries extra
+            // space above it, so the sections read as groups. The
+            // first heading in a column has no extra space.
+            let heading = text(title.to_string())
+                .font(iced::Font::DEFAULT)
+                .color(theme::text_sec())
+                .size(theme::TEXT_MENU);
             column = column.push(
-                text(title.to_string())
-                    .font(iced::Font::DEFAULT)
-                    .color(theme::text_sec())
-                    .size(ARC_MENU_FONT),
+                container(heading).padding(iced::Padding {
+                    top: if first_heading { 0.0 } else { theme::SPACE_XL },
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
             );
         }
     }
@@ -18509,12 +18680,14 @@ fn arc_menu_section<'a>(
             column = column.push(arc_setting_row(state, menu, setting, stacks));
         }
     }
-    column.into()
+    (column.into(), heading_rendered)
 }
 
 /// The ARC menu dialog's card: [`centered_dialog`] at a fixed,
 /// unscaled size. Only the offset below the mixer top bar follows
 /// the mixer scale; every size inside the card is fixed (§16.11).
+/// The body is inset by the card outline width, so the standard
+/// panel outline stands clear of the body fill on all four sides.
 fn arc_centered_dialog<'a>(
     state: &'a TotalControl,
     body: Element<'a, Message>,
@@ -18524,8 +18697,10 @@ fn arc_centered_dialog<'a>(
     let card = opaque(
         container(body)
             .style(theme::menu_dialog_card)
-            .padding([0.0, 0.0])
-            .width(Length::Fixed(content_width)),
+            .padding(theme::MENU_DIALOG_OUTLINE)
+            .width(Length::Fixed(
+                content_width + 2.0 * theme::MENU_DIALOG_OUTLINE,
+            )),
     );
     let top = (theme::TOP_BAR_H + theme::SPACE_TIGHT) * state.ui_scale;
     let window_h = state.window_size.map(|(_, h)| h).unwrap_or(800.0);
@@ -18570,17 +18745,7 @@ fn arc_centered_dialog<'a>(
 /// never resizes it.
 fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
     use crate::widgets::dialog;
-    let header = container(
-        text("ARC & Function Keys")
-            .font(iced::Font::DEFAULT)
-            .color(theme::text_primary())
-            .size(ARC_MENU_FONT)
-            .width(Length::Fill)
-            .align_x(iced::Alignment::Center),
-    )
-    .style(theme::menu_header)
-    .padding(theme::SPACE_XL)
-    .width(Length::Fill);
+    let header = dialog::header("ARC & Function Keys", theme::TEXT_MENU);
     let menu = state.arc_page.get("menu").cloned().unwrap_or_else(|| serde_json::json!({}));
     let tabs = menu
         .get("tabs")
@@ -18607,10 +18772,14 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
             text("No ARC assignments served")
                 .font(iced::Font::DEFAULT)
                 .color(theme::text_sec())
-                .size(ARC_MENU_FONT),
+                .size(theme::TEXT_MENU),
         )
         .padding(theme::SPACE_XL));
-        body = body.push(dialog::footer(vec![make_close()], 1.0));
+        // No page stands behind this footer, so the Close would sit
+        // flush in the card corner. The guarded footer keeps the
+        // standard dialog edge distance from the right and bottom
+        // edges.
+        body = body.push(dialog::guarded_footer(vec![make_close()], 1.0));
     } else {
         let active = state.arc_tab.min(tabs.len() - 1);
         let mut strip = row![].spacing(2).width(Length::Fill);
@@ -18648,9 +18817,12 @@ fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
                 .spacing(theme::SPACE_XL)
                 .width(Length::Fixed(stacks.width()));
             if let Some(sections) = column.get("sections").and_then(|v| v.as_array()) {
+                let mut heading_seen = false;
                 for section in sections {
-                    column_body =
-                        column_body.push(arc_menu_section(state, &menu, section, &stacks));
+                    let (element, heading_rendered) =
+                        arc_menu_section(state, &menu, section, &stacks, !heading_seen);
+                    heading_seen |= heading_rendered;
+                    column_body = column_body.push(element);
                 }
             }
             columns_row = columns_row.push(column_body);
@@ -18707,9 +18879,7 @@ fn settings_panel(state: &TotalControl) -> Element<'_, Message> {
             .text_size(text_size)
     };
     let help = |text_value: &'static str| text(text_value).color(theme::text_sec()).size(text_size);
-    let header = text("TotalControl settings")
-        .color(theme::text_primary())
-        .size(text_size);
+    let header = crate::widgets::dialog::header("TotalControl settings", text_size);
 
     let mut background = column![section("BACKGROUND")]
         .spacing(theme::SPACE_SM * scale)
@@ -33748,6 +33918,44 @@ mod tests {
             Some(path.as_path())
         );
         assert_eq!(state.startup_workspace_scene.as_ref().unwrap().name, "Live");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_served_unit_restores_its_saved_window_geometry() {
+        let dir = workspace_test_dir("served-geometry");
+        let path = dir.join("current-test.tcws");
+        let mut saved = crate::workspaces::Workspace::default();
+        saved.window_size = Some((1500.0, 950.0));
+        saved.view.window_position = Some((120, 60));
+        saved.view.fullscreen = true;
+        saved.labels.push((ChannelId::Input(0), "Kick".into()));
+        crate::workspaces::save(&path, &saved).unwrap();
+
+        let mut state = new(true, None, None);
+        state
+            .host_settings
+            .set_current_workspace("Fireface-UCX-S1".into(), path.clone());
+        let served = totalcontrol_link::payload::DeviceIdentity {
+            model: "Fireface-UCX".into(),
+            serial: "S1".into(),
+            mock: false,
+        };
+        let _ = super::restore_served_geometry(&mut state, &served);
+        assert_eq!(state.window_size, Some((1500.0, 950.0)));
+        assert_eq!(state.window_position, Some((120, 60)));
+        assert!(state.fullscreen);
+        assert_eq!(
+            state.current_workspace_path.as_deref(),
+            Some(path.as_path()),
+            "the GUI records the file its own lifecycle saves write"
+        );
+        assert_eq!(
+            state.labels.get(&ChannelId::Input(0)).map(String::as_str),
+            Some("Kick"),
+            "the full GUI config is restored, so a later save cannot \
+             overwrite it with defaults"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

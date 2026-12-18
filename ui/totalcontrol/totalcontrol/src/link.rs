@@ -181,13 +181,7 @@ struct DialogState {
     presenter: Option<u64>,
     reoffer_epoch: u64,
     offered: HashMap<u64, (u64, u64)>,
-    /// When the current question first appeared.  The tray (on the
-    /// TCS host) presents first; link clients are offered the dialog
-    /// only after this grace period without an answer.
-    first_seen: Option<std::time::Instant>,
 }
-
-const DIALOG_GRACE: Duration = Duration::from_secs(3);
 
 struct Shared {
     writers: Writers,
@@ -1078,22 +1072,17 @@ fn offer_mismatch(
             dialog.gen += 1;
             dialog.presenter = None;
             dialog.offered.clear();
-            dialog.first_seen = Some(std::time::Instant::now());
         }
-        let grace_done = dialog
-            .first_seen
-            .map(|t| t.elapsed() >= DIALOG_GRACE)
-            .unwrap_or(false);
-        if !grace_done {
-            None
-        } else {
+        // Offer immediately: the answer is already computed, and the
+        // tray (settings-socket path) and every GUI answer through the
+        // same generation-guarded slot, so no grace period is needed
+        // to arbitrate between them.
         let pair = (dialog.gen, dialog.reoffer_epoch);
         if dialog.presenter.is_none() && dialog.offered.get(&link_id) != Some(&pair) {
             dialog.offered.insert(link_id, pair);
             Some(dialog.gen)
         } else {
             None
-        }
         }
     };
     if let Some(id) = show {

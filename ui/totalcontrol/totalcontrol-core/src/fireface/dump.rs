@@ -16,6 +16,14 @@ use super::protocol::ucx;
 /// the dump stores Phones at 0x18 and AN1/2 at 0x12.
 pub(crate) const OUTPUT_BLOCKS: [u16; 9] = [0x18, 0x12, 0x14, 0x16, 0x1a, 0x1c, 0x1e, 0x20, 0x22];
 
+/// Reporting tolerance for the tenths-encoded level, gain, Q and ratio
+/// fields. RME's `ChangeParam` stores a value silently when the scaled
+/// delta is at most 0.006; these descriptors carry factor 10, so the
+/// delta is scaled by `factor * 0.01` and 0.06 in host units is silent.
+/// The device step is 0.1, so the maximum rounding difference between
+/// a host value and its device word is 0.05 and never reports.
+const TENTHS_TOLERANCE: f32 = 0.06;
+
 #[derive(Clone, Debug, Default)]
 pub struct UcxDump {
     pub words: HashMap<u16, u16>,
@@ -324,7 +332,7 @@ impl UcxDump {
                     // The device reports an off FX send at -65 dB.  The host
                     // stores the off sentinel at -300 dB.  Both mean off.
                     let both_off = input.fx_send_db <= -65.0 && db <= -65.0;
-                    if !both_off && (input.fx_send_db - db).abs() > 0.05 {
+                    if !both_off && (input.fx_send_db - db).abs() > TENTHS_TOLERANCE {
                         out.push(format!(
                             "AN{} FX send: device {db:.1} dB, TotalControl {:.1} dB",
                             idx + 1,
@@ -449,7 +457,10 @@ impl UcxDump {
                     if let Some(word) = self.output(pair, side, 0x00) {
                         let db = Self::tenths_db(word);
                         let volume = Self::db_to_linear(db);
-                        if (output.volume - volume).abs() > 0.005 {
+                        // Compare in dB with the cell tolerance: a linear
+                        // threshold is finer than one device step at high
+                        // levels and coarser at low levels.
+                        if (linear_db(output.volume) - db).abs() > TENTHS_TOLERANCE {
                             out.push(format!(
                                 "output {idx} volume: device {db:.1} dB, TotalControl {:.1} dB",
                                 linear_db(output.volume)
@@ -480,7 +491,7 @@ impl UcxDump {
                     }
                     if let Some(word) = self.output(pair, side, 0x03) {
                         let db = Self::tenths_db(word);
-                        if (output.fx_return_db - db).abs() > 0.05 {
+                        if (output.fx_return_db - db).abs() > TENTHS_TOLERANCE {
                             out.push(format!(
                                 "output {idx} FX return: device {db:.1} dB, TotalControl {:.1} dB",
                                 output.fx_return_db
@@ -677,7 +688,7 @@ fn apply_eq(
         // device gain.
         if let Some(w) = word(gain_off) {
             let db = (w as i16) as f32 / 10.0;
-            if (eq.bands[band].gain_db - db).abs() > 0.05 {
+            if (eq.bands[band].gain_db - db).abs() > TENTHS_TOLERANCE {
                 out.push(format!(
                     "{label} EQ band {} gain: device {db:.1} dB, TotalControl {:.1} dB",
                     band + 1,
@@ -720,7 +731,7 @@ fn apply_eq(
         }
         if let Some(w) = word(q_off) {
             let q = w as f32 / 10.0;
-            if (eq.bands[band].q - q).abs() > 0.05 {
+            if (eq.bands[band].q - q).abs() > TENTHS_TOLERANCE {
                 out.push(format!(
                     "{label} EQ band {} Q: device {q:.1}, TotalControl {:.1}",
                     band + 1,
@@ -747,7 +758,7 @@ fn apply_dynamics(
     }
     if let Some(w) = word(0x61) {
         let db = (w as i16) as f32 / 10.0;
-        if (dyn_.gain_db - db).abs() > 0.05 {
+        if (dyn_.gain_db - db).abs() > TENTHS_TOLERANCE {
             out.push(format!("{label} dynamics gain: device {db:.1} dB, TotalControl {:.1} dB", dyn_.gain_db));
             dyn_.gain_db = db;
         }
@@ -769,28 +780,28 @@ fn apply_dynamics(
     }
     if let Some(w) = word(0x64) {
         let db = (w as i16) as f32 / 10.0;
-        if (dyn_.comp_threshold_db - db).abs() > 0.05 {
+        if (dyn_.comp_threshold_db - db).abs() > TENTHS_TOLERANCE {
             out.push(format!("{label} compressor threshold: device {db:.1} dB, TotalControl {:.1} dB", dyn_.comp_threshold_db));
             dyn_.comp_threshold_db = db;
         }
     }
     if let Some(w) = word(0x65) {
         let ratio = w as f32 / 10.0;
-        if (dyn_.comp_ratio - ratio).abs() > 0.05 {
+        if (dyn_.comp_ratio - ratio).abs() > TENTHS_TOLERANCE {
             out.push(format!("{label} compressor ratio: device {ratio:.1}, TotalControl {:.1}", dyn_.comp_ratio));
             dyn_.comp_ratio = ratio;
         }
     }
     if let Some(w) = word(0x66) {
         let db = (w as i16) as f32 / 10.0;
-        if (dyn_.exp_threshold_db - db).abs() > 0.05 {
+        if (dyn_.exp_threshold_db - db).abs() > TENTHS_TOLERANCE {
             out.push(format!("{label} expander threshold: device {db:.1} dB, TotalControl {:.1} dB", dyn_.exp_threshold_db));
             dyn_.exp_threshold_db = db;
         }
     }
     if let Some(w) = word(0x67) {
         let ratio = w as f32 / 10.0;
-        if (dyn_.exp_ratio - ratio).abs() > 0.05 {
+        if (dyn_.exp_ratio - ratio).abs() > TENTHS_TOLERANCE {
             out.push(format!("{label} expander ratio: device {ratio:.1}, TotalControl {:.1}", dyn_.exp_ratio));
             dyn_.exp_ratio = ratio;
         }
@@ -805,21 +816,21 @@ fn apply_dynamics(
     {
         if let Some(w) = word(0x81) {
             let db = w as f32 / 10.0;
-            if (dyn_.auto_max_gain_db - db).abs() > 0.05 {
+            if (dyn_.auto_max_gain_db - db).abs() > TENTHS_TOLERANCE {
                 out.push(format!("{label} AutoLevel max gain: device {db:.1} dB, TotalControl {:.1} dB", dyn_.auto_max_gain_db));
                 dyn_.auto_max_gain_db = db;
             }
         }
         if let Some(w) = word(0x82) {
             let db = w as f32 / 10.0;
-            if (dyn_.auto_headroom_db - db).abs() > 0.05 {
+            if (dyn_.auto_headroom_db - db).abs() > TENTHS_TOLERANCE {
                 out.push(format!("{label} AutoLevel headroom: device {db:.1} dB, TotalControl {:.1} dB", dyn_.auto_headroom_db));
                 dyn_.auto_headroom_db = db;
             }
         }
         if let Some(w) = word(0x83) {
             let rise = w as f32 / 10.0;
-            if (dyn_.auto_rise_s - rise).abs() > 0.05 {
+            if (dyn_.auto_rise_s - rise).abs() > TENTHS_TOLERANCE {
                 out.push(format!("{label} AutoLevel rise: device {rise:.1} s, TotalControl {:.1} s", dyn_.auto_rise_s));
                 dyn_.auto_rise_s = rise;
             }
@@ -858,7 +869,9 @@ fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb) {
     }
     if let Some(w) = get(0x3c04) {
         let scale = w as f32 / 100.0;
-        if (reverb.room_scale - scale).abs() > 0.005 {
+        // Factor 100 is outside the scaled range, so the 0.006
+        // threshold applies unscaled in host units.
+        if (reverb.room_scale - scale).abs() > 0.006 {
             reverb.room_scale = scale;
         }
         reverb.room_scale_by_kind[reverb.kind as usize] = reverb.room_scale;
@@ -902,7 +915,7 @@ fn apply_reverb(words: &HashMap<u16, u16>, reverb: &mut Reverb) {
     }
     if let Some(w) = get(0x3c0c) {
         let db = (w as i16) as f32 / 10.0;
-        if (reverb.volume_db - db).abs() > 0.05 {
+        if (reverb.volume_db - db).abs() > TENTHS_TOLERANCE {
             reverb.volume_db = db;
         }
     }
@@ -949,7 +962,7 @@ fn apply_echo(words: &HashMap<u16, u16>, echo: &mut Echo) {
     }
     if let Some(w) = get(0x3c25) {
         let db = (w as i16) as f32 / 10.0;
-        if (echo.volume_db - db).abs() > 0.05 {
+        if (echo.volume_db - db).abs() > TENTHS_TOLERANCE {
             echo.volume_db = db;
         }
     }
@@ -1000,6 +1013,35 @@ mod tests {
         let diff = UcxDump::new(words).differences_into(&mut scene);
         assert!(diff.is_empty(), "{diff:?}");
         assert_eq!(scene.inputs[0].fx_send_db, -300.0);
+    }
+
+    #[test]
+    fn a_sub_step_output_volume_difference_does_not_report() {
+        let mut scene = scene();
+        // Host -0.94 dB rounds to the device word -0.9 dB. The 0.04 dB
+        // rounding difference is inside the 0.06 dB cell tolerance.
+        let host = 10f32.powf(-0.94 / 20.0);
+        scene.outputs[0].volume = host;
+        let mut words = HashMap::new();
+        words.insert(0x1800, (-9i16) as u16);
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert!(diff.is_empty(), "{diff:?}");
+        assert_eq!(scene.outputs[0].volume, host);
+    }
+
+    #[test]
+    fn a_full_step_output_volume_difference_reports_and_applies() {
+        let mut scene = scene();
+        scene.outputs[0].volume = 10f32.powf(-1.0 / 20.0);
+        let mut words = HashMap::new();
+        words.insert(0x1800, (-9i16) as u16);
+        let diff = UcxDump::new(words).differences_into(&mut scene);
+        assert!(
+            diff.iter().any(|s| s.contains("output 0 volume")),
+            "{diff:?}"
+        );
+        let device = 10f32.powf(-0.9 / 20.0);
+        assert!((scene.outputs[0].volume - device).abs() < 1e-6);
     }
 
     #[test]

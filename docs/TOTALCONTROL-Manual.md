@@ -2443,7 +2443,8 @@ re-applies them after the driver connects.
 
 If a decoded difference remains after the chosen state is written, TCS serves
 the unit and shows the remaining fields as a synchronization warning on the
-tray. It does not claim a silent sync.
+tray. It does not claim a silent sync. A field that differs only by the
+device's rounding to its 0.1 dB step is not a remaining difference.
 
 The UC has no mixer readback, so the mixer itself is never compared. The
 device settings the unit stores (input switches and reference levels) are
@@ -2729,6 +2730,16 @@ Import/Export section save all assignments to a JSON file and load them
 back. Changes apply as they are made. Assignments are stored per
 served unit. The command lists contain only the commands the served unit
 supports. `SysEx only` is shown greyed; SysEx mode is not supported.
+
+The mode picks what a key press does. `Toggle` switches the command on
+each press. `Enable` switches it on, and `Disable` switches it off.
+`Push` is momentary: the command is on while the key is held.
+`Push-Or` is momentary across keys: if several keys carry the same
+command, the command stays on while any of them is held. `Push-Off`
+and `Push-off on-or` are the inverted forms: the command starts from
+its on value and switches off while a key is held — `Push-off on-or`
+keeps it off while any of its keys is held. `Load` (function keys)
+loads the snapshot on each press.
 
 Without a Mackie surface, any MIDI controller can use the simple commands
 on the unit's ports: CC 7 on channel 1 sets the Main Out volume; CC 9 sets

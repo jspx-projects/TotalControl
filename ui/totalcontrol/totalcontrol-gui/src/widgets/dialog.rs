@@ -13,9 +13,16 @@
 //! - [`action_button`], [`primary_button`], [`footer`] — action buttons
 //!   right-aligned in a fixed order; `Cancel` sits left of `OK` when a
 //!   dialog needs a confirmation pair.
+//! - [`header`] — the standard dialog header band: the dialog name
+//!   centred horizontally and vertically on the gray header surface.
+//! - [`guarded_footer`] — a footer for a dialog body that fills its
+//!   card to the edges: the actions stand the standard dialog edge
+//!   distance (`theme::DIALOG_EDGE_PAD`) from the right and bottom
+//!   edges. A dialog whose card already pads its body gets the same
+//!   distance from the card padding and uses [`footer`] plain.
 
-use iced::widget::{button, checkbox, radio, row, text};
-use iced::{Element, Length};
+use iced::widget::{button, checkbox, container, radio, row, text};
+use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::Message;
 use crate::theme;
@@ -115,4 +122,42 @@ pub fn footer(
         r = r.push(b);
     }
     r.into()
+}
+
+/// The standard dialog header band (GUI-SPEC §16.11): a gray band on
+/// top with the dialog name centred horizontally and vertically. The
+/// band height is the header text plus the standard vertical padding.
+pub fn header(title: &'static str, size: f32) -> Element<'static, Message> {
+    container(
+        text(title)
+            .font(iced::Font::DEFAULT)
+            .color(theme::text_primary())
+            .size(size)
+            .width(Length::Fill)
+            .align_x(Alignment::Center),
+    )
+    .style(theme::menu_header)
+    .padding([theme::SPACE_LG, theme::SPACE_XL])
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+/// A footer guarded by the standard dialog edge distance: the actions
+/// stand `theme::DIALOG_EDGE_PAD` from the right and bottom edges.
+/// For a dialog body that fills its card to the edges, where no card
+/// padding provides the distance.
+pub fn guarded_footer(
+    buttons: Vec<Element<'static, Message>>,
+    scale: f32,
+) -> Element<'static, Message> {
+    container(footer(buttons, scale))
+        .padding(Padding {
+            top: 0.0,
+            right: theme::DIALOG_EDGE_PAD * scale,
+            bottom: theme::DIALOG_EDGE_PAD * scale,
+            left: 0.0,
+        })
+        .width(Length::Fill)
+        .into()
 }
