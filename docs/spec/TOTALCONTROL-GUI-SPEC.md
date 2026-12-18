@@ -279,8 +279,8 @@ enable switch stays active. The gray-out effect is defined once, in
 handler, which iced reports as its `Disabled` status, and every widget
 style renders that status with the one shared appearance. The shared
 primitives in `widgets/dialog.rs` (`section`, `check`, `radio_choice`,
-`help`, `footer`, the action buttons) build this behaviour, so dialogs do
-not re-implement it.
+`help`, `footer`, `guarded_footer`, `header`, the action buttons) build
+this behaviour, so dialogs do not re-implement it.
 
 Dialog action buttons are right-aligned in a fixed order. A settings
 dialog shows one `Close`. A confirmation pair shows `Cancel` then the
@@ -367,6 +367,7 @@ SYNC, AUDIO PERFORMANCE and the OVR full-scale sample count are TCS settings
 and are edited in the TCS settings window (§16). Remote control has its own
 dialog (§1.4). Independent options are checkboxes, one-of-many options are
 radio buttons, and the only footer action is `Close`.
+The dialog name stands in the standard header band (§16.11).
 
 SURROUND has the `Virtual 5.1 output` and `Virtual 7.1 output` checkboxes. A
 checked output creates a PipeWire sink while TCS runs and removes it when TCS
@@ -473,6 +474,8 @@ They are edited in the ARC & Function Keys dialog (§1.4.1).
 same scrim, anchoring and blocking behaviour as the app settings (§1.3).
 Changes apply as they are made.
 The `Close` action stands at the bottom right inside the page.
+The `Close` action stands the standard dialog edge distance from the right edge.
+The `Close` action stands the standard dialog edge distance from the bottom edge.
 
 The dialog carries two tabs, in this order:
 
@@ -482,6 +485,9 @@ The dialog carries two tabs, in this order:
 | ARC USB Settings | The PC bank: an ARC USB forwarded by the unit, and an ARC USB on the host USB port. |
 
 The dialog name stands centred above the tab strip.
+A thin outline stands around the whole dialog.
+The outline is 2 px wide.
+The outline is visible on all four sides and around all four corners.
 The tab strip is the tray settings tab strip (§16.10, §16.11).
 The tab strip and the page stand on the dark backing (§16.11).
 The selected tab shares the page surface and sits directly on the page below it.
@@ -3079,22 +3085,38 @@ mismatch when TCS reports one. The GUI presents the mismatch dialogs.
 A menu definition renders in five levels
 ([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.1).
 Every menu dialog follows this section.
-The tray settings window is the reference for the tab strip and the font.
+The tray settings window is the reference for the tab strip.
+The ARC & Function Keys dialog (§1.4.1) defines the standard settings-dialog style.
+
+The standard settings-dialog style is one template.
+Every settings dialog composes the template parts.
+No settings dialog copies a template value locally.
+The template values are global settings.
+The template defines the card outline.
+The template defines the header band.
+The template defines the footer edge distance.
+The template defines the dialog text size.
+A new settings dialog uses the template parts as they stand.
+A change to a template value changes every settings dialog.
 
 - Level 1, tab: the tab strip is the tray settings tab strip.
   The header is a gray area on top.
-  The dialog name stands centred in the header.
+  The dialog name stands centred in the header, horizontally and vertically.
   The tab strip and the page stand on a dark backing.
   The dark backing forms a black border around the page.
   The black border reaches the card edges at the sides and the bottom.
   The gray surface stands only in the header.
   A very thin gray outline stands around the whole tabbed area.
   The outline is the settings window outline.
+  In an in-app menu dialog the outline stands around the card.
+  The body is inset by the outline width.
+  The outline is visible on all four sides and around all four corners.
   In the tray settings window the dark window root is the backing.
   In an in-app menu dialog the backing is the `tabbed_backing` style
   and the header band is the `menu_header` style.
   The dark backing defines the tabs.
   The Close action stands at the bottom right inside the page.
+  The Close action stands the standard dialog edge distance from the right and bottom edges.
   The selected tab shares the page surface.
   The selected tab sits directly on the page below it.
   An unselected tab carries the darker tab face and a visible outline.
@@ -3105,11 +3127,16 @@ The tray settings window is the reference for the tab strip and the font.
   Columns lay out as left-aligned stacks (§16.11.1).
 - Level 3, section: the section title stands in the secondary text colour.
   Space above the section offsets it from the section before it.
+  A heading after the first heading in a column carries extra space above it.
+  The first heading in a column carries no extra space above it.
   An empty section title renders no heading and no offset.
   A section title that repeats the label of the section's only setting
   renders no heading.
   The setting label alone says it.
 - Level 4, setting: one row of stack cells.
+  The cells centre vertically in the row.
+  The row takes the height of its tallest cell.
+  A stack label aligns with the text inside a listbox in the second stack.
   The label stands in the first stack.
   The primary element stands in the second stack.
   A secondary element stands in the third stack.
@@ -3163,7 +3190,8 @@ Nothing stands after the third stack.
 Menu text uses the iced default font.
 That is the system sans font.
 The tray settings window uses the same font.
-Menu text is 16 px.
+Menu text is 14 px.
+That size is the standard settings-dialog text size.
 Menu text does not scale with the mixer scale.
 Spacing and padding inside a menu dialog do not scale either.
 

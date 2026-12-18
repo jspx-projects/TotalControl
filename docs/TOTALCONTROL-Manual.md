@@ -2731,6 +2731,16 @@ back. Changes apply as they are made. Assignments are stored per
 served unit. The command lists contain only the commands the served unit
 supports. `SysEx only` is shown greyed; SysEx mode is not supported.
 
+The mode picks what a key press does. `Toggle` switches the command on
+each press. `Enable` switches it on, and `Disable` switches it off.
+`Push` is momentary: the command is on while the key is held.
+`Push-Or` is momentary across keys: if several keys carry the same
+command, the command stays on while any of them is held. `Push-Off`
+and `Push-off on-or` are the inverted forms: the command starts from
+its on value and switches off while a key is held — `Push-off on-or`
+keeps it off while any of its keys is held. `Load` (function keys)
+loads the snapshot on each press.
+
 Without a Mackie surface, any MIDI controller can use the simple commands
 on the unit's ports: CC 7 on channel 1 sets the Main Out volume; CC 9 sets
 input gain; CC 102–117 on channels 1–12 set the faders of the three rows;

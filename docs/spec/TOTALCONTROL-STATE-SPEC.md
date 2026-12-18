@@ -308,6 +308,8 @@ The GUI config restores the durable presentation state:
 - the meter VU fallback release rate;
 - the last file-dialog folder.
 
+Restoring GUI config applies its saved window size, position and fullscreen state to the live window. This covers opening a workspace file, the startup restore, a device switch and a served-unit change.
+
 The following is transient and is not restored:
 
 - audio meters and peak holds;
