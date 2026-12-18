@@ -244,7 +244,10 @@ comparison; TotalControl does not write the default before a choice is received.
 The comparison is decoded from the unit's requested state dump. The channel
 and FX group is offered first. The hardware-input mixer-send group is offered
 second, after the channel choice establishes the link, trim and No-Trim
-predicates. Both groups compare against the typed state and are persisted. The
+predicates. Both groups compare against the typed state and are persisted.
+A tenths-encoded level within `0.06 dB` of the device word is no
+difference. The device step is `0.1 dB`, so a host value differs from
+its device word by at most `0.05 dB` after rounding. The
 mixer group reads the normal and split input-mix record shapes and adopts both
 side levels at a split destination. The choice is stored per unit in TotalControl
 settings.

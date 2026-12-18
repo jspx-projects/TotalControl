@@ -2443,7 +2443,8 @@ re-applies them after the driver connects.
 
 If a decoded difference remains after the chosen state is written, TCS serves
 the unit and shows the remaining fields as a synchronization warning on the
-tray. It does not claim a silent sync.
+tray. It does not claim a silent sync. A field that differs only by the
+device's rounding to its 0.1 dB step is not a remaining difference.
 
 The UC has no mixer readback, so the mixer itself is never compared. The
 device settings the unit stores (input switches and reference levels) are

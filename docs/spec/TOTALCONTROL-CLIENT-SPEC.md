@@ -799,6 +799,8 @@ Rules:
 - Every capable full session may present a dialog instance.
   TCS offers one dialog instance to every capable full session.
   A presenting client raises its window on the offer.
+  TCS offers the dialog as soon as the question is published.
+  No grace period precedes the offer.
   The first valid answer wins; TCS then sends `DialogClosed` (reason
   `answered`) to every session, closing the dialog on the others.
 - An answer names its dialog instance id.

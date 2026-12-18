@@ -971,7 +971,9 @@ impl ReadableState {
             if let Some(output) = scene.outputs.get(idx) {
                 let dev_db = linear_db(volume);
                 let ours_db = linear_db(output.volume);
-                if (dev_db - ours_db).abs() > 0.05 {
+                // Cell level tolerance: factor 10 scaled by 0.01 against
+                // RME's 0.006 threshold, so 0.06 dB is silent.
+                if (dev_db - ours_db).abs() > 0.06 {
                     out.push(format!(
                         "{} volume: device {dev_db:.1} dB, TotalControl {ours_db:.1} dB",
                         output.name
@@ -1155,7 +1157,13 @@ pub struct Fireface {
     skip_unchanged_output_state: bool,
     startup_dump_pending: bool,
     startup_dump_started: Instant,
-    startup_dump_last_word: Instant,
+    /// Distinct-word count at the previous poll, and how many
+    /// consecutive polls have added no new address. The live stream
+    /// (heartbeat echo, status repeats) keeps sending words after
+    /// the dump, so completion keys on the count stopping, not on
+    /// the stream going quiet.
+    startup_dump_last_len: usize,
+    startup_dump_stable_polls: u32,
     startup_dump_timeout: Duration,
     /// Load a scene into the model without issuing device writes.
     dry_run: bool,
@@ -1643,7 +1651,8 @@ impl Fireface {
             skip_unchanged_output_state: false,
             startup_dump_pending: false,
             startup_dump_started: Instant::now(),
-            startup_dump_last_word: Instant::now(),
+            startup_dump_last_len: 0,
+            startup_dump_stable_polls: 0,
             startup_dump_timeout: Duration::from_millis(2500),
             dry_run: false,
             ucx_heartbeat: 0,
@@ -4239,7 +4248,8 @@ impl Fireface {
         self.pre_connect_words.clear();
         self.startup_dump_pending = true;
         self.startup_dump_started = Instant::now();
-        self.startup_dump_last_word = Instant::now();
+        self.startup_dump_last_len = 0;
+        self.startup_dump_stable_polls = 0;
         self.startup_dump_timeout = timeout;
         self.write_word(0x3f99, 0x0812)?;
         self.flush_write_batch()
@@ -5566,7 +5576,6 @@ impl Fireface {
         self.state_words.insert(addr, value);
         self.apply_ucx_global_word(addr, value);
         if self.startup_dump_pending {
-            self.startup_dump_last_word = Instant::now();
             // Pre-connect snapshot only.  Do not let late dump words
             // overwrite the scene loaded into the model.  Runtime monitor
             // leaves that survive a scene load are seeded from the unit
@@ -5604,7 +5613,7 @@ impl Fireface {
             // No word terminates the upload: `0x3d46` ends the
             // monitor/clock family and the status family follows it.
             // `poll_events` finishes the snapshot once the word set is
-            // complete and the stream goes quiet.
+            // complete and no poll adds a new distinct address.
             return;
         }
         self.apply_ucx_link_word(addr, value);
@@ -10432,11 +10441,20 @@ impl RmeDevice for Fireface {
     }
 
     fn poll_events(&mut self) -> Result<(), Error> {
-        if self.startup_dump_pending
-            && dump_is_complete(&self.state_words)
-            && self.startup_dump_last_word.elapsed() > Duration::from_millis(120)
-        {
-            self.finish_startup_dump();
+        if self.startup_dump_pending && dump_is_complete(&self.state_words) {
+            // The live stream continues past the dump (heartbeat echo,
+            // status repeats), so a quiet window never opens. Repeated
+            // addresses add no distinct word: two consecutive polls
+            // without a new address mean the dump itself is in.
+            if self.state_words.len() == self.startup_dump_last_len {
+                self.startup_dump_stable_polls += 1;
+            } else {
+                self.startup_dump_stable_polls = 0;
+                self.startup_dump_last_len = self.state_words.len();
+            }
+            if self.startup_dump_stable_polls >= 2 {
+                self.finish_startup_dump();
+            }
         }
         if self.startup_dump_pending
             && self.startup_dump_started.elapsed() > self.startup_dump_timeout
@@ -12838,10 +12856,16 @@ mod tests {
         assert_eq!(dev.device_input_gain.get(&0), Some(&30));
         dev.apply_ucx_state_word(0x3d46, 0);
         // `0x3d46` ends the monitor/clock family, not the upload: the
-        // snapshot finishes only after the stream goes quiet.
+        // snapshot finishes once no poll adds a new distinct address.
+        // The first poll only records the count.
         assert!(dev.startup_dump_pending);
-        dev.startup_dump_last_word = Instant::now() - Duration::from_millis(200);
-        dev.poll_events().expect("poll finishes the quiet snapshot");
+        dev.poll_events().expect("poll records the complete count");
+        assert!(dev.startup_dump_pending);
+        // A repeated address is live-stream traffic, not dump growth.
+        dev.apply_ucx_state_word(0x3d46, 7);
+        dev.poll_events().expect("first stable poll");
+        assert!(dev.startup_dump_pending);
+        dev.poll_events().expect("second stable poll finishes");
         assert!(!dev.startup_dump_pending);
         assert!(dev.pre_connect_words.contains_key(&0x3d46));
         assert_eq!(dev.inputs()[0].gain, before);
