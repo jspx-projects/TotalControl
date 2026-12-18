@@ -99,6 +99,10 @@ pub struct Settings {
     /// Keys this module does not model, carried through unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+    /// The file this document loads from and saves back to.
+    /// `None` saves to the standard path ([`path`]).
+    #[serde(skip)]
+    pub save_path: Option<PathBuf>,
 }
 
 fn default_ovr_samples() -> u32 {
@@ -117,6 +121,7 @@ impl Default for Settings {
             engine: EngineSettings::default(),
             ovr_samples: default_ovr_samples(),
             extra: Map::new(),
+            save_path: None,
         }
     }
 }
@@ -142,6 +147,7 @@ impl Settings {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
+        settings.save_path = Some(path.to_path_buf());
         // Retired per-group field from older files: one policy covers
         // both groups now, so drop it instead of carrying it forever.
         for unit in settings.units.values_mut() {
@@ -202,7 +208,24 @@ impl Settings {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        self.save_to(&path())
+        let target = self.save_path.clone().unwrap_or_else(|| {
+            if cfg!(test) {
+                // A test must never write the operator's settings file.
+                // Documents without an explicit save path land in a
+                // per-thread temp file instead.
+                let thread = format!("{:?}", std::thread::current().id())
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                    .collect::<String>();
+                std::env::temp_dir().join(format!(
+                    "totalcontrol-tcs-settings-test-{}-{thread}.json",
+                    std::process::id()
+                ))
+            } else {
+                path()
+            }
+        });
+        self.save_to(&target)
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {

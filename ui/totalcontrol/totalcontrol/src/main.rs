@@ -1702,6 +1702,9 @@ fn switch_unit(
         device.id = new_device_id();
         info!("switched to {} as id {}", device.name, device.id);
     }
+    // The incoming unit's stored ARC assignments configure its executor
+    // before the unit is advertised.
+    totalcontrol::link::push_arc_assignments(backend, settings);
     // A session that attached while the unit was being prepared
     // carries the epoch from switch entry but was served by the
     // placeholder backend.  Bump again at swap completion so it
@@ -2329,10 +2332,16 @@ fn release_static_force() {
 ///
 /// The driver holds meter, state and status events in a 64 KiB FIFO. Without a
 /// reader it drops them (`events_dropped`) and the front panel stops updating.
-/// `meters` calls the device's `poll_events`, so it is the cheapest drain the
-/// backend interface exposes. It does not consume the change log; a later
-/// `poll_changes` still sees every model change.
-fn spawn_event_drain(backend: Arc<Mutex<Box<dyn Backend>>>) {
+/// `poll_changes` calls the device's `poll_events`, reconciles the served
+/// model from device state, and diffs the served blob. Recording its changed
+/// records into the shared remote log is what delivers device-originated
+/// changes (front panel, ARC standalone execution, another controller) to
+/// every serving transport. Client writes enter the log through `apply`
+/// directly and are absorbed into the poll baseline, so they are not echoed.
+fn spawn_event_drain(
+    backend: Arc<Mutex<Box<dyn Backend>>>,
+    remote: Arc<Mutex<RemoteSessions>>,
+) {
     let _ = thread::Builder::new()
         .name("totalcontrol-event-drain".into())
         .spawn(move || loop {
@@ -2340,10 +2349,22 @@ fn spawn_event_drain(backend: Arc<Mutex<Box<dyn Backend>>>) {
                 return;
             }
             if let Ok(mut backend) = backend.try_lock() {
-                let _ = backend.meters();
+                if let Ok(mut remote) = remote.lock() {
+                    poll_device_changes(&mut **backend, &mut remote);
+                }
             }
             thread::sleep(Duration::from_millis(100));
         });
+}
+
+/// One drain step: poll device-originated changes and record them into the
+/// shared remote log, then drain meters.
+fn poll_device_changes(backend: &mut dyn Backend, remote: &mut RemoteSessions) {
+    let changed = backend.poll_changes();
+    let _ = backend.meters();
+    if !changed.is_empty() {
+        remote.record(&changed, None);
+    }
 }
 
 fn spawn_state_saver(
@@ -2892,7 +2913,6 @@ fn main() {
     let backend = Arc::new(Mutex::new(opened.backend));
     if config.core.is_some() {
         spawn_engine_service(Arc::clone(&tcs_settings), Arc::clone(&backend));
-        spawn_event_drain(Arc::clone(&backend));
     }
     let served = Arc::new(RwLock::new(Device {
         name: opened.served_name,
@@ -2907,6 +2927,10 @@ fn main() {
     let apply_barrier = Arc::new(remote_session::ApplyBarrier::new());
     let control = Arc::new(Mutex::new(http::ControlRegistry::new()));
     let remote = Arc::new(Mutex::new(RemoteSessions::new()));
+    if config.core.is_some() {
+        totalcontrol::link::push_arc_assignments(&backend, &tcs_settings);
+        spawn_event_drain(Arc::clone(&backend), Arc::clone(&remote));
+    }
     let presence = Arc::new(Mutex::new(opened.presence));
     let present = Arc::new(AtomicBool::new(
         !is_fireface
@@ -3144,7 +3168,8 @@ fn main() {
 mod presence_tests {
     use super::{
         apply_default_state, apply_uc_choice, apply_ucx_choice, begin_transition,
-        identity_matches, is_config_error, legacy_state_path, open_core_unit, release_unit,
+        identity_matches, is_config_error, legacy_state_path, open_core_unit,
+        poll_device_changes, release_unit,
         Answer, Device, MismatchSlot, StartupSync, TcsSettings, UcComparison, UcxComparison,
         UnitPresence,
     };
@@ -3644,5 +3669,25 @@ mod presence_tests {
         assert!(!present.load(std::sync::atomic::Ordering::SeqCst));
         assert!(presence.lock().unwrap().is_none());
         assert!(epoch.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn a_device_side_change_reaches_the_remote_log_through_one_drain_step() {
+        let mut core = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        // Seed the poll baseline before opening the link cursor.
+        let _ = core.poll_changes();
+        let mut remote = RemoteSessions::new();
+        let (link_id, _cursor) = remote.link_open();
+
+        // A device-side change: the hardware output level moved without a
+        // client write (front panel, ARC standalone execution).
+        core.device_mut().outputs_mut()[0].volume = 0.1;
+        let mut backend: Box<dyn Backend> = Box::new(core);
+
+        poll_device_changes(&mut *backend, &mut remote);
+
+        let (_base, revision, changed) = remote.link_take(link_id).expect("link cursor");
+        assert!(revision > 0);
+        assert!(!changed.is_empty());
     }
 }

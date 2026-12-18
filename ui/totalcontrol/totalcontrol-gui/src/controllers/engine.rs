@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
+use totalcontrol_core::program_keys::{encoder_code_for_slot, ProgramKeysConfig};
 use totalcontrol_core::ChannelId;
 
 use crate::app::Message;
@@ -48,6 +49,15 @@ pub struct InstanceState {
     pub pressed: HashSet<usize>,
     pub last_recall: Option<Instant>,
     pub feedback: FeedbackCache,
+    /// ARC USB packed-mode state: last full key mask (bits 0..14 =
+    /// keys 1..15, bit 15 = footswitch), whether packed mode was
+    /// detected, and the last LED mask sent in packed format.
+    pub arc_packed_mask: u16,
+    pub arc_packed_mode: bool,
+    pub arc_led_mask: u16,
+    /// PC-bank encoder-target code selected by a class-3 key
+    /// (0 = the bank default applies).
+    pub arc_enc_selected: i16,
 }
 
 impl Default for InstanceState {
@@ -60,6 +70,10 @@ impl Default for InstanceState {
             pressed: HashSet::new(),
             last_recall: None,
             feedback: FeedbackCache::default(),
+            arc_packed_mask: 0,
+            arc_packed_mode: false,
+            arc_led_mask: 0,
+            arc_enc_selected: 0,
         }
     }
 }
@@ -71,6 +85,10 @@ impl InstanceState {
         self.nav.parser = Default::default();
         self.pressed.clear();
         self.cc_pair_msb.clear();
+        self.arc_packed_mask = 0;
+        self.arc_packed_mode = false;
+        self.arc_led_mask = 0;
+        self.arc_enc_selected = 0;
         self.feedback = FeedbackCache::default();
     }
 }
@@ -147,6 +165,60 @@ pub fn decode(map: &ControllerMap, state: &mut InstanceState, ev: &MidiEvent) ->
         MidiEvent::ChannelPressure { ch, val } => {
             if let Some(ei) = lookup(map, Class::ChannelPressure, *ch + 1, 0) {
                 value_event(ei, u16::from(*val), &mut out);
+            }
+        }
+        MidiEvent::PolyAftertouch { status, note, val } => {
+            // ARC USB packed mode (the TotalMix FX default format):
+            // one 3-byte message carries the full key state plus an
+            // encoder delta.  Status byte: 101 F K15 s2 s1 s0 (F =
+            // footswitch down, K15 = key 15 down, s = signed 3-bit
+            // encoder delta -4..+3).  Note byte: keys 8-14 bits.
+            // Val byte: keys 1-7 bits.  Translated into the same
+            // press/release/value events the note format produces.
+            if map.id == "rme_arc_usb" {
+                state.arc_packed_mode = true;
+                let s = status & 0x07;
+                let steps = if s & 4 != 0 {
+                    i32::from(s) - 8
+                } else {
+                    i32::from(s)
+                };
+                let mut mask: u16 = u16::from(val & 0x7f)
+                    | (u16::from(note & 0x7f) << 7)
+                    | (u16::from((status >> 3) & 1) << 14);
+                if status & 0x10 != 0 {
+                    mask |= 1 << 15;
+                }
+                let changed = mask ^ state.arc_packed_mask;
+                state.arc_packed_mask = mask;
+                for index in 0..16u8 {
+                    let bit = 1u16 << index;
+                    if changed & bit == 0 {
+                        continue;
+                    }
+                    let note_no = if index < 15 { 0x36 + index } else { 0x45 };
+                    let Some(ei) = lookup(map, Class::Note, 1, note_no) else {
+                        continue;
+                    };
+                    let control = &map.controls[map.expanded[ei].control];
+                    let rising = mask & bit != 0;
+                    if control.is_value() {
+                        value_event(ei, if rising { 0x7f } else { 0 }, &mut out);
+                    } else if rising {
+                        out.push(ControlEvent::Press { expanded: ei });
+                    } else {
+                        out.push(ControlEvent::Release { expanded: ei });
+                    }
+                }
+                if steps != 0 {
+                    if let Some(ei) = lookup(map, Class::Cc, 1, 16) {
+                        out.push(ControlEvent::Value {
+                            expanded: ei,
+                            raw: 0,
+                            decoded: Decoded::Steps(steps),
+                        });
+                    }
+                }
             }
         }
         MidiEvent::SysEx(data) => {
@@ -226,6 +298,13 @@ pub struct DispatchCtx<'a> {
     pub assignments: &'a BTreeMap<String, String>,
     pub external_input: bool,
     pub selected_pair: Option<usize>,
+    /// Stored ARC USB Settings assignments (PC bank), when the
+    /// caller serves them.  When present for the `rme_arc_usb`
+    /// definition they replace the definition-file assignments.
+    pub arc_pc: Option<&'a ProgramKeysConfig>,
+    /// Whether a unit is served; the `offline` usage value disables
+    /// the PC-connected ARC USB while no unit is online.
+    pub arc_device_online: bool,
 }
 
 /// The resolved argument of one event.
@@ -340,6 +419,24 @@ pub fn dispatch(
     // With protocol support off only the simple controls work.
     if !map.protocol_on(ctx.values) && !control.simple {
         return Vec::new();
+    }
+
+    // Stored ARC USB Settings govern the ARC USB keys and encoder
+    // when the caller serves them; the definition-file assignment
+    // table then no longer applies to this surface.
+    if map.id == "rme_arc_usb" {
+        if let Some(cfg) = ctx.arc_pc {
+            match ev {
+                ControlEvent::Press { .. } => {
+                    state.pressed.insert(ei);
+                }
+                ControlEvent::Release { .. } => {
+                    state.pressed.remove(&ei);
+                }
+                ControlEvent::Value { .. } => {}
+            }
+            return dispatch_arc_pc(map, state, ctx, cfg, control, ev);
+        }
     }
 
     // The assignment table overrides the shipped action.
@@ -595,6 +692,267 @@ fn momentary_set(action: &str, _arg: &Arg, on: bool) -> Vec<Message> {
     }
 }
 
+// ---- ARC USB Settings (PC bank) dispatch -----------------------------------
+//
+// When stored assignments are served, keys 1-15, the footswitch and
+// the encoder of the `rme_arc_usb` definition execute through the
+// dialog assignment of their row (command code + mode), mirroring
+// the shared ProgramKeys executor's mode law for the codes the
+// engine's message vocabulary can carry.  Snapshots and layouts,
+// which the device-level executor cannot run, execute here through
+// the ordinary snapshot/layout messages.  Codes with no engine
+// message (groups, transport, mic-gain encoder targets) stay inert,
+// as they were under the definition-file assignments.
+
+/// PC-bank row index of an ARC USB control id (keys 1-15, footswitch).
+fn arc_pc_row(control_id: &str) -> Option<usize> {
+    if control_id == "footswitch" {
+        return Some(15);
+    }
+    let number: usize = control_id.strip_prefix("key")?.parse().ok()?;
+    (1..=15).contains(&number).then_some(number - 1)
+}
+
+/// Encoder target name of a class-3 volume code.
+fn arc_pc_enc_target(code: i16) -> Option<&'static str> {
+    Some(match code {
+        -80 => "phones1",
+        -81 => "phones2",
+        -82 => "phones3",
+        -83 => "phones4",
+        -85 | -86 | -89 => "main",
+        _ => return None,
+    })
+}
+
+/// The toggle message of a boolean command code, if the engine has one.
+fn arc_pc_toggle(code: i16, external_input: bool) -> Option<Message> {
+    Some(match code {
+        1 => Message::RmeToggle(RmeToggle::GlobalMute),
+        2 => Message::RmeToggle(RmeToggle::GlobalSolo),
+        23 => Message::RmeToggle(RmeToggle::MainSpeakerB),
+        26 => Message::RmeToggle(RmeToggle::MainDim),
+        32 => Message::RmeToggle(RmeToggle::MainMuteFx),
+        34 => Message::RmeToggle(RmeToggle::MainMono),
+        36 => Message::ExternalInput(!external_input),
+        39 => Message::RmeToggle(RmeToggle::MainTalkback),
+        44 => Message::RmeToggle(RmeToggle::ReverbEnable),
+        58 => Message::RmeToggle(RmeToggle::EchoEnable),
+        -30 => Message::MackieAction(MackieAction::MasterMute),
+        _ => return None,
+    })
+}
+
+/// The direct set message of a boolean command code, if the engine
+/// has one (the five Control Room booleans).
+fn arc_pc_set(code: i16, on: bool) -> Option<Message> {
+    Some(match code {
+        23 => Message::SpeakerB(on),
+        26 => Message::Dim(on),
+        34 => Message::ControlRoomMono(on),
+        36 => Message::ExternalInput(on),
+        39 => Message::TalkbackChanged(on),
+        _ => return None,
+    })
+}
+
+/// Execute one boolean command under its key mode.  Modes 4-6
+/// (Push-Or family) behave as Push, as in the shared executor.
+fn arc_pc_bool(code: i16, mode: u8, rising: bool, external_input: bool) -> Vec<Message> {
+    match mode {
+        0 => {
+            // Toggle.
+            if rising {
+                arc_pc_toggle(code, external_input).into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        }
+        1 => {
+            // Enable.
+            if rising {
+                arc_pc_set(code, true).into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        }
+        2 => {
+            // Disable.
+            if rising {
+                arc_pc_set(code, false).into_iter().collect()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => {
+            // Push (and the Push-Or family): on while pressed.
+            arc_pc_set(code, rising).into_iter().collect()
+        }
+    }
+}
+
+/// Dispatch one ARC USB event through the stored PC-bank assignments.
+fn dispatch_arc_pc(
+    map: &ControllerMap,
+    state: &mut InstanceState,
+    ctx: &DispatchCtx<'_>,
+    cfg: &ProgramKeysConfig,
+    control: &super::map::Control,
+    ev: &ControlEvent,
+) -> Vec<Message> {
+    // Usage gate (PC-connected source only): 1 ignores the remote,
+    // 2 disables it while no unit is online.
+    match cfg.usage.as_str() {
+        "ignore" => return Vec::new(),
+        "offline" if !ctx.arc_device_online => return Vec::new(),
+        _ => {}
+    }
+    if control.id == "encoder" {
+        let decoded = match ev {
+            ControlEvent::Value { decoded, .. } => *decoded,
+            _ => return Vec::new(),
+        };
+        let Decoded::Steps(steps) = decoded else {
+            return Vec::new();
+        };
+        if steps == 0 {
+            return Vec::new();
+        }
+        let code = if state.arc_enc_selected != 0 {
+            state.arc_enc_selected
+        } else {
+            encoder_code_for_slot(&cfg.encoder_function).unwrap_or(-89)
+        };
+        let Some(target) = arc_pc_enc_target(code) else {
+            return Vec::new();
+        };
+        let step_db = match code {
+            -85 => 0.1,
+            -86 => 0.5,
+            _ => match map.option_choice(ctx.values, "encoder_step").as_str() {
+                "fine" => 0.1,
+                _ => 0.5,
+            },
+        };
+        return vec![Message::EncoderNudge {
+            target: target.to_string(),
+            db: steps as f32 * step_db,
+        }];
+    }
+    let Some(row) = arc_pc_row(&control.id) else {
+        return Vec::new();
+    };
+    let Some(assignment) = cfg.pc.get(row).copied() else {
+        return Vec::new();
+    };
+    let code = assignment.code;
+    let mode = assignment.mode;
+    let rising = matches!(ev, ControlEvent::Press { .. });
+    // Class-3 encoder-target selection (Volume Phones/Main keys).
+    if arc_pc_enc_target(code).is_some() {
+        let default_target = encoder_code_for_slot(&cfg.encoder_function)
+            .and_then(arc_pc_enc_target)
+            .unwrap_or("main");
+        let select = |state: &mut InstanceState| {
+            state.arc_enc_selected = code;
+            if let Some(t) = arc_pc_enc_target(code) {
+                state.encoder_target = t.to_string();
+            }
+        };
+        let clear = |state: &mut InstanceState| {
+            state.arc_enc_selected = 0;
+            state.encoder_target = default_target.to_string();
+        };
+        if mode == 1 {
+            // Push Enc.: select while pressed.
+            if rising {
+                select(state);
+            } else {
+                clear(state);
+            }
+        } else if rising {
+            if state.arc_enc_selected == code {
+                clear(state);
+            } else {
+                select(state);
+            }
+        }
+        return Vec::new();
+    }
+    match code {
+        -1 => Vec::new(),
+        -27..=-20 if rising => {
+            vec![Message::SnapshotClicked((-code - 19) as u8)]
+        }
+        -65..=-60 if rising => {
+            vec![Message::LayoutClicked((-code - 59) as u8)]
+        }
+        -14 if rising => vec![Message::MackieAction(MackieAction::CueMainOut)],
+        -13..=-10 if rising => {
+            vec![Message::MackieAction(MackieAction::CuePhones(
+                (-code - 10) as usize,
+            ))]
+        }
+        -34 if rising => {
+            state.last_recall = Some(Instant::now());
+            vec![Message::ControlRoomRecall]
+        }
+        -46 if rising => vec![Message::Undo],
+        -47 if rising => vec![Message::Redo],
+        1 | 2 | 23 | 26 | 32 | 34 | 36 | 39 | 44 | 58 | -30 => {
+            arc_pc_bool(code, mode, rising, ctx.external_input)
+        }
+        _ => {
+            if rising {
+                log::debug!("arc pc: code {code} has no engine executor");
+            }
+            Vec::new()
+        }
+    }
+}
+
+/// The LED state of one assigned command code.
+fn arc_pc_code_state(
+    code: i16,
+    state: &InstanceState,
+    ctx: &FeedbackCtx<'_>,
+    cfg: &ProgramKeysConfig,
+) -> bool {
+    match code {
+        23 => ctx.main.speaker_b,
+        26 => ctx.main.dim,
+        34 => ctx.main.mono,
+        36 => ctx.external_input,
+        39 => ctx.main.talkback,
+        -30 => ctx.main.mute,
+        -27..=-20 => ctx.snapshot_current == Some((-code - 19) as u8),
+        -83..=-80 | -85 | -86 | -89 => {
+            let effective = if state.arc_enc_selected != 0 {
+                state.arc_enc_selected
+            } else {
+                encoder_code_for_slot(&cfg.encoder_function).unwrap_or(-89)
+            };
+            effective == code
+        }
+        _ => false,
+    }
+}
+
+/// Packed LED mask from the stored PC-bank assignments.
+fn arc_pc_led_mask(
+    state: &InstanceState,
+    ctx: &FeedbackCtx<'_>,
+    cfg: &ProgramKeysConfig,
+) -> u16 {
+    let mut mask = 0u16;
+    for (index, assignment) in cfg.pc.iter().take(16).enumerate() {
+        if arc_pc_code_state(assignment.code, state, ctx, cfg) {
+            mask |= 1u16 << index;
+        }
+    }
+    mask
+}
+
 // ---- SysEx handshake --------------------------------------------------------
 
 /// The messages to send when a port opens.
@@ -705,6 +1063,10 @@ pub struct FeedbackCtx<'a> {
     pub first_channel: usize,
     pub snapshot_current: Option<u8>,
     pub values: &'a BTreeMap<String, ControllerValue>,
+    /// Stored ARC USB Settings assignments (PC bank) for the
+    /// `rme_arc_usb` definition's LED derivation; see
+    /// [`DispatchCtx::arc_pc`].
+    pub arc_pc: Option<&'a ProgramKeysConfig>,
 }
 
 /// Last-sent feedback values, so a refresh only emits the deltas.
@@ -740,6 +1102,14 @@ fn action_state(
     control: &super::map::Control,
     exp: &Expanded,
 ) -> bool {
+    if map.id == "rme_arc_usb" {
+        if let Some(cfg) = ctx.arc_pc {
+            return arc_pc_row(&control.id)
+                .and_then(|row| cfg.pc.get(row).copied())
+                .map(|a| arc_pc_code_state(a.code, state, ctx, cfg))
+                .unwrap_or(false);
+        }
+    }
     let arg = resolve_arg(map, control, exp, 0, ctx.values);
     let index = exp.index;
     match control.action.as_str() {
@@ -823,6 +1193,37 @@ pub fn refresh(
     ctx: &FeedbackCtx<'_>,
     out: &mut Vec<u8>,
 ) {
+    // ARC USB packed mode: LEDs go out as one packed 0xA7/0xAF
+    // state message (keys 1-7 in byte 2, keys 8-14 plus key 15 in
+    // byte 1/status), diffed against the last mask sent.  The ARC
+    // definition has this single feedback entry.
+    if map.id == "rme_arc_usb" && state.arc_packed_mode {
+        let Some(fb) = map
+            .feedback
+            .iter()
+            .find(|fb| fb.state == "action_state" && fb.kind == Kind::Note)
+        else {
+            return;
+        };
+        if let Some(opt) = &fb.enabled_by {
+            if !map.option_bool(ctx.values, opt) {
+                return;
+            }
+        }
+        let mask = match ctx.arc_pc {
+            Some(cfg) => arc_pc_led_mask(state, ctx, cfg),
+            None => arc_packed_led_mask(map, state, ctx, fb),
+        };
+        if mask != state.arc_led_mask {
+            state.arc_led_mask = mask;
+            out.extend_from_slice(&[
+                0xa7 | (((mask >> 14) & 1) as u8) << 3,
+                ((mask >> 7) & 0x7f) as u8,
+                (mask & 0x7f) as u8,
+            ]);
+        }
+        return;
+    }
     for (fi, fb) in map.feedback.iter().enumerate() {
         if fb.state == "loopback" || fb.state == "meter" {
             continue;
@@ -916,6 +1317,36 @@ pub fn refresh(
             out.extend_from_slice(&bytes);
         }
     }
+}
+
+
+/// LED mask (bits 0..14 = keys 1..15) for the ARC USB packed format,
+/// from the same action-state values the note format lights.
+fn arc_packed_led_mask(
+    map: &ControllerMap,
+    state: &InstanceState,
+    ctx: &FeedbackCtx<'_>,
+    fb: &super::map::Feedback,
+) -> u16 {
+    let mut mask = 0u16;
+    let mut index = 0usize;
+    for exp in &map.expanded {
+        let control = &map.controls[exp.control];
+        if control.kind != Kind::Note || control.is_value() {
+            continue;
+        }
+        if let Some(FbValue::Bool(on)) = state_value(map, state, ctx, fb, Some(exp), index) {
+            if on {
+                if let Some(note) = exp.note {
+                    if (0x36..=0x44).contains(&note) {
+                        mask |= 1u16 << (note - 0x36);
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    mask
 }
 
 /// Meter feedback at the entry's rate: channel pressure, strip in the high

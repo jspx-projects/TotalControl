@@ -1028,11 +1028,13 @@ static const struct ff_device_desc ff_devices[] = {
 		.ops = &ff_ucx_if5_ops,
 	}, {
 		/* ISO audio, MIDI and the IF1 0x85 DSP meter read-back.  The
-		 * IF1 bulk OUT 0x0a carries EQ blocks and is not exposed yet;
-		 * the roles of interfaces 3 (0x09/0x88) and 4 (0x8b) are not
-		 * mapped.  The meter packet length is not known, so the URB
-		 * takes a full 512-byte bulk packet and passes the actual
-		 * length on. */
+		 * IF1 bulk OUT 0x0a is a 64-byte cell pipe; the TMFX
+		 * profile for this model has no EQ parameter.
+		 * Interface 4 (0x8b) carries status
+		 * packets in the Windows driver and interface 3 (0x09/0x88)
+		 * is its firmware bulk channel; neither is claimed here.
+		 * The meter packet is 456 bytes in a 512-byte URB buffer;
+		 * the actual length is passed on. */
 		.vendor = FF_VENDOR_RME,
 		.product = FF_PRODUCT_ID_E,
 		.iface = 0,
@@ -1050,9 +1052,12 @@ static const struct ff_device_desc ff_devices[] = {
 		.midi_iface = 2,
 		.midi_out_ep = 0x07,
 		.midi_in_ep = 0x86,
+		.midi_ports = 1,
 		.max_channels = 12,
 		.max_playback = 14,
 		.max_rate = 192000,
+		.chan_init = ff_uc_chan_init,
+		.n_chan_init = ARRAY_SIZE(ff_uc_chan_init),
 		.ops = &ff_ucx_ops,
 	}, {
 		.vendor = FF_VENDOR_RME,

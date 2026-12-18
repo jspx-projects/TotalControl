@@ -649,6 +649,10 @@ impl RmeDevice for MockDevice {
         &self.model_name
     }
 
+    fn profile_id(&self) -> Option<crate::profile::ProfileId> {
+        Some(self.profile.id)
+    }
+
     fn output_pair_count(&self) -> usize {
         self.profile.output_pair_count()
     }
@@ -2153,7 +2157,9 @@ mod tests {
         assert!(!dev.capabilities().dynamics);
         assert!(!dev.capabilities().fx);
         assert!(dev.capabilities().input_phantom);
-        assert_eq!(dev.inputs()[0].gain_max, Some(18));
+        assert_eq!(dev.inputs()[0].gain_max, Some(20));
+        assert!(!dev.inputs()[0].has_instrument);
+        assert!(dev.inputs()[1].has_instrument);
     }
 
     #[test]

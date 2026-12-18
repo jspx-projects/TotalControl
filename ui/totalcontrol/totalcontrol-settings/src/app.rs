@@ -2221,9 +2221,9 @@ fn latency_out_value(
     if rate == 0 {
         return "\u{2014}".into();
     }
-    let device = personality
-        .and_then(|personality| latency::device_out(personality, rate))
-        .unwrap_or_else(|| latency::horizon_out(rate));
+    let Some(device) = latency::device_out_or_horizon(personality, rate) else {
+        return "\u{2014}".into();
+    };
     let host = if engine.stream.is_some() {
         let Some(host) = averaged_delay
             .or_else(|| engine.playback_delay())

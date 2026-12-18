@@ -11,10 +11,15 @@
 //! - output master: `addr = 0x3e0 + out`;
 //! - value: an 18-bit linear level (`0x8000` = 0 dB), sent as
 //!   `wValue = level >> 2`, `wIndex = (level & 3) << 14 | addr`;
-//! - mic gain: `0x1a`, `wIndex` 0/1, `wValue` 0..18 = 6..60 dB in 3 dB
-//!   steps;
+//! - mic gain: `0x1a`, `wIndex` 0/1, `wValue` 0 = 0 dB, 1..18 = 9..60 dB
+//!   in 3 dB steps;
+//! - Hi-Z instrument switch on input 2 only: `0x17` bit 5;
 //! - +48 V: `0x17`, `wValue` = bits, `wIndex` = mask; bit 0 = Mic 1,
-//!   bit 1 = Mic 2.
+//!   bit 1 = Mic 2;
+//! - clock source: `0x10` options word, bits 1..2 (`wIndex` mask
+//!   `0x0006`), `wValue = field << 1`; field Internal 0, SPDIF In 1,
+//!   ADAT In 2. Request `0x1c` is the firmware-revision IN read, not a
+//!   clock write.
 //!
 //! Nothing is written at open.  The first full write (matrix, masters, mic
 //! gain and +48 V) happens when the saved scene is applied, or at
@@ -38,7 +43,7 @@ use crate::channel::{
     ChannelId, ChannelType, Dynamics, Echo, EqBandType, InputChannel, InputEq, InputLevel,
     OutputChannel, PlaybackChannel, Reverb, Sensitivity,
 };
-use crate::device::{DeviceSettings, RmeDevice};
+use crate::device::{DeviceSettings, MeterReading, RmeDevice};
 use crate::error::Error;
 use crate::fireface::abi::{is_babyface_classic, EV_METER};
 use crate::fireface::control_worker::{AsyncWriter, ControlSink};
@@ -49,19 +54,25 @@ use crate::scene::Scene;
 
 const MODEL: &str = "Babyface-classic";
 const REQ_MIXER: u8 = 0x12;
+/// Options/rate-family word. The clock source is bits 1..2 here.
+const REQ_OPTIONS: u8 = 0x10;
 const REQ_PGA: u8 = 0x1a;
 /// Settings register: `wValue` = new bits, `wIndex` = mask.
 const REQ_SETTINGS: u8 = 0x17;
 /// +48 V on Mic 1 / Mic 2: bits 0 / 1 of the settings register.
 const PHANTOM_BIT: [u16; 2] = [0x0001, 0x0002];
+/// Hi-Z instrument switch on input 2 only: bit 5 of the settings register.
+const INSTRUMENT_BIT: u16 = 0x0020;
+const INSTRUMENT_INPUT: usize = 1;
 const STRIDE: u16 = 24;
 const PLAYBACK_BASE: u16 = 10;
 const MASTER_BASE: u16 = 0x3e0;
 const OUTPUTS: usize = 12;
 const INPUTS: usize = 10;
 const UNITY: f32 = 32768.0;
-/// Mic gain: `dB = MIC_GAIN_MIN_DB + 3 * raw`, raw 0..18.
-const MIC_GAIN_MIN_DB: u32 = 6;
+/// Mic gain: raw 0 = 0 dB; raw 1..18 = `6 + 3 * raw` dB (9..60 dB).
+/// The lowest grid value is 0 dB.
+const MIC_GAIN_MIN_DB: u32 = 0;
 const MIC_GAIN_MAX_DB: u32 = 60;
 const MIC_GAIN_STEP_DB: u32 = 3;
 /// How often the stream rate is re-read from the driver.
@@ -78,6 +89,12 @@ fn pan_split(volume: f32, pan: i8) -> (f32, f32) {
     let l = v * if p > 0.0 { 1.0 - p } else { 1.0 };
     let r = v * if p < 0.0 { 1.0 + p } else { 1.0 };
     (l, r)
+}
+
+/// Host-side channel trim (0..-65 dB) as a linear factor, the same law
+/// as the Fireface UCX backend's `trim_gain`.
+fn trim_factor(db: f32) -> f32 {
+    10f32.powf(db.clamp(-65.0, 0.0) / 20.0)
 }
 
 /// Linear gain -> 18-bit level.
@@ -98,13 +115,37 @@ fn mixer_word(level: u32) -> (u16, u16) {
     ((level >> 2) as u16, ((level & 3) << 14) as u16)
 }
 
+/// Clock-source field (bits 1..2 of the `0x10` options word) for a
+/// profile clock-source name. The written value is `field << 1` under
+/// mask `0x0006`.
+fn clock_field(source: &str) -> Result<u16, Error> {
+    match source {
+        "Internal" => Ok(0),
+        "SPDIF In" => Ok(1),
+        "ADAT In" => Ok(2),
+        _ => Err(Error::InvalidChannel(format!(
+            "clock source {source} is not supported on the Babyface-classic"
+        ))),
+    }
+}
+
 fn mic_gain_raw(db: u32) -> u16 {
-    ((db.clamp(MIC_GAIN_MIN_DB, MIC_GAIN_MAX_DB) - MIC_GAIN_MIN_DB + 1) / MIC_GAIN_STEP_DB) as u16
+    let db = db.min(MIC_GAIN_MAX_DB);
+    if db <= 4 {
+        0
+    } else {
+        (1 + db.saturating_sub(8) / MIC_GAIN_STEP_DB) as u16
+    }
 }
 
 /// The gain the unit actually applies for a requested value.
 fn mic_gain_snap(db: u32) -> u32 {
-    MIC_GAIN_MIN_DB + MIC_GAIN_STEP_DB * mic_gain_raw(db) as u32
+    let raw = mic_gain_raw(db) as u32;
+    if raw == 0 {
+        MIC_GAIN_MIN_DB
+    } else {
+        6 + MIC_GAIN_STEP_DB * raw
+    }
 }
 
 const OUT_NAMES: [&str; 12] = [
@@ -175,6 +216,8 @@ pub struct BabyfaceClassic {
     sent_gain: RefCell<[Option<u16>; 2]>,
     /// Last +48 V state sent per input.
     sent_phantom: RefCell<[Option<bool>; 2]>,
+    /// Last Hi-Z instrument state sent for input 2.
+    sent_instrument: RefCell<Option<bool>>,
     /// Set by the first scene apply or `begin_metering`; nothing is
     /// written before that.
     armed: Cell<bool>,
@@ -191,10 +234,17 @@ const METER_OUTPUT_BASE: usize = 24;
 const METER_PLAYBACKS: usize = 14;
 /// Peak full scale (`2^27`).
 const METER_FULL_SCALE: f32 = 134_217_728.0;
+/// Power full scale (`2^55`).
+const METER_POWER_FULL_SCALE: f32 = 36_028_797_018_963_968.0;
+/// Raw values at or below this mark a channel below range.
+const METER_BELOW_RANGE: u64 = 31;
 
-/// Peak per meter slot since the last read, as a fraction of full scale.
+/// Peak and RMS per meter slot since the last read, as fractions of full
+/// scale.  Peaks are held at the maximum since the last read; the RMS
+/// level is the latest packet's value.
 struct DspMeters {
     held: [Option<f32>; METER_SLOTS],
+    power: [Option<f32>; METER_SLOTS],
     last_packet: Option<Instant>,
 }
 
@@ -202,6 +252,7 @@ impl Default for DspMeters {
     fn default() -> Self {
         Self {
             held: [None; METER_SLOTS],
+            power: [None; METER_SLOTS],
             last_packet: None,
         }
     }
@@ -212,10 +263,24 @@ impl DspMeters {
         if data.len() < METER_PACKET {
             return;
         }
+        let powers = &data[..METER_SLOTS * 8];
+        for (slot, word) in self.power.iter_mut().zip(powers.chunks_exact(8)) {
+            let raw = u64::from_le_bytes(word.try_into().unwrap());
+            let level = if raw <= METER_BELOW_RANGE {
+                0.0
+            } else {
+                (raw as f32 / METER_POWER_FULL_SCALE).sqrt().min(1.0)
+            };
+            *slot = Some(level);
+        }
         let peaks = &data[METER_SLOTS * 8..METER_PACKET];
         for (slot, word) in self.held.iter_mut().zip(peaks.chunks_exact(4)) {
             let raw = u32::from_le_bytes(word.try_into().unwrap());
-            let level = (raw as f32 / METER_FULL_SCALE).min(1.0);
+            let level = if raw as u64 <= METER_BELOW_RANGE {
+                0.0
+            } else {
+                (raw as f32 / METER_FULL_SCALE).min(1.0)
+            };
             *slot = Some(slot.map_or(level, |held| held.max(level)));
         }
         self.last_packet = Some(Instant::now());
@@ -226,6 +291,21 @@ impl DspMeters {
         self.held[base..base + count]
             .iter_mut()
             .map(|slot| slot.take().unwrap_or(0.0))
+            .collect()
+    }
+
+    /// Takes (RMS, peak, over) readings of `count` slots starting at
+    /// `base`.  The packet carries no over flag.
+    fn take_readings(&mut self, base: usize, count: usize) -> Vec<(f32, f32, bool)> {
+        (0..count)
+            .map(|i| {
+                let idx = base + i;
+                (
+                    self.power[idx].take().unwrap_or(0.0),
+                    self.held[idx].take().unwrap_or(0.0),
+                    false,
+                )
+            })
             .collect()
     }
 }
@@ -275,10 +355,11 @@ impl BabyfaceClassic {
             (!serial.is_empty()).then_some(serial)
         });
         let mut state = MockDevice::open_with(&PROFILE)?;
-        for ch in state.inputs_mut() {
+        for (idx, ch) in state.inputs_mut().iter_mut().enumerate() {
             ch.phantom = false;
             ch.pad = false;
-            ch.has_instrument = false;
+            ch.has_instrument = idx == INSTRUMENT_INPUT;
+            ch.instrument = false;
             ch.eq = None;
             ch.sensitivity = None;
             ch.volumes.iter_mut().for_each(|v| *v = 0.0);
@@ -315,6 +396,7 @@ impl BabyfaceClassic {
             sent: RefCell::new(HashMap::new()),
             sent_gain: RefCell::new([None; 2]),
             sent_phantom: RefCell::new([None; 2]),
+            sent_instrument: RefCell::new(None),
             armed: Cell::new(false),
             last_rate_poll: Cell::new(None),
         };
@@ -332,6 +414,15 @@ impl BabyfaceClassic {
         }
     }
 
+    /// Snap the stored mic gains onto the unit's 3 dB grid.  Edits that
+    /// arrive through the `*_mut` accessors bypass `set_gain`, so
+    /// `poll_events` runs this before its sync.
+    fn snap_mic_gains(&mut self) {
+        for ch in self.state.inputs_mut() {
+            ch.gain = ch.gain.map(mic_gain_snap);
+        }
+    }
+
     /// Allow device writes and send the whole model.
     fn arm(&self) {
         self.armed.set(true);
@@ -344,6 +435,7 @@ impl BabyfaceClassic {
         for ch in self.state.inputs_mut() {
             ch.volumes.iter_mut().for_each(|v| *v = 0.0);
             ch.phantom = false;
+            ch.instrument = false;
             ch.solo = false;
             ch.mute = false;
             if ch.gain.is_some() {
@@ -389,7 +481,7 @@ impl BabyfaceClassic {
             let side = out % 2;
             for (i, ch) in inputs.iter().enumerate() {
                 let audible = !ch.mute && (!solo || ch.solo);
-                let vol = ch.volumes.get(pair).copied().unwrap_or(0.0);
+                let vol = ch.volumes.get(pair).copied().unwrap_or(0.0) * trim_factor(ch.trim);
                 let pan = ch.pans.get(pair).copied().unwrap_or(0);
                 let gain = if !audible {
                     0.0
@@ -417,7 +509,7 @@ impl BabyfaceClassic {
             }
             for ch in playbacks {
                 let audible = !ch.mute && (!solo || ch.solo);
-                let vol = ch.volumes.get(pair).copied().unwrap_or(0.0);
+                let vol = ch.volumes.get(pair).copied().unwrap_or(0.0) * trim_factor(ch.trim);
                 let pan = ch.pans.get(pair).copied().unwrap_or(0);
                 let (l, r) = pan_split(vol, pan);
                 // A playback channel feeds its own side of each pair; the
@@ -447,6 +539,7 @@ impl BabyfaceClassic {
             return;
         }
         let mut sent = self.sent.borrow_mut();
+        let mut matrix_failed = false;
         for (addr, level) in self.desired() {
             if sent.get(&addr) == Some(&level) {
                 continue;
@@ -459,14 +552,20 @@ impl BabyfaceClassic {
                     sent.insert(addr, level);
                 }
                 Err(e) => {
-                    // Retried on the next sync; the preamp writes below
-                    // are independent of the matrix.
+                    // Retried on the next sync.  A failed matrix write
+                    // stops this sync here: the preamp writes below do
+                    // not run over a partially written mix.
                     log::warn!("Babyface-classic: 0x12 {addr:#05x} failed: {e}");
+                    matrix_failed = true;
                     break;
                 }
             }
         }
         drop(sent);
+        if matrix_failed {
+            log::warn!("Babyface-classic: skipping preamp writes until the matrix write succeeds");
+            return;
+        }
 
         let mut sent_gain = self.sent_gain.borrow_mut();
         for (idx, ch) in self.state.inputs().iter().take(2).enumerate() {
@@ -498,6 +597,28 @@ impl BabyfaceClassic {
                     sent_phantom[idx] = Some(ch.phantom);
                 }
                 Err(e) => log::warn!("Babyface-classic: 48V {idx} failed: {e}"),
+            }
+        }
+        drop(sent_phantom);
+
+        let mut sent_instrument = self.sent_instrument.borrow_mut();
+        if let Some(ch) = self.state.inputs().get(INSTRUMENT_INPUT) {
+            if *sent_instrument != Some(ch.instrument) {
+                let on = ch.instrument;
+                match self.vendor_out(
+                    REQ_SETTINGS,
+                    if on { INSTRUMENT_BIT } else { 0 },
+                    INSTRUMENT_BIT,
+                ) {
+                    Ok(()) => {
+                        log::info!(
+                            "Babyface-classic: Hi-Z instrument on input 2 {}",
+                            if on { "on" } else { "off" }
+                        );
+                        *sent_instrument = Some(on);
+                    }
+                    Err(e) => log::warn!("Babyface-classic: Hi-Z failed: {e}"),
+                }
             }
         }
     }
@@ -589,6 +710,58 @@ impl RmeDevice for BabyfaceClassic {
         Some(self.meters.borrow_mut().take(0, n))
     }
 
+    fn playback_meters(&self) -> Option<Vec<f32>> {
+        Some(BabyfaceClassic::playback_meters(self))
+    }
+
+    fn output_meters(&self, _post: bool) -> Option<Vec<f32>> {
+        Some(BabyfaceClassic::output_meters(self))
+    }
+
+    fn input_meter_readings(&self) -> Option<Vec<MeterReading>> {
+        self.pump_meters();
+        let n = self.state.inputs().len().min(INPUTS);
+        Some(self.meters.borrow_mut().take_readings(0, n))
+    }
+
+    fn playback_meter_readings(&self) -> Option<Vec<MeterReading>> {
+        self.pump_meters();
+        let n = self.state.playbacks().len().min(METER_PLAYBACKS);
+        Some(
+            self.meters
+                .borrow_mut()
+                .take_readings(METER_PLAYBACK_BASE, n),
+        )
+    }
+
+    fn output_meter_readings(&self, _post: bool) -> Option<Vec<MeterReading>> {
+        self.pump_meters();
+        let n = self.state.outputs().len().min(OUTPUTS);
+        Some(
+            self.meters
+                .borrow_mut()
+                .take_readings(METER_OUTPUT_BASE, n),
+        )
+    }
+
+    fn flush_control_writes(&self) -> Result<(), Error> {
+        match &self.worker {
+            Some(writer) => writer.flush(),
+            None => Ok(()),
+        }
+    }
+
+    fn write_full_mixer(&mut self) -> Result<(), Error> {
+        // The diff caches record queued writes; clearing them makes the
+        // next sync re-send the whole model, preamps included.
+        self.sent.borrow_mut().clear();
+        *self.sent_gain.borrow_mut() = [None; 2];
+        *self.sent_phantom.borrow_mut() = [None; 2];
+        *self.sent_instrument.borrow_mut() = None;
+        self.sync();
+        Ok(())
+    }
+
     fn poll_events(&mut self) -> Result<(), Error> {
         if self
             .last_rate_poll
@@ -598,6 +771,7 @@ impl RmeDevice for BabyfaceClassic {
             self.refresh_rate();
         }
         // Picks up edits made through the `*_mut` accessors.
+        self.snap_mic_gains();
         self.sync();
         Ok(())
     }
@@ -762,12 +936,19 @@ impl RmeDevice for BabyfaceClassic {
         self.state.solo(channel)
     }
 
-    fn set_instrument(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_instrument"))
+    fn set_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        if idx != INSTRUMENT_INPUT {
+            return Err(Error::InvalidChannel(format!(
+                "Input {idx} has no Hi-Z instrument switch"
+            )));
+        }
+        self.state.set_instrument(idx, on)?;
+        self.sync();
+        Ok(())
     }
 
-    fn set_input_instrument(&mut self, _idx: usize, _on: bool) -> Result<(), Error> {
-        Err(unsupported("set_input_instrument"))
+    fn set_input_instrument(&mut self, idx: usize, on: bool) -> Result<(), Error> {
+        self.set_instrument(idx, on)
     }
 
     fn set_gain(&mut self, idx: usize, gain: u32) -> Result<(), Error> {
@@ -822,8 +1003,17 @@ impl RmeDevice for BabyfaceClassic {
 
     fn set_sample_rate(&mut self, rate: u32) -> Result<(), Error> {
         // The rate follows the host stream, as on the UC; nothing is
-        // written.  `poll_events` re-reads the running rate.
-        self.state.set_sample_rate(rate)
+        // written here.  Validate the request and show the rate the
+        // driver actually runs at, so the model never displays a rate
+        // the unit is not using until the next poll corrects it.  The
+        // idle write is `set_sample_rate_idle`.
+        if !self.sample_rates().contains(&rate) {
+            return Err(Error::InvalidChannel(format!(
+                "sample rate {rate} is not supported"
+            )));
+        }
+        self.refresh_rate();
+        Ok(())
     }
 
     fn set_sample_rate_idle(&mut self, rate: u32) -> Result<u32, Error> {
@@ -1036,8 +1226,12 @@ impl RmeDevice for BabyfaceClassic {
         r
     }
 
-    fn set_trim(&mut self, _channel: ChannelId, _db: f32) -> Result<(), Error> {
-        Err(unsupported("set_trim"))
+    fn set_trim(&mut self, channel: ChannelId, db: f32) -> Result<(), Error> {
+        // Host-side trim: `desired()` multiplies every send of the
+        // channel by the trim factor, like the UC mixer's Trim.
+        let r = self.state.set_trim(channel, db);
+        self.sync();
+        r
     }
 
     fn set_phase(&mut self, _idx: usize, _invert: bool) -> Result<(), Error> {
@@ -1129,8 +1323,11 @@ impl RmeDevice for BabyfaceClassic {
         Err(unsupported("set_sensitivity"))
     }
 
-    fn set_clock_source(&mut self, _source: &str) -> Result<(), Error> {
-        Err(unsupported("set_clock_source"))
+    fn set_clock_source(&mut self, source: &str) -> Result<(), Error> {
+        let field = clock_field(source)?;
+        self.vendor_out(REQ_OPTIONS, field << 1, 0x0006)?;
+        self.state.settings_mut().clock_source = source.to_string();
+        Ok(())
     }
 
     fn factory_channel_name(&self, channel: ChannelId) -> Option<String> {
@@ -1152,9 +1349,7 @@ impl RmeDevice for BabyfaceClassic {
         let mut scene = scene.clone();
         scene.model = self.state.model_name().to_string();
         let r = self.state.apply_scene(&scene);
-        for ch in self.state.inputs_mut() {
-            ch.gain = ch.gain.map(mic_gain_snap);
-        }
+        self.snap_mic_gains();
         self.refresh_rate();
         match r {
             Ok(()) => self.arm(),
@@ -1192,22 +1387,62 @@ mod tests {
     }
 
     #[test]
-    fn mic_gain_steps_are_3_db_from_6() {
-        assert_eq!(mic_gain_raw(6), 0);
+    fn clock_fields_match_the_options_word_law() {
+        assert_eq!(clock_field("Internal").unwrap(), 0);
+        assert_eq!(clock_field("SPDIF In").unwrap(), 1);
+        assert_eq!(clock_field("ADAT In").unwrap(), 2);
+        assert!(clock_field("Word Clock").is_err());
+        assert!(clock_field("Optical").is_err());
+        assert!(clock_field("").is_err());
+    }
+
+    #[test]
+    fn mic_gain_raw_zero_is_0_db_then_3_db_steps() {
+        assert_eq!(mic_gain_raw(0), 0);
         assert_eq!(mic_gain_raw(9), 1);
         assert_eq!(mic_gain_raw(39), 11);
         assert_eq!(mic_gain_raw(60), 18);
-        assert_eq!(mic_gain_raw(0), 0);
+        assert_eq!(mic_gain_snap(0), 0);
+        assert_eq!(mic_gain_snap(9), 9);
+        assert_eq!(mic_gain_snap(60), 60);
     }
 
     #[test]
     fn mic_gain_snaps_to_the_unit_grid() {
-        assert_eq!(mic_gain_snap(6), 6);
-        assert_eq!(mic_gain_snap(7), 6);
+        assert_eq!(mic_gain_snap(0), 0);
+        assert_eq!(mic_gain_snap(4), 0);
+        assert_eq!(mic_gain_snap(5), 9);
+        assert_eq!(mic_gain_snap(6), 9);
+        assert_eq!(mic_gain_snap(7), 9);
         assert_eq!(mic_gain_snap(8), 9);
         assert_eq!(mic_gain_snap(40), 39);
-        assert_eq!(mic_gain_snap(0), 6);
         assert_eq!(mic_gain_snap(99), 60);
+    }
+
+    #[test]
+    fn trim_factors_match_the_db_law() {
+        assert_eq!(trim_factor(0.0), 1.0);
+        assert!((trim_factor(-20.0) - 0.1).abs() < 1e-6);
+        assert_eq!(trim_factor(-100.0), trim_factor(-65.0));
+        assert_eq!(trim_factor(10.0), 1.0);
+    }
+
+    #[test]
+    fn meter_below_range_and_power_decode() {
+        let mut p = meter_packet(&[(0, 31), (1, 32)]);
+        // Slot 0 power at -12 dBFS RMS (a quarter of full scale).
+        let power = (0.25 * 0.25 * METER_POWER_FULL_SCALE) as u64;
+        p[0..8].copy_from_slice(&power.to_le_bytes());
+        // Slot 1 power at the below-range mark.
+        p[8..16].copy_from_slice(&31u64.to_le_bytes());
+        let mut m = DspMeters::default();
+        m.apply(&p);
+        let readings = m.take_readings(0, 2);
+        assert!((readings[0].0 - 0.25).abs() < 1e-4, "power RMS: {readings:?}");
+        assert_eq!(readings[0].1, 0.0, "peak at the mark is below range");
+        assert_eq!(readings[1].0, 0.0, "power at the mark is below range");
+        assert!((readings[1].1 - 32.0 / METER_FULL_SCALE).abs() < 1e-12);
+        assert!(!readings[0].2);
     }
 
     fn meter_packet(peaks: &[(usize, u32)]) -> Vec<u8> {

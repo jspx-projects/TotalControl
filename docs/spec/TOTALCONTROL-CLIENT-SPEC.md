@@ -38,6 +38,17 @@ The visible behaviour of the GUI is defined in
 | Meter frame | The per-channel meter values of one TCS meter snapshot (§7). |
 | Engine status | The audio-path status of the TCS host (§8). |
 | Settings page | One named group of TCS settings (§9). |
+| Menu | One TCS-owned settings surface a client renders from a menu definition (§9.1). |
+| Menu definition | The read-only structure TCS sends with a settings get: tabs, columns, sections, settings and elements (§9.1). |
+| Tab | Level 1 of a menu definition: one branch per tab. |
+| Column | Level 2 of a menu definition: one layout column of sections. A column carries no semantics. |
+| Section | Level 3 of a menu definition: one titled group of settings, visually offset from other sections. |
+| Setting | Level 4 of a menu definition: one row in a section, with a label, one element and a value binding. |
+| Element | The control kind of a setting (§9.1.2). |
+| Element payload | Level 5 of a menu definition: the choices, range, columns, actions or editor reference an element carries (§9.1.2). |
+| Composite element | An element that binds more than one value or one record set: `collection_editor`, `assignment_row` (§9.1.3). |
+| Collection editor | A composite element: a visible record list with add, edit and delete actions and one editor page per record. |
+| Assignment row | A composite element: one label, one command listbox and one mode listbox. |
 | Dialog | One TCS-owned question or settings surface a client presents (§11). |
 | Presenter | The client that presents one dialog instance. |
 | Journal | The TCS undo/redo stacks of the served unit (§6). |
@@ -386,7 +397,7 @@ A refused intent returns a refusal Ack with the controlling owner named.
 
 ## 9. Settings plane
 
-TCS settings have six pages:
+TCS settings have these pages:
 
 | Page | Contents |
 |---|---|
@@ -394,7 +405,7 @@ TCS settings have six pages:
 | Audio engine | Desired rate, desired quantum, source-rate lock, audio performance |
 | OSC | Enabled, dialect, ports, feedback host |
 | MIDI | Enabled, debug log, per-device input/output/protocol, option values, key assignments |
-| ARC | Enabled, device key, ARC definition options. The ARC USB surface is configured separately from generic MIDI controllers. |
+| ARC | Enabled, device key, ARC key and encoder assignments (§9.1.5). The ARC USB surface is configured separately from generic MIDI controllers. |
 | Startup | Per-unit startup policy, OVR full-scale sample count |
 | Remote and clients | Remote endpoint and port, link endpoint, the user list with rights |
 
@@ -416,6 +427,273 @@ The VU release rate is GUI config, not a settings page.
 
 A scoped session sends no settings traffic.
 TCS refuses settings reads and writes from a scoped session.
+
+### 9.1 Generic menu model
+
+A settings page may carry one menu definition.
+TCS sends the definition in the settings get, under the key `menu`.
+The definition is read-only.
+A settings set that carries `menu` is refused.
+A page without a menu renders from its existing page values only.
+A page with a menu renders from the definition and the page values.
+The client renders no control the definition does not name.
+The client invents no control the definition names differently.
+
+The definition is derived by TCS for the served unit.
+Choice lists are derived from the served unit's device profile capabilities.
+A profile without a control contributes no choice for that control.
+The derivation is TCS's decision.
+The client treats every choice value as opaque.
+The client never filters, extends or reorders a choice list.
+
+Menu values live in the page values of the same get.
+Each setting binds one or two value keys in the page values.
+TCS supplies a default value for every bound key in the get.
+A settings set writes value keys only.
+TCS validates every written value against the definition TCS generated for the same served unit.
+One invalid value refuses the whole set (§9).
+The refusal names the invalid fields.
+An unknown setting id is invalid.
+A write to a read-only element is invalid.
+A write to a disabled setting is invalid.
+A write of an unavailable choice is invalid.
+
+Assignment values are stored per served unit.
+A unit switch shows the incoming unit's stored values.
+A unit with no stored values shows the defaults TCS supplies.
+This follows the per-device storage of the reference host:
+one assignment set per device, presented for the selected device.
+
+#### 9.1.1 Levels and shape
+
+A menu definition has five levels.
+
+| Level | Name | Carries |
+|---|---|---|
+| 1 | Tab | `id`, `title` |
+| 2 | Column | `sections` |
+| 3 | Section | `id`, `title`, `settings` |
+| 4 | Setting | `id`, `label`, `element`, its value binding, its payload |
+| 5 | Element payload | the choices, range, columns, actions or editor reference of the element |
+
+One column is the default.
+Two columns are a layout option.
+A column boundary is presentation only.
+No value, rule or choice depends on a column.
+
+The definition shape is:
+
+```json
+{
+  "menu": {
+    "tabs": [
+      {
+        "id": "example_tab",
+        "title": "Example",
+        "columns": [
+          {
+            "sections": [
+              {
+                "id": "example_section",
+                "title": "Section",
+                "settings": [
+                  { "id": "example_bool", "label": "Example",
+                    "element": "checkbox", "value": "example_bool" }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+A tab may carry `editors` beside `columns`.
+An editor is a page of the same shape as a tab.
+An editor is presented only as the record editor of a collection editor (§9.1.3).
+
+Every setting carries these common fields.
+
+| Field | Type | Rule |
+|---|---|---|
+| `id` | string | Unique within the menu definition. |
+| `label` | string | The row label. For `checkbox` and `button` the label stands on the control. |
+| `element` | string | One element kind of §9.1.2. |
+| `enabled` | bool | Optional, default true. False greys the setting and refuses its writes. |
+| `requires` | string | Optional. The `id` of a checkbox setting. The setting is greyed while that checkbox is false. |
+| `tooltip` | string | Optional. A few words. Longer guidance lives in the manual. |
+| `label_above` | bool | Optional, default false. For `listbox`: the label stands in the primary stack above the listbox, left-aligned, instead of in the label stack. |
+| `span_label_stack` | bool | Optional, default false. For `listbox`: the listbox starts in the first stack and spans the first and second stacks. With `label_above`, the label above it starts in the first stack too. |
+| `action_button` | object | Optional. One side control beside the element, in the secondary stack. A setting of its own: `id`, `label`, `element`, `value`, and the element payload. |
+| `action_buttons` | array | Optional. Side buttons in the secondary stack, stacked vertically. Each entry is a setting of its own, as `action_button`. |
+| `action_checkbox` | object | Optional. One side checkbox beside the element, in the secondary stack. A setting of its own, as `action_button`. |
+
+#### 9.1.2 Standard elements
+
+The element catalogue is closed.
+A menu definition names no element outside this table.
+A new element kind enters only through a revision of this specification.
+
+| Element | Stored value | Payload | Write rule |
+|---|---|---|---|
+| `label` | string, read-only | `text` (fixed text) or `value` (live page value) | A set value is refused. |
+| `checkbox` | bool | none | A non-bool value is refused. |
+| `radio_group` | string choice | `choices`, at least two | A value outside `choices` is refused. |
+| `listbox` | string choice | `choices`, at least one | A value outside `choices` is refused. |
+| `button` | none stored | `action` (string id) | The set carries the button's `value` key as `true`. TCS executes the action and stores nothing. |
+| `text_edit` | string | `value_kind`: `text`, `integer` or `decimal`; optional `min`, `max`, `unit` | A wrong kind or an out-of-range number is refused. |
+| `slider` | number | `min`, `max`, `step`; optional `unit` | An out-of-range number is refused. |
+| `progress` | number 0 to 1, read-only | none | A set value is refused. |
+| `collection_editor` | array of records | §9.1.3 | §9.1.3 |
+| `assignment_row` | two string choices | §9.1.3 | §9.1.3 |
+
+A choice is one object.
+
+| Field | Type | Rule |
+|---|---|---|
+| `value` | string | The stored value. Opaque to the client. |
+| `label` | string | The rendered text. |
+| `unavailable` | bool | Optional, default false. The choice renders with an unavailable mark. A write of it is refused. |
+
+`listbox` is a closed choice.
+The client offers no free-text entry in a listbox.
+`radio_group` shows every choice at once.
+`listbox` shows one choice and offers the rest in a dropdown.
+The definition chooses between them.
+The choice count never converts one element kind into the other.
+
+`label` renders a report, not a control.
+A `label` with `value` shows the live page value.
+A `label` with `text` shows the fixed text.
+`progress` renders a read-only status bar.
+
+#### 9.1.3 Composite elements
+
+A `collection_editor` value is an array of records.
+One record is one object.
+One record field is one editor setting `id`.
+The payload is:
+
+| Field | Rule |
+|---|---|
+| `value` | The page key holding the record array. |
+| `columns` | Objects with `key` (an editor setting id) and `label`. |
+| `editor` | The `id` of one editor page of the same tab. |
+| `actions` | The row actions. `add`, `edit` and `delete` are the standard three. |
+
+The client renders one table row per record.
+The client renders one column per `columns` entry.
+The record fields an editor setting binds are the record's fields.
+Label and button editor settings bind no record field.
+The editor page opens as a modal dialog over the menu.
+A confirmed editor returns one record to the client.
+The client then writes the whole record array in one settings set.
+A cancelled editor writes nothing.
+`add` appends the returned record.
+`edit` replaces the selected record.
+`delete` removes the selected record without an editor.
+TCS validates every record against the editor page.
+One invalid record refuses the whole set.
+
+An `assignment_row` binds two values.
+
+| Field | Rule |
+|---|---|
+| `command_value` | The page key holding the command choice. |
+| `mode_value` | The page key holding the mode choice. |
+| `command_choices` | The command choices for this row. |
+| `mode_choices` | The mode choices for this row. |
+
+TCS refuses a command value outside `command_choices`.
+TCS refuses a mode value outside `mode_choices`.
+TCS refuses an unavailable choice in either list.
+The two choice lists are derived per row.
+A row whose command class carries no modes offers one mode choice.
+A bound value key may be a dotted path into the page values.
+Each segment selects one field of the object at that level.
+A numeric segment selects the object field of that name.
+`assignments_device.0.command` selects the `command` field of row `0` of the `assignments_device` object.
+
+#### 9.1.4 Rendering rules
+
+The rendering of a menu is visible behaviour.
+[`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §16.11 owns the look of every element.
+This section owns only the binding between definition, values and writes.
+A disabled setting shows its current value.
+A disabled setting accepts no gesture.
+A `requires` setting is disabled while its checkbox setting is false.
+The checkbox setting itself is never disabled by its own `requires`.
+
+Every accepted set broadcasts the changed page with its new revision (§9).
+A client that receives a broadcast re-renders from the new values.
+A client never derives a value locally and presents it as stored.
+A client may show its unconfirmed value as pending until the broadcast (§5).
+
+#### 9.1.5 First consumer: the ARC menus
+
+The ARC settings page carries one menu definition with two tabs.
+The tab titles are the reference host's tab titles, verbatim.
+The client presents the definition from `Options > ARC & Function Keys`
+([`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §1.4.1).
+Emission of the definition is not gated by the `midi` page's enabled value.
+The `midi` page's enabled value gates the generic controller instances only.
+Emission is not gated on a unit being served.
+Without a served unit, TCS emits the ungated superset.
+Every superset choice is available offline.
+Offline writes store under the empty unit key.
+The first served unit without stored assignments adopts the offline assignments.
+Adoption copies the empty key's assignments to that unit's key.
+Adoption persists the copy in the settings store.
+A unit with stored assignments keeps its own.
+Stored assignments are restored on every later serve of that unit.
+
+| Tab id | Title | Bank |
+|---|---|---|
+| `arc_device` | ARC and Function Keys | Device bank: keys arriving through the served unit. |
+| `arc_usb` | ARC USB Settings | PC bank: an ARC USB forwarded by the unit, and an ARC USB on the host USB port. |
+
+Both tabs share one command vocabulary.
+Both tabs differ only in which bank's assignments they edit.
+
+Both tabs carry one column.
+Each section holds one column of the same stacks
+([`TOTALCONTROL-GUI-SPEC.md`](TOTALCONTROL-GUI-SPEC.md) §16.11.1).
+
+Sections and settings of both tabs:
+
+| Tab | Section title | Setting | Element | Rule |
+|---|---|---|---|---|
+| `arc_device` | Remote Controller | Prog, A to F | `assignment_row` | One row per key. |
+| `arc_device` | Remote Controller | Default Encoder Function | `listbox`, `label_above`, `span_label_stack` | Last setting of the section. `choices` derived below. One `action_button` side control: Default. It resets every device-bank row and the encoder function to the defaults. |
+| `arc_device` | Function Keys | F4 to F8 | `assignment_row` | One row per key. |
+| `arc_device` | Import/Export all ARC, Function Keys and ARC USB Settings | SAVE, LOAD | `button`, actions `arc_export`, `arc_import` | Client-local JSON actions. SAVE writes the assignment values to a JSON file. LOAD reads them back as one settings set. Neither key reaches TCS. |
+| `arc_usb` | Keys | 1 to 15 | `assignment_row` | One row per key. Labels are the key numbers. |
+| `arc_usb` | Foot Switch | fs | `assignment_row` | The footswitch row. |
+| `arc_usb` | (none) | Default Encoder Function | `listbox`, `label_above`, `span_label_stack` | `choices` derived below. Two `action_buttons` side controls: All Off sets every PC-bank row to the no-function command. Default sets every PC-bank row to its default. The section carries no title. The setting label above the listbox says it. |
+| `arc_usb` | Usage of PC connected ARC USB | (none) | `listbox`, `span_label_stack` | No caption in front of the listbox. Choices: Shared, Ignore PC connected ARC USB, Disable when device is offline. One `action_checkbox` side control beside it: SysEx only. |
+
+`SysEx only` is greyed.
+SysEx mode is not implemented.
+TCS refuses writes of `sys_ex_only`.
+The stored value stays false.
+
+The encoder function choices are, in order:
+
+| Slot | Label | Rule |
+|---|---|---|
+| 0 | Volume Main (Default) | Always present. |
+| 1 to 4 | Volume Phones 1 to 4 | One entry per phones pair the served profile carries. Absent pairs contribute no entry. |
+| next | No function | Always present. |
+| next | Volume Main (0.1 dB) | Always present. |
+| next | Volume Main (0.5 dB) | Always present. |
+| last | Volume Main (TotalControl) | Always present. Same label in both tabs. |
+
+The key rows' command choices are the capability-filtered command list of the served profile.
+A command the profile does not carry is absent from the list.
+A command the executor cannot run on the served profile is not offered.
+A row whose current command cannot run keeps that one choice, marked `unavailable: true`.
 
 ## 10. Rights and submix scope
 
@@ -625,7 +903,7 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Undo journal | implemented in TCS: gesture-grouped scene-document entries, cap 50. The Remote undo record executes it. Redo over the Remote protocol remains unknown (§14). |
 | Meter frames on the link | specified, not implemented |
 | Engine status and intents on the link | implemented: TCS audio-path service (copied from the GUI), status frames with server-computed latency, intent actions, surround bridge and audio-performance holder in TCS. The GUI service copy retires in slice 7. |
-| Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. |
+| Settings plane | implemented: audio device, audio engine, startup (policy, OVR count, audio performance), OSC and MIDI configuration, remote/clients info. Whole-request atomic. The `arc` page emits a menu definition (§9.1, §9.1.5) and validates assignment writes against it. |
 | Dialog plane | target model (slice H33): GUI-presented sequential mismatch dialogs over a reference snapshot, claim-at-offer presenter, takeover on disconnect. Settings pages present from settings-plane data in the GUI. |
 | User list, rights and submix scope | implemented: TCS user list in settings, TCP challenge-response, submix-scoped write enforcement on the link and on Remote sessions, token validation at `?t=all`. |
 | Remote-protocol redo record | unknown |
@@ -647,3 +925,5 @@ Live meter levels are telemetry in both classes. Meter frames carry no mixer sta
 | Cumulative client record map removals | A delta cannot express a removed record. A membership-changing server transition can leave a stale field in a remote TotalControl GUI until the next snapshot. |
 | Layout names in TotalControl clients | Layout slot names are served block-5 name buffers for TM Remote. TotalControl clients show generic slot labels. |
 | Unlinked right-channel solo in the RME host | Observation from a TMFX VM experiment: right input channels, when unlinked, do not solo. The projector follows per-channel solo flags as served. |
+| Remote users menu | The `remote_clients` page emits a menu definition with a `collection_editor` for the user list. Implemented with the Remote settings rework. |
+| Exhaustive TC widget census | The settings-app widget inventory outside `controllers/map.rs` is by example. Completed before the element catalogue is declared frozen. |

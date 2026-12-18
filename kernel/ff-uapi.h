@@ -59,7 +59,7 @@ struct ff_hwdep_info {
 	__u32 transport;	/* enum ff_transport */
 	__u32 channels;		/* maximum channels each way at 1x */
 	__u32 inputs;		/* hardware input channels */
-	__u32 outputs;		/* hardware output channels */
+	__u32 outputs;		/* same value as playback (logical count) */
 	__u32 playback;		/* software playback channels */
 	__u32 matrix_sources;	/* inputs + playback */
 	__u32 meter_bytes;	/* 0 = no meter endpoint */

@@ -120,6 +120,16 @@ pub fn split(personality: Personality, rate: u32) -> Option<(u32, u32)> {
     }
 }
 
+/// The device output half A for display: the measured split when the rate
+/// has one, else the horizon A for a known personality. A device with no
+/// measured personality has no device term at all and returns `None`; the
+/// caller then shows no latency value instead of an invented one.
+pub fn device_out_or_horizon(personality: Option<Personality>, rate: u32) -> Option<u32> {
+    personality
+        .and_then(|p| device_out(p, rate))
+        .or_else(|| personality.map(|_| horizon_out(rate)))
+}
+
 /// The playback horizon A used when a rate has no measured span: 12.5
 /// microframes of bus delivery plus the converter half.
 pub fn horizon_out(rate: u32) -> u32 {
@@ -229,5 +239,23 @@ mod tests {
         assert_eq!(horizon_out(96_000), 163);
         assert_eq!(horizon_out(176_400), 288);
         assert_eq!(horizon_out(192_000), 312);
+    }
+
+    #[test]
+    fn no_personality_means_no_device_term() {
+        // The Babyface-classic has no measured personality. It must not
+        // inherit the horizon formula invented for measured devices.
+        assert_eq!(device_out_or_horizon(None, 48_000), None);
+        assert_eq!(device_out_or_horizon(None, 192_000), None);
+        // A known personality keeps the horizon at an unmeasured rate.
+        assert_eq!(
+            device_out_or_horizon(Some(Personality::UcxIf0), 22_050),
+            Some(horizon_out(22_050))
+        );
+        // A measured rate returns the measured split.
+        assert_eq!(
+            device_out_or_horizon(Some(Personality::UcxIf0), 48_000),
+            device_out(Personality::UcxIf0, 48_000)
+        );
     }
 }

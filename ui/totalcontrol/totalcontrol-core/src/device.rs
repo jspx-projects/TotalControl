@@ -503,6 +503,24 @@ pub trait RmeDevice {
         (0, 1000)
     }
 
+    /// The device profile this handle serves, when the backend carries
+    /// one. TCS derives capability-gated menu definitions from it
+    /// (CLIENT-SPEC §9.1); `None` means no menu is emitted.
+    fn profile_id(&self) -> Option<crate::profile::ProfileId> {
+        None
+    }
+
+    /// The unit generation byte the capability mask gates on, when the
+    /// backend can report one. `0xff` reads as a current unit.
+    fn arc_generation(&self) -> u8 {
+        0xff
+    }
+
+    /// Install the stored ARC assignment configuration into the shared
+    /// ProgramKeys executor. Backends without a forwarded-remote path
+    /// keep the default no-op.
+    fn set_program_keys(&mut self, _config: &crate::program_keys::ProgramKeysConfig) {}
+
     /// ALSA card id of the unit, when the transport is a card.
     fn card_id(&self) -> Option<String> {
         None

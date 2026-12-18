@@ -786,6 +786,7 @@ pub mod ucx {
         pub const MUTE_ENABLE: u16 = 0x3d01;
         pub const DIM_LEVEL: u16 = 0x3d02;
         pub const DIM: u16 = 0x3d03;
+        pub const RECALL_LEVEL: u16 = 0x3d04;
         pub const MONITOR_MASK: u16 = 0x3f98;
         pub const MONITOR_FLAGS: u16 = 0x3f9e;
         /// Vendor-driver IF1 heartbeat.  The unit only streams live state

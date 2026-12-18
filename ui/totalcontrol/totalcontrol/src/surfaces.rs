@@ -84,6 +84,35 @@ fn read_midi_cfg(settings: &TcsSettings) -> ControllerSettings {
         .unwrap_or_default()
 }
 
+/// The served unit's stored ARC assignments as an executor
+/// configuration, for the host-USB ARC USB surface.  Falls back to
+/// the offline assignments (empty unit key) while no unit's own
+/// assignments exist, mirroring the settings page values.
+fn arc_served_unit_key(backend: &SharedBackend) -> String {
+    let guard = backend.lock().unwrap();
+    guard
+        .audio_snapshot()
+        .map(|snap| {
+            let model = snap.get("model").and_then(|v| v.as_str()).unwrap_or("");
+            let serial = snap.get("serial").and_then(|v| v.as_str());
+            totalcontrol_core::workspace::unit_key(model, serial)
+        })
+        .unwrap_or_default()
+}
+
+fn read_arc_assignments(
+    settings: &TcsSettings,
+    unit_key: &str,
+) -> totalcontrol_core::program_keys::ProgramKeysConfig {
+    let stored = settings
+        .extra
+        .get("arc_by_unit")
+        .and_then(|by_unit| by_unit.get(&unit_key).or_else(|| by_unit.get("")))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    totalcontrol_core::menu::arc_assignments_from_values(&stored)
+}
+
 fn read_arc_cfg(settings: &TcsSettings) -> ArcCfg {
     let arc = extra(settings, "arc");
     let options = arc
@@ -987,6 +1016,7 @@ fn build_feedback_ctx<'a>(
     stereo_to_mono: bool,
     meters: &[f32],
     talkback_on: bool,
+    arc_pc: Option<&'a totalcontrol_core::program_keys::ProgramKeysConfig>,
 ) -> FeedbackCtx<'a> {
     use crate::mackie::StripFeedback;
     let window = window_for(scene, nav, stereo_to_mono);
@@ -1123,6 +1153,7 @@ fn build_feedback_ctx<'a>(
         first_channel,
         snapshot_current: None,
         values,
+        arc_pc,
     }
 }
 
@@ -1134,6 +1165,7 @@ fn midi_instance_loop(
     port_out: Option<crate::mackie::MidiPort>,
     values: BTreeMap<String, ControllerValue>,
     assignments: BTreeMap<String, String>,
+    arc_config: Option<totalcontrol_core::program_keys::ProgramKeysConfig>,
     backend: SharedBackend,
     remote: SharedRemote,
     engine: Arc<EngineShared>,
@@ -1263,6 +1295,8 @@ fn midi_instance_loop(
                     assignments: &assignments,
                     external_input: scene.settings.external_input,
                     selected_pair: Some(state.nav.submix),
+                    arc_pc: arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"),
+                    arc_device_online: backend.lock().unwrap().audio_snapshot().is_some(),
                 };
                 let events = crate::controllers::engine::decode(&map, &mut state, &ev);
                 for cev in &events {
@@ -1290,7 +1324,7 @@ fn midi_instance_loop(
             let (scene, words, _seq, _model) = project_scene(&backend);
             let (mi, mp, mo) = meter_levels(&scene, &words);
             let _ = (mi, mp, mo);
-            let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on);
+            let ctx = build_feedback_ctx(&scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on, arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"));
             let mut out = Vec::new();
             if state.nav.online {
                 crate::controllers::engine::refresh(&map, &mut state, &ctx, &mut out);
@@ -1305,6 +1339,7 @@ fn midi_instance_loop(
                 let (mi, mp, mo) = meter_levels(&scene, &words);
                 let mut ctx = build_feedback_ctx(
                     &scene, &state.nav, &values, stereo_to_mono, &[], surf.talkback_on,
+                    arc_config.as_ref().filter(|_| map.id == "rme_arc_usb"),
                 );
                 let window = window_for(&scene, &state.nav, stereo_to_mono);
                 let peak_hold = map.behaviour_on(&values, "peak_hold");
@@ -1348,6 +1383,7 @@ fn midi_instance_loop(
     _port_out: Option<crate::mackie::MidiPort>,
     _values: BTreeMap<String, ControllerValue>,
     _assignments: BTreeMap<String, String>,
+    _arc_config: Option<totalcontrol_core::program_keys::ProgramKeysConfig>,
     _backend: SharedBackend,
     _remote: SharedRemote,
     _engine: Arc<EngineShared>,
@@ -1401,9 +1437,19 @@ pub fn spawn(
         let mut osc_worker: Option<OscWorker> = None;
         let mut midi_insts: HashMap<String, MidiInst> = HashMap::new();
         loop {
-            let (osc_cfg, midi_cfg, arc_cfg) = {
+            let (osc_cfg, midi_cfg, arc_cfg, arc_assignments) = {
+                let unit_key = arc_served_unit_key(&backend);
+                let assignments = {
+                    let s = settings.lock().unwrap();
+                    read_arc_assignments(&s, &unit_key)
+                };
                 let s = settings.lock().unwrap();
-                (read_osc_cfg(&s), read_midi_cfg(&s), read_arc_cfg(&s))
+                (
+                    read_osc_cfg(&s),
+                    read_midi_cfg(&s),
+                    read_arc_cfg(&s),
+                    assignments,
+                )
             };
             // --- OSC reconcile ---
             let want_osc = osc_worker.as_ref().map(|w| &w.cfg);
@@ -1610,7 +1656,7 @@ pub fn spawn(
             }
             // --- MIDI reconcile ---
             let unit_card = crate::settings::served_card_id(&backend).unwrap_or_default();
-            let mut desired: HashMap<String, (String, String, BTreeMap<String, ControllerValue>, BTreeMap<String, String>, Option<crate::mackie::MidiPort>, Option<crate::mackie::MidiPort>)> =
+            let mut desired: HashMap<String, (String, String, BTreeMap<String, ControllerValue>, BTreeMap<String, String>, Option<crate::mackie::MidiPort>, Option<crate::mackie::MidiPort>, Option<totalcontrol_core::program_keys::ProgramKeysConfig>)> =
                 HashMap::new();
             if midi_cfg.enabled {
                 for (key, choice) in &midi_cfg.devices {
@@ -1622,7 +1668,7 @@ pub fn spawn(
                     }
                     let pin = if choice.input { resolve_port(key, &unit_card) } else { None };
                     let pout = if choice.output { resolve_port(key, &unit_card) } else { None };
-                    let hash = format!("{key}|{}|{:?}|{:?}|{:?}", choice.protocol, choice.input, choice.output, midi_cfg.values.get(&choice.protocol).cloned().unwrap_or_default());
+                    let hash = format!("{key}|{}|{:?}|{:?}|{:?}|{:?}", choice.protocol, choice.input, choice.output, midi_cfg.values.get(&choice.protocol).cloned().unwrap_or_default(), arc_assignments);
                     desired.insert(
                         key.clone(),
                         (
@@ -1632,6 +1678,7 @@ pub fn spawn(
                             midi_cfg.assignments_for(&choice.protocol),
                             pin,
                             pout,
+                            Some(arc_assignments.clone()),
                         ),
                     );
                 }
@@ -1639,7 +1686,10 @@ pub fn spawn(
             if arc_cfg.enabled && !arc_cfg.device_key.is_empty() {
                 let key = format!("{}#arc", arc_cfg.device_key);
                 let pin = resolve_port(&arc_cfg.device_key, &unit_card);
-                let hash = format!("arc|{}|{:?}", arc_cfg.device_key, arc_cfg.options);
+                let hash = format!(
+                    "arc|{}|{:?}|{:?}",
+                    arc_cfg.device_key, arc_cfg.options, arc_assignments
+                );
                 desired.insert(
                     key,
                     (
@@ -1649,13 +1699,14 @@ pub fn spawn(
                         BTreeMap::new(),
                         pin.clone(),
                         pin,
+                        Some(arc_assignments.clone()),
                     ),
                 );
             }
             // Stop removed/changed instances.
             midi_insts.retain(|key, inst| {
                 match desired.get(key) {
-                    Some((_, hash, _, _, _, _)) if *hash == inst.hash => true,
+                    Some((_, hash, _, _, _, _, _)) if *hash == inst.hash => true,
                     _ => {
                         inst.stop.store(true, Ordering::Relaxed);
                         false
@@ -1663,7 +1714,7 @@ pub fn spawn(
                 }
             });
             // Spawn new instances.
-            for (key, (protocol, hash, values, assignments, pin, pout)) in &desired {
+            for (key, (protocol, hash, values, assignments, pin, pout, arc_config)) in &desired {
                 if midi_insts.contains_key(key) {
                     continue;
                 }
@@ -1682,11 +1733,12 @@ pub fn spawn(
                 let protocol2 = protocol.clone();
                 let values2 = values.clone();
                 let assignments2 = assignments.clone();
+                let arc_config2 = arc_config.clone();
                 let pin2 = *pin;
                 let pout2 = *pout;
                 std::thread::spawn(move || {
                     midi_instance_loop(
-                        key2, protocol2, pin2, pout2, values2, assignments2,
+                        key2, protocol2, pin2, pout2, values2, assignments2, arc_config2,
                         backend2, remote2, engine2, stop, log,
                     );
                 });
@@ -1820,6 +1872,8 @@ mod tests {
                 assignments: &assignments,
                 external_input: false,
                 selected_pair: Some(0),
+                arc_pc: None,
+                arc_device_online: true,
             };
             for cev in crate::controllers::engine::decode(&map, &mut state, &ev) {
                 messages.extend(crate::controllers::engine::dispatch(

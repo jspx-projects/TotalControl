@@ -1116,6 +1116,11 @@ pub struct Fireface {
     talkback_saved: Option<Vec<(u16, u16)>>,
     talkback_active: bool,
     talkback_config: TalkbackConfig,
+    /// Shared ProgramKeys state for remote-control execution
+    /// (SimpleARC `0x3f03` / forwarded ARC USB `0x3f06`).  This backend
+    /// only decodes its wire words; execution lives in
+    /// [`crate::program_keys`].
+    program_keys: crate::program_keys::ProgramKeys,
     /// UCX per-channel processing (inputs and outputs).  Output settings are
     /// kept for the protocol-complete scene model; the current RmeDevice
     /// trait only exposes input EQ.
@@ -1623,6 +1628,7 @@ impl Fireface {
             talkback_saved: None,
             talkback_active: false,
             talkback_config: TalkbackConfig::default(),
+            program_keys: crate::program_keys::ProgramKeys::default(),
             input_settings,
             output_settings,
             playback_phase,
@@ -5507,6 +5513,55 @@ impl Fireface {
         }
     }
 
+    /// Whether this unit takes the 802 generation >= 0x14 branch:
+    /// product 10 (Fireface 802 profile) with the `0x3f00` high byte
+    /// (generation, stored by the dump/live cycle) at or above 0x14.
+    /// That branch carries only the encoder byte in `0x3f03` (not
+    /// negated) and the keys as a 16-bit mask in `0x3f06`.
+    fn simplearc_802_active(&self) -> bool {
+        if self.profile.id != crate::profile::ProfileId::Fireface802 {
+            return false;
+        }
+        let generation = self
+            .state_words
+            .get(&0x3f00)
+            .map(|word| (word >> 8) as u16)
+            .unwrap_or(0);
+        generation >= 0x14
+    }
+
+    /// Decode one SimpleARC word (`0x3f03`, original ARC on the REMOTE
+    /// jack) and hand its edges to the shared ProgramKeys executor.
+    /// Layout decoded from TotalMix FX Windows 2.1 (`FUN_1400484d0`):
+    /// bits 8..15 signed encoder delta (UCX law host-negates), bits
+    /// 1..7 key mask, bit 0 clears the device-bank encoder function.
+    /// On the 802 variant only the encoder byte is applied, as-is.
+    fn apply_simplearc_word(&mut self, value: u16) {
+        if self.is_uc() {
+            return;
+        }
+        let mut keys = std::mem::take(&mut self.program_keys);
+        if self.simplearc_802_active() {
+            keys.apply_forwarded_encoder(self, (value >> 8) as u8 as i8);
+        } else {
+            keys.apply_device_word(self, value);
+        }
+        self.program_keys = keys;
+    }
+
+    /// Decode one forwarded ARC USB key mask (`0x3f06`, 802 generation
+    /// >= 0x14) into the shared executor's PC bank.  Other products do
+    /// not carry this word.
+    fn apply_simplearc_pc_mask(&mut self, value: u16) {
+        if self.is_uc() || !self.simplearc_802_active() {
+            return;
+        }
+        let mut keys = std::mem::take(&mut self.program_keys);
+        keys.apply_pc_mask(self, value);
+        self.program_keys = keys;
+    }
+
+
     fn apply_ucx_state_word(&mut self, addr: u16, value: u16) {
         self.state_words.insert(addr, value);
         self.apply_ucx_global_word(addr, value);
@@ -5603,9 +5658,21 @@ impl Fireface {
                 }
             }
             ucx::global::DIM => self.settings.dim = value != 0,
+            ucx::global::RECALL_LEVEL => {
+                // The device holds the host recall level in this word.
+                // An original-ARC long-press store shifts the firmware
+                // store and emits the shifted recall level here
+                // (0.1 dB, signed); adopt it so the model follows.
+                self.settings.recall_db =
+                    (value as i16 as f32 / 10.0).clamp(-65.0, 6.0);
+            }
             ucx::global::MONITOR_FLAGS => {
                 self.settings.mono = value & 0x02 != 0;
             }
+            // Original ARC (SimpleARC) forwarded control state.
+            0x3f03 => self.apply_simplearc_word(value),
+            // Forwarded ARC USB key mask (802 generation >= 0x14 only).
+            0x3f06 => self.apply_simplearc_pc_mask(value),
             _ => log::debug!("UCX state {addr:#06x} = {value:#06x}: no handler"),
         }
     }
@@ -7082,6 +7149,21 @@ impl RmeDevice for Fireface {
 
     fn reverb_generation_key(&self) -> (u32, u16) {
         self.reverb_product_and_version()
+    }
+
+    fn profile_id(&self) -> Option<crate::profile::ProfileId> {
+        Some(self.profile.id)
+    }
+
+    fn arc_generation(&self) -> u8 {
+        self.state_words
+            .get(&0x3f00)
+            .map(|word| (word >> 8) as u8)
+            .unwrap_or(0xff)
+    }
+
+    fn set_program_keys(&mut self, config: &crate::program_keys::ProgramKeysConfig) {
+        self.program_keys.apply_config(config);
     }
 
     fn card_id(&self) -> Option<String> {
@@ -11137,6 +11219,162 @@ mod tests {
         assert!((dev.outputs()[0].volume - expected).abs() < 1e-5);
         assert!((dev.outputs()[1].volume - expected).abs() < 1e-5);
         assert!((dev.hardware_volume().unwrap() - expected).abs() < 1e-5);
+    }
+
+    #[test]
+    fn simplearc_prog_press_toggles_speaker_b_on_rising_edge_only() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(0);
+        dev.settings.main_b_out = Some(1);
+        // Bit 1 = Prog (index 0), Speaker B toggle.
+        dev.apply_ucx_state_word(0x3f03, 0x0002);
+        assert!(dev.settings.speaker_b);
+        // Held: repeated samples dispatch nothing.
+        dev.apply_ucx_state_word(0x3f03, 0x0002);
+        assert!(dev.settings.speaker_b);
+        // Release: a toggle does not act on the falling edge.
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        assert!(dev.settings.speaker_b);
+        dev.apply_ucx_state_word(0x3f03, 0x0002);
+        assert!(!dev.settings.speaker_b);
+    }
+
+    #[test]
+    fn simplearc_mono_and_mute_main_toggle_on_rising_edge() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(0);
+        // Bit 3 = B (index 2), Mono toggle.
+        dev.apply_ucx_state_word(0x3f03, 0x0008);
+        assert!(dev.settings.mono);
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        assert!(dev.settings.mono);
+        // Bit 4 = C (index 3), Mute Main toggle, both pair channels.
+        dev.apply_ucx_state_word(0x3f03, 0x0010);
+        assert!(dev.outputs()[0].mute);
+        assert!(dev.outputs()[1].mute);
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        dev.apply_ucx_state_word(0x3f03, 0x0010);
+        assert!(!dev.outputs()[0].mute);
+        assert!(!dev.outputs()[1].mute);
+    }
+
+    #[test]
+    fn simplearc_talkback_is_momentary_push() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        // Bit 2 = A (index 1), Talkback mode Push: press on, release off.
+        dev.apply_ucx_state_word(0x3f03, 0x0004);
+        assert!(dev.talkback_active);
+        dev.apply_ucx_state_word(0x3f03, 0x0004);
+        assert!(dev.talkback_active);
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        assert!(!dev.talkback_active);
+    }
+
+    #[test]
+    fn simplearc_cue_phones_selects_the_phones_pair_then_main() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(1);
+        // Stored Phones 1 assignment is a Remote channel value; channel
+        // 6 is display pair 3, which the UCX order maps to pair 0.
+        dev.settings.phones_out = Some(6);
+        // Bit 5 = D (index 4), Cue Phones 1.
+        dev.apply_ucx_state_word(0x3f03, 0x0020);
+        assert_eq!(dev.settings.cue_target_pair, Some(0));
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        dev.apply_ucx_state_word(0x3f03, 0x0020);
+        assert_eq!(dev.settings.cue_target_pair, Some(1));
+    }
+
+    #[test]
+    fn simplearc_encoder_steps_main_volume_half_db_per_detent() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(0);
+        dev.outputs_mut()[0].volume = 1.0;
+        dev.outputs_mut()[1].volume = 1.0;
+        // Clockwise detent: byte 0xff, host delta +1.
+        dev.apply_ucx_state_word(0x3f03, 0xff00);
+        let up = 10f32.powf(0.5 / 20.0);
+        assert!((dev.outputs()[0].volume - up).abs() < 1e-5);
+        // Counter-clockwise detent returns to unity.
+        dev.apply_ucx_state_word(0x3f03, 0x0100);
+        assert!((dev.outputs()[0].volume - 1.0).abs() < 1e-5);
+        // Baseline samples carry no delta and change nothing.
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        assert!((dev.outputs()[0].volume - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn simplearc_encoder_follows_the_speaker_b_pair_while_active() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.main_out = Some(0);
+        dev.settings.main_b_out = Some(1);
+        dev.settings.speaker_b = true;
+        dev.outputs_mut()[2].volume = 1.0;
+        dev.outputs_mut()[3].volume = 1.0;
+        dev.apply_ucx_state_word(0x3f03, 0xff00);
+        let up = 10f32.powf(0.5 / 20.0);
+        assert!((dev.outputs()[2].volume - up).abs() < 1e-5);
+    }
+
+    #[test]
+    fn simplearc_802_generation_variant_is_gated_out() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.profile = &crate::profiles::fireface_802::PROFILE;
+        // Generation 0x14+ on product 10 takes the 0x3f06 branch; the
+        // UCX key law must not run on its encoder-only 0x3f03 words.
+        dev.state_words.insert(0x3f00, 0x1400);
+        dev.apply_ucx_state_word(0x3f03, 0x0008);
+        assert!(!dev.settings.mono);
+        // Below that generation the UCX law applies.
+        dev.state_words.insert(0x3f00, 0x1300);
+        dev.apply_ucx_state_word(0x3f03, 0x0000);
+        dev.apply_ucx_state_word(0x3f03, 0x0008);
+        assert!(dev.settings.mono);
+    }
+
+    #[test]
+    fn live_recall_level_word_adopts_the_device_recall_value() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.settings.recall_db = -1.5;
+        // 0xffa1 as signed tenths is -9.5 dB: the word the firmware
+        // emitted for an ARC long-press store (store -15 -> -23,
+        // host recall -1.5 shifted by the same -8 dB).
+        dev.apply_ucx_state_word(0x3d04, 0xffa1);
+        assert!((dev.settings.recall_db - -9.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn forwarded_pc_mask_and_encoder_byte_run_on_the_802_variant() {
+        let (mut dev, _writes) = open(Model::Ucx);
+        dev.profile = &crate::profiles::fireface_802::PROFILE;
+        dev.state_words.insert(0x3f00, 0x1400);
+        dev.settings.main_out = Some(1);
+        dev.outputs_mut()[2].volume = 1.0;
+        dev.outputs_mut()[3].volume = 1.0;
+        // 0x3f06 bit 8 = ARC key 9: Mono toggle (PC-bank default).
+        dev.apply_ucx_state_word(0x3f06, 0x0100);
+        assert!(dev.settings.mono);
+        dev.apply_ucx_state_word(0x3f06, 0x0000);
+        assert!(dev.settings.mono);
+        // 0x3f06 bit 9 = ARC key 10: select Volume Phones 1 encoder.
+        // Stored Phones 1 assignment channel 6; the resolved display
+        // pair depends on the profile order, so assert on the move:
+        // Main (pair 1) stays, the Phones 1 pair steps.
+        dev.settings.phones_out = Some(6);
+        for i in 0..dev.outputs().len() {
+            dev.outputs_mut()[i].volume = 1.0;
+        }
+        dev.apply_ucx_state_word(0x3f06, 0x0200);
+        // 0x3f03 encoder byte as-is: +1 detent steps Phones 1, not Main.
+        dev.apply_ucx_state_word(0x3f03, 0x0100);
+        let up = 10f32.powf(0.5 / 20.0);
+        assert!((dev.outputs()[2].volume - 1.0).abs() < 1e-5);
+        assert!(
+            dev.outputs()
+                .iter()
+                .any(|o| (o.volume - up).abs() < 1e-5),
+            "a Phones pair stepped up"
+        );
     }
 
     #[test]

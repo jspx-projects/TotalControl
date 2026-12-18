@@ -59,7 +59,7 @@ const INPUT_OPS: OperationSet = OperationSet::new(
         Operation::Gain,
         Operation::Phantom,
     ],
-    &[Operation::Gain],
+    &[],
 );
 
 const PLAYBACK_OPS: OperationSet = OperationSet::new(
@@ -81,7 +81,7 @@ const OUTPUT_OPS: OperationSet = OperationSet::new(
         Operation::Mute,
         Operation::Name,
     ],
-    &[Operation::Volume],
+    &[],
 );
 
 const GLOBALS: GlobalSet = GlobalSet::new(
@@ -92,7 +92,7 @@ const GLOBALS: GlobalSet = GlobalSet::new(
 const PREAMPS: &[PreampSpec] = &[
     PreampSpec {
         input: 0,
-        gain_min: 6.0,
+        gain_min: 0.0,
         gain_max: 60.0,
         gain_step: 3.0,
         phantom: true,
@@ -104,12 +104,12 @@ const PREAMPS: &[PreampSpec] = &[
     },
     PreampSpec {
         input: 1,
-        gain_min: 6.0,
+        gain_min: 0.0,
         gain_max: 60.0,
         gain_step: 3.0,
         phantom: true,
         pad: false,
-        instrument: false,
+        instrument: true,
         level: false,
         autoset: false,
         read: ReadPolicy::Host,
@@ -119,7 +119,7 @@ const PREAMPS: &[PreampSpec] = &[
 const METERS: MeterSpec = MeterSpec {
     layout: MeterLayout::BabyfaceClassic,
     hardware: true,
-    playback: false,
+    playback: true,
 };
 
 const LAYOUT: LayoutSpec = LayoutSpec { template: "no-fx" };
