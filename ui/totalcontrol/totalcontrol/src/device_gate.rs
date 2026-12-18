@@ -85,6 +85,13 @@ impl<D: RmeDevice + Send> DeviceGate<D> {
         self.device.poll_events()
     }
 
+    /// Install the stored ARC assignments. Lifecycle configuration of
+    /// the shared executor, not a mixer write; the gate owns the
+    /// mutable borrow.
+    pub fn set_program_keys(&mut self, config: &totalcontrol_core::program_keys::ProgramKeysConfig) {
+        self.device.set_program_keys(config);
+    }
+
     /// Re-read the UC device-settings group. Lifecycle read, not a
     /// mixer write; see `begin_connect_capture`.
     pub fn readable_uc_device_settings(

@@ -13,9 +13,9 @@ mixer through whichever device backend is open.
 |---|---|
 | USB declaration | verified against the vendor manual |
 | Key, footswitch, encoder and LED wire values | verified against the vendor command list and a capture-based public implementation |
-| Host model | implemented in the controller engine; live-unit verification open (§11) |
-| SysEx mode | documented by the vendor; message format open (§11) |
-| Live unit verification | open (§11) |
+| Host model | implemented in the controller engine (note and packed modes); live-unit verification open (§12) |
+| SysEx mode | documented by the vendor; message format open (§12); not implemented |
+| Live unit verification | open (§12) |
 
 ## Contents
 
@@ -29,7 +29,8 @@ mixer through whichever device backend is open.
 - [8. Options list](#8-options-list)
 - [9. Map file](#9-map-file)
 - [10. Differences from Mackie Control](#10-differences-from-mackie-control)
-- [11. Open items](#11-open-items)
+- [11. Packed mode](#11-packed-mode)
+- [12. Open items](#12-open-items)
 
 ## 1. Terms
 
@@ -41,6 +42,7 @@ mixer through whichever device backend is open.
 | encoder | Control Change 16, channel 1 | The single rotary control. |
 | LED | Note On, channel 1 | Host feedback for a key. |
 | note mode | firmware default | Keys and LEDs use notes; the encoder uses CC. |
+| packed mode | host-selected (`0x12` SysEx selector) | One 3-byte message carries the full key state and an encoder delta. |
 | SysEx mode | firmware 7 option | The device communicates only through SysEx. |
 | snapshot | mixer slot | A stored mixer state in TCS-state. |
 | encoder target | model selection | The output whose volume the encoder changes. |
@@ -103,7 +105,7 @@ and off.
 | Direction bit | bit 6 |
 | Magnitude | low bits, 1–15 |
 | Acceleration | performed by the unit |
-| Push | open (§11) |
+| Push | The unit reports no push event. |
 
 The unit performs the acceleration and reports the resulting step count. The
 host applies the value as reported.
@@ -249,6 +251,51 @@ uses it while a snapshot store is pending.
 The wire format carries no unit identifier, so two units produce
 indistinguishable messages. The host drives one ARC and logs a second unit.
 
+### 7.7 Stored assignments
+
+When the device service serves the settings page of
+[`../TOTALCONTROL-CLIENT-SPEC.md`](../TOTALCONTROL-CLIENT-SPEC.md) §9.1.5,
+the stored ARC USB Settings assignments govern this surface.
+The stored PC-bank assignments replace the map file's assignment
+table for keys 1–15, the footswitch and the encoder.
+The replacement covers both the server-hosted and the GUI-hosted
+engine copy.
+In the standalone host no settings page is served.
+The map file assignments then govern.
+
+The usage value gates dispatch only.
+The value `ignore` disables execution of every key and of the encoder.
+The value `offline` disables execution while no unit is served.
+LED derivation is not gated.
+
+A key press executes the command code and mode of its row.
+Toggle mode flips the model value on the rising edge.
+Enable and Disable modes write the set value on the rising edge.
+Push mode and the Push-Or family write on while pressed and off on
+release.
+A toggle-only command executes only in Toggle mode.
+Snapshot codes execute the snapshot recall message on the rising edge.
+Layout Preset codes execute the layout recall message on the rising edge.
+A code with no engine message stays inert and is logged at debug level
+on the rising edge.
+The inert codes are the group commands, Link Main AB, Mute Phones,
+transport, Instrument, Phantom, Room EQ and the mic and dynamics
+encoder targets.
+
+A Volume Phones or Volume Main key selects the encoder target.
+Push Enc. mode selects the target while the key is pressed.
+Another mode toggles the selection on each press.
+The encoder then steps the selected target.
+With no key selected the encoder steps the target of the Default
+Encoder Function slot.
+Code `-85` steps by 0.1 dB per detent.
+Code `-86` steps by 0.5 dB per detent.
+Another Volume Main code steps by the `encoder_step` option of §8.2.
+
+Both LED paths derive from the stored assignments.
+Packed mode derives the packed LED mask from the assigned codes.
+Note mode derives each key LED from its assigned code.
+
 ## 8. Options list
 
 The options are part of the controller definition,
@@ -346,11 +393,40 @@ the search order are in
 | Port | the device MIDI ports | the unit's own class card |
 | Options | protocol, LCD, names, levels, mapping | LEDs, encoder, talkback, key reset |
 
-## 11. Open items
+## 11. Packed mode
+
+Packed mode is selected by the host SysEx `F0 00 00 D2 70 12 F7`.
+TotalControl never sends the selector.
+The unit therefore stays in note mode under TotalControl.
+A unit left in packed mode by another host is still decoded.
+
+Device to host, one 3-byte message:
+
+| Byte | Bits | Meaning |
+|---|---|---|
+| 0 | `101 F K15 s2 s1 s0` | F = footswitch down; K15 = key 15 down; s = signed 3-bit encoder delta (-4..+3) |
+| 1 | 0..6 | keys 8-14 state |
+| 2 | 0..6 | keys 1-7 state |
+
+The host diffs the full key state against the previous message.
+Edges produce the same press/release events as note mode.
+The encoder delta produces the same step events as CC 16.
+Host to device, LEDs:
+
+| Byte | Meaning |
+|---|---|
+| 0 | `0xA7`, or `0xAF` when key 15 LED is on |
+| 1 | keys 8-14 LED bits |
+| 2 | keys 1-7 LED bits |
+
+The packed LED message is sent only when the LED mask changes.
+SysEx mode input is not decoded by TotalControl.
+The vendor direction is native (packed) mode, not SysEx mode.
+
+## 12. Open items
 
 | Status | Item |
 |---|---|
-| needs-capture | Encoder push message, if the knob is pushed |
 | needs-capture | SysEx mode message format |
 | open | Second unit behaviour on one host |
 | open | Standard-step curve, calibrated against a unit |

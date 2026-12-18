@@ -236,6 +236,10 @@ pub enum MidiEvent {
     Cc { ch: u8, cc: u8, val: u8 },
     PitchBend { ch: u8, value: u16 },
     ChannelPressure { ch: u8, val: u8 },
+    /// Polynomial aftertouch.  The ARC USB in packed mode sends its
+    /// full key state here: `status` carries footswitch/key15/encoder
+    /// bits, `note` the keys 8-14 byte, `val` the keys 1-7 byte.
+    PolyAftertouch { status: u8, note: u8, val: u8 },
     SysEx(Vec<u8>),
     Realtime(u8),
 }
@@ -349,6 +353,11 @@ impl MidiParser {
             0xb0 => MidiEvent::Cc {
                 ch,
                 cc: self.data[0],
+                val: self.data[1],
+            },
+            0xa0 => MidiEvent::PolyAftertouch {
+                status: self.status,
+                note: self.data[0],
                 val: self.data[1],
             },
             0xc0 => return None, // program change: not used by the surface

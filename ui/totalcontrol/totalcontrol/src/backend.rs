@@ -396,6 +396,20 @@ pub trait Backend: Send {
     ) -> Result<serde_json::Value, String> {
         Err("this backend has no device settings".into())
     }
+
+    /// The profile of the served unit, when the backend carries one.
+    /// TCS derives the ARC menu definition from it (CLIENT-SPEC §9.1).
+    fn arc_profile_id(&self) -> Option<totalcontrol_core::profile::ProfileId> {
+        None
+    }
+
+    /// The served unit's generation byte for capability gating.
+    fn arc_generation(&self) -> u8 {
+        0xff
+    }
+
+    /// Install the stored ARC assignments into the device executor.
+    fn set_arc_assignments(&mut self, _config: &totalcontrol_core::program_keys::ProgramKeysConfig) {}
 }
 
 /// Put one fetch's state-session id into the block-5 subcommand 0 record.

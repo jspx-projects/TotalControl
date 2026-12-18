@@ -1942,6 +1942,215 @@ fn handle_settings(
     )
 }
 
+/// Assignment value keys of the `arc` page (CLIENT-SPEC §9.1.5).
+const ARC_ASSIGNMENT_KEYS: [&str; 5] = [
+    "encoder_function",
+    "usage",
+    "sys_ex_only",
+    "assignments_device",
+    "assignments_pc",
+];
+
+/// Button value keys of the ARC menu, per tab.
+const ARC_BUTTON_KEYS: [&str; 4] = [
+    "arc_all_off_device",
+    "arc_default_device",
+    "arc_all_off_pc",
+    "arc_default_pc",
+];
+
+fn arc_menu_and_defaults(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+) -> (serde_json::Value, serde_json::Value) {
+    let profile = {
+        let guard = backend.lock().unwrap();
+        guard
+            .arc_profile_id()
+            .map(|id| (totalcontrol_core::profiles::profile(id), guard.arc_generation()))
+    };
+    match profile {
+        Some((profile, generation)) => totalcontrol_core::menu::arc_menu(profile, generation),
+        // No unit served: the ungated superset, so the dialog stays
+        // available offline. Writes store under the empty unit key
+        // and the first served unit adopts them (push_arc_assignments).
+        None => totalcontrol_core::menu::arc_menu_ungated(),
+    }
+}
+
+/// The served unit's stored assignment values over the defaults, so
+/// every bound key is present in the page get (§9.1).
+fn arc_stored_values(
+    settings: &TcsSettings,
+    unit_key: &str,
+    defaults: &serde_json::Value,
+) -> serde_json::Value {
+    let mut values = defaults.clone();
+    // Offline assignments (stored under the empty key while no unit
+    // was served) show until the first served unit adopts them.
+    let stored = settings
+        .extra
+        .get("arc_by_unit")
+        .and_then(|by_unit| by_unit.get(unit_key).or_else(|| by_unit.get("")));
+    if let Some(stored) = stored.and_then(|v| v.as_object()) {
+        if let Some(object) = values.as_object_mut() {
+            for (key, value) in stored {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    values
+}
+
+/// Push the served unit's stored ARC assignments into the device
+/// executor. Called when a unit is served and after an accepted
+/// assignment write.
+pub fn push_arc_assignments(
+    backend: &Arc<Mutex<Box<dyn Backend>>>,
+    settings: &Arc<Mutex<TcsSettings>>,
+) {
+    let key = served_unit_key(backend);
+    if key.is_empty() {
+        return;
+    }
+    let stored = {
+        let mut state = settings.lock().unwrap();
+        // Adoption: assignments made while no unit was served (empty
+        // key) become this unit's assignments on first service.
+        let adopt = {
+            let by_unit = state.extra.get("arc_by_unit");
+            by_unit
+                .and_then(|by_unit| by_unit.get(&key))
+                .is_none()
+                .then(|| by_unit.and_then(|by_unit| by_unit.get("")).cloned())
+                .flatten()
+        };
+        if let Some(offline) = adopt {
+            state.extra["arc_by_unit"][&key] = offline;
+            let _ = state.save();
+        }
+        state
+            .extra
+            .get("arc_by_unit")
+            .and_then(|by_unit| by_unit.get(&key))
+            .cloned()
+            .unwrap_or(serde_json::json!({}))
+    };
+    let config = totalcontrol_core::menu::arc_assignments_from_values(&stored);
+    backend.lock().unwrap().set_arc_assignments(&config);
+}
+
+fn collect_assignment_modes(node: &serde_json::Value, modes: &mut HashMap<String, String>) {
+    if let Some(array) = node.as_array() {
+        for item in array {
+            collect_assignment_modes(item, modes);
+        }
+        return;
+    }
+    if node.get("element").and_then(|v| v.as_str()) == Some("assignment_row") {
+        if let Some(command_value) = node.get("command_value").and_then(|v| v.as_str()) {
+            if let Some(first) = node
+                .get("mode_choices")
+                .and_then(|choices| choices.as_array())
+                .and_then(|choices| choices.first())
+                .and_then(|choice| choice.get("value"))
+                .and_then(|v| v.as_str())
+            {
+                modes.insert(command_value.to_string(), first.to_string());
+            }
+        }
+        return;
+    }
+    if let Some(object) = node.as_object() {
+        for value in object.values() {
+            collect_assignment_modes(value, modes);
+        }
+    }
+}
+
+/// Apply the menu buttons of one accepted set to the candidate
+/// values: All Off sets every row of the tab to the no-function
+/// command, Default restores the tab's bank defaults.
+fn apply_arc_buttons(
+    menu: &serde_json::Value,
+    defaults: &serde_json::Value,
+    candidate: &mut serde_json::Value,
+    triggers: &[String],
+) {
+    let mut modes: HashMap<String, String> = HashMap::new();
+    collect_assignment_modes(menu, &mut modes);
+    for trigger in triggers {
+        let (assignments_key, all_off) = if trigger.ends_with("_device") {
+            ("assignments_device", trigger.starts_with("arc_all_off"))
+        } else {
+            ("assignments_pc", trigger.starts_with("arc_all_off"))
+        };
+        if all_off {
+            if let Some(rows) = candidate
+                .get_mut(assignments_key)
+                .and_then(|v| v.as_object_mut())
+            {
+                for (row_key, row) in rows.iter_mut() {
+                    let path = format!("{assignments_key}.{row_key}.command");
+                    if let Some(command) = row.get_mut("command") {
+                        *command = serde_json::json!("-1");
+                    }
+                    let mode_path = format!("{assignments_key}.{row_key}");
+                    if let Some(mode) = row.get_mut("mode") {
+                        if let Some(first) = modes.get(&format!("{mode_path}.command")) {
+                            *mode = serde_json::json!(first);
+                        }
+                    }
+                }
+            }
+        } else if let Some(default_rows) = defaults.get(assignments_key).cloned() {
+            // The device tab's Default resets every device row and
+            // the encoder function (TMFX handler 1401212fa); the PC
+            // tab's Default resets the PC rows only.
+            if trigger == "arc_default_device" {
+                if let Some(encoder) = defaults.get("encoder_function").cloned() {
+                    candidate["encoder_function"] = encoder;
+                }
+            }
+            candidate[assignments_key] = default_rows;
+        }
+    }
+}
+
+fn merge_arc_assignment(
+    candidate: &mut serde_json::Value,
+    key: &str,
+    value: &serde_json::Value,
+) -> Result<(), String> {
+    if key == "assignments_device" || key == "assignments_pc" {
+        let incoming = value
+            .as_object()
+            .ok_or_else(|| format!("arc {key} must be an object"))?;
+        let rows = candidate
+            .get_mut(key)
+            .and_then(|v| v.as_object_mut())
+            .ok_or_else(|| format!("arc {key} has no stored rows"))?;
+        for (row_key, row_value) in incoming {
+            match (rows.get_mut(row_key), row_value.as_object()) {
+                (Some(existing), Some(fields)) => {
+                    let existing = existing
+                        .as_object_mut()
+                        .ok_or_else(|| format!("arc {key}.{row_key} must be an object"))?;
+                    for (field, field_value) in fields {
+                        existing.insert(field.clone(), field_value.clone());
+                    }
+                }
+                _ => {
+                    rows.insert(row_key.clone(), row_value.clone());
+                }
+            }
+        }
+        Ok(())
+    } else {
+        candidate[key] = value.clone();
+        Ok(())
+    }
+}
+
 fn settings_page_data(
     page: &str,
     backend: &Arc<Mutex<Box<dyn Backend>>>,
@@ -2001,9 +2210,29 @@ fn settings_page_data(
         }
         "arc" => {
             let s = settings.lock().unwrap();
-            s.extra.get("arc").cloned().unwrap_or_else(|| {
-                serde_json::json!({ "enabled": false, "device_key": "", "options": {} })
-            })
+            let mut page = s
+                .extra
+                .get("arc")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            for (key, value) in [
+                ("enabled", serde_json::json!(false)),
+                ("device_key", serde_json::json!("")),
+                ("options", serde_json::json!({})),
+            ] {
+                page.entry(key.to_string()).or_insert(value);
+            }
+            let (menu, defaults) = arc_menu_and_defaults(backend);
+            let key = served_unit_key(backend);
+            let values = arc_stored_values(&s, &key, &defaults);
+            if let Some(values) = values.as_object() {
+                for (k, v) in values {
+                    page.insert(k.clone(), v.clone());
+                }
+            }
+            page.insert("menu".to_string(), menu);
+            serde_json::Value::Object(page)
         }
         "remote_clients" => {
             let (host, port) = match endpoint.rsplit_once(':') {
@@ -2123,24 +2352,103 @@ fn apply_settings_page(
             state.save().map_err(|e| e.to_string())
         }
         "arc" => {
-            let mut state = settings.lock().unwrap();
-            let existing = state
-                .extra
-                .get("arc")
-                .and_then(|v| v.as_object())
-                .cloned()
-                .unwrap_or_default();
-            let mut merged = existing;
-            for (k, v) in obj {
-                match k.as_str() {
-                    "enabled" | "device_key" | "options" => {
-                        merged.insert(k.clone(), v.clone());
-                    }
-                    other => return Err(format!("unknown arc setting {other}")),
+            for key in obj.keys() {
+                let known = matches!(key.as_str(), "enabled" | "device_key" | "options")
+                    || ARC_ASSIGNMENT_KEYS.contains(&key.as_str())
+                    || ARC_BUTTON_KEYS.contains(&key.as_str());
+                if key == "menu" {
+                    return Err("arc menu is read-only".into());
+                }
+                if !known {
+                    return Err(format!("unknown arc setting {key}"));
                 }
             }
-            state.extra.insert("arc".into(), serde_json::Value::Object(merged));
-            state.save().map_err(|e| e.to_string())
+            let mut triggers: Vec<String> = Vec::new();
+            for key in ARC_BUTTON_KEYS {
+                if let Some(value) = obj.get(key) {
+                    if value.as_bool() != Some(true) {
+                        return Err(format!("arc {key} must be true"));
+                    }
+                    triggers.push(key.to_string());
+                }
+            }
+            let has_assignments = !triggers.is_empty()
+                || ARC_ASSIGNMENT_KEYS
+                    .iter()
+                    .any(|key| obj.contains_key(*key));
+            let menu_and_defaults = if has_assignments {
+                Some(arc_menu_and_defaults(backend))
+            } else {
+                None
+            };
+            let unit_key = if has_assignments {
+                served_unit_key(backend)
+            } else {
+                String::new()
+            };
+            let stored_after: Option<serde_json::Value> = {
+                let mut state = settings.lock().unwrap();
+                let mut merged = state
+                    .extra
+                    .get("arc")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                for key in ["enabled", "device_key", "options"] {
+                    if let Some(value) = obj.get(key) {
+                        merged.insert(key.to_string(), value.clone());
+                    }
+                }
+                let mut stored_after = None;
+                if let Some((menu, defaults)) = &menu_and_defaults {
+                    let current = arc_stored_values(&state, &unit_key, defaults);
+                    let mut candidate = current.clone();
+                    for key in ARC_ASSIGNMENT_KEYS {
+                        if let Some(value) = obj.get(key) {
+                            merge_arc_assignment(&mut candidate, key, value)?;
+                        }
+                    }
+                    let mut validation = candidate.clone();
+                    for trigger in &triggers {
+                        validation[trigger] = serde_json::json!(true);
+                    }
+                    apply_arc_buttons(menu, defaults, &mut validation, &triggers);
+                    let invalid =
+                        totalcontrol_core::menu::validate_menu_values(
+                            menu,
+                            &validation,
+                            Some(&current),
+                        );
+                    if !invalid.is_empty() {
+                        return Err(format!(
+                            "invalid arc settings: {}",
+                            invalid.join(", ")
+                        ));
+                    }
+                    let mut stored = serde_json::Map::new();
+                    for key in ARC_ASSIGNMENT_KEYS {
+                        if let Some(value) = validation.get(key) {
+                            stored.insert(key.to_string(), value.clone());
+                        }
+                    }
+                    let stored = serde_json::Value::Object(stored);
+                    let by_unit = state
+                        .extra
+                        .entry("arc_by_unit".to_string())
+                        .or_insert_with(|| serde_json::json!({}));
+                    by_unit[&unit_key] = stored.clone();
+                    stored_after = Some(stored);
+                }
+                state.extra.insert("arc".into(), serde_json::Value::Object(merged));
+                state.save().map_err(|e| e.to_string())?;
+                stored_after
+            };
+            if let Some(stored) = stored_after {
+                let config =
+                    totalcontrol_core::menu::arc_assignments_from_values(&stored);
+                backend.lock().unwrap().set_arc_assignments(&config);
+            }
+            Ok(())
         }
         "remote_clients" => {
             let mut state = settings.lock().unwrap();
@@ -2201,12 +2509,17 @@ mod tests {
 
     fn rig(tag: &str, backend: Arc<Mutex<Box<dyn Backend>>>) -> TestRig {
         let remote = Arc::new(Mutex::new(RemoteSessions::new()));
-        let settings = Arc::new(Mutex::new(TcsSettings::default()));
         let mismatch = Arc::new(MismatchSlot::new());
         let dir = std::env::temp_dir()
             .join(format!("tc-link-test-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // Settings saves land in the rig directory, never the real file.
+        let settings = Arc::new(Mutex::new({
+            let mut settings = TcsSettings::default();
+            settings.save_path = Some(dir.join("tcs-settings.json"));
+            settings
+        }));
         let path = dir.join("link.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let shared = Arc::new(Shared {
@@ -2373,6 +2686,12 @@ mod tests {
         let remote = Arc::new(Mutex::new(RemoteSessions::new()));
         let settings = Arc::new(Mutex::new({
             let mut st = TcsSettings::default();
+            st.save_path = Some(
+                std::env::temp_dir().join(format!(
+                    "tc-link-test-{}-tcp-users-settings.json",
+                    std::process::id()
+                )),
+            );
             st.set_users(&[TcsSettings::make_user(
                 "singer",
                 "pw-singer",
@@ -2583,6 +2902,128 @@ mod tests {
     }
 
     #[test]
+    fn arc_page_emits_menu_and_validates_per_unit_assignments() {
+        let backend: Arc<Mutex<Box<dyn Backend>>> = Arc::new(Mutex::new(Box::new(
+            crate::core_backend::CoreBackend::new(
+                totalcontrol_core::MockDevice::open_ucx().expect("mock opens"),
+            ),
+        )));
+        let rig = rig("arc-menu", backend);
+        let client = Session::connect_unix(&rig.path, Hello::new("arc-test".into())).unwrap();
+        let _ = next_snapshot(&client);
+        let ask = |client: &Session, op: &str, page: &str, id: u64, change: serde_json::Value| {
+            if op == "get" {
+                client.send_settings_get(page, id).unwrap();
+            } else {
+                client.send_settings_set(page, change, id).unwrap();
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if let Ok(ClientEvent::SettingsResult(r)) =
+                    client.events.recv_timeout(Duration::from_millis(200))
+                {
+                    if r.request_id == id {
+                        return r;
+                    }
+                }
+            }
+            panic!("no settings result for {id}");
+        };
+        let got = ask(&client, "get", "arc", 1, serde_json::json!({}));
+        assert!(got.ok, "arc get ok: {:?}", got.errors);
+        let data = got.data.clone().expect("arc data");
+        assert_eq!(data["menu"]["tabs"].as_array().unwrap().len(), 2);
+        assert_eq!(data["assignments_device"]["0"]["command"], "23");
+        assert_eq!(data["encoder_function"], "main_default");
+        assert_eq!(data["sys_ex_only"], false);
+
+        let set = ask(
+            &client,
+            "set",
+            "arc",
+            2,
+            serde_json::json!({ "assignments_device": { "0": { "command": "34", "mode": "toggle" } } }),
+        );
+        assert!(set.ok, "arc set ok: {:?}", set.errors);
+        assert_eq!(set.data.as_ref().unwrap()["assignments_device"]["0"]["command"], "34");
+
+        let sysex = ask(
+            &client,
+            "set",
+            "arc",
+            3,
+            serde_json::json!({ "sys_ex_only": true }),
+        );
+        assert!(!sysex.ok, "disabled sys_ex_only write refused");
+
+        let menu_write = ask(
+            &client,
+            "set",
+            "arc",
+            4,
+            serde_json::json!({ "menu": {} }),
+        );
+        assert!(!menu_write.ok, "menu write refused");
+
+        let all_off = ask(
+            &client,
+            "set",
+            "arc",
+            5,
+            serde_json::json!({ "arc_all_off_pc": true }),
+        );
+        assert!(all_off.ok, "all off ok: {:?}", all_off.errors);
+        let data = all_off.data.as_ref().unwrap();
+        assert_eq!(data["assignments_pc"]["0"]["command"], "-1");
+        assert_eq!(data["assignments_device"]["0"]["command"], "34");
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    #[test]
+    fn arc_menu_is_served_without_a_device() {
+        // No served unit: the dialog must still appear. The ungated
+        // menu is emitted and writes store under the empty unit key.
+        let rig = blob_rig("arc-offline");
+        let client = Session::connect_unix(&rig.path, Hello::new("arc-offline".into())).unwrap();
+        let _ = next_snapshot(&client);
+        let ask = |client: &Session, op: &str, id: u64, change: serde_json::Value| {
+            if op == "get" {
+                client.send_settings_get("arc", id).unwrap();
+            } else {
+                client.send_settings_set("arc", change, id).unwrap();
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if let Ok(ClientEvent::SettingsResult(r)) =
+                    client.events.recv_timeout(Duration::from_millis(200))
+                {
+                    if r.request_id == id {
+                        return r;
+                    }
+                }
+            }
+            panic!("no settings result for {id}");
+        };
+        let got = ask(&client, "get", 1, serde_json::json!({}));
+        assert!(got.ok, "offline arc get ok: {:?}", got.errors);
+        let data = got.data.clone().expect("arc data");
+        assert_eq!(data["menu"]["tabs"].as_array().unwrap().len(), 2);
+        let set = ask(
+            &client,
+            "set",
+            2,
+            serde_json::json!({ "assignments_device": { "0": { "command": "34" } } }),
+        );
+        assert!(set.ok, "offline arc set ok: {:?}", set.errors);
+        assert_eq!(set.data.as_ref().unwrap()["assignments_device"]["0"]["command"], "34");
+        let again = ask(&client, "get", 3, serde_json::json!({}));
+        assert_eq!(again.data.as_ref().unwrap()["assignments_device"]["0"]["command"], "34");
+        client.shutdown();
+        let _ = std::fs::remove_dir_all(&rig.dir);
+    }
+
+    #[test]
     fn mismatch_dialog_offer_accept_answer() {
         let rig = blob_rig("dialog");
         let client = Session::connect_unix(&rig.path, Hello::new("dialog-test".into())).unwrap();
@@ -2687,9 +3128,7 @@ fn engine_latency(
         ) => "ring",
         _ => "graph",
     };
-    let device_a = personality
-        .and_then(|p| latency::device_out(p, rate))
-        .unwrap_or_else(|| latency::horizon_out(rate));
+    let device_a = latency::device_out_or_horizon(personality, rate);
     let converter = match personality {
         Some(Personality::UcxIf0 | Personality::UcxIf5) => 7,
         Some(Personality::UcPc | Personality::UcAp) => 28,
@@ -2701,8 +3140,9 @@ fn engine_latency(
             }
         }
     };
-    let bus = device_a.saturating_sub(converter);
-    let out = match snap.stream {
+    let out = device_a.and_then(|device_a| {
+        let bus = device_a.saturating_sub(converter);
+        match snap.stream {
         Some(card) => match snap.delay {
             Some(delay) => {
                 let fill = snap.fill.unwrap_or(delay).min(delay);
@@ -2749,7 +3189,8 @@ fn engine_latency(
                 ),
             ))
         }
-    };
+        }
+    });
     // PwClock::effective_quantum is inherent; the call above needs the type in scope via snap.clock.
     let input = match (personality.and_then(|p| latency::device_in(p, rate)), snap.capture_delay) {
         (Some(device_in), Some(capture)) => {

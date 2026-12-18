@@ -356,6 +356,34 @@ impl ProfileId {
             ProfileId::MultifaceDante => "multiface_dante",
         }
     }
+
+    /// The reference host's product id for this profile.
+    /// One profile per `(model, transport)`; the two UCX and UC
+    /// personalities share their model's product id.
+    pub fn tmfx_product(self) -> u32 {
+        match self {
+            ProfileId::UcPc | ProfileId::UcAp => 0x03,
+            ProfileId::UcxIf0 | ProfileId::UcxIf5 => 0x06,
+            ProfileId::BabyfaceClassic => 0x05,
+            ProfileId::BabyfacePro => 0x1b,
+            ProfileId::BabyfaceProFx => 0x2b,
+            ProfileId::Ufx => 0x04,
+            ProfileId::UfxIi => 0x1f,
+            ProfileId::UfxIii => 0x28,
+            ProfileId::UfxPlus => 0x1c,
+            ProfileId::Fireface802 => 0x0a,
+            ProfileId::UcxIi => 0x25,
+            ProfileId::UcIi => 0x24,
+            ProfileId::MadifacePro => 0x1d,
+            ProfileId::MadifaceUsb => 0x09,
+            ProfileId::DigifaceUsb => 0x20,
+            ProfileId::DigifaceAes => 0x26,
+            ProfileId::DigifaceDante => 0x21,
+            ProfileId::DigifaceRavenna => 0x27,
+            ProfileId::MultifaceIii => 0x22,
+            ProfileId::MultifaceDante => 0x23,
+        }
+    }
 }
 
 /// Channel topology for one model.

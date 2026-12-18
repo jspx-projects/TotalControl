@@ -208,11 +208,13 @@ that same height. The standard height is 350 px at scale 1.0.
 ### 1.1 Options menu
 
 The top bar carries `OPTIONS` beside the view tabs. It opens a menu with
-`Audio Config`, `TotalControl`, `MIDI and OSC`, `Control Room` and `Reset Mix`.
+`Audio Config`, `TotalControl`, `MIDI and OSC`, `ARC & Function Keys`,
+`Control Room` and `Reset Mix`.
 `Audio Config` opens the device Audio Configuration panel immediately left of the CONTROLS sidebar and is
 disabled without a connected device. `TotalControl` opens the
 application settings dialog. `MIDI and OSC` opens the remote-control
-dialog (§1.4). `Control Room` opens the Control Room settings
+dialog (§1.4). `ARC & Function Keys` opens the ARC assignment dialog
+(§1.4.1). `Control Room` opens the Control Room settings
 panel above the Control Room when the active backend has a mapped Control Room
 path; it is currently present for the UCX and omitted for the UC and
 Babyface-classic until their monitoring writes are mapped. Opening it switches
@@ -462,6 +464,46 @@ checkbox and a `Device key` text field for the ARC USB surface.
 The ARC surface is configured separately from the generic MIDI
 controllers (**MIDI** part above): its enablement and device choice are
 the `arc` settings page in TCS, not entries in the controller listbox.
+The ARC key and encoder assignments are not in this dialog.
+They are edited in the ARC & Function Keys dialog (§1.4.1).
+
+#### 1.4.1 ARC & Function Keys dialog
+
+`Options > ARC & Function Keys` opens the ARC assignment dialog, with the
+same scrim, anchoring and blocking behaviour as the app settings (§1.3).
+Changes apply as they are made.
+The `Close` action stands at the bottom right inside the page.
+
+The dialog carries two tabs, in this order:
+
+| Tab | Contents |
+|---|---|
+| ARC and Function Keys | The device bank: the keys arriving through the served unit. |
+| ARC USB Settings | The PC bank: an ARC USB forwarded by the unit, and an ARC USB on the host USB port. |
+
+The dialog name stands centred above the tab strip.
+The tab strip is the tray settings tab strip (§16.10, §16.11).
+The tab strip and the page stand on the dark backing (§16.11).
+The selected tab shares the page surface and sits directly on the page below it.
+The dialog width is the widest tab's width.
+Switching tabs never resizes the dialog.
+The dialog opens on the tab it was last closed on.
+No tab is gated on a remote being present.
+Both tabs are always offered.
+The dialog is available with no unit served.
+Offline, it renders the ungated menu definition.
+Offline assignments store in TCS and restore on the next serve.
+
+The dialog renders from the `arc` settings page's menu definition
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.5).
+Element look and grey-out follow §16.11.
+The `SysEx only` checkbox is greyed.
+The dialog carries no `Enable` switch and no device choice.
+Enablement and device choice stay in the MIDI and OSC dialog (§1.4).
+The MIDI part's `Enable` switch does not gate this dialog.
+That switch gates only the generic controller instances of §1.4.
+An ARC USB on the host USB port has its own `Enable` in §1.4.
+Keys arriving through the served unit execute regardless of both switches.
 
 
 ### 1.5 Quick view
@@ -2537,7 +2579,7 @@ column carries the label, the first line the total (`x.x ms`, one decimal,
 secondary grey), and the contributions in milliseconds below. The formulas
 and terms are in the manual §14.
 
-`Latency out` is shown on every path:
+`Latency out` is shown when the device has a measured latency personality:
 
 ```text
 Latency out = snd_pcm_delay + A(rate)
@@ -2545,8 +2587,10 @@ Latency out = snd_pcm_delay + A(rate)
 
 `snd_pcm_delay` is the live playback ring plus the in-flight URBs; A is the
 device output path. On UCX IF0 and IF5 it is the vendor DA delay (7 samples)
-plus half of the measured digital remainder. On UC it is the horizon model:
-bus delivery plus output converter. The live host term is split into ring fill
+plus half of the measured digital remainder. On a measured personality at a
+rate without a measured span, A is the horizon model: bus delivery plus
+output converter. A device without a measured personality shows `—` for
+`Latency out`. The live host term is split into ring fill
 and in-flight queue, so the queue is counted once. The host term's label
 follows the authority: `graph` on the PipeWire and JACK paths, `ring` on
 direct ALSA. While idle, the graph quantum is the host term.
@@ -2568,7 +2612,7 @@ the UC converters: DA is 28 samples; AD is 43.2 at 1x/2x and 38.2 at 4x. The
 digital remainder is split symmetrically. Only D is directly measured; the
 converter half is vendor data and the digital remainder is the model. A rate
 without a D measurement shows `—` for `Latency in`; `Latency out` falls back
-to the horizon A.
+to the horizon A on that personality.
 
 | Rate | UCX IF0 A | UCX IF0 B | UCX IF0 D |
 |---|---:|---:|---:|
@@ -2608,8 +2652,8 @@ The values are measured at the four-packet ISO default.
 
 The UC PC 192 kHz D uses one endpoint pair's queue; the reported backlog uses
 the pair that is behind. The UC PC table covers 32–192 kHz; the UC AP table
-covers 32/44.1/48/88.2/96/176.4/192. Other rates show `—` for `Latency in`
-and the horizon A for `Latency out`.
+covers 32/44.1/48/88.2/96/176.4/192. Other rates on these personalities show
+`—` for `Latency in` and the horizon A for `Latency out`.
 
 The queue split uses the live playback fill from the driver `SNAPSHOT`: the
 USB term is `snd_pcm_delay - ring fill`. The split changes only the labels;
@@ -2957,6 +3001,12 @@ corresponding TotalControl surfaces: the OSC tab carries the OSC surface
 settings from the MIDI and OSC dialog, the MIDI tab carries that dialog's
 controller part, and the Startup tab carries the TCS startup rows.
 
+A settings page that carries a menu definition
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1) renders
+from the definition alone.
+The client holds no per-page control layout for such a page.
+§16.11 owns the look of every element a definition can name.
+
 The Audio Config tab keeps the Audio Configuration inspector's shape. The left
 column is 360 px at scale 1 and holds DEVICE SETTINGS, GLOBAL and AUDIO ENGINE.
 A vertical rule separates it from DEVICE INFO and DIAGNOSTICS. DEVICE INFO is
@@ -3024,7 +3074,130 @@ connected client addresses and the pending startup question. A watcher
 refreshes the devices and TCS every two seconds. The tray reports a pending
 mismatch when TCS reports one. The GUI presents the mismatch dialogs.
 
-### 16.11 Mock isolation
+### 16.11 Generic menu rendering
+
+A menu definition renders in five levels
+([`TOTALCONTROL-CLIENT-SPEC.md`](TOTALCONTROL-CLIENT-SPEC.md) §9.1.1).
+Every menu dialog follows this section.
+The tray settings window is the reference for the tab strip and the font.
+
+- Level 1, tab: the tab strip is the tray settings tab strip.
+  The header is a gray area on top.
+  The dialog name stands centred in the header.
+  The tab strip and the page stand on a dark backing.
+  The dark backing forms a black border around the page.
+  The black border reaches the card edges at the sides and the bottom.
+  The gray surface stands only in the header.
+  A very thin gray outline stands around the whole tabbed area.
+  The outline is the settings window outline.
+  In the tray settings window the dark window root is the backing.
+  In an in-app menu dialog the backing is the `tabbed_backing` style
+  and the header band is the `menu_header` style.
+  The dark backing defines the tabs.
+  The Close action stands at the bottom right inside the page.
+  The selected tab shares the page surface.
+  The selected tab sits directly on the page below it.
+  An unselected tab carries the darker tab face and a visible outline.
+  The selected tab carries no press action.
+  A single-page window shows no tab strip.
+- Level 2, column: columns sit side by side.
+  Two columns are separated by a vertical rule.
+  Columns lay out as left-aligned stacks (§16.11.1).
+- Level 3, section: the section title stands in the secondary text colour.
+  Space above the section offsets it from the section before it.
+  An empty section title renders no heading and no offset.
+  A section title that repeats the label of the section's only setting
+  renders no heading.
+  The setting label alone says it.
+- Level 4, setting: one row of stack cells.
+  The label stands in the first stack.
+  The primary element stands in the second stack.
+  A secondary element stands in the third stack.
+  `checkbox` and `button` are the exception.
+  Their label stands on the control, in the second stack.
+- Level 5, element payload: the choices, range, columns or actions the
+  element renders.
+
+#### 16.11.1 Stack layout, width and font
+
+Each column lays its settings out as left-aligned stacks side by side.
+The first stack carries the row labels.
+The second stack carries the primary elements.
+The third stack carries the secondary elements.
+An `assignment_row` puts its label in the first stack.
+Its command listbox stands in the second stack.
+Its mode listbox stands in the third stack.
+A `listbox` with `label_above` puts its label in the second stack,
+above its listbox.
+That label is left-aligned in the second stack.
+A `listbox` with `span_label_stack` starts in the first stack.
+It spans the first stack and the second stack.
+Its right edge aligns with the right edge of the second stack.
+With `label_above`, its label stands above it, starting in the first stack.
+The reference host dialogs lay the encoder-function listbox and
+the usage listbox out this way.
+A side control (`action_button`, `action_buttons`, `action_checkbox`)
+stands in the third stack.
+`action_buttons` stack vertically in the third stack.
+A section of nothing but buttons renders one row of buttons.
+That row is centred in the second stack.
+A gap stands between neighbouring buttons in that row.
+
+A stack is as wide as its widest entry.
+A stack is no wider than that.
+All listboxes in one stack have the same width.
+That width shows the longest entry in the stack.
+Entry widths are measured in the rendered font.
+A 24 px gap stands between two stacks.
+The 24 px gap is the standard stack gap for every menu.
+A spanning listbox owes the primary stack only
+the width beyond the first stack and the gap.
+
+The menu width comes from the definition.
+The widest tab sets the width.
+Every tab renders at that width.
+Switching tabs never resizes the dialog.
+Different menus may have different widths.
+Nothing stands after the third stack.
+
+Menu text uses the iced default font.
+That is the system sans font.
+The tray settings window uses the same font.
+Menu text is 16 px.
+Menu text does not scale with the mixer scale.
+Spacing and padding inside a menu dialog do not scale either.
+
+Every element renders as follows.
+
+| Element | Look |
+|---|---|
+| `label` | Caption in the first stack. Value in the second stack, secondary colour. A fixed `text` stands in the second stack instead. |
+| `checkbox` | §17.1: box before label, label in the second stack. |
+| `radio_group` | Label in the first stack. One radio per choice in a row in the second stack. The selected radio carries its mark (§17.1). |
+| `listbox` | Label in the first stack, or above the listbox in the second stack with `label_above`. One dropdown in the second stack, or spanning the first two stacks with `span_label_stack`. The selected entry carries a mark (§17.3). An unavailable choice renders its label plus `(unavailable)`. Side controls stand in the third stack. |
+| `button` | One button in the second stack. The label is centred on the button (§17.1). The button carries the listbox outline. |
+| `text_edit` | Label in the first stack. One text field in the second stack. A `unit` stands after the field. |
+| `slider` | Label in the first stack. The slider fills the second stack. Its numeric value stands at the right end of the row. |
+| `progress` | Label in the first stack. One read-only bar in the second stack. |
+| `collection_editor` | One table in the second stack, one column per payload column. The selected row is marked. Add, Edit and Delete buttons stand below the table. Edit and Delete are greyed while no row is selected. |
+| `assignment_row` | Label in the first stack. The command listbox in the second stack. The mode listbox in the third stack. |
+
+A menu button carries the listbox outline.
+The outline is visible before the button is pressed.
+A greyed setting renders its label and control in the disabled colours.
+A greyed setting accepts no gesture.
+Its value stays visible.
+A `requires` setting is greyed while its checkbox is unchecked.
+The checkbox row itself never greys itself.
+
+A collection editor page opens as a modal dialog over a dimmed scrim (§1.3).
+The editor carries the standard dialog footer: one confirm action and
+`Cancel`.
+Confirm returns the record.
+Cancel returns nothing.
+The editor never writes a settings set itself (§9.1.3).
+
+### 16.12 Mock isolation
 
 A mock server is a command-line development aid. It runs only when the user
 asks for it with `--core mock`. Its settings endpoint is

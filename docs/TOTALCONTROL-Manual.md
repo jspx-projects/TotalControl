@@ -2155,7 +2155,9 @@ UC AP device values (frames):
 
 The UC PC 192 kHz D uses one endpoint pair's queue. The UC PC table covers
 32–192 kHz; the UC AP table covers 32/44.1/48/88.2/96/176.4/192. Other rates
-show `—` for `Latency in` and the horizon A for `Latency out`.
+show `—` for `Latency in` and the horizon A for `Latency out`. A device
+without a measured latency personality, such as the Babyface-classic, shows
+`—` for both rows.
 
 The UCX IF5 interrupt transport has its own values (frames):
 
@@ -2705,6 +2707,28 @@ and the footswitch trigger Control Room actions, the encoder adjusts the
 volume of its target (Main Out or a phones mix), and the key LEDs follow
 the mixer state. The `Key assignment` table reassigns every key; the
 encoder target, step and talkback mode are options of the ARC definition.
+
+The original ARC (the round remote with the 9-pin Mini-DIN plug, for the
+REMOTE jack on UCX, UFX, 802 and MADIface XT) is also supported. Its
+encoder turns the active Main volume, Prog switches Speaker B, A is
+Talkback (momentary while held), B is Mono, C mutes Main Out, D and E
+select the Phones 1 and Phones 2 cue targets, and F switches External
+Input. A unit with a REMOTE jack forwards an ARC USB plugged into its
+own USB socket the same way while TotalControl is connected. An ARC USB
+plugged into a host USB port follows the `ARC USB Settings` assignments
+too, including its usage setting.
+
+`Options > ARC & Function Keys` opens the assignment dialog. It has two
+tabs, styled like the settings window tabs: `ARC and Function Keys` for
+the keys arriving through the served unit, and `ARC USB Settings` for an
+ARC USB. Each key row picks a command and a mode. Beside the
+`Default Encoder Function` listbox, `All Off` clears the ARC USB rows and
+`Default` restores them; on the first tab, `Default` restores the Remote
+Controller rows and the encoder function. `SAVE` and `LOAD` in the
+Import/Export section save all assignments to a JSON file and load them
+back. Changes apply as they are made. Assignments are stored per
+served unit. The command lists contain only the commands the served unit
+supports. `SysEx only` is shown greyed; SysEx mode is not supported.
 
 Without a Mackie surface, any MIDI controller can use the simple commands
 on the unit's ports: CC 7 on channel 1 sets the Main Out volume; CC 9 sets

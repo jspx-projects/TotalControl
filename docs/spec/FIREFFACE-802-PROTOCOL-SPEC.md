@@ -23,7 +23,8 @@ specification for product 4.
 - [7. Flush differences](#7-flush-differences)
 - [8. Clock sources](#8-clock-sources)
 - [9. Metering](#9-metering)
-- [10. Open items](#10-open-items)
+- [10. Forwarded remote controls (generation >= 0x14)](#10-forwarded-remote-controls-generation--0x14)
+- [11. Open items](#11-open-items)
 
 ## 1. Terms
 
@@ -158,7 +159,21 @@ The macOS driver geometry is 5 pages of 392 bytes.
 The profile carries meter layout `UfxVerbatim`.
 The profile carries hardware meters and playback meters.
 
-## 10. Open items
+## 10. Forwarded remote controls (generation >= 0x14)
+
+Generation is the high byte of dump word `0x3f00`.
+At generation `0x14` or above, the remote-control branch differs from the UCX law.
+Word `0x3f03` carries only the encoder byte.
+The byte is the delta as-is; the host does not negate it.
+No key bits are read from `0x3f03` on this branch.
+Keys arrive in word `0x3f06` as a 16-bit mask.
+Bit `n` diffs into PC-bank index `12 + n` (ARC USB keys 1-15, then footswitch).
+Execution is the shared ProgramKeys executor with the PC-bank defaults.
+Below generation `0x14` the UCX `0x3f03` law applies.
+The forwarding word for direct-connected ARC USB on the USBH19 products is an
+open item in their own specifications; no such word is decoded there yet.
+
+## 11. Open items
 
 1. Clock-source wire encodings for the shared table entries.
 2. Personality of the second USB product ID `0x3fdd`.

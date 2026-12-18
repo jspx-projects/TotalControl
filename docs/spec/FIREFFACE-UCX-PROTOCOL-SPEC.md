@@ -1639,6 +1639,57 @@ The only word that varied between captures was the volatile word `0x3f02`.
 The table is the observed layout.  “Unknown” means the address is present but
 its meaning has not been confirmed.
 
+### SimpleARC live word `0x3f03`
+
+The original ARC (9-pin Mini-DIN, REMOTE jack) has no wire command set.
+The firmware forwards raw control state in live word `0x3f03`.
+The host executes the assigned commands.
+
+| Bits | Meaning |
+|---|---|
+| 8..15 | encoder delta, signed byte; the host applies `-(int8)(value >> 8)` |
+| 1..7 | key mask; bit 1 = Prog, bit 2 = A, bit 3 = B, bit 4 = C, bit 5 = D, bit 6 = E, bit 7 = F |
+| 0 | flag; `0` clears the device-bank encoder function |
+
+The word streams continuously in the live cycle.
+Baseline is `0x0000`.
+An encoder detent is a one-sample pulse in bits 8..15.
+Clockwise gives byte `0xff`.
+Counter-clockwise gives byte `0x01`.
+Key edges are diffed against the previous mask.
+The firmware also executes the encoder standalone on the selected monitor output.
+The host applies the same delta as an absolute write.
+The echoed volume words converge the model on the firmware value.
+Execution is the shared ProgramKeys executor (`program_keys` in totalcontrol-core) with the
+TotalMix FX device-bank defaults: Prog Speaker B, A Talkback (Push),
+B Mono, C Mute Main, D Cue Phones 1, E Cue Phones 2, F External Input.
+The encoder default target is Volume Main in 0.5 dB steps.
+The active pair is the Speaker B pair while Speaker B is on.
+Otherwise the active pair is Main Out.
+The physical Recall button is not forwarded in `0x3f03`.
+Pressing it shows the Phones volume indicator on the device display.
+It then sets the Phones level to the firmware recall level.
+Holding it longer than 2 seconds stores the current level as the firmware recall level.
+That action is firmware-local.
+The firmware recall level is a device store.
+It is separate from the host Control Room recall level.
+The device also holds the host Control Room recall level in word `0x3d04`.
+A long-press store shifts the `0x3d04` value by the store delta.
+The device emits the shifted `0x3d04` word once.
+The host adopts the emitted recall level.
+Observed (TotalMix FX, 2026-12-18): a long-press store from `-52 dB` to `-20 dB`
+moved the host Control Room recall from `-38 dB` to `-6 dB`.
+The host delta (`+32 dB`) equals the firmware store delta (`+32 dB`).
+A second store from `-20 dB` to `-15 dB`
+moved the host Control Room recall from `-6 dB` to `-1.5 dB`.
+The host delta is `+4.5 dB`.
+The display rounds the store magnitude to integers.
+The half-detent difference fits the actual store delta being `+4.5 dB`.
+A third store from `-15 dB` to `-23 dB` emitted `0x3d04 = 0xffa1`.
+The word reads `-9.5 dB` in signed tenths.
+That value is the previous host recall `-1.5 dB` shifted by the store delta `-8 dB`.
+The level change emits the normal volume words, so the host model follows it.
+
 ### Input channels
 
 Input `n` (`0..17`) uses base `n << 8`.

@@ -348,6 +348,9 @@ pub const SPACE_XL: f32 = 12.0;
 /// The top bar's outer padding and the gap between its identity/nav/
 /// session groups.
 pub const SPACE_XXL: f32 = 16.0;
+/// The gap between two stacks of a menu column (GUI-SPEC §16.11.1),
+/// and the margin a tabbed page keeps inside its backing.
+pub const SPACE_XXXL: f32 = 24.0;
 
 /// The top bar's height at scale 1. The sidebar's title row is laid out
 /// against it (`sidebar::title_row`), so the two read as one header line.
@@ -1027,6 +1030,132 @@ pub fn tab_toggle(active: bool) -> impl Fn(&iced::Theme, button::Status) -> butt
     }
 }
 
+/// One tab of a settings tab strip, as in the tray settings window
+/// (`totalcontrol-settings`): the selected tab has the page's own
+/// surface and a square bottom edge, so it joins the page below.
+/// An unselected tab is a darker face with a visible outline.
+/// Menu dialogs use this strip, not `tab_toggle` (GUI-SPEC §16.11).
+pub fn settings_tab(
+    selected: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let background = if selected {
+            surface()
+        } else if hovered {
+            blend(tab_face(), surface(), 0.45)
+        } else {
+            tab_face()
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color: if selected || hovered {
+                text_primary()
+            } else {
+                text_sec()
+            },
+            border: Border {
+                color: if selected { surface() } else { border() },
+                width: 1.0,
+                radius: iced::border::Radius {
+                    top_left: RADIUS_MD,
+                    top_right: RADIUS_MD,
+                    bottom_left: 0.0,
+                    bottom_right: 0.0,
+                },
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        }
+    }
+}
+
+/// The card of a menu dialog: the deep background with a thin
+/// gray outline around the whole tabbed area. The gray surface
+/// stands only in the header band on top (`menu_header`); the
+/// backing's black border around the page reaches the card
+/// edges at the sides and the bottom (GUI-SPEC §16.11).
+pub fn menu_dialog_card(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg_deep())),
+        border: Border {
+            color: border(),
+            width: 1.0,
+            radius: RADIUS_MD.into(),
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow {
+            color: Color {
+                a: 0.35,
+                ..Color::BLACK
+            },
+            offset: iced::Vector::new(0.0, 4.0),
+            blur_radius: 12.0,
+        },
+        snap: false,
+    }
+}
+
+/// The dark backing a settings tab strip rests on: the deep
+/// background, forming the black border around the page. The
+/// strip and the page stand on it, so the selected tab (page
+/// surface) joins the page visibly and an unselected tab
+/// (darker face, outline) reads against it. A menu dialog whose
+/// own card already uses the page surface needs this backing;
+/// without it the selected tab and the page disappear into the
+/// card (GUI-SPEC §16.11).
+pub fn tabbed_backing(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(bg_deep())),
+        border: Border::default(),
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The gray header band on top of a menu dialog: the page
+/// surface with the card's top corners rounded. The dialog name
+/// stands centred in it (GUI-SPEC §16.11).
+pub fn menu_header(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        border: Border {
+            radius: iced::border::Radius {
+                top_left: RADIUS_MD,
+                top_right: RADIUS_MD,
+                bottom_left: 0.0,
+                bottom_right: 0.0,
+            },
+            ..Border::default()
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// The page below a settings tab strip: the same surface as the
+/// selected tab, with the bottom corners rounded instead of square.
+pub fn tabbed_page(_theme: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(surface())),
+        border: Border {
+            color: surface(),
+            width: 0.0,
+            radius: iced::border::Radius {
+                top_left: 0.0,
+                top_right: 0.0,
+                bottom_left: RADIUS_MD,
+                bottom_right: RADIUS_MD,
+            },
+        },
+        text_color: Some(text_primary()),
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
 /// One cell of a 2-way segmented switch (`sidebar::segmented_row`).
 ///
 /// The option the switch currently points at gets a raised graphite fill
@@ -1219,6 +1348,47 @@ pub fn ghost_button(_theme: &iced::Theme, status: button::Status) -> button::Sty
         border: Border {
             radius: RADIUS_SM.into(),
             ..Border::default()
+        },
+        shadow: Shadow::default(),
+        snap: false,
+    }
+}
+
+/// A button of a menu dialog: the listbox outline, so the button
+/// reads as a button before it is pressed (GUI-SPEC §16.11). The
+/// border is the pick list's border (`border()`, 1 px, `RADIUS_SM`);
+/// hover and press take the pick list's hover border. A disabled
+/// button keeps the outline in the disabled colour.
+pub fn menu_button(_theme: &iced::Theme, status: button::Status) -> button::Style {
+    let (background, text_color, border_color) = match status {
+        button::Status::Pressed => (
+            Background::Color(blend(surface(), Color::BLACK, PRESS_DARKEN)),
+            text_primary(),
+            FADER,
+        ),
+        button::Status::Hovered => (
+            Background::Color(surface()),
+            text_primary(),
+            FADER,
+        ),
+        button::Status::Disabled => (
+            Background::Color(surface()),
+            disabled_text(),
+            disabled_text(),
+        ),
+        _ => (
+            Background::Color(surface()),
+            text_primary(),
+            border(),
+        ),
+    };
+    button::Style {
+        background: Some(background),
+        text_color,
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: RADIUS_SM.into(),
         },
         shadow: Shadow::default(),
         snap: false,

@@ -3930,6 +3930,7 @@ name = "totalcontrol-gui"
 version = "0.1.0"
 dependencies = [
  "alsa",
+ "cosmic-text",
  "env_logger",
  "iced",
  "ksni",

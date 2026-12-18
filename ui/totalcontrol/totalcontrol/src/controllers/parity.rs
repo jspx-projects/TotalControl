@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use totalcontrol_core::program_keys::{KeyAssignment, ProgramKeysConfig};
 use totalcontrol_core::ChannelId;
 
 use crate::surface_msg::Message;
@@ -87,6 +88,8 @@ fn assert_parity(map: &ControllerMap, cfg: &MackieConfig, nav: &MackieNav, ev: &
         assignments: &assignments,
         external_input: false,
         selected_pair: None,
+        arc_pc: None,
+        arc_device_online: true,
     };
 
     let mut legacy_nav = nav.clone();
@@ -297,6 +300,7 @@ fn feedback_ctx<'a>(
         first_channel: input.first_channel,
         snapshot_current: Some(3),
         values: vals,
+        arc_pc: None,
     }
 }
 
@@ -426,6 +430,8 @@ fn protocol_off_keeps_the_simple_cc_path() {
         assignments: &assignments,
         external_input: false,
         selected_pair: None,
+        arc_pc: None,
+        arc_device_online: true,
     };
     let mut state = InstanceState::default();
     // A surface note is inert.
@@ -491,6 +497,71 @@ fn the_arc_encoder_decodes_sign_and_magnitude() {
     }
 }
 
+
+#[test]
+fn the_arc_packed_mode_decodes_keys_and_encoder() {
+    let map = arc_map();
+    let mut state = InstanceState::default();
+    // Parser: one packed message is one PolyAftertouch event.
+    let mut parser = mackie::MidiParser::default();
+    let mut parsed = None;
+    for b in [0xa3u8, 0x02, 0x01] {
+        if let Some(ev) = parser.feed(b) {
+            parsed = Some(ev);
+        }
+    }
+    let ev = parsed.expect("packed message parses");
+    // Key 1 (val bit 0) and key 9 (note byte bit 1) pressed, encoder +3.
+    let events = engine::decode(&map, &mut state, &ev);
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert!(matches!(events[0], ControlEvent::Press { .. }));
+    assert!(matches!(events[1], ControlEvent::Press { .. }));
+    match &events[2] {
+        ControlEvent::Value { decoded: engine::Decoded::Steps(3), .. } => {}
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(state.arc_packed_mode);
+    // Baseline: both keys release, no encoder delta.
+    let ev = MidiEvent::PolyAftertouch { status: 0xa0, note: 0, val: 0 };
+    let events = engine::decode(&map, &mut state, &ev);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(matches!(events[0], ControlEvent::Release { .. }));
+    assert!(matches!(events[1], ControlEvent::Release { .. }));
+    // Footswitch down is status bit 4 (0xB_); key 15 is bit 3.
+    let ev = MidiEvent::PolyAftertouch { status: 0xbb, note: 0, val: 0 };
+    let events = engine::decode(&map, &mut state, &ev);
+    assert_eq!(events.len(), 3, "{events:?}");
+    let ev = MidiEvent::PolyAftertouch { status: 0xa4, note: 0, val: 0 };
+    let events = engine::decode(&map, &mut state, &ev);
+    // Releases plus encoder -4 (s = 4 -> -4).
+    assert_eq!(events.len(), 3, "{events:?}");
+    match &events[2] {
+        ControlEvent::Value { decoded: engine::Decoded::Steps(-4), .. } => {}
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn the_arc_packed_mode_lights_leds_as_one_packed_message() {
+    let map = arc_map();
+    let values = BTreeMap::new();
+    let mut state = InstanceState::default();
+    state.arc_packed_mode = true;
+    let mut ctx = feedback_ctx(&feedback_input(), &values);
+    ctx.main.dim = true;
+    ctx.main.mono = true;
+    ctx.snapshot_current = None;
+    let mut out = Vec::new();
+    engine::refresh(&map, &mut state, &ctx, &mut out);
+    // Key 9 (Mono, mask bit 8) and key 15 (Dim, mask bit 14): status
+    // 0xAF, note byte bit 1, val byte 0.
+    assert_eq!(out, vec![0xaf, 0x02, 0x00]);
+    // Unchanged: nothing more is sent.
+    let mut out = Vec::new();
+    engine::refresh(&map, &mut state, &ctx, &mut out);
+    assert!(out.is_empty());
+}
+
 fn arc_map() -> ControllerMap {
     ControllerMap::parse(super::load::EMBEDDED_ARC)
         .unwrap()
@@ -512,6 +583,8 @@ fn arc_ctx<'a>(
         assignments,
         external_input: false,
         selected_pair: None,
+        arc_pc: None,
+        arc_device_online: true,
     }
 }
 
@@ -614,4 +687,107 @@ fn the_arc_leds_mirror_the_action_state() {
     let mut out = Vec::new();
     engine::refresh(&map, &mut state, &ctx, &mut out);
     assert!(out.is_empty());
+}
+
+#[test]
+fn stored_pc_assignments_drive_arc_usb_keys_and_encoder() {
+    use totalcontrol_core::program_keys::ProgramKeysConfig;
+    let map = arc_map();
+    let values = BTreeMap::new();
+    let assignments = BTreeMap::new();
+    let mut cfg = ProgramKeysConfig::default();
+    // Key 1 loads Snapshot 2; key 9 toggles DIM; the default encoder
+    // step is the 0.1 dB slot.
+    cfg.pc[0] = KeyAssignment { code: -21, mode: 0 };
+    cfg.pc[8] = KeyAssignment { code: 26, mode: 0 };
+    cfg.encoder_function = "main_0_1".to_string();
+    let mut ctx = arc_ctx(&values, &assignments);
+    ctx.arc_pc = Some(&cfg);
+    let mut state = InstanceState::default();
+    let press = |note: u8, state: &mut InstanceState, ctx: &DispatchCtx<'_>| {
+        let ev = MidiEvent::NoteOn { ch: 0, note, vel: 127 };
+        let events = engine::decode(&map, state, &ev);
+        engine::dispatch(&map, state, ctx, &events[0])
+    };
+    assert_eq!(
+        format!("{:?}", press(54, &mut state, &ctx)),
+        format!("{:?}", vec![Message::SnapshotClicked(2)])
+    );
+    assert_eq!(
+        format!("{:?}", press(62, &mut state, &ctx)),
+        format!(
+            "{:?}",
+            vec![Message::RmeToggle(crate::osc_rme::RmeToggle::MainDim)]
+        )
+    );
+    // Encoder: 0.1 dB steps on Main from the stored default slot.
+    let ev = MidiEvent::Cc { ch: 0, cc: 16, val: 0x01 };
+    let events = engine::decode(&map, &mut state, &ev);
+    let msgs = engine::dispatch(&map, &mut state, &ctx, &events[0]);
+    match &msgs[0] {
+        Message::EncoderNudge { target, db } => {
+            assert_eq!(target, "main");
+            assert!((db - 0.1).abs() < 1e-6);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    // Key 10 (Volume Phones 1, toggle select) retargets the encoder;
+    // pressing it again returns to the stored default.
+    let _ = press(63, &mut state, &ctx);
+    assert_eq!(state.encoder_target, "phones1");
+    assert_eq!(state.arc_enc_selected, -80);
+    let _ = press(63, &mut state, &ctx);
+    assert_eq!(state.encoder_target, "main");
+    assert_eq!(state.arc_enc_selected, 0);
+}
+
+#[test]
+fn stored_pc_usage_gates_arc_usb_execution() {
+    let map = arc_map();
+    let values = BTreeMap::new();
+    let assignments = BTreeMap::new();
+    let mut cfg = ProgramKeysConfig::default();
+    cfg.usage = "ignore".to_string();
+    let mut ctx = arc_ctx(&values, &assignments);
+    ctx.arc_pc = Some(&cfg);
+    let mut state = InstanceState::default();
+    let ev = MidiEvent::NoteOn { ch: 0, note: 62, vel: 127 };
+    let events = engine::decode(&map, &mut state, &ev);
+    assert!(engine::dispatch(&map, &mut state, &ctx, &events[0]).is_empty());
+    drop(ctx);
+    // Disable when offline: blocked while no unit is online.
+    cfg.usage = "offline".to_string();
+    let mut ctx = arc_ctx(&values, &assignments);
+    ctx.arc_pc = Some(&cfg);
+    ctx.arc_device_online = false;
+    assert!(engine::dispatch(&map, &mut state, &ctx, &events[0]).is_empty());
+    ctx.arc_device_online = true;
+    assert_eq!(
+        format!("{:?}", engine::dispatch(&map, &mut state, &ctx, &events[0])),
+        format!(
+            "{:?}",
+            vec![Message::RmeToggle(crate::osc_rme::RmeToggle::MainMono)]
+        )
+    );
+}
+
+#[test]
+fn stored_pc_assignments_drive_the_packed_leds() {
+    let map = arc_map();
+    let values = BTreeMap::new();
+    let mut cfg = ProgramKeysConfig::default();
+    // Key 15 carries Mono instead of DIM.
+    cfg.pc[14] = KeyAssignment { code: 34, mode: 0 };
+    let mut state = InstanceState::default();
+    state.arc_packed_mode = true;
+    let mut ctx = feedback_ctx(&feedback_input(), &values);
+    ctx.arc_pc = Some(&cfg);
+    ctx.main.mono = true;
+    ctx.main.dim = false;
+    ctx.snapshot_current = Some(3);
+    let mut out = Vec::new();
+    engine::refresh(&map, &mut state, &ctx, &mut out);
+    // Key 3 (Snapshot 3, mask bit 2), key 9 (default Mono, mask bit
+    // 8) and key 15 (assigned Mono, bit 14 in the status byte).
+    assert_eq!(out, vec![0xaf, 0x02, 0x04]);
 }

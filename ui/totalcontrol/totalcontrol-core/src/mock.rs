@@ -649,6 +649,10 @@ impl RmeDevice for MockDevice {
         &self.model_name
     }
 
+    fn profile_id(&self) -> Option<crate::profile::ProfileId> {
+        Some(self.profile.id)
+    }
+
     fn output_pair_count(&self) -> usize {
         self.profile.output_pair_count()
     }

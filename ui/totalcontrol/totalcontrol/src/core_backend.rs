@@ -8223,6 +8223,21 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .map_err(|error| error.to_string())
     }
 
+    fn arc_profile_id(&self) -> Option<totalcontrol_core::profile::ProfileId> {
+        self.device.profile_id()
+    }
+
+    fn arc_generation(&self) -> u8 {
+        self.device.arc_generation()
+    }
+
+    fn set_arc_assignments(
+        &mut self,
+        config: &totalcontrol_core::program_keys::ProgramKeysConfig,
+    ) {
+        self.device.set_program_keys(config);
+    }
+
     fn audio_snapshot(&self) -> Option<serde_json::Value> {
         Some(audio_snapshot(self.device.as_device()))
     }

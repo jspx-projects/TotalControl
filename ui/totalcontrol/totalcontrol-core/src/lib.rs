@@ -22,13 +22,16 @@ pub mod device;
 pub mod error;
 #[cfg(feature = "alsa")]
 pub mod fireface;
+pub mod arc_commands;
 pub mod latency;
+pub mod menu;
 pub mod mock;
 pub mod panel;
 pub mod tray_config;
 pub mod presets;
 pub mod profile;
 pub mod profiles;
+pub mod program_keys;
 pub mod pw_clock;
 pub mod pw_meter;
 pub mod scene;

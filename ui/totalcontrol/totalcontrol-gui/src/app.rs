@@ -2609,6 +2609,18 @@ pub enum Message {
     OptionsMidiOsc,
     /// Close the MIDI and OSC dialog.
     ToggleMidiOsc,
+    /// Options menu: open the ARC & Function Keys dialog.
+    OptionsArcFunctionKeys,
+    /// Close the ARC & Function Keys dialog.
+    ToggleArcFunctionKeys,
+    /// The ARC & Function Keys dialog: select a tab by index.
+    ArcTabSelected(usize),
+    /// The ARC & Function Keys dialog: set one menu value at a dotted
+    /// page path (`assignments_device.0.command`).
+    ArcMenuValueSet { path: String, value: serde_json::Value },
+    /// The ARC & Function Keys dialog: press a menu button by its
+    /// value key (`arc_all_off_device` and the like).
+    ArcMenuButtonPressed { value_key: String },
     /// Toggles the Audio Configuration panel (clock source, SPDIF,
     /// sample rate).
     ToggleDevicePanel,
@@ -3190,6 +3202,17 @@ pub struct TotalControl {
     pub show_controller_log: bool,
     /// The MIDI and OSC dialog (Options menu) is open.
     pub show_midi_osc: bool,
+    /// The ARC & Function Keys dialog (Options menu) is open.
+    pub show_arc_function_keys: bool,
+    /// The tab the ARC & Function Keys dialog opens on, by index into
+    /// the menu definition's tabs. Kept across closes this session.
+    pub arc_tab: usize,
+    /// The last `arc` settings page as served (menu definition and
+    /// values), rendered by the ARC & Function Keys dialog.
+    pub arc_page: serde_json::Value,
+    /// The next menu change to write to the settings plane, built by
+    /// the change handler and sent after the update match.
+    pub arc_pending_change: Option<serde_json::Value>,
     /// The window has focus; `background_disable` remotes suspend when
     /// it does not.
     pub window_focused: bool,
@@ -4030,6 +4053,10 @@ fn new_with_device_handle(
         controller_log: VecDeque::new(),
         show_controller_log: false,
         show_midi_osc: false,
+        show_arc_function_keys: false,
+        arc_tab: 0,
+        arc_page: serde_json::json!({}),
+        arc_pending_change: None,
         window_focused: true,
         show_device_panel: false,
         talkback_on: false,
@@ -9998,11 +10025,27 @@ fn mackie_cue_pair(state: &TotalControl, pair: usize) -> Vec<Message> {
     msgs
 }
 
+/// The stored ARC USB Settings assignments when the settings page
+/// carries them (served by the device service); `None` in the
+/// standalone host, where the controller definition's own
+/// assignments govern the ARC USB keys.
+fn arc_pc_config(
+    state: &TotalControl,
+) -> Option<totalcontrol_core::program_keys::ProgramKeysConfig> {
+    let served = state.arc_page.get("assignments_pc").is_some()
+        || state.arc_page.get("encoder_function").is_some()
+        || state.arc_page.get("usage").is_some();
+    served.then(|| {
+        totalcontrol_core::menu::arc_assignments_from_values(&state.arc_page)
+    })
+}
+
 /// Build the feedback content for the current window from the model.
 fn controller_feedback_ctx<'a>(
     state: &TotalControl,
     inst: usize,
     values: &'a BTreeMap<String, crate::host_settings::ControllerValue>,
+    arc_pc: Option<&'a totalcontrol_core::program_keys::ProgramKeysConfig>,
 ) -> crate::controllers::engine::FeedbackCtx<'a> {
     use crate::controllers::engine::{FeedbackCtx, MainFlags};
     use crate::mackie::{StripFeedback, STRIPS};
@@ -10082,8 +10125,9 @@ fn controller_feedback_ctx<'a>(
             Bus::Output => "Out",
         },
         first_channel,
-        snapshot_current: None,
+        snapshot_current: state.active_snapshot.map(|n| n as u8),
         values,
+        arc_pc,
     }
 }
 
@@ -10101,7 +10145,8 @@ fn notify_controllers(state: &mut TotalControl) {
         let values = state
             .controller_settings
             .values_for(&state.controller_instances[inst].protocol);
-        let ctx = controller_feedback_ctx(state, inst, &values);
+        let arc_cfg = arc_pc_config(state);
+        let ctx = controller_feedback_ctx(state, inst, &values, arc_cfg.as_ref());
         let mut out = Vec::new();
         crate::controllers::engine::refresh(
             &map,
@@ -10166,7 +10211,8 @@ fn controller_meters(state: &mut TotalControl, inst: usize) {
         over[i] = ovr.unwrap_or(levels[i] >= 0.0);
     }
     drop(meters);
-    let mut ctx = controller_feedback_ctx(state, inst, &values);
+    let arc_cfg = arc_pc_config(state);
+    let mut ctx = controller_feedback_ctx(state, inst, &values, arc_cfg.as_ref());
     ctx.levels = levels;
     ctx.over = over;
     let mut out = Vec::new();
@@ -11086,7 +11132,14 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
     }
     state.snapshot_names = update.snapshot_names;
     for (page, (revision, data)) in &update.settings {
-        if state.tc_applied_revs.get(page).copied().unwrap_or(0) >= *revision {
+        // Revision 0 is every page's first state, before its first
+        // write. Skip only revisions already applied; the first data
+        // for a page always applies.
+        if state
+            .tc_applied_revs
+            .get(page)
+            .is_some_and(|applied| *applied >= *revision)
+        {
             continue;
         }
         state.tc_applied_revs.insert(page.clone(), *revision);
@@ -11147,6 +11200,15 @@ fn apply_tc_client_update(state: &mut TotalControl, update: crate::tc_client::Tc
                 {
                     state.controller_settings = settings;
                 }
+            }
+            "arc" => {
+                if let Some(v) = data.get("enabled").and_then(|v| v.as_bool()) {
+                    state.arc_enabled = v;
+                }
+                if let Some(v) = data.get("device_key").and_then(|v| v.as_str()) {
+                    state.arc_device_text = v.to_string();
+                }
+                state.arc_page = data.clone();
             }
             _ => {}
         }
@@ -11263,6 +11325,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         None,
         GetStartup,
         GetOscMidi,
+        GetArc,
+        SetArcMenu,
         Startup,
         Osc,
         Midi,
@@ -11272,6 +11336,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         match &message {
             Message::OptionsSettings | Message::ToggleSettings => TcSync::GetStartup,
             Message::OptionsMidiOsc | Message::ToggleMidiOsc => TcSync::GetOscMidi,
+            Message::OptionsArcFunctionKeys | Message::ToggleArcFunctionKeys => TcSync::GetArc,
+            Message::ArcMenuValueSet { .. } | Message::ArcMenuButtonPressed { .. } => {
+                TcSync::SetArcMenu
+            }
             Message::SetSyncDirection(_)
             | Message::SetAlwaysInitDevice(_)
             | Message::SetOvrSamples(_)
@@ -11426,6 +11494,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 let bank = state.controller_instances[inst].state.nav.bank;
                 std::array::from_fn(|i| strips.get(bank + i).copied())
             };
+            let arc_cfg = arc_pc_config(state);
             let ctx = crate::controllers::engine::DispatchCtx {
                 window,
                 out_window,
@@ -11436,6 +11505,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 assignments: &assignments,
                 external_input: state.device.settings().external_input,
                 selected_pair: Some(state.sel_out),
+                arc_pc: arc_cfg.as_ref().filter(|_| map.id == "rme_arc_usb"),
+                arc_device_online: state.device.is_connected(),
             };
             let events = crate::controllers::engine::decode(
                 &map,
@@ -12528,6 +12599,8 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                 state.control_room_settings_open = false;
             } else if state.show_device_panel {
                 state.show_device_panel = false;
+            } else if state.show_arc_function_keys {
+                state.show_arc_function_keys = false;
             } else if state.show_midi_osc {
                 state.show_midi_osc = false;
             } else if state.show_settings {
@@ -14022,6 +14095,98 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             }
             state.show_midi_osc = !state.show_midi_osc;
         }
+        Message::OptionsArcFunctionKeys => {
+            state.options_menu = OptionsMenu::Closed;
+            suspend_mixer_input(state);
+            state.show_arc_function_keys = true;
+        }
+        Message::ToggleArcFunctionKeys => {
+            if !state.show_arc_function_keys {
+                suspend_mixer_input(state);
+            }
+            state.show_arc_function_keys = !state.show_arc_function_keys;
+        }
+        Message::ArcTabSelected(tab) => state.arc_tab = tab,
+        Message::ArcMenuValueSet { path, value } => {
+            arc_set_page_value(&mut state.arc_page, &path, value.clone());
+            state.arc_pending_change = Some(arc_change_for_path(&path, value));
+            state.host_dirty = true;
+        }
+        Message::ArcMenuButtonPressed { value_key } => {
+            // SAVE/LOAD are GUI-local JSON actions; they never reach
+            // TCS as button keys. Every other button key is an ARC
+            // menu action TCS applies on the settings set.
+            if value_key == "arc_export" {
+                if let Some(path) = FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_directory(workspace_dialog_dir(state))
+                    .set_file_name("arc-assignments.json")
+                    .save_file()
+                    .map(arc_json_path)
+                {
+                    let document = arc_export_document(&state.arc_page);
+                    match serde_json::to_string_pretty(&document)
+                        .map_err(|e| e.to_string())
+                        .and_then(|text| {
+                            std::fs::write(&path, text).map_err(|e| e.to_string())
+                        }) {
+                        Ok(()) => {
+                            state.notice = Some((
+                                format!("Saved ARC settings to {}", path.display()),
+                                Instant::now(),
+                            ));
+                        }
+                        Err(e) => {
+                            state.notice = Some((
+                                format!("Could not save ARC settings: {e}"),
+                                Instant::now(),
+                            ));
+                        }
+                    }
+                }
+            } else if value_key == "arc_import" {
+                if let Some(path) = FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_directory(workspace_dialog_dir(state))
+                    .pick_file()
+                {
+                    let loaded = std::fs::read_to_string(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|text| {
+                            serde_json::from_str::<serde_json::Value>(&text)
+                                .map_err(|e| e.to_string())
+                        })
+                        .ok()
+                        .and_then(|document| arc_import_change(&document));
+                    match loaded {
+                        Some(change) => {
+                            if let Some(object) = change.as_object() {
+                                for (key, value) in object {
+                                    arc_set_page_value(
+                                        &mut state.arc_page,
+                                        key,
+                                        value.clone(),
+                                    );
+                                }
+                            }
+                            state.arc_pending_change = Some(change);
+                            state.host_dirty = true;
+                        }
+                        None => {
+                            state.notice = Some((
+                                "Could not load ARC settings: no assignment values found"
+                                    .to_string(),
+                                Instant::now(),
+                            ));
+                        }
+                    }
+                }
+            } else {
+                state.arc_pending_change =
+                    Some(serde_json::json!({ value_key: true }));
+                state.host_dirty = true;
+            }
+        }
         Message::ControllerReady(inst, tx) => {
             let Some(instance) = state.controller_instances.get_mut(inst) else {
                 return Task::none();
@@ -15404,6 +15569,18 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
                     link.settings_get("midi");
                 }
             }
+            TcSync::GetArc => {
+                if let Some(link) = &state.tc_client {
+                    link.settings_get("arc");
+                }
+            }
+            TcSync::SetArcMenu => {
+                if let Some(change) = state.arc_pending_change.take() {
+                    if let Some(link) = &state.tc_client {
+                        link.settings_set("arc", change);
+                    }
+                }
+            }
             TcSync::Startup => {
                 // One host-only always policy covers both dialog
                 // groups; every other state asks.
@@ -16164,6 +16341,12 @@ fn view_inner(state: &TotalControl, _window: window::Id) -> Element<'_, Message>
             .height(Length::Fill)
             .into();
     }
+    if state.show_arc_function_keys {
+        base = stack(vec![base, arc_function_keys_panel(state)])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+    }
     if state.show_about {
         // The About dialog rides above the whole window, drawers included:
         // it is a modal now, not one more docked panel (see
@@ -16867,7 +17050,12 @@ fn options_menu_layer(state: &TotalControl) -> Element<'_, Message> {
                     state.connected && !state.device.is_mock(),
                 ))
                 .push(item("TotalControl".into(), Message::OptionsSettings, true))
-                .push(item("MIDI and OSC".into(), Message::OptionsMidiOsc, true));
+                .push(item("MIDI and OSC".into(), Message::OptionsMidiOsc, true))
+                .push(item(
+                    "ARC & Function Keys".into(),
+                    Message::OptionsArcFunctionKeys,
+                    true,
+                ));
             if control_room_available(state) {
                 card = card.push(item(
                     "Control Room".into(),
@@ -17444,6 +17632,1054 @@ fn midi_osc_panel(state: &TotalControl) -> Element<'_, Message> {
     .spacing(theme::SPACE_XL * scale)
     .width(Length::Fill);
     centered_dialog(state, body.into(), Message::ToggleMidiOsc, 520.0)
+}
+
+/// One value at a dotted page path (`assignments_device.0.command`).
+fn arc_value_at<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut current = root;
+    for segment in path.split('.') {
+        current = current.get(segment)?;
+    }
+    Some(current)
+}
+
+/// Set one value at a dotted page path, creating objects on the way.
+fn arc_set_page_value(root: &mut serde_json::Value, path: &str, value: serde_json::Value) {
+    let segments: Vec<&str> = path.split('.').collect();
+    let mut current = root;
+    for segment in &segments[..segments.len().saturating_sub(1)] {
+        if !current.is_object() {
+            *current = serde_json::json!({});
+        }
+        current = current
+            .as_object_mut()
+            .unwrap()
+            .entry(segment.to_string())
+            .or_insert_with(|| serde_json::json!({}));
+    }
+    if !current.is_object() {
+        *current = serde_json::json!({});
+    }
+    current[segments[segments.len() - 1]] = value;
+}
+
+/// The settings-set change object for one dotted path write.
+fn arc_change_for_path(path: &str, value: serde_json::Value) -> serde_json::Value {
+    let segments: Vec<&str> = path.split('.').collect();
+    let mut change = value;
+    for segment in segments.iter().rev().skip(1) {
+        let mut object = serde_json::Map::new();
+        object.insert(segment.to_string(), change);
+        change = serde_json::Value::Object(object);
+    }
+    let mut object = serde_json::Map::new();
+    object.insert(segments[0].to_string(), change);
+    serde_json::Value::Object(object)
+}
+
+/// The assignment values of the `arc` page that SAVE/LOAD move.
+const ARC_ASSIGNMENT_VALUE_KEYS: [&str; 5] = [
+    "encoder_function",
+    "usage",
+    "sys_ex_only",
+    "assignments_device",
+    "assignments_pc",
+];
+
+/// The JSON document SAVE writes: the served `arc` page's assignment
+/// values only (no menu definition, no legacy page keys).
+fn arc_export_document(page: &serde_json::Value) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    for key in ARC_ASSIGNMENT_VALUE_KEYS {
+        if let Some(value) = page.get(key) {
+            object.insert(key.to_string(), value.clone());
+        }
+    }
+    serde_json::Value::Object(object)
+}
+
+/// The change object LOAD sends: only known assignment keys of the
+/// parsed document. TCS validates it atomically like any other set.
+fn arc_import_change(document: &serde_json::Value) -> Option<serde_json::Value> {
+    let source = document.as_object()?;
+    let mut object = serde_json::Map::new();
+    for key in ARC_ASSIGNMENT_VALUE_KEYS {
+        if let Some(value) = source.get(key) {
+            object.insert(key.to_string(), value.clone());
+        }
+    }
+    if object.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(object))
+    }
+}
+
+fn arc_json_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    if path.extension().is_some_and(|ext| ext == "json") {
+        path
+    } else {
+        path.with_extension("json")
+    }
+}
+
+fn arc_find_setting<'a>(node: &'a serde_json::Value, id: &str) -> Option<&'a serde_json::Value> {
+    if let Some(array) = node.as_array() {
+        return array.iter().find_map(|item| arc_find_setting(item, id));
+    }
+    if node.get("element").is_some() && node.get("id").and_then(|v| v.as_str()) == Some(id) {
+        return Some(node);
+    }
+    node.as_object()
+        .and_then(|object| object.values().find_map(|value| arc_find_setting(value, id)))
+}
+
+fn arc_setting_enabled(
+    page: &serde_json::Value,
+    menu: &serde_json::Value,
+    setting: &serde_json::Value,
+) -> bool {
+    if setting.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+        return false;
+    }
+    if let Some(required) = setting.get("requires").and_then(|v| v.as_str()) {
+        if let Some(checkbox) = arc_find_setting(menu, required) {
+            if let Some(path) = checkbox.get("value").and_then(|v| v.as_str()) {
+                if arc_value_at(page, path).and_then(|v| v.as_bool()) == Some(false) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn arc_choice_display(choice: &serde_json::Value) -> String {
+    let label = choice
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    if choice.get("unavailable").and_then(|v| v.as_bool()) == Some(true) {
+        format!("{label} (unavailable)")
+    } else {
+        label.to_string()
+    }
+}
+
+/// The menu dialog's fixed text size (GUI-SPEC §16.11): the settings
+/// dialog size, never scaled with the mixer.
+const ARC_MENU_FONT: f32 = theme::TEXT_DIALOG;
+
+/// Gap between two stacks of one column, unscaled (§16.11.1 standard).
+const ARC_STACK_GAP: f32 = theme::SPACE_XXXL;
+
+/// Extra width a dropdown needs beyond its longest entry: padding
+/// plus the open indicator.
+const ARC_PICK_PAD: f32 = 44.0;
+
+/// Measured rendered width of one line of menu text at
+/// [`ARC_MENU_FONT`], in the default sans font. Measured with the
+/// same shaper iced/wgpu renders with (cosmic-text), so a stack is
+/// exactly as wide as its longest entry, and no wider
+/// (GUI-SPEC §16.11.1). Results are cached per string; the font
+/// system loads once.
+fn arc_text_width(text: &str) -> f32 {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    if text.is_empty() {
+        return 0.0;
+    }
+    static CACHE: OnceLock<Mutex<(cosmic_text::FontSystem, HashMap<String, f32>)>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new((cosmic_text::FontSystem::new(), HashMap::new()))
+    });
+    let mut guard = cache.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(width) = guard.1.get(text) {
+        return *width;
+    }
+    let (font_system, widths) = &mut *guard;
+    let mut buffer = cosmic_text::Buffer::new(
+        font_system,
+        cosmic_text::Metrics::new(ARC_MENU_FONT, ARC_MENU_FONT * 1.25),
+    );
+    buffer.set_size(font_system, None, None);
+    buffer.set_text(
+        font_system,
+        text,
+        &cosmic_text::Attrs::new().family(cosmic_text::Family::SansSerif),
+        cosmic_text::Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(font_system, true);
+    let width = buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .fold(0.0f32, f32::max);
+    // No font matched: fall back to a plain per-character estimate.
+    let width = if width > 0.0 {
+        width
+    } else {
+        text.chars().count() as f32 * ARC_MENU_FONT * 0.5
+    };
+    widths.insert(text.to_string(), width);
+    width
+}
+
+/// True when a setting's listbox starts in the first stack and
+/// spans the first two stacks (`span_label_stack`, CLIENT-SPEC
+/// §9.1.1): the reference host dialogs put the encoder-function
+/// and usage listboxes there.
+fn arc_setting_spans(setting: &serde_json::Value) -> bool {
+    setting.get("element").and_then(|v| v.as_str()) == Some("listbox")
+        && setting.get("span_label_stack").and_then(|v| v.as_bool()) == Some(true)
+}
+
+/// Width a dropdown needs for its longest entry, plus its padding.
+fn arc_pick_width(choices: &serde_json::Value) -> f32 {
+    let longest = choices
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|choice| arc_text_width(&arc_choice_display(choice)))
+                .fold(0.0f32, f32::max)
+        })
+        .unwrap_or_default();
+    (longest + ARC_PICK_PAD).max(72.0)
+}
+
+/// Width of one ghost button showing `label`.
+fn arc_button_width(label: &str) -> f32 {
+    arc_text_width(label) + 2.0 * theme::SPACE_LG + 4.0
+}
+
+/// Width of a checkbox showing `label`: box, gap, and text.
+fn arc_checkbox_width(label: &str) -> f32 {
+    arc_text_width(label) + 30.0
+}
+
+/// The three stack widths of one menu column (GUI-SPEC §16.11):
+/// row labels, primary elements, and secondary elements. Zero
+/// means the column has no such stack.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct ArcStacks {
+    label: f32,
+    main: f32,
+    secondary: f32,
+}
+
+impl ArcStacks {
+    /// Total column width: present stacks plus the gaps between them.
+    fn width(&self) -> f32 {
+        let present = [self.label, self.main, self.secondary]
+            .into_iter()
+            .filter(|width| *width > 0.0)
+            .count() as f32;
+        self.label + self.main + self.secondary + ARC_STACK_GAP * (present - 1.0).max(0.0)
+    }
+}
+
+/// The secondary-stack width one setting's side controls need.
+fn arc_side_width(setting: &serde_json::Value) -> f32 {
+    let mut width = 0.0f32;
+    if let Some(side) = setting.get("action_checkbox") {
+        width = width.max(arc_checkbox_width(
+            side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
+        ));
+    }
+    if let Some(side) = setting.get("action_button") {
+        width = width.max(arc_button_width(
+            side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
+        ));
+    }
+    if let Some(sides) = setting.get("action_buttons").and_then(|v| v.as_array()) {
+        for side in sides {
+            width = width.max(arc_button_width(
+                side.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
+            ));
+        }
+    }
+    width
+}
+
+/// The `(label, main, secondary)` stack widths one setting needs.
+/// A section of nothing but buttons is handled by the caller.
+fn arc_slot_widths(setting: &serde_json::Value) -> (f32, f32, f32) {
+    let label = setting
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    match setting.get("element").and_then(|v| v.as_str()).unwrap_or("") {
+        "assignment_row" => (
+            arc_text_width(label),
+            arc_pick_width(setting.get("command_choices").unwrap_or(&serde_json::Value::Null)),
+            arc_pick_width(setting.get("mode_choices").unwrap_or(&serde_json::Value::Null)),
+        ),
+        "listbox" => {
+            if arc_setting_spans(setting) {
+                // Width is accounted in `arc_column_stacks`, which
+                // knows the finished first-stack width. Only the
+                // side controls count here.
+                return (0.0, 0.0, arc_side_width(setting));
+            }
+            let pick = arc_pick_width(setting.get("choices").unwrap_or(&serde_json::Value::Null));
+            if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
+                // The label sits in the primary stack, above the
+                // pick, left-aligned with it.
+                (0.0, pick.max(arc_text_width(label)), arc_side_width(setting))
+            } else {
+                (arc_text_width(label), pick, arc_side_width(setting))
+            }
+        }
+        "checkbox" => (0.0, arc_checkbox_width(label), 0.0),
+        "button" => (0.0, arc_button_width(label), 0.0),
+        "radio_group" => {
+            let choices = setting.get("choices").and_then(|v| v.as_array());
+            let main = choices
+                .map(|list| {
+                    list.iter()
+                        .map(|choice| arc_checkbox_width(&arc_choice_display(choice)))
+                        .sum::<f32>()
+                        + ARC_STACK_GAP * (list.len().saturating_sub(1)) as f32
+                })
+                .unwrap_or_default();
+            (arc_text_width(label), main, 0.0)
+        }
+        "text_edit" | "slider" => (arc_text_width(label), 180.0, 0.0),
+        "progress" | "collection_editor" => (arc_text_width(label), 220.0, 0.0),
+        "label" => (
+            arc_text_width(label),
+            arc_text_width(setting.get("text").and_then(|v| v.as_str()).unwrap_or_default()),
+            0.0,
+        ),
+        _ => (arc_text_width(label), 120.0, 0.0),
+    }
+}
+
+/// True when a section holds nothing but buttons.
+fn arc_section_is_buttons(settings: &[serde_json::Value]) -> bool {
+    !settings.is_empty()
+        && settings
+            .iter()
+            .all(|s| s.get("element").and_then(|v| v.as_str()) == Some("button"))
+}
+
+/// The stack widths of one menu column, computed over all its
+/// sections: every stack is as wide as its widest entry, and no
+/// wider. A button-only section contributes its whole button row
+/// to the primary stack. A spanning listbox (`span_label_stack`)
+/// starts in the first stack: its needed width lands on the first
+/// stack plus the gap plus whatever the primary stack still owes.
+fn arc_column_stacks(column: &serde_json::Value) -> ArcStacks {
+    let mut stacks = ArcStacks::default();
+    let mut span_needs: Vec<f32> = Vec::new();
+    if let Some(sections) = column.get("sections").and_then(|v| v.as_array()) {
+        for section in sections {
+            let settings = section
+                .get("settings")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if arc_section_is_buttons(&settings) {
+                let row: f32 = settings
+                    .iter()
+                    .map(|s| {
+                        arc_button_width(s.get("label").and_then(|v| v.as_str()).unwrap_or_default())
+                    })
+                    .sum::<f32>()
+                    + theme::SPACE_XL * (settings.len().saturating_sub(1)) as f32;
+                stacks.main = stacks.main.max(row);
+                continue;
+            }
+            for setting in &settings {
+                if arc_setting_spans(setting) {
+                    span_needs.push(arc_pick_width(
+                        setting.get("choices").unwrap_or(&serde_json::Value::Null),
+                    ));
+                    if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
+                        span_needs.push(arc_text_width(
+                            setting.get("label").and_then(|v| v.as_str()).unwrap_or_default(),
+                        ));
+                    }
+                    stacks.secondary = stacks.secondary.max(arc_side_width(setting));
+                    continue;
+                }
+                let (label, main, secondary) = arc_slot_widths(setting);
+                stacks.label = stacks.label.max(label);
+                stacks.main = stacks.main.max(main);
+                stacks.secondary = stacks.secondary.max(secondary);
+            }
+        }
+    }
+    if !span_needs.is_empty() {
+        // The first stack is present even if no row label needs it.
+        stacks.label = stacks.label.max(theme::SPACE_SM);
+        for need in span_needs {
+            let owed = (need - stacks.label - ARC_STACK_GAP).max(0.0);
+            stacks.main = stacks.main.max(owed);
+        }
+    }
+    stacks
+}
+
+/// The width every tab of a menu renders at: the widest tab, so
+/// switching tabs never resizes the dialog (GUI-SPEC §16.11).
+fn arc_menu_width(tabs: &[serde_json::Value]) -> f32 {
+    let mut width = 340.0f32;
+    for tab in tabs {
+        let columns = tab.get("columns").and_then(|v| v.as_array());
+        let tab_width = columns
+            .map(|list| {
+                list.iter().map(|column| arc_column_stacks(column).width()).sum::<f32>()
+                    + theme::SPACE_LG * (list.len().saturating_sub(1)) as f32
+            })
+            .unwrap_or_default();
+        width = width.max(tab_width);
+    }
+    width
+}
+
+/// One closed-choice dropdown of a menu setting (§16.11 `listbox`).
+fn arc_choice_pick<'a>(
+    choices: &serde_json::Value,
+    current: &str,
+    path: &str,
+    enabled: bool,
+    width: f32,
+) -> Element<'a, Message> {
+    let options: Vec<(String, String)> = choices
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|choice| {
+                    (
+                        arc_choice_display(choice),
+                        choice
+                            .get("value")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let current_label = options
+        .iter()
+        .find(|(_, value)| value == current)
+        .map(|(label, _)| label.clone());
+    if !enabled {
+        return text(current_label.unwrap_or_default())
+            .font(iced::Font::DEFAULT)
+            .color(theme::disabled_text())
+            .size(ARC_MENU_FONT)
+            .into();
+    }
+    let labels: Vec<String> = options.iter().map(|(label, _)| label.clone()).collect();
+    let path = path.to_string();
+    pick_list(labels, current_label, move |label: String| {
+        let value = options
+            .iter()
+            .find(|(display, _)| *display == label)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default();
+        Message::ArcMenuValueSet {
+            path: path.clone(),
+            value: serde_json::json!(value),
+        }
+    })
+    .font(iced::Font::DEFAULT)
+    .style(theme::pick_list)
+    .text_size(ARC_MENU_FONT)
+    .width(Length::Fixed(width))
+    .into()
+}
+
+/// Centred label for a menu button: plain menu text, unscaled,
+/// in the default font. Buttons never take a raw text widget;
+/// it would sit at the padding corner (see `strip::centered_label_auto`).
+fn arc_menu_label<'a>(s: impl Into<String>) -> Element<'a, Message> {
+    text(s.into())
+        .font(iced::Font::DEFAULT)
+        .size(ARC_MENU_FONT)
+        .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
+            ARC_MENU_FONT,
+        )))
+        .center()
+        .into()
+}
+
+/// One button of a menu: a standalone `button` setting or a side
+/// control. The button carries the listbox outline (§16.11). The
+/// label is plain menu text, unscaled.
+fn arc_button_element<'a>(label: &str, value_key: &str, enabled: bool) -> Element<'a, Message> {
+    let mut b = iced::widget::button(arc_menu_label(label.to_string()))
+    .padding([theme::SPACE_SM, theme::SPACE_LG])
+    .style(theme::menu_button);
+    if enabled && !value_key.is_empty() {
+        b = b.on_press(Message::ArcMenuButtonPressed {
+            value_key: value_key.to_string(),
+        });
+    }
+    b.into()
+}
+
+/// One side control beside a listbox (`action_button` /
+/// `action_checkbox`, CLIENT-SPEC §9.1.1): it sits in the secondary
+/// stack instead of a row of its own.
+fn arc_side_control<'a>(
+    state: &TotalControl,
+    menu: &serde_json::Value,
+    side: &serde_json::Value,
+) -> Element<'a, Message> {
+    let label = side
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let value_path = side.get("value").and_then(|v| v.as_str()).unwrap_or("");
+    let enabled = arc_setting_enabled(&state.arc_page, menu, side);
+    match side.get("element").and_then(|v| v.as_str()).unwrap_or("") {
+        "checkbox" => {
+            let current = arc_value_at(&state.arc_page, value_path)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut cb = checkbox(current)
+                .font(iced::Font::DEFAULT)
+                .label(label)
+                .text_size(ARC_MENU_FONT)
+                .style(theme::checkbox);
+            if enabled && !value_path.is_empty() {
+                let path = value_path.to_string();
+                cb = cb.on_toggle(move |_| Message::ArcMenuValueSet {
+                    path: path.clone(),
+                    value: serde_json::json!(!current),
+                });
+            }
+            cb.into()
+        }
+        _ => arc_button_element(&label, value_path, enabled),
+    }
+}
+
+/// The secondary-stack cell of a listbox setting: its side controls
+/// stacked vertically, or an empty cell of the stack's width.
+fn arc_secondary_cell<'a>(
+    state: &TotalControl,
+    menu: &serde_json::Value,
+    setting: &serde_json::Value,
+    width: f32,
+) -> Element<'a, Message> {
+    let mut cell = column![].spacing(theme::SPACE_SM);
+    if let Some(side) = setting.get("action_button") {
+        cell = cell.push(arc_side_control(state, menu, side));
+    }
+    if let Some(sides) = setting.get("action_buttons").and_then(|v| v.as_array()) {
+        for side in sides {
+            cell = cell.push(arc_side_control(state, menu, side));
+        }
+    }
+    if let Some(side) = setting.get("action_checkbox") {
+        cell = cell.push(arc_side_control(state, menu, side));
+    }
+    container(cell).width(Length::Fixed(width)).into()
+}
+
+/// One stack cell of a setting row: fixed stack width, content
+/// left-aligned in it.
+fn arc_cell<'a>(content: Element<'a, Message>, width: f32) -> Element<'a, Message> {
+    container(content).width(Length::Fixed(width)).into()
+}
+
+/// An empty stack cell of the given width.
+fn arc_empty_cell<'a>(width: f32) -> Element<'a, Message> {
+    container(text("").size(ARC_MENU_FONT))
+        .width(Length::Fixed(width))
+        .into()
+}
+
+/// One setting of a menu definition (§16.11, level 4), laid out as
+/// up to three stack cells: label, primary element, secondary
+/// element. Cells of stacks the column does not have are absent.
+fn arc_setting_row<'a>(
+    state: &TotalControl,
+    menu: &serde_json::Value,
+    setting: &serde_json::Value,
+    stacks: &ArcStacks,
+) -> Element<'a, Message> {
+    let label = setting
+        .get("label")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let element = setting
+        .get("element")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let enabled = arc_setting_enabled(&state.arc_page, menu, setting);
+    let label_color = if enabled {
+        theme::text_primary()
+    } else {
+        theme::disabled_text()
+    };
+    let label_text = text(label.clone())
+        .font(iced::Font::DEFAULT)
+        .color(label_color)
+        .size(ARC_MENU_FONT);
+    let value_path = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
+    let current_string = arc_value_at(&state.arc_page, value_path)
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    let null = serde_json::Value::Null;
+    let (label_cell, main_cell, secondary_cell): (
+        Option<Element<'a, Message>>,
+        Option<Element<'a, Message>>,
+        Option<Element<'a, Message>>,
+    ) = match element {
+        "checkbox" => {
+            let current = arc_value_at(&state.arc_page, value_path)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut cb = checkbox(current)
+                .font(iced::Font::DEFAULT)
+                .label(label)
+                .text_size(ARC_MENU_FONT)
+                .style(theme::checkbox);
+            if enabled {
+                let path = value_path.to_string();
+                cb = cb.on_toggle(move |_| Message::ArcMenuValueSet {
+                    path: path.clone(),
+                    value: serde_json::json!(!current),
+                });
+            }
+            (None, Some(cb.into()), None)
+        }
+        "listbox" => {
+            // A spanning listbox starts in the first stack, so it
+            // is as wide as the first stack, the gap, and the
+            // primary stack together (GUI-SPEC §16.11.1).
+            let pick_width = if arc_setting_spans(setting) {
+                stacks.label + ARC_STACK_GAP + stacks.main
+            } else {
+                stacks.main
+            };
+            let pick = arc_choice_pick(
+                setting.get("choices").unwrap_or(&null),
+                &current_string,
+                value_path,
+                enabled,
+                pick_width,
+            );
+            let (label_cell, main_cell): (Option<Element<'a, Message>>, Element<'a, Message>) =
+                if setting.get("label_above").and_then(|v| v.as_bool()) == Some(true) {
+                    (
+                        None,
+                        column![label_text, pick].spacing(theme::SPACE_SM).into(),
+                    )
+                } else {
+                    (Some(label_text.into()), pick)
+                };
+            (
+                label_cell,
+                Some(main_cell),
+                Some(arc_secondary_cell(state, menu, setting, stacks.secondary)),
+            )
+        }
+        "radio_group" => {
+            let mut control = row![].spacing(theme::SPACE_MD).align_y(iced::Alignment::Center);
+            if let Some(choices) = setting.get("choices").and_then(|v| v.as_array()) {
+                for choice in choices {
+                    let choice_value = choice
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let display = arc_choice_display(choice);
+                    let selected = current_string == choice_value;
+                    if enabled {
+                        let path = value_path.to_string();
+                        control = control.push(
+                            radio(display, true, Some(selected), move |_| {
+                                Message::ArcMenuValueSet {
+                                    path: path.clone(),
+                                    value: serde_json::json!(choice_value.clone()),
+                                }
+                            })
+                            .font(iced::Font::DEFAULT)
+                            .size(16.0)
+                            .text_size(ARC_MENU_FONT)
+                            .style(theme::radio),
+                        );
+                    } else {
+                        control = control.push(
+                            text(format!(
+                                "{} {}",
+                                if selected { "●" } else { "○" },
+                                display
+                            ))
+                            .font(iced::Font::DEFAULT)
+                            .color(theme::disabled_text())
+                            .size(ARC_MENU_FONT),
+                        );
+                    }
+                }
+            }
+            (Some(label_text.into()), Some(control.into()), None)
+        }
+        "button" => (None, Some(arc_button_element(&label, value_path, enabled)), None),
+        "assignment_row" => {
+            let command_path = setting
+                .get("command_value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let mode_path = setting
+                .get("mode_value")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let command_current = arc_value_at(&state.arc_page, command_path)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let mode_current = arc_value_at(&state.arc_page, mode_path)
+                .and_then(|v| v.as_str())
+                .unwrap_or("toggle")
+                .to_string();
+            (
+                Some(label_text.into()),
+                Some(arc_choice_pick(
+                    setting.get("command_choices").unwrap_or(&null),
+                    &command_current,
+                    command_path,
+                    enabled,
+                    stacks.main,
+                )),
+                Some(arc_choice_pick(
+                    setting.get("mode_choices").unwrap_or(&null),
+                    &mode_current,
+                    mode_path,
+                    enabled,
+                    stacks.secondary,
+                )),
+            )
+        }
+        "label" => {
+            let shown = setting
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| current_string.clone());
+            (
+                Some(label_text.into()),
+                Some(
+                    text(shown)
+                        .font(iced::Font::DEFAULT)
+                        .color(theme::text_sec())
+                        .size(ARC_MENU_FONT)
+                        .into(),
+                ),
+                None,
+            )
+        }
+        "text_edit" => {
+            let mut input = text_input("", &current_string)
+                .font(iced::Font::DEFAULT)
+                .width(Length::Fixed(stacks.main.max(180.0)))
+                .size(ARC_MENU_FONT);
+            if enabled {
+                let path = value_path.to_string();
+                input = input.on_input(move |next: String| Message::ArcMenuValueSet {
+                    path: path.clone(),
+                    value: serde_json::json!(next),
+                });
+            }
+            (Some(label_text.into()), Some(input.into()), None)
+        }
+        _ => (
+            Some(label_text.into()),
+            Some(
+                text(current_string)
+                    .font(iced::Font::DEFAULT)
+                    .color(theme::text_sec())
+                    .size(ARC_MENU_FONT)
+                    .into(),
+            ),
+            None,
+        ),
+    };
+
+    let mut cells = row![].spacing(ARC_STACK_GAP).align_y(iced::Alignment::Start);
+    if arc_setting_spans(setting) {
+        // One wide cell over the first two stacks; the label cell
+        // is part of it. Side controls keep the third stack.
+        let wide = stacks.label + ARC_STACK_GAP + stacks.main;
+        cells = cells.push(match main_cell {
+            Some(cell) => arc_cell(cell, wide),
+            None => arc_empty_cell(wide),
+        });
+        if stacks.secondary > 0.0 {
+            cells = cells.push(match secondary_cell {
+                Some(cell) => arc_cell(cell, stacks.secondary),
+                None => arc_empty_cell(stacks.secondary),
+            });
+        }
+        return cells.into();
+    }
+    if stacks.label > 0.0 {
+        cells = cells.push(match label_cell {
+            Some(cell) => arc_cell(cell, stacks.label),
+            None => arc_empty_cell(stacks.label),
+        });
+    }
+    if stacks.main > 0.0 {
+        cells = cells.push(match main_cell {
+            Some(cell) => arc_cell(cell, stacks.main),
+            None => arc_empty_cell(stacks.main),
+        });
+    }
+    if stacks.secondary > 0.0 {
+        cells = cells.push(match secondary_cell {
+            Some(cell) => arc_cell(cell, stacks.secondary),
+            None => arc_empty_cell(stacks.secondary),
+        });
+    }
+    cells.into()
+}
+
+/// One section of a menu definition (§16.11, level 3). A section of
+/// nothing but buttons renders them as one row centered in the
+/// primary stack, with a gap between neighbours.
+fn arc_menu_section<'a>(
+    state: &TotalControl,
+    menu: &serde_json::Value,
+    section: &serde_json::Value,
+    stacks: &ArcStacks,
+) -> Element<'a, Message> {
+    let mut column = column![]
+        .spacing(theme::SPACE_SM)
+        .width(Length::Fixed(stacks.width()));
+    let settings = section
+        .get("settings")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if let Some(title) = section.get("title").and_then(|v| v.as_str()) {
+        // A heading that repeats the label of the section's only
+        // setting is not shown: the label alone says it (§16.11).
+        let repeats_label = settings.len() == 1
+            && settings[0].get("label").and_then(|v| v.as_str()) == Some(title);
+        if !title.is_empty() && !repeats_label {
+            column = column.push(
+                text(title.to_string())
+                    .font(iced::Font::DEFAULT)
+                    .color(theme::text_sec())
+                    .size(ARC_MENU_FONT),
+            );
+        }
+    }
+    if arc_section_is_buttons(&settings) {
+        let mut buttons = row![].spacing(theme::SPACE_XL).align_y(iced::Alignment::Center);
+        for setting in &settings {
+            let label = setting
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let value_key = setting.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            let enabled = arc_setting_enabled(&state.arc_page, menu, setting);
+            buttons = buttons.push(arc_button_element(label, value_key, enabled));
+        }
+        let mut cells = row![].spacing(ARC_STACK_GAP).align_y(iced::Alignment::Center);
+        if stacks.label > 0.0 {
+            cells = cells.push(arc_empty_cell(stacks.label));
+        }
+        if stacks.main > 0.0 {
+            cells = cells.push(
+                container(buttons)
+                    .width(Length::Fixed(stacks.main))
+                    .align_x(iced::Alignment::Center),
+            );
+        }
+        if stacks.secondary > 0.0 {
+            cells = cells.push(arc_empty_cell(stacks.secondary));
+        }
+        column = column.push(cells);
+    } else {
+        for setting in &settings {
+            column = column.push(arc_setting_row(state, menu, setting, stacks));
+        }
+    }
+    column.into()
+}
+
+/// The ARC menu dialog's card: [`centered_dialog`] at a fixed,
+/// unscaled size. Only the offset below the mixer top bar follows
+/// the mixer scale; every size inside the card is fixed (§16.11).
+fn arc_centered_dialog<'a>(
+    state: &'a TotalControl,
+    body: Element<'a, Message>,
+    close: Message,
+    content_width: f32,
+) -> Element<'a, Message> {
+    let card = opaque(
+        container(body)
+            .style(theme::menu_dialog_card)
+            .padding([0.0, 0.0])
+            .width(Length::Fixed(content_width)),
+    );
+    let top = (theme::TOP_BAR_H + theme::SPACE_TIGHT) * state.ui_scale;
+    let window_h = state.window_size.map(|(_, h)| h).unwrap_or(800.0);
+    let max_h = (window_h - top - theme::SPACE_XL).max(200.0);
+    let scroller = scrollable(card)
+        .direction(scrollable::Direction::Vertical(theme::thin_scrollbar()))
+        .style(theme::scrollable);
+    let bounded = container(scroller).max_height(max_h);
+    opaque(
+        mouse_area(
+            container(bounded)
+                .center_x(Length::Fill)
+                .align_y(iced::Alignment::Start)
+                .padding(iced::Padding {
+                    top,
+                    left: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_theme: &iced::Theme| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.55,
+                        ..Color::BLACK
+                    })),
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(close),
+    )
+}
+
+/// The ARC & Function Keys dialog (Options > ARC & Function Keys): the
+/// served unit's ARC menu definition, rendered generically (§16.11).
+/// The dialog name stands centred. The tab strip is the tray
+/// settings strip (`theme::settings_tab`) standing on the dark
+/// `theme::tabbed_backing` and joining `theme::tabbed_page`; the
+/// backing is what makes the selected tab and the page read
+/// against the dialog card, which shares the page surface. The
+/// dialog width is the widest tab's width, so switching tabs
+/// never resizes it.
+fn arc_function_keys_panel(state: &TotalControl) -> Element<'_, Message> {
+    use crate::widgets::dialog;
+    let header = container(
+        text("ARC & Function Keys")
+            .font(iced::Font::DEFAULT)
+            .color(theme::text_primary())
+            .size(ARC_MENU_FONT)
+            .width(Length::Fill)
+            .align_x(iced::Alignment::Center),
+    )
+    .style(theme::menu_header)
+    .padding(theme::SPACE_XL)
+    .width(Length::Fill);
+    let menu = state.arc_page.get("menu").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let tabs = menu
+        .get("tabs")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    // Page padding plus the backing's padding on both sides.
+    let content_width = arc_menu_width(&tabs) + 4.0 * theme::SPACE_XL;
+    // The header duplicates the settings window's: a gray band
+    // on top with the centred name. The Close action stands at
+    // the bottom right inside the page, as in the settings window.
+    let make_close = || -> Element<'static, Message> {
+        iced::widget::button(arc_menu_label("Close"))
+            .padding([theme::SPACE_SM, theme::SPACE_LG])
+            .style(theme::menu_button)
+            .on_press(Message::ToggleArcFunctionKeys)
+            .into()
+    };
+    let mut body = column![header]
+        .spacing(0)
+        .width(Length::Fixed(content_width));
+    if tabs.is_empty() {
+        body = body.push(container(
+            text("No ARC assignments served")
+                .font(iced::Font::DEFAULT)
+                .color(theme::text_sec())
+                .size(ARC_MENU_FONT),
+        )
+        .padding(theme::SPACE_XL));
+        body = body.push(dialog::footer(vec![make_close()], 1.0));
+    } else {
+        let active = state.arc_tab.min(tabs.len() - 1);
+        let mut strip = row![].spacing(2).width(Length::Fill);
+        for (index, tab) in tabs.iter().enumerate() {
+            let title = tab
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let mut button = iced::widget::button(arc_menu_label(title))
+            .padding([theme::SPACE_LG, theme::SPACE_XL])
+            .style(theme::settings_tab(active == index));
+            if active != index {
+                button = button.on_press(Message::ArcTabSelected(index));
+            }
+            strip = strip.push(button);
+        }
+        strip = strip.push(iced::widget::Space::new().width(Length::Fill));
+
+        let tab = &tabs[active];
+        let columns = tab
+            .get("columns")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut columns_row = row![]
+            .spacing(theme::SPACE_LG)
+            .align_y(iced::Alignment::Start);
+        for (index, column) in columns.iter().enumerate() {
+            if index > 0 {
+                columns_row = columns_row.push(iced::widget::rule::vertical(1));
+            }
+            let stacks = arc_column_stacks(column);
+            let mut column_body = column![]
+                .spacing(theme::SPACE_XL)
+                .width(Length::Fixed(stacks.width()));
+            if let Some(sections) = column.get("sections").and_then(|v| v.as_array()) {
+                for section in sections {
+                    column_body =
+                        column_body.push(arc_menu_section(state, &menu, section, &stacks));
+                }
+            }
+            columns_row = columns_row.push(column_body);
+        }
+        let page_body = column![
+            columns_row,
+            row![
+                iced::widget::Space::new().width(Length::Fill),
+                make_close(),
+            ]
+            .spacing(theme::SPACE_MD),
+        ]
+        .spacing(theme::SPACE_XL);
+        let page = container(page_body)
+            .style(theme::tabbed_page)
+            .padding(theme::SPACE_XL)
+            .width(Length::Fill);
+        let tabbed = container(column![strip, page].spacing(0))
+            .style(theme::tabbed_backing)
+            .padding(theme::SPACE_XL)
+            .width(Length::Fill);
+        body = body.push(tabbed);
+    }
+    arc_centered_dialog(
+        state,
+        body.into(),
+        Message::ToggleArcFunctionKeys,
+        content_width,
+    )
 }
 
 /// The app's own settings (as opposed to the device's): how TotalControl behaves
@@ -19275,9 +20511,11 @@ fn latency_out_readout(state: &TotalControl, clock: PwClock) -> Element<'_, Mess
         .map(|stream| stream.rate)
         .unwrap_or_else(|| clock.effective_rate());
     let personality = latency_personality(state);
-    let device_a = personality
-        .and_then(|p| latency::device_out(p, rate))
-        .unwrap_or_else(|| latency::horizon_out(rate));
+    let Some(device_a) = latency::device_out_or_horizon(personality, rate) else {
+        // No measured personality (for example the Babyface-classic): the
+        // device term is unknown, so no latency value is shown.
+        return rtl_block("\u{2014}".into(), " ".into(), theme::text_sec(), scale);
+    };
     // The measured splits use the vendor DA delay; the horizon fallback keeps
     // its converter half.
     let converter = match personality {
@@ -32682,6 +33920,112 @@ mod tests {
         );
         assert!(!state.workspace_dirty, "the new file is written now");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn arc_stacks_size_to_their_longest_entry_and_tabs_share_one_width() {
+        use super::{arc_column_stacks, arc_menu_width, arc_pick_width, arc_text_width};
+        let row = serde_json::json!({
+            "id": "r0", "label": "Prog", "element": "assignment_row",
+            "command_choices": [
+                { "value": "23", "label": "Speaker B Select" },
+                { "value": "39", "label": "A much longer command name" },
+            ],
+            "mode_choices": [
+                { "value": "toggle", "label": "Toggle" },
+                { "value": "push_off_or", "label": "Push-off on-or" },
+            ],
+        });
+        let encoder = serde_json::json!({
+            "id": "enc", "label": "Default Encoder Function", "label_above": true,
+            "element": "listbox",
+            "choices": [{ "value": "main_default", "label": "Volume Main (Default)" }],
+        });
+        let column = serde_json::json!({
+            "sections": [{ "id": "s", "title": "S", "settings": [row, encoder] }],
+        });
+        let stacks = arc_column_stacks(&column);
+        // Label stack: the widest non-above label ("Prog"); the
+        // above-listbox label lives in the primary stack instead.
+        assert_eq!(stacks.label, arc_text_width("Prog"));
+        // Primary stack: widest pick entry in the column.
+        assert_eq!(
+            stacks.main,
+            arc_pick_width(&row["command_choices"]).max(arc_pick_width(&encoder["choices"]))
+        );
+        assert!(stacks.main >= arc_text_width("Default Encoder Function"));
+        // Secondary stack: widest mode entry.
+        assert_eq!(stacks.secondary, arc_pick_width(&row["mode_choices"]));
+
+        // One width for all tabs: the widest tab wins.
+        let narrow = serde_json::json!({
+            "id": "a", "title": "A",
+            "columns": [{ "sections": [{ "settings": [{
+                "id": "x", "label": "X", "element": "label", "text": "Y",
+            }] }] }],
+        });
+        let tabs = vec![
+            serde_json::json!({ "id": "n", "title": "N", "columns": narrow["columns"].clone() }),
+            serde_json::json!({ "id": "w", "title": "W", "columns": [column.clone()] }),
+        ];
+        assert_eq!(arc_menu_width(&tabs), stacks.width());
+
+        // Measured text is narrower than the old 0.62 em/char
+        // estimate, and sane.
+        let long = "Disable when device is offline";
+        let measured = arc_text_width(long);
+        assert!(measured < long.chars().count() as f32 * 16.0 * 0.62);
+        assert!(measured > long.chars().count() as f32 * 16.0 * 0.30);
+
+        // A spanning listbox starts in the first stack: its pick
+        // width lands on label + gap + main, and the primary stack
+        // owes only the remainder.
+        let usage = serde_json::json!({
+            "id": "usage", "label": "", "span_label_stack": true,
+            "element": "listbox", "value": "usage",
+            "choices": [
+                { "value": "shared", "label": "Shared" },
+                { "value": "offline", "label": "Disable when device is offline" },
+            ],
+        });
+        let span_column = serde_json::json!({
+            "sections": [{ "id": "s", "title": "S", "settings": [row.clone(), usage] }],
+        });
+        let span_stacks = arc_column_stacks(&span_column);
+        let usage_pick = arc_pick_width(&span_column["sections"][0]["settings"][1]["choices"]);
+        assert_eq!(span_stacks.label, arc_text_width("Prog"));
+        assert_eq!(
+            span_stacks.label + super::ARC_STACK_GAP + span_stacks.main,
+            usage_pick.max(
+                arc_text_width("Prog") + super::ARC_STACK_GAP
+                    + arc_pick_width(&row["command_choices"])
+            )
+        );
+    }
+
+    #[test]
+    fn arc_save_load_documents_carry_assignment_values_only() {
+        use super::{arc_export_document, arc_import_change};
+        let page = serde_json::json!({
+            "menu": { "tabs": [] },
+            "encoder_function": "main_default",
+            "usage": "shared",
+            "sys_ex_only": false,
+            "assignments_device": { "0": { "command": "23", "mode": "toggle" } },
+            "enabled": true,
+        });
+        let exported = arc_export_document(&page);
+        assert_eq!(exported.get("menu"), None);
+        assert_eq!(exported.get("enabled"), None);
+        assert_eq!(exported["assignments_device"]["0"]["command"], "23");
+        let loaded = arc_import_change(&serde_json::json!({
+            "assignments_pc": { "0": { "command": "-20", "mode": "load" } },
+            "bogus": 1,
+        }));
+        let loaded = loaded.expect("one known assignment key loads");
+        assert_eq!(loaded.get("bogus"), None);
+        assert_eq!(loaded["assignments_pc"]["0"]["command"], "-20");
+        assert_eq!(arc_import_change(&serde_json::json!({ "bogus": 1 })), None);
     }
 
     #[test]
