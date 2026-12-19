@@ -588,7 +588,9 @@ outside the card. It shows the product name `TotalControl GUI`, the
 distributed revision (`0.1`, `0.2`, … with a trailing `.0` removed), the build
 identifier, one line naming the device it is driving and that device's state
 (`disconnected`, `simulated`, `class-compliant` or `proprietary`), the
-repository link and the shortcut table.
+repository link and the shortcut table. The state is derived live from
+whether a unit is served. It is never a saved setting. With no unit served,
+the window title names no unit and shows `(disconnected)`.
 
 The build identifier is `<git hash>[-dirty]-<UTC build time>`, stamped at
 compile time. `dirty` marks a build from a working tree with uncommitted
