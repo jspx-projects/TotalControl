@@ -387,6 +387,8 @@ fn adopt_hello(
     } else {
         Some(ack.device.clone())
     };
+    // Derived live from served presence, as in `publish`.
+    shared.connected = shared.served.is_some();
     shared.generation += 1;
     update_notify().notify_one();
 }
@@ -642,7 +644,11 @@ fn publish(shared: &Arc<Mutex<Shared>>, model: &str, records: &BTreeMap<totalcon
     shared.snapshot_names = names;
     shared.generation += 1;
     update_notify().notify_one();
-    shared.connected = true;
+    // Connected means a unit is served, not merely that the link is
+    // up: TCS answers happily with no device present (unit powered
+    // off), and the GUI must say disconnected then. This is derived
+    // live on every publication; it is never a saved setting.
+    shared.connected = shared.served.is_some();
     drop(shared);
     // Wake the GUI at once: a TM-originated drag must not wait for
     // the next idle tick to reach the faders.
@@ -963,6 +969,8 @@ fn session_loop(
                     shared.units = present;
                 }
                 shared.served = served;
+                // Derived live from served presence, as in `publish`.
+                shared.connected = shared.served.is_some();
                 shared.generation += 1;
                 update_notify().notify_one();
             }
@@ -1683,6 +1691,27 @@ mod tests {
         assert_eq!(gesture_key_for_records(&[playback]), Some(GestureKey::Fader(1, 2, 8)));
         let main = totalcontrol_link::payload::main_level_record(1, false, 0.0);
         assert_eq!(gesture_key_for_records(&[main]), Some(GestureKey::Fader(0, 1, 0)));
+    }
+
+    #[test]
+    fn publish_derives_connected_from_served_presence() {
+        let init = client("/nonexistent/tcg-connected-test.sock");
+        let shared = init.handle.shared.clone();
+        let records = std::collections::BTreeMap::new();
+        // Link up, nothing served (unit powered off): disconnected.
+        publish(&shared, "Fireface UCX", &records);
+        assert!(!shared.lock().unwrap().connected, "no served unit is disconnected");
+        // A served unit makes the same publication connected.
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.served = Some(totalcontrol_link::payload::DeviceIdentity {
+                model: "Fireface UCX".to_string(),
+                serial: String::new(),
+                mock: false,
+            });
+        }
+        publish(&shared, "Fireface UCX", &records);
+        assert!(shared.lock().unwrap().connected, "a served unit is connected");
     }
 
     #[test]
