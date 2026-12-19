@@ -1896,7 +1896,11 @@ The file dialogs start in the last folder you used, or in your `Documents`
 folder when there is no remembered folder. A scene is one JSON file with the
 `.tcscene` extension. Save writes atomically; a failed save cannot destroy the
 previous file. There is no combined workspace file; the GUI config is saved
-separately and automatically.
+separately and automatically. Quitting the window, or ending the process
+with `kill` (SIGTERM) or Ctrl-C, saves the GUI config before the process
+exits. This works the same with and without TCS. Connected is never saved:
+it is derived live from whether a unit is served, so a powered-off unit
+shows `(disconnected)`.
 
 Factory scenes start from a clean mixer, not from the current one.
 Routing, playback and input sends, FX sends and returns, Reverb/Echo, EQ,

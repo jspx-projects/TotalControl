@@ -310,7 +310,11 @@ The GUI config restores the durable presentation state:
 
 Restoring GUI config applies its saved window size, position and fullscreen state to the live window. This covers opening a workspace file, the startup restore, a device switch and a served-unit change.
 
+The GUI saves its config on a window quit and on SIGTERM or SIGINT, before exiting. The save is GUI-host-local. It runs identically with and without TCS. A launch that restored no config merges only the live window geometry into the active unit's existing local config file. Every other field of that file is preserved.
+
 The following is transient and is not restored:
+
+- connected state. It is derived live from whether a unit is served. It is never saved.
 
 - audio meters and peak holds;
 - fader and panel animations;

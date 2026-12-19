@@ -2511,6 +2511,9 @@ pub enum Message {
     /// Window close requested — save the mixer state NOW so the next UI
     /// (GUI or TUI, shared `auto.json`) doesn't restore a stale snapshot.
     SaveNow,
+    /// SIGTERM or SIGINT: save the GUI config, then exit. A kill must
+    /// take the same save path as a quit.
+    SignalTerminate,
 
     EditStart(ChannelId, String),
     EditChanged(String),
@@ -3848,7 +3851,25 @@ pub fn new_tc_client(target: String) -> TotalControl {
     let init = crate::tc_client::client(&target);
     let mut state = new_with_device_handle(init.device, false, None, Some(init.handle));
     state.tc_endpoint_label = Some(label);
+    // The window opens before any unit is served. Restore the local
+    // geometry now, resolved on this host alone, so a standalone
+    // launch (no TCS, or no unit served) opens at the saved size
+    // instead of the fallback — and the save on exit merges that
+    // same live geometry back instead of the fallback.
+    if let Some(path) = standalone_geometry_path(&state) {
+        if let Ok(workspace) = crate::workspaces::load(&path) {
+            apply_saved_geometry(&mut state, &workspace);
+        }
+    }
     state
+}
+
+/// Adopt only the window geometry from a saved workspace: size,
+/// position and fullscreen. Every other field stays untouched.
+fn apply_saved_geometry(state: &mut TotalControl, workspace: &crate::workspaces::Workspace) {
+    state.window_size = workspace.window_size;
+    state.window_position = workspace.view.window_position;
+    state.fullscreen = workspace.view.fullscreen;
 }
 
 /// Open the startup device: the requested mock, the preferred real unit,
@@ -5464,6 +5485,18 @@ fn write_current_workspace(state: &mut TotalControl, force: bool) -> Result<(), 
         return Ok(());
     }
     let Some(path) = state.current_workspace_path.clone() else {
+        // No workspace was restored or opened on this launch: a
+        // standalone GUI that never reached a served unit. The GUI
+        // still owns its window settings, on its own host and with no
+        // dependence on TCS: merge the live geometry into the active
+        // unit's local config file when one resolves locally. Never
+        // invent a workspace, and never overwrite a config this GUI
+        // did not restore with default view state.
+        if let Some(path) = standalone_geometry_path(state) {
+            merge_live_geometry(state, &path)?;
+            state.last_workspace_save = Instant::now();
+            state.workspace_dirty = false;
+        }
         return Ok(());
     };
     let workspace = capture_workspace(state);
@@ -5471,6 +5504,37 @@ fn write_current_workspace(state: &mut TotalControl, force: bool) -> Result<(), 
     state.last_workspace_save = Instant::now();
     state.workspace_dirty = false;
     Ok(())
+}
+
+/// The active unit's config file, resolved on this host alone: the
+/// local host settings first, then the in-memory cache. Used only
+/// when this launch never restored a workspace, so the GUI's own
+/// window settings still have a local file to land in.
+fn standalone_geometry_path(state: &TotalControl) -> Option<PathBuf> {
+    if let Some(path) = totalcontrol_core::workspace::active_current_path() {
+        return Some(path);
+    }
+    let (key, _) = state.host_settings.active()?;
+    Some(
+        state
+            .host_settings
+            .current_workspace(key)
+            .unwrap_or_else(|| totalcontrol_core::workspace::current_path(key)),
+    )
+}
+
+/// Merge the live window geometry into an existing config file,
+/// preserving every other field. A missing or unreadable file is not
+/// an error: a standalone GUI invents no workspace.
+fn merge_live_geometry(state: &TotalControl, path: &std::path::Path) -> Result<(), String> {
+    let Ok(mut workspace) = workspaces::load(path) else {
+        return Ok(());
+    };
+    let capture = capture_workspace(state);
+    workspace.window_size = capture.window_size;
+    workspace.view.window_position = capture.view.window_position;
+    workspace.view.fullscreen = capture.view.fullscreen;
+    workspaces::save(path, &workspace)
 }
 
 /// Saves the current workspace at the lifecycle events that must not lose
@@ -6941,12 +7005,22 @@ fn finish_params<'a>(
 /// there. That is what the taskbar and the window switcher show, where
 /// "TotalControl - RME Mixer" said the same thing for every state.
 pub fn title(state: &TotalControl, _window: window::Id) -> String {
-    let model = state
-        .device
-        .model_name()
-        .strip_suffix(" (mock)")
-        .unwrap_or_else(|| state.device.model_name());
-    let rate = state
+    // A TC client with no served unit names no model: the mirror
+    // still carries the placeholder profile, and claiming that model
+    // would say a powered-off unit is present.
+    let no_unit = state.tc_client.is_some() && state.tc_served.is_none();
+    let model = if no_unit {
+        "no unit".to_string()
+    } else {
+        state
+            .device
+            .model_name()
+            .strip_suffix(" (mock)")
+            .unwrap_or_else(|| state.device.model_name())
+            .to_string()
+    };
+    let rate = if no_unit { None } else {
+    state
         .device_rate_hz
         .filter(|r| *r > 0)
         .or_else(|| state.device.device_rate().filter(|r| *r > 0))
@@ -6957,7 +7031,8 @@ pub fn title(state: &TotalControl, _window: window::Id) -> String {
             } else {
                 format!("{khz:.1}k")
             }
-        });
+        })
+    };
     let endpoint = match &state.tc_endpoint_label {
         Some(label) => format!(" @{label}"),
         None => String::new(),
@@ -12527,7 +12602,20 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // Closing writes the window size, which no resize step does.
             state.host_dirty = true;
             flush_host_settings(state);
-            save_current_workspace(state);
+            // Forced: a quit must not lose the last change to the
+            // autosave's dirty check.
+            if let Err(error) = write_current_workspace(state, true) {
+                log::warn!("Could not save the current workspace: {error}");
+                state.workspace_dirty = true;
+            }
+        }
+        Message::SignalTerminate => {
+            // A kill (SIGTERM, Ctrl-C) exits through the quit path:
+            // save the GUI config first, then exit.
+            let saved = update(state, Message::SaveNow);
+            release_engine(state);
+            stop_surround_bridge(state);
+            return Task::batch([saved, iced::exit()]);
         }
         Message::TabPressed => {
             // Cycles all three views — previously skipped Quick (Matrix and
@@ -16116,11 +16204,30 @@ pub fn tick_interval(state: &TotalControl) -> Duration {
     }
 }
 
+/// Yields once when the process receives SIGTERM or SIGINT, so a
+/// kill or Ctrl-C exits through the same save-then-exit path as a
+/// window quit. SIGKILL cannot be caught; nothing can save for it.
+#[cfg(unix)]
+fn signal_stream() -> impl iced::futures::Stream<Item = ()> {
+    iced::futures::stream::unfold((), |_| async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        let mut interrupt = signal(SignalKind::interrupt()).expect("SIGINT handler");
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+        Some(((), ()))
+    })
+}
+
 pub fn subscription(state: &TotalControl) -> Subscription<Message> {
     let mut subs = vec![
         iced::time::every(tick_interval(state)).map(|_| Message::Tick),
         iced::event::listen_with(handle_global_event),
     ];
+    #[cfg(unix)]
+    subs.push(Subscription::run(signal_stream).map(|_| Message::SignalTerminate));
     // The device service publishes model snapshots only when something
     // changed.  This stream is the wake-up edge; the snapshots themselves
     // are drained on `Message::DeviceUpdated`.  Without it the tick would
@@ -31042,6 +31149,72 @@ mod tests {
         assert_eq!(capture_workspace(&state).window_size, Some((1500.0, 900.0)));
         let _ = update(&mut state, Message::SaveNow);
         assert!(!state.host_dirty, "flushed at close");
+    }
+
+    #[test]
+    fn a_termination_signal_saves_the_workspace_before_exit() {
+        let dir = workspace_test_dir("signal-save");
+        let path = dir.join("current-test.tcws");
+        let mut state = new(true, None, None);
+        state.current_workspace_path = Some(path.clone());
+        state.window_size = Some((1400.0, 850.0));
+        state.window_position = Some((40, 30));
+        let _ = update(&mut state, Message::SignalTerminate);
+        let saved = crate::workspaces::load(&path).unwrap();
+        assert_eq!(saved.window_size, Some((1400.0, 850.0)));
+        assert_eq!(saved.view.window_position, Some((40, 30)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_standalone_geometry_merge_preserves_the_saved_config() {
+        let dir = workspace_test_dir("standalone-geometry");
+        let path = dir.join("current-test.tcws");
+        let mut saved = crate::workspaces::Workspace::default();
+        saved.name = "Live".into();
+        saved.labels.push((ChannelId::Input(0), "Kick".into()));
+        saved.window_size = Some((1600.0, 900.0));
+        crate::workspaces::save(&path, &saved).unwrap();
+
+        // A standalone launch that never restored a workspace: only
+        // the live window geometry may land in the file.
+        let mut state = new(true, None, None);
+        state.window_size = Some((1100.0, 700.0));
+        state.window_position = Some((10, 20));
+        super::merge_live_geometry(&state, &path).unwrap();
+        let merged = crate::workspaces::load(&path).unwrap();
+        assert_eq!(merged.window_size, Some((1100.0, 700.0)));
+        assert_eq!(merged.view.window_position, Some((10, 20)));
+        assert_eq!(merged.name, "Live");
+        assert_eq!(merged.labels, saved.labels);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_geometry_applies_to_a_fresh_state_without_touching_view_state() {
+        let mut workspace = crate::workspaces::Workspace::default();
+        workspace.window_size = Some((1500.0, 900.0));
+        workspace.view.window_position = Some((12, 34));
+        workspace.view.fullscreen = true;
+        let mut state = new(true, None, None);
+        let view_before = state.view;
+        super::apply_saved_geometry(&mut state, &workspace);
+        assert_eq!(state.window_size, Some((1500.0, 900.0)));
+        assert_eq!(state.window_position, Some((12, 34)));
+        assert!(state.fullscreen);
+        assert_eq!(state.view, view_before, "view state is not restored here");
+    }
+
+    #[test]
+    fn a_tc_client_with_no_served_unit_titles_no_unit() {
+        let mut state = new(true, None, None);
+        let init = crate::tc_client::client("/nonexistent/tcg-title-test.sock");
+        state.tc_client = Some(init.handle);
+        state.tc_served = None;
+        state.connected = false;
+        let title = super::title(&state, iced::window::Id::unique());
+        assert!(title.contains("no unit"), "title names no unit: {title}");
+        assert!(title.contains("(disconnected)"), "title says disconnected: {title}");
     }
 
     #[test]
