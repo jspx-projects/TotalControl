@@ -43,17 +43,17 @@
 <text x="120.0" y="558.0" font-family="sans-serif" font-size="12" fill="#e8e9ea" text-anchor="middle">VU</text>
 <text x="250.0" y="598.0" font-family="sans-serif" font-size="13" fill="#e8e9ea" text-anchor="middle">fader</text>
 <rect x="341.8" y="464.0" width="64.5" height="64.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
-<rect x="318.0" y="540.0" width="80.0" height="30.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
-<rect x="318.0" y="576.0" width="80.0" height="40.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
-<rect x="318.0" y="622.0" width="80.0" height="30.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
-<text x="358.0" y="560.0" font-family="sans-serif" font-size="13" fill="#e8e9ea" text-anchor="middle">T</text>
-<text x="358.0" y="601.0" font-family="sans-serif" font-size="12" fill="#e8e9ea" text-anchor="middle">gear</text>
-<text x="358.0" y="642.0" font-family="sans-serif" font-size="12" fill="#e8e9ea" text-anchor="middle">EQ</text>
-<text x="373.6" y="500.0" font-family="sans-serif" font-size="11" fill="#e8e9ea" text-anchor="middle">FX</text>
+<rect x="318.0" y="540.0" width="112.0" height="30.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
+<rect x="318.0" y="576.0" width="112.0" height="40.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
+<rect x="318.0" y="622.0" width="112.0" height="30.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
+<text x="374.0" y="560.0" font-family="sans-serif" font-size="13" fill="#e8e9ea" text-anchor="middle">T</text>
+<text x="374.0" y="601.0" font-family="sans-serif" font-size="12" fill="#e8e9ea" text-anchor="middle">gear</text>
+<text x="374.0" y="642.0" font-family="sans-serif" font-size="12" fill="#e8e9ea" text-anchor="middle">EQ</text>
+<text x="374.0" y="500.0" font-family="sans-serif" font-size="11" fill="#e8e9ea" text-anchor="middle">FX</text>
 <rect x="174.0" y="668.0" width="152.0" height="44.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
-<rect x="330.0" y="668.0" width="76.0" height="44.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
+<rect x="330.0" y="668.0" width="100.0" height="44.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
 <text x="250.0" y="696.0" font-family="sans-serif" font-size="13" fill="#e8e9ea" text-anchor="middle">dB level</text>
-<text x="368.0" y="696.0" font-family="sans-serif" font-size="11" fill="#e8e9ea" text-anchor="middle">collapse</text>
+<text x="380.0" y="696.0" font-family="sans-serif" font-size="11" fill="#e8e9ea" text-anchor="middle">collapse</text>
 <rect x="72.0" y="728.0" width="356.0" height="44.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
 <text x="250.0" y="756.0" font-family="sans-serif" font-size="13" fill="#e8e9ea" text-anchor="middle">submix row (full width)</text>
 <rect x="442.0" y="108.0" width="360.0" height="674.0" rx="6" fill="#22242a" stroke="#4a4e57" stroke-width="1.6"/>
@@ -67,11 +67,11 @@
 <rect x="466.0" y="464.0" width="220.0" height="188.0" rx="3" fill="none" stroke="#4a4e57" stroke-width="1.2"/>
 <rect x="570.0" y="482.0" width="104.0" height="152.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
 <rect x="713.8" y="464.0" width="64.5" height="64.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="690.0" y="540.0" width="80.0" height="30.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="690.0" y="576.0" width="80.0" height="40.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="690.0" y="622.0" width="80.0" height="30.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="690.0" y="540.0" width="112.0" height="30.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="690.0" y="576.0" width="112.0" height="40.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="690.0" y="622.0" width="112.0" height="30.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
 <rect x="546.0" y="668.0" width="152.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="702.0" y="668.0" width="76.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="702.0" y="668.0" width="100.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
 <rect x="444.0" y="728.0" width="356.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
 <text x="622.0" y="136.0" font-family="sans-serif" font-size="13" fill="#9aa0ab" text-anchor="middle">next strip</text>
 <line x1="94.0" y1="308" x2="246.0" y2="308" stroke="#e0a458" stroke-width="1.4"/>
@@ -95,12 +95,12 @@
 <text x="836.0" y="501.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">FX fader: 16.12 wide on the tab face</text>
 <line x1="674.0" y1="534.0" x2="828.0" y2="534.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="539.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">fader track: x=26, 26 wide, centred</text>
-<line x1="770.0" y1="604.0" x2="828.0" y2="604.0" stroke="#9aa0ab" stroke-width="1"/>
-<text x="836.0" y="609.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">tabs: x=56, 20 wide; face to right edge</text>
+<line x1="802.0" y1="604.0" x2="828.0" y2="604.0" stroke="#9aa0ab" stroke-width="1"/>
+<text x="836.0" y="609.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">tabs: face 62..90, glyph centred (76)</text>
 <line x1="698.0" y1="682.0" x2="828.0" y2="682.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="687.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">dB readout: x=20, 38 wide, centred</text>
-<line x1="778.0" y1="702.0" x2="828.0" y2="702.0" stroke="#9aa0ab" stroke-width="1"/>
-<text x="836.0" y="707.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">collapse: x=59, 19 wide</text>
+<line x1="802.0" y1="702.0" x2="828.0" y2="702.0" stroke="#9aa0ab" stroke-width="1"/>
+<text x="836.0" y="707.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">collapse: face 65..90, glyph centred (77.5)</text>
 <rect x="60.0" y="796.0" width="1060.0" height="62.0" rx="6" fill="#22242a" stroke="#7a7f8a" stroke-width="1.2"/>
 <text x="84.0" y="824.0" font-family="sans-serif" font-size="16" fill="#e8e9ea" text-anchor="start">strip_w = content_w + 2 x content_x = 78 + 2x6 = 90</text>
 <text x="84.0" y="848.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">Pan, dB readout and fader track are centred on the content box; the tab and collapse faces extend to the right edge.</text>
