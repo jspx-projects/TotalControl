@@ -1010,7 +1010,7 @@ A channel strip shows, left to right:
 
 The strip is 90 units wide at zoom 1. The content box inside it is 78 wide.
 The two buttons and their gap fill the content box exactly: 38 + 2 + 38.
-Neighbouring strips stand 3 units apart (`strip_gap`).
+Neighbouring strips stand 5 units apart (`strip_gap`).
 
 The pan knob, the dB readout and the fader track are centred on the
 content box. The right-hand column is different. The `T`, gear, `EQ` and
@@ -2408,7 +2408,7 @@ shipped values at zoom 1 are:
 |---|---:|---|
 | `strip_w` | 90 | Strip width |
 | `strip_h` | 350 | Strip height |
-| `strip_gap` | 3 | Gap between neighbouring strips in a row |
+| `strip_gap` | 5 | Gap between neighbouring strips in a row |
 | `content_x` | 6 | Left inset of the content box |
 | `content_w` | 78 | Content box width |
 | `button_w` | 38 | Width of one mute/solo button and of each readout |

@@ -259,7 +259,7 @@ same defaults for editors; a test keeps the two in step.
 |---|---:|---|
 | `strip_w` | 90 | Card width.  Tab and minimize faces derive their width from it. |
 | `strip_h` | 350 | Card height.  Rows are stacked from `content_y`, so it must hold every row. |
-| `strip_gap` | 3 | Gap between neighbouring strips in a mixer row. |
+| `strip_gap` | 5 | Gap between neighbouring strips in a mixer row. |
 | `content_x` | 6 | Left inset of the content box. |
 | `content_w` | 78 | Content box width.  In the shipped layout it is `strip_w - 2 × content_x`. |
 | `content_y` | 4 | Top inset of the content box.  There is no bottom inset. |

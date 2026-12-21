@@ -26389,8 +26389,9 @@ fn mixer_view(
     // between channel-type groups (Mic/Instrument/Line/ADAT), which read
     // as a wider gap there than between two strips of the same type.
     // Removed so every gap on every row is the same `strip_gap`
-    // (`geometry.strip_gap` in the layout document).
-    let strip_gap = state.layout.geometry.strip_gap;
+    // (`geometry.strip_gap` in the layout document), scaled like the
+    // strip widths it separates.
+    let strip_gap = state.layout.geometry.strip_gap * state.ui_scale;
     let mut input_strips = row![].spacing(strip_gap);
     let mut input_width = 0.0f32;
     let mut input_item_count = 0usize;
@@ -28688,6 +28689,22 @@ mod tests {
         assert_eq!(super::control_room_view_inset(360.0, 6.0, 12.0), 354.0);
         // A Control Room narrower than the page inset reserves nothing.
         assert_eq!(super::control_room_view_inset(5.0, 6.0, 12.0), 0.0);
+    }
+
+    #[test]
+    fn the_split_pair_gap_scales_with_the_strips() {
+        let mut state = new(true, None, None);
+        state.device.set_output_linked(2, false).unwrap();
+        let gap = state.layout.geometry.strip_gap;
+        for scale in [1.0f32, 2.0] {
+            state.ui_scale = scale;
+            let left = super::rendered_strip_width(&state, ChannelId::Output(4));
+            let right = super::rendered_strip_width(&state, ChannelId::Output(5));
+            assert_eq!(
+                super::rendered_pair_width(&state, 2, scale),
+                left + right + gap * scale
+            );
+        }
     }
 
     #[test]

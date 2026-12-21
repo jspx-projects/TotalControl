@@ -17,12 +17,12 @@
 <line x1="406.0" y1="94" x2="406.0" y2="106" stroke="#6ab0f5" stroke-width="1.4"/>
 <line x1="430.0" y1="94" x2="430.0" y2="106" stroke="#6ab0f5" stroke-width="1.4"/>
 <text x="418.0" y="91.0" font-family="sans-serif" font-size="14" fill="#6ab0f5" text-anchor="middle">6</text>
-<line x1="430.0" y1="100" x2="442.0" y2="100" stroke="#e0a458" stroke-width="1.4"/>
+<line x1="430.0" y1="100" x2="450.0" y2="100" stroke="#e0a458" stroke-width="1.4"/>
 <line x1="430.0" y1="94" x2="430.0" y2="106" stroke="#e0a458" stroke-width="1.4"/>
-<line x1="442.0" y1="94" x2="442.0" y2="106" stroke="#e0a458" stroke-width="1.4"/>
-<text x="452.0" y="91.0" font-family="sans-serif" font-size="14" fill="#e0a458" text-anchor="middle">3</text>
+<line x1="450.0" y1="94" x2="450.0" y2="106" stroke="#e0a458" stroke-width="1.4"/>
+<text x="460.0" y="91.0" font-family="sans-serif" font-size="14" fill="#e0a458" text-anchor="middle">5</text>
 <text x="250.0" y="68.0" font-family="sans-serif" font-size="15" fill="#6ab0f5" text-anchor="middle">strip: 6 + 78 + 6 = 90</text>
-<text x="476.0" y="68.0" font-family="sans-serif" font-size="14" fill="#e0a458" text-anchor="start">inter-strip gap: strip_gap = 3</text>
+<text x="476.0" y="68.0" font-family="sans-serif" font-size="14" fill="#e0a458" text-anchor="start">inter-strip gap: strip_gap = 5</text>
 <rect x="70.0" y="108.0" width="360.0" height="674.0" rx="6" fill="#26282d" stroke="#7a7f8a" stroke-width="1.6"/>
 <rect x="94.0" y="118.0" width="312.0" height="40.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
 <text x="250.0" y="145.0" font-family="sans-serif" font-size="15" fill="#e8e9ea" text-anchor="middle">Mic 1/2</text>
@@ -56,24 +56,24 @@
 <text x="380.0" y="696.0" font-family="sans-serif" font-size="11" fill="#e8e9ea" text-anchor="middle">collapse</text>
 <rect x="72.0" y="728.0" width="356.0" height="44.0" rx="3" fill="#33363d" stroke="#7a7f8a" stroke-width="1.2"/>
 <text x="250.0" y="756.0" font-family="sans-serif" font-size="13" fill="#e8e9ea" text-anchor="middle">submix row (full width)</text>
-<rect x="442.0" y="108.0" width="360.0" height="674.0" rx="6" fill="#22242a" stroke="#4a4e57" stroke-width="1.6"/>
-<rect x="466.0" y="118.0" width="312.0" height="40.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="514.0" y="172.0" width="216.0" height="104.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="466.0" y="326.0" width="152.0" height="46.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="626.0" y="326.0" width="152.0" height="46.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="466.0" y="396.0" width="152.0" height="46.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="626.0" y="396.0" width="152.0" height="46.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="466.0" y="464.0" width="52.0" height="188.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="466.0" y="464.0" width="220.0" height="188.0" rx="3" fill="none" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="570.0" y="482.0" width="104.0" height="152.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="713.8" y="464.0" width="64.5" height="64.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="690.0" y="540.0" width="112.0" height="30.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="690.0" y="576.0" width="112.0" height="40.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="690.0" y="622.0" width="112.0" height="30.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="546.0" y="668.0" width="152.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="702.0" y="668.0" width="100.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<rect x="444.0" y="728.0" width="356.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
-<text x="622.0" y="136.0" font-family="sans-serif" font-size="13" fill="#9aa0ab" text-anchor="middle">next strip</text>
+<rect x="450.0" y="108.0" width="360.0" height="674.0" rx="6" fill="#22242a" stroke="#4a4e57" stroke-width="1.6"/>
+<rect x="474.0" y="118.0" width="312.0" height="40.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="522.0" y="172.0" width="216.0" height="104.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="474.0" y="326.0" width="152.0" height="46.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="634.0" y="326.0" width="152.0" height="46.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="474.0" y="396.0" width="152.0" height="46.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="634.0" y="396.0" width="152.0" height="46.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="474.0" y="464.0" width="52.0" height="188.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="474.0" y="464.0" width="220.0" height="188.0" rx="3" fill="none" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="578.0" y="482.0" width="104.0" height="152.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="721.8" y="464.0" width="64.5" height="64.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="698.0" y="540.0" width="112.0" height="30.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="698.0" y="576.0" width="112.0" height="40.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="698.0" y="622.0" width="112.0" height="30.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="554.0" y="668.0" width="152.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="710.0" y="668.0" width="100.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<rect x="452.0" y="728.0" width="356.0" height="44.0" rx="3" fill="#33363d" stroke="#4a4e57" stroke-width="1.2"/>
+<text x="630.0" y="136.0" font-family="sans-serif" font-size="13" fill="#9aa0ab" text-anchor="middle">next strip</text>
 <line x1="94.0" y1="308" x2="246.0" y2="308" stroke="#e0a458" stroke-width="1.4"/>
 <line x1="94.0" y1="302" x2="94.0" y2="314" stroke="#e0a458" stroke-width="1.4"/>
 <line x1="246.0" y1="302" x2="246.0" y2="314" stroke="#e0a458" stroke-width="1.4"/>
@@ -87,19 +87,19 @@
 <line x1="406.0" y1="302" x2="406.0" y2="314" stroke="#e0a458" stroke-width="1.4"/>
 <text x="330.0" y="299.0" font-family="sans-serif" font-size="13" fill="#e0a458" text-anchor="middle">38</text>
 <text x="250.0" y="284.0" font-family="sans-serif" font-size="14" fill="#e0a458" text-anchor="middle">content_w = 2 x button_w + button_gap = 38 + 2 + 38 = 78</text>
-<line x1="778.0" y1="138.0" x2="828.0" y2="138.0" stroke="#9aa0ab" stroke-width="1"/>
+<line x1="786.0" y1="138.0" x2="828.0" y2="138.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="143.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">name: content width 78</text>
-<line x1="730.0" y1="202.0" x2="828.0" y2="202.0" stroke="#9aa0ab" stroke-width="1"/>
+<line x1="738.0" y1="202.0" x2="828.0" y2="202.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="207.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">pan: x=12, centred ((78-54)/2)</text>
-<line x1="778.0" y1="496.0" x2="828.0" y2="496.0" stroke="#9aa0ab" stroke-width="1"/>
+<line x1="786.0" y1="496.0" x2="828.0" y2="496.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="501.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">FX fader: 16.12 wide on the tab face</text>
-<line x1="674.0" y1="534.0" x2="828.0" y2="534.0" stroke="#9aa0ab" stroke-width="1"/>
+<line x1="682.0" y1="534.0" x2="828.0" y2="534.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="539.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">fader track: x=26, 26 wide, centred</text>
-<line x1="802.0" y1="604.0" x2="828.0" y2="604.0" stroke="#9aa0ab" stroke-width="1"/>
+<line x1="810.0" y1="604.0" x2="828.0" y2="604.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="609.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">tabs: face 62..90, glyph centred (76)</text>
-<line x1="698.0" y1="682.0" x2="828.0" y2="682.0" stroke="#9aa0ab" stroke-width="1"/>
+<line x1="706.0" y1="682.0" x2="828.0" y2="682.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="687.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">dB readout: x=20, 38 wide, centred</text>
-<line x1="802.0" y1="702.0" x2="828.0" y2="702.0" stroke="#9aa0ab" stroke-width="1"/>
+<line x1="810.0" y1="702.0" x2="828.0" y2="702.0" stroke="#9aa0ab" stroke-width="1"/>
 <text x="836.0" y="707.0" font-family="sans-serif" font-size="14" fill="#9aa0ab" text-anchor="start">collapse: face 65..90, glyph centred (77.5)</text>
 <rect x="60.0" y="796.0" width="1060.0" height="62.0" rx="6" fill="#22242a" stroke="#7a7f8a" stroke-width="1.2"/>
 <text x="84.0" y="824.0" font-family="sans-serif" font-size="16" fill="#e8e9ea" text-anchor="start">strip_w = content_w + 2 x content_x = 78 + 2x6 = 90</text>

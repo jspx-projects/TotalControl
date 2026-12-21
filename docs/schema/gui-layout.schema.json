@@ -34,7 +34,7 @@
         "strip_gap": {
           "type": "number",
           "minimum": 0,
-          "default": 3.0,
+          "default": 5.0,
           "description": "Gap between neighbouring strips in a mixer row."
         },
         "content_x": {

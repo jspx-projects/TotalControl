@@ -76,7 +76,7 @@ pub const CONTENT_X: f32 = 6.0;
 /// Content width at zoom 1.0.
 pub const CONTENT_W: f32 = 78.0;
 /// Gap between neighbouring strips in a mixer row at zoom 1.0.
-pub const STRIP_GAP: f32 = 3.0;
+pub const STRIP_GAP: f32 = 5.0;
 /// Top content inset at zoom 1.0.
 pub const CONTENT_Y: f32 = 4.0;
 /// Gap between stacked rows at zoom 1.0.

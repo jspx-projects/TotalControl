@@ -943,10 +943,12 @@ slideout-tab and minimize faces are the right-hand exception: their glyphs
 stay in the content box, but the face extends through the right padding to
 the card edge.  The collapsed strip is a separate narrow layout.
 Neighbouring strips in a mixer row are separated by `geometry.strip_gap`
-in the layout document (default 3).
+in the layout document (default 5).
 
-Every dimension, font size and gap is multiplied by the UI scale;
-the aspect ratio is invariant.
+Strip dimensions, font sizes and the inter-strip gap are multiplied by the
+UI scale; the strip's aspect ratio is invariant.
+The vertical row gaps, the page padding and the scrollbar widths are fixed
+at every scale.
 The fit scale is derived from the window height and the row mode.
 The fit scale makes the mixer rows fill the available vertical space
 exactly.
