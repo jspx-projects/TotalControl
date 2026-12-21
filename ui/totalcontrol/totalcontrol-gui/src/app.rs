@@ -24675,40 +24675,40 @@ fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message
         )
     });
     let bars = fader::fx_meter(bus, fallback, bar_h, scale);
-    // Captions centred over their bars. The bars are the standard
-    // stereo pair's, so their centres sit one bar pitch apart —
-    // too close for two captions side by side. Each caption gets
-    // its own row, centred over its bar.
-    let caption_w = 14.0 * scale;
-    let caption = |label: &'static str| {
+    // In and Out share one line. The bars sit too close together
+    // for each caption to centre over its own bar, so the captions
+    // flank the gap between the bars instead: "In" ends at the
+    // left bar's right edge, "Out" starts at the right bar's left
+    // edge. Together they form one block centred on that gap.
+    let caption_w = 18.0 * scale;
+    let caption = |label: &'static str, align: iced::Alignment| {
         container(
             text(label)
                 .size(theme::TEXT_XS * scale)
                 .color(theme::text_sec()),
         )
         .width(Length::Fixed(caption_w))
-        .align_x(iced::Alignment::Center)
+        .align_x(align)
     };
-    let column_x = (fader::FX_METER_W - fader::METER_W) / 2.0;
-    let half_bar = ((fader::METER_W - fader::BAR_GAP) / 2.0) / 2.0;
-    let in_centre = column_x + half_bar;
-    let out_centre =
-        column_x + (fader::METER_W - fader::BAR_GAP) / 2.0 + fader::BAR_GAP + half_bar;
-    let caption_row = |centre: f32, label: &'static str| {
-        row![
-            iced::widget::Space::new()
-                .width(Length::Fixed((centre * scale) - caption_w / 2.0)),
-            caption(label),
-        ]
-        .width(Length::Fixed(fader::FX_METER_W * scale))
-    };
+    let in_right = ((fader::FX_METER_W - fader::METER_W) / 2.0
+        + (fader::METER_W - fader::BAR_GAP) / 2.0)
+        * scale;
+    let side = in_right - caption_w;
+    let trailing = (fader::FX_METER_W * scale) - (in_right + fader::BAR_GAP * scale + caption_w);
+    let captions = row![
+        iced::widget::Space::new().width(Length::Fixed(side)),
+        caption("In", iced::Alignment::End),
+        iced::widget::Space::new().width(Length::Fixed(fader::BAR_GAP * scale)),
+        caption("Out", iced::Alignment::Start),
+        iced::widget::Space::new().width(Length::Fixed(trailing)),
+    ]
+    .width(Length::Fixed(fader::FX_METER_W * scale));
     container(
         column![
             text("FX")
                 .size(theme::TEXT_XS * scale)
                 .color(theme::text_sec()),
-            caption_row(in_centre, "In"),
-            caption_row(out_centre, "Out"),
+            captions,
             bars
         ]
         .spacing(theme::SPACE_SM * scale)
