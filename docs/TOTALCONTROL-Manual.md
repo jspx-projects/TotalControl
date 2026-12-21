@@ -1012,6 +1012,13 @@ The strip is 90 units wide at zoom 1. The content box inside it is 78 wide.
 The two buttons and their gap fill the content box exactly: 38 + 2 + 38.
 Neighbouring strips stand 3 units apart.
 
+The pan knob, the dB readout and the fader track are centred on the
+content box. The right-hand column is different. The `T`, gear, `EQ` and
+`D` buttons use faces that reach the right edge of the strip, and each
+glyph is centred in its face. The thin FX fader above them is centred on
+the same face axis. The collapse button works the same way, centred in
+its own face at the right edge of the dB readout row.
+
 The `T`, gear, `EQ` and `D` tabs show only their glyphs at rest. Hovering
 gives them a slightly darker face; an open slideout keeps a dark face behind
 its tab.
