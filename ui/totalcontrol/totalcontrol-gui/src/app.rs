@@ -2304,6 +2304,12 @@ pub enum Message {
     WindowResized(f32),
     /// The window's full size, kept for the workspace (`window_size`).
     WindowSize(f32, f32),
+    /// Ask the compositor for the live window size, to confirm a geometry
+    /// transition: `desired` is the size a restore wants, `attempt` bounds
+    /// the re-apply retries. `None` only adopts the live size.
+    ConfirmGeometry(Option<(f32, f32)>, u8),
+    /// The compositor's answer to `ConfirmGeometry`: the live logical size.
+    GeometryFetched(iced::Size, Option<(f32, f32)>, u8),
     /// Ctrl+wheel over the window: zoom in from the fit size. Zooming
     /// out stops at the fit size (`zoom_factor` floor 1).
     WheelZoom(f32),
@@ -5025,6 +5031,12 @@ fn workspace_geometry_task(state: &TotalControl) -> Task<Message> {
             window::Mode::Windowed
         },
     ));
+    // Confirm the transition from ground truth: the compositor can
+    // override the request at map time without a Resized event.
+    tasks.push(iced::Task::done(Message::ConfirmGeometry(
+        state.window_size,
+        0,
+    )));
     Task::batch(tasks)
 }
 
@@ -5064,6 +5076,29 @@ fn restore_served_geometry(
         return workspace_geometry_task(state);
     }
     Task::none()
+}
+
+/// Pre-load the active unit's saved window geometry so the window opens at
+/// its restored size. On Wayland a programmatic resize after the window is
+/// open does not update iced's layout viewport: winit adopts the requested
+/// size optimistically and then suppresses the confirming `Resized`, so a
+/// window opened at the default size and resized afterwards renders a stale,
+/// too-small buffer that the compositor stretches (the startup squash).
+/// Opening at the saved size avoids that resize entirely. This is a boot-time
+/// pre-read of the last active unit; the authoritative restore still runs when
+/// the served unit is known (`restore_served_geometry`).
+pub fn preload_startup_geometry(state: &mut TotalControl) {
+    let Some(path) = totalcontrol_core::workspace::active_current_path() else {
+        return;
+    };
+    let Ok(workspace) = workspaces::load(&path) else {
+        return;
+    };
+    if let Some((w, h)) = workspace.window_size {
+        state.window_size = Some((w, h));
+    }
+    state.window_position = workspace.view.window_position;
+    state.fullscreen = state.fullscreen || workspace.view.fullscreen;
 }
 
 /// Shared apply path for file-backed and built-in workspaces.  A built-in
@@ -12715,6 +12750,70 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             return update(state, Message::WindowResized(w));
         }
         Message::WindowMoved(x, y) => state.window_position = Some((x, y)),
+        Message::ConfirmGeometry(desired, attempt) => {
+            let Some(id) = state.window_id else {
+                return Task::none();
+            };
+            return window::size(id)
+                .map(move |s| Message::GeometryFetched(s, desired, attempt));
+        }
+        Message::GeometryFetched(actual, desired, attempt) => {
+            let Some(id) = state.window_id else {
+                return Task::none();
+            };
+            let mut tasks = Vec::new();
+            match desired {
+                // Open confirmation with no desired size: adopt the
+                // compositor's live size so the layout and hit-testing match
+                // the visible window.
+                None => {
+                    let stale = match state.window_size {
+                        Some((w, h)) => {
+                            (actual.width - w).abs() > 0.5 || (actual.height - h).abs() > 0.5
+                        }
+                        None => true,
+                    };
+                    if stale {
+                        tasks.push(update(
+                            state,
+                            Message::WindowSize(actual.width, actual.height),
+                        ));
+                    }
+                }
+                Some((w, h)) => {
+                    let honored =
+                        (actual.width - w).abs() <= 0.5 && (actual.height - h).abs() <= 0.5;
+                    if honored {
+                        // Postcondition confirmed: the window is the size the
+                        // restore asked for. Nothing further to do.
+                    } else if attempt < GEOMETRY_CONFIRM_ATTEMPTS {
+                        // Re-apply the desired size and re-confirm after a
+                        // short settle delay, bounded.
+                        tasks.push(window::resize(id, iced::Size::new(w, h)));
+                        tasks.push(iced::Task::perform(
+                            async {
+                                tokio::time::sleep(std::time::Duration::from_millis(120))
+                                    .await;
+                            },
+                            move |_| Message::ConfirmGeometry(desired, attempt + 1),
+                        ));
+                    } else {
+                        // Give up: adopt the live size so the layout still
+                        // matches the visible window, and report honestly.
+                        tasks.push(update(
+                            state,
+                            Message::WindowSize(actual.width, actual.height),
+                        ));
+                        eprintln!(
+                            "window geometry restore not honored: wanted {w}x{h}, \
+                             live {}x{}",
+                            actual.width, actual.height
+                        );
+                    }
+                }
+            }
+            return Task::batch(tasks);
+        }
         Message::WorkspaceScrolled(x, y, view_w, content_w, view_h, content_h) => {
             state.workspace_scroll = (x, y);
             state.workspace_view_w = view_w;
@@ -21862,6 +21961,11 @@ fn strip_params<'a>(
 /// `apply_pending_resize`). ~16 ms keeps it at or just under display-refresh
 /// cadence without feeling laggy.
 const RESIZE_THROTTLE: Duration = Duration::from_millis(16);
+
+/// Bounded retries for the geometry confirmation: a restore re-applies
+/// the desired size until the compositor reports it, at most this many
+/// times, then keeps the live size and reports the mismatch.
+const GEOMETRY_CONFIRM_ATTEMPTS: u8 = 4;
 
 /// How often `Message::Tick` probes whether the device is still there
 /// (`RmeDevice::is_connected`): the tick itself runs at 20 Hz, and a card

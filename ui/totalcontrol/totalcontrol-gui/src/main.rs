@@ -200,6 +200,10 @@ fn main() -> iced::Result {
             let mut state = app::new_tc_client(
                 link_path.clone().unwrap_or_else(|| "link.sock".to_string()),
             );
+            // Open the window at the last active unit's saved geometry, so the
+            // startup path never needs a programmatic resize (which Wayland
+            // does not report back to iced). See `preload_startup_geometry`.
+            app::preload_startup_geometry(&mut state);
             // The GUI is a TC client on every host.  TCS owns the
             // device and the host settings; nothing here opens a
             // device or writes them locally.
@@ -234,7 +238,13 @@ fn main() -> iced::Result {
                 state.window_position,
             ));
             state.window_id = Some(id);
-            let task = open.discard();
+            // Confirm the opened geometry from the compositor: it can
+            // override the requested size at map time without delivering
+            // a Resized event, which would leave the layout rendering a
+            // stale size into the live window.
+            let task = open.then(|_| {
+                iced::Task::done(app::Message::ConfirmGeometry(None, 0))
+            });
             let scroll = iced::Task::perform(
                 async {
                     tokio::time::sleep(std::time::Duration::from_millis(60)).await;
