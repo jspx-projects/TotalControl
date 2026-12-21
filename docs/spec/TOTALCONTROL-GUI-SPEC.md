@@ -2001,8 +2001,10 @@ Reverb's volume fader occupies the right-hand column across the first
 two knob rows.
 Echo's volume fader sits beside its first two knob rows.
 Echo's high-cut picker sits above its width knob.
-The Echo panel's right-hand column carries the `FX` `in`/`out` meter
-pair, fed by the UCX FX bus power channels. The pair is drawn like a
+The Echo panel's right-hand column carries the `FX` word and the
+`in`/`out` meter pair below it, fed by the UCX FX bus power channels.
+The word is vertically centred on the centre line of the first knob
+in the card's left column. The pair is drawn like a
 collapsed channel's stereo VU: the full strip's stereo VU column
 centred in the column, level stripes outside the bars, and the same
 canvas height as a channel meter, so every VU meter shares one scale.

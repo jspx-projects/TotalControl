@@ -24656,6 +24656,14 @@ fn fx_meter_bar_h(scale: f32) -> f32 {
     crate::widgets::layout::MIDDLE_H * scale
 }
 
+/// Height of the `FX` word's row above the FX meters: one knob
+/// footprint, so the word, centred in the row, sits on the centre
+/// line of the first knob in the card's left column (the knob rows
+/// and the meter column share the controls band's top edge).
+fn fx_word_row_h(scale: f32) -> f32 {
+    crate::widgets::knob::BOX_SIZE * FX_KNOB * scale
+}
+
 fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message> {
     let bar_h = fx_meter_bar_h(scale);
     let bus = state.meter_bus.clone();
@@ -24705,9 +24713,13 @@ fn fx_meter_column(state: &TotalControl, scale: f32) -> Element<'static, Message
     .width(Length::Fixed(fader::FX_METER_W * scale));
     container(
         column![
-            text("FX")
-                .size(theme::TEXT_XS * scale)
-                .color(theme::text_sec()),
+            container(
+                text("FX")
+                    .size(theme::TEXT_XS * scale)
+                    .color(theme::text_sec()),
+            )
+            .height(Length::Fixed(fx_word_row_h(scale)))
+            .center_y(Length::Fixed(fx_word_row_h(scale))),
             captions,
             bars
         ]
@@ -31717,6 +31729,21 @@ mod tests {
         assert!(
             total <= super::fx_panel_height(1.0) + theme::SPACE_MD,
             "FX content {total} exceeds the two-strip height"
+        );
+    }
+
+    #[test]
+    fn the_fx_word_row_matches_the_first_knob_footprint() {
+        // The word is centred in a row one knob footprint tall, so
+        // it rests on the first left-column knob's centre line.
+        assert!(
+            (super::fx_word_row_h(1.0) - crate::widgets::knob::BOX_SIZE * super::FX_KNOB).abs()
+                < 0.01
+        );
+        assert!(
+            (super::fx_word_row_h(2.0) - 2.0 * crate::widgets::knob::BOX_SIZE * super::FX_KNOB)
+                .abs()
+                < 0.01
         );
     }
 
