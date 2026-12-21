@@ -7824,16 +7824,16 @@ fn propagation_set(
     cid: ChannelId,
     link: sidebar::GroupLink,
 ) -> HashSet<ChannelId> {
-    // TC client: TCS applies every stored group itself (membership
-    // and flags are synced state; mute and solo are device overrides
-    // over the individual records).  The GUI sends only the origin
-    // write, so a group member's individual record is never rewritten
-    // by another member's click.  The temporary fader group's
-    // membership is GUI-local until its sync lands, so its fan-out
-    // stays as well.
-    if state.tc_client.is_some()
-        && matches!(link, sidebar::GroupLink::Mute | sidebar::GroupLink::Solo)
-    {
+    // TC client: TCS applies every group itself, stored and free
+    // alike (membership syncs to the served leaves on every change;
+    // mute and solo are device overrides over the individual
+    // records).  The GUI sends only the origin write, so a group
+    // member's individual record is never rewritten by another
+    // member's click. Fanning the free group out locally as well
+    // would move every peer twice — once here and once at TCS,
+    // with the peer writes feeding back through the origin — which
+    // reads as a volume jump.
+    if state.tc_client.is_some() {
         return HashSet::new();
     }
     let mut set = HashSet::new();
@@ -7842,9 +7842,6 @@ fn propagation_set(
     // outputs. Its stored membership is ignored while `F` is off.
     if link == sidebar::GroupLink::Fader {
         set.extend(temporary_group_peers(state, cid));
-    }
-    if state.tc_client.is_some() && link == sidebar::GroupLink::Fader {
-        return set;
     }
     for g in &state.groups {
         if g.linked(link) && g.members(link).contains(&cid) {
@@ -29975,6 +29972,16 @@ mod tests {
         assert!(
             super::propagation_set(&state, a, sidebar::GroupLink::Solo).is_empty(),
             "no solo fan-out in client mode"
+        );
+        // The free (shift-click) fader group is TCS-owned in client
+        // mode too: fanning it out locally as well moved every peer
+        // twice and read as a volume jump on the Phones pair.
+        state.selected.insert(a);
+        state.selected.insert(b);
+        state.fader_ganged = true;
+        assert!(
+            super::propagation_set(&state, a, sidebar::GroupLink::Fader).is_empty(),
+            "no free fader fan-out in client mode"
         );
     }
 

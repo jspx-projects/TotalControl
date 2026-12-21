@@ -3205,6 +3205,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         self.reconcile_output_numbers(false);
         if outcome == WriteOutcome::Acked && field_id == FieldId::OutputFaderLevel {
             if let Some(old) = fader_old {
+                // Dest 0 is a dummy here (outputs have no destination
+                // row): the one-scan narrowing and the rise exception
+                // are cell-followup laws and do not apply to output
+                // fader writes, which the reference setter handles in
+                // its output sections, not in cell_followup. A mover
+                // in both a stored group and the free group gangs
+                // both (see the_free_group_excludes_... test).
                 self.group_fader_law(
                     Family::Output,
                     serialize::BLOCK_SOURCE_OUTPUT,
@@ -10740,8 +10747,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// hardware destination and every output fader. Stored bits
     /// cross all rows. The free bit is family-gated by origin: an
     /// input move gangs inputs only, a playback move playbacks
-    /// only, an output move gangs inputs, playbacks and outputs
-    /// together. The moved channel's linked partner is skipped as
+    /// only, an output move outputs only (reference gate
+    /// 14001c30f). The moved channel's linked partner is skipped as
     /// a candidate; the pair mirror carries it. Member cells are
     /// written through the cell write path, so their device sends
     /// move with the host store. Targets are precomputed from the
