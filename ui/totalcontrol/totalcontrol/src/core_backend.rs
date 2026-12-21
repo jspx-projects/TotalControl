@@ -61,6 +61,59 @@ fn compiled_law_order(
     }
 }
 
+/// Channel fields the device projection cannot rebuild: layout hide
+/// state, the layout mask, and the output fader group-membership leaf.
+/// They are host state, so every path that rebuilds typed state from
+/// the device (`refresh_state`), writes a snapshot document
+/// (`live_state_snapshot`) or restores one (`load_live_state_seeded`)
+/// carries exactly this list across the projection.
+const HOST_CARRIED_CHANNEL_FIELDS: [FieldId; 3] = [
+    FieldId::HideState,
+    FieldId::Reserved1,
+    FieldId::OutputFaderProperty,
+];
+
+/// Collect the named host-carried fields from a typed state.
+fn carried_channel_fields(
+    state: &MixerState,
+    fields: &[FieldId],
+) -> Vec<(crate::mixer_model::ChannelId, FieldId, FieldValue)> {
+    state
+        .channels
+        .iter()
+        .flat_map(|(id, channel)| {
+            fields.iter().filter_map(|field| {
+                channel
+                    .fields
+                    .get(field)
+                    .map(|value| (*id, *field, value.clone()))
+            })
+        })
+        .collect()
+}
+
+/// Write collected host-carried fields into a typed state.
+fn restore_carried_channel_fields(
+    state: &mut MixerState,
+    carried: Vec<(crate::mixer_model::ChannelId, FieldId, FieldValue)>,
+) {
+    for (id, field, value) in carried {
+        state
+            .channels
+            .entry(id)
+            .or_default()
+            .fields
+            .insert(field, value);
+    }
+}
+
+/// Carry the named host-carried fields from one typed state into
+/// another (snapshot save and document load both direction through
+/// this one function).
+fn carry_channel_fields(from: &MixerState, fields: &[FieldId], to: &mut MixerState) {
+    restore_carried_channel_fields(to, carried_channel_fields(from, fields));
+}
+
 /// The Main Out level the monitor pass writes, `DAT_1401cb100`.
 const RESET_MAIN_OUT_DB: f32 = -10.0;
 /// Reset monitor levels from the host monitor pass (reset_mix.c:830-904):
@@ -1158,6 +1211,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
 
     pub(crate) fn refresh_state(&mut self) {
         let profile = mixer_profile::for_device(self.device.as_device());
+        // The projection writes defaults for host-carried fields;
+        // carry the current typed values across the rebuild so no
+        // caller of this shared rebuild can lose them. A document
+        // load overwrites them with the document's values after.
+        let carried = carried_channel_fields(&self.state, &HOST_CARRIED_CHANNEL_FIELDS);
         self.state = mixer_projection::project(self.device.as_device(), profile);
         if !self.present_signature.is_empty() {
             let present = self.present_signature.clone();
@@ -1173,6 +1231,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 }
             });
         }
+        restore_carried_channel_fields(&mut self.state, carried);
         self.device_state_known = true;
         self.apply_labels_to_model();
         self.sync_main_cells();
@@ -3212,12 +3271,18 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 // its output sections, not in cell_followup. A mover
                 // in both a stored group and the free group gangs
                 // both (see the_free_group_excludes_... test).
+                // The delta is read from the effective old level: a
+                // silent output reads -300 dB from the device model
+                // (linear 0), but its fader leaf floor is -65 dB, so
+                // a drag away from silence carries the same delta a
+                // -65 start would. Candidates use the same floor
+                // (see the output scan in group_fader_law).
                 self.group_fader_law(
                     Family::Output,
                     serialize::BLOCK_SOURCE_OUTPUT,
                     index,
                     0,
-                    requested - old,
+                    requested - old.clamp(-65.0, 6.0),
                     requested,
                     None,
                 );
@@ -4636,34 +4701,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// membership are migrated by materialise_group_leaves_legacy
     /// at the load sites that still need it.)
     fn refresh_all_group_projections(&mut self) {
-        // Migration: a document saved before leaves carried
-        // membership has model sets but no leaf bits anywhere.
-        // Write the membership onto the leaves (all destinations,
-        // the pre-leaf shape) exactly once, then refresh from
-        // them. A state whose leaves carry any group bit is
-        // already leaf-true and is never rewritten here.
-        let destinations = HARDWARE_DESTINATION_BASE + self.device.outputs().len();
-        let any_leaf = self.all_sources().iter().any(|&(block, source)| {
-            (HARDWARE_DESTINATION_BASE..destinations).any(|dest| {
-                self.cell(block, source, dest).flags.round() as i64 as u32
-                    & crate::groups::GROUP_LEAF_MASK
-                    != 0
-            })
-        }) || (0..self.device.outputs().len())
-            .any(|index| self.output_leaf_mask(index) != 0);
-        if !any_leaf {
-            for kind in crate::groups::GroupKind::ALL {
-                for group in 0..crate::groups::GROUP_COUNT {
-                    let members: Vec<_> =
-                        self.groups.members(kind, group).iter().copied().collect();
-                    let bit = crate::groups::group_bit(kind, group);
-                    for channel in members {
+        // Migration, per channel: a document saved before leaves
+        // carried membership has model sets but no leaf bits, and a
+        // document whose snapshot projection dropped one channel
+        // family's leaves (the output fader property) has bits on
+        // some channels only. Either way, a host member whose leaves
+        // carry no group bit at all gets the bit written (all
+        // destinations, the pre-leaf shape) before the refresh reads
+        // the leaves back. A member with a bit on any one destination
+        // keeps the assignment shape untouched. Gating this on "no
+        // leaf bits anywhere" lost every output membership whenever
+        // any source bit survived.
+        for kind in crate::groups::GroupKind::ALL {
+            for group in 0..crate::groups::GROUP_COUNT {
+                let members: Vec<_> =
+                    self.groups.members(kind, group).iter().copied().collect();
+                let bit = crate::groups::group_bit(kind, group);
+                for channel in members {
+                    if self.leaf_group_bits(channel) == 0 {
                         self.set_leaf_bit(channel, bit, true, None);
                     }
                 }
             }
-            let global: Vec<_> = self.groups.global_members().iter().copied().collect();
-            for channel in global {
+        }
+        let global: Vec<_> = self.groups.global_members().iter().copied().collect();
+        for channel in global {
+            if self.leaf_group_bits(channel) == 0 {
                 self.set_leaf_bit(channel, crate::groups::FREE_FADER_BIT, true, None);
             }
         }
@@ -4833,28 +4896,8 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // hide state and layout masks are live host layout state, not
         // snapshot content.  Preserve the current fields across the
         // load so a recall never changes the served hide state.
-        let hide_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
-            self.state
-                .channels
-                .iter()
-                .filter_map(|(id, channel)| {
-                    channel
-                        .fields
-                        .get(&FieldId::HideState)
-                        .map(|v| (*id, v.clone()))
-                })
-                .collect();
-        let mask_now: Vec<(crate::mixer_model::ChannelId, crate::mixer_model::FieldValue)> =
-            self.state
-                .channels
-                .iter()
-                .filter_map(|(id, channel)| {
-                    channel
-                        .fields
-                        .get(&FieldId::Reserved1)
-                        .map(|v| (*id, v.clone()))
-                })
-                .collect();
+        const LAYOUT_FIELDS: [FieldId; 2] = [FieldId::HideState, FieldId::Reserved1];
+        let layout_now = carried_channel_fields(&self.state, &LAYOUT_FIELDS);
         // LoadRecPlaywSnap defaults off in the RME host: a recall does
         // not change RecordEnable/PlayChannel on input and output
         // channels (playback channels apply unconditionally).  TCS
@@ -4907,25 +4950,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         match self.load_live_state(&bytes) {
             Ok(_) => {
                 for channel in self.state.channels.values_mut() {
-                    channel.fields.remove(&FieldId::HideState);
-                    channel.fields.remove(&FieldId::Reserved1);
+                    for field in &LAYOUT_FIELDS {
+                        channel.fields.remove(field);
+                    }
                 }
-                for (id, value) in hide_now {
-                    self.state
-                        .channels
-                        .entry(id)
-                        .or_default()
-                        .fields
-                        .insert(FieldId::HideState, value);
-                }
-                for (id, value) in mask_now {
-                    self.state
-                        .channels
-                        .entry(id)
-                        .or_default()
-                        .fields
-                        .insert(FieldId::Reserved1, value);
-                }
+                restore_carried_channel_fields(&mut self.state, layout_now);
                 for channel in self.state.channels.values_mut() {
                     channel.fields.remove(&FieldId::Label);
                 }
@@ -8634,21 +8663,10 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         let profile = mixer_profile::for_device(self.device.as_device());
         let mut mixer = mixer_projection::project(self.device.as_device(), profile);
         self.apply_labels_to_state(&mut mixer);
-        // Layout state is host presentation state, not a device value.  The
-        // projection cannot rebuild it, so carry the typed hide state and
-        // layout mask into the persisted document.
-        for (id, channel) in &self.state.channels {
-            for field in [FieldId::HideState, FieldId::Reserved1] {
-                if let Some(value) = channel.fields.get(&field) {
-                    mixer
-                        .channels
-                        .entry(*id)
-                        .or_default()
-                        .fields
-                        .insert(field, value.clone());
-                }
-            }
-        }
+        // Host-carried fields are not device values and the
+        // projection cannot rebuild them, so carry them into the
+        // persisted document through the one shared carry.
+        carry_channel_fields(&self.state, &HOST_CARRIED_CHANNEL_FIELDS, &mut mixer);
         for ((source, destination), cell) in &self.state.cells {
             let Source::Channel(channel) = source else {
                 continue;
@@ -9032,10 +9050,6 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         // restores it so the served matrix and the input-record comparison
         // use the same value.
         self.mirror_linked_source_cells();
-        // Membership lives on the leaves. Project the restored
-        // host memberships onto them so a document saved before
-        // leaves carried membership loads leaf-true.
-        self.refresh_all_group_projections();
         self.recompute_main_display();
         self.sync_main_cells();
         self.host_fields = host
@@ -9085,20 +9099,17 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
         }
         self.refresh_state();
         self.normalize_reference_groups(reference_groups);
-        // Layout state is host presentation state.  The device projection
-        // cannot rebuild it, so restore it after the refresh.
-        for (id, channel) in &mixer.channels {
-            for field in [FieldId::HideState, FieldId::Reserved1] {
-                if let Some(value) = channel.fields.get(&field) {
-                    self.state
-                        .channels
-                        .entry(*id)
-                        .or_default()
-                        .fields
-                        .insert(field, value.clone());
-                }
-            }
-        }
+        // Host-carried fields are not device values and the device
+        // projection cannot rebuild them, so restore the document's
+        // values after the refresh through the one shared carry.
+        carry_channel_fields(&mixer, &HOST_CARRIED_CHANNEL_FIELDS, &mut self.state);
+        // Membership lives on the leaves. Project the restored
+        // host memberships onto them so a document saved before
+        // leaves carried membership loads leaf-true. This runs
+        // after the carry above: an older document's projected
+        // zero for a carried leaf must not overwrite a repaired
+        // membership, so materialisation is the last word.
+        self.refresh_all_group_projections();
         // The typed document does not carry the Main cache as an owner.
         // Derive it from the restored primary cells, then let the model follow.
         self.recompute_main_display();
@@ -10890,9 +10901,13 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             let old = self
                 .output_number(index, FieldId::OutputFaderLevel)
                 .unwrap_or(-300.0);
-            if old <= -299.0 {
-                continue;
-            }
+            // A silent candidate still follows: it reads -300 dB
+            // from the device model (linear 0) but its leaf floor
+            // is -65 dB, the same basis the mover delta uses, so
+            // two silent members dragged together land together.
+            // Skipping silent candidates left a silent Phones pair
+            // unganged while its partner moved alone.
+            let old = old.clamp(-65.0, 6.0);
             pending_outputs.push((index, old + delta));
         }
         self.group_fanout = true;
@@ -21548,6 +21563,119 @@ mod tests {
                 + 20.0)
                 .abs()
                 < 0.01
+        );
+    }
+
+    #[test]
+    fn a_silent_output_pair_gangs_from_the_fader_floor() {
+        use totalcontrol_core::RmeDevice as _;
+
+        // The Phones pair at rest: both halves silent (device volume
+        // 0, reading -300 dB), split, and shift-clicked into the
+        // free group. Dragging one away from silence must land both
+        // together; skipping silent candidates left the partner at
+        // -300 while the mover played.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split output pair");
+        backend.device_mut().outputs_mut()[0].volume = 0.0;
+        backend.device_mut().outputs_mut()[1].volume = 0.0;
+        let id0 = mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
+        let id1 = mixer_projection::output_id(backend.device(), profile, 1).expect("output 1");
+        backend.toggle_global_fader_member(id0);
+        backend.toggle_global_fader_member(id1);
+        assert!(backend.groups.global_enabled());
+
+        backend.set_output_number(0, FieldId::OutputFaderLevel, -30.0);
+        assert!(
+            (backend
+                .output_number(1, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 30.0)
+                .abs()
+                < 0.01,
+            "silent partner follows the drag away from silence"
+        );
+        backend.set_output_number(0, FieldId::OutputFaderLevel, -28.0);
+        assert!(
+            (backend
+                .output_number(1, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 28.0)
+                .abs()
+                < 0.01,
+            "partner keeps following by the same delta"
+        );
+    }
+
+    #[test]
+    fn output_group_membership_survives_a_state_round_trip() {
+        use crate::backend::Backend as _;
+        use totalcontrol_core::RmeDevice as _;
+
+        // The snapshot projection writes the output fader property
+        // as 0; the typed leaf must ride along like the hide state,
+        // or every output membership vanishes on reload while the
+        // source bits survive.
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        let profile = mixer_profile::for_device(backend.device());
+        backend
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split output pair");
+        let id0 = mixer_projection::output_id(backend.device(), profile, 0).expect("output 0");
+        let id1 = mixer_projection::output_id(backend.device(), profile, 1).expect("output 1");
+        backend.toggle_global_fader_member(id0);
+        backend.toggle_global_fader_member(id1);
+        backend.device_mut().outputs_mut()[0].volume = 0.0;
+        backend.device_mut().outputs_mut()[1].volume = 0.0;
+        // Simulate a document saved before the snapshot carry
+        // existed: the typed leaf reads the projected zero while
+        // the host membership survives. The load must repair the
+        // leaf from the host membership, not overwrite the repair
+        // with the document's zero.
+        for id in [id0, id1] {
+            backend.state.channels.entry(id).or_default().fields.insert(
+                FieldId::OutputFaderProperty,
+                crate::mixer_model::FieldValue {
+                    value: crate::mixer_model::Value::Number(0.0),
+                    meta: crate::mixer_model::ValueMeta::new(
+                        crate::mixer_model::Authority::Host,
+                        crate::mixer_model::Sync::InSync,
+                        crate::mixer_model::Storage::Primary,
+                        crate::mixer_model::Persistence::Snapshot,
+                    ),
+                },
+            );
+        }
+
+        let typed = backend.persist_live_state();
+        let mut restored = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        restored
+            .device_mut()
+            .set_output_linked(0, false)
+            .expect("split output pair");
+        restored.load_live_state(&typed).expect("typed load");
+        assert!(
+            restored.output_leaf_mask(0) & crate::groups::FREE_FADER_BIT != 0,
+            "output 0 leaf carries the free bit after reload"
+        );
+        assert!(
+            restored.output_leaf_mask(1) & crate::groups::FREE_FADER_BIT != 0,
+            "output 1 leaf carries the free bit after reload"
+        );
+        restored.set_output_number(0, FieldId::OutputFaderLevel, -24.0);
+        assert!(
+            (restored
+                .output_number(1, FieldId::OutputFaderLevel)
+                .unwrap_or(0.0)
+                + 24.0)
+                .abs()
+                < 0.01,
+            "the reloaded pair still gangs"
         );
     }
 

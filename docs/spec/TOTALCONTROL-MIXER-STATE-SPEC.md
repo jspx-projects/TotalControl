@@ -1152,7 +1152,11 @@ destination are skipped as candidates. Output members move their output
 fader level. The delta is the written cell's level change in dB, applied
 verbatim with no clamp at any point: a silent member at −300 lands at
 −300−Δ, a routed member can land above +6 or below −65 in the leaf, and
-the device clamp applies only at the hardware write. One exception: when
+the device clamp applies only at the hardware write. An output fader's
+leaf range is −65 to +6, so a silent output candidate is not skipped:
+its −300 device reading counts as the −65 floor, and an output mover's
+delta is read from the same floor, so two silent outputs dragged
+together land together. One exception: when
 the written cell rises by more than 130 dB and the member's old level is
 above −130, the member lands at `old − (−65 − written_new)` instead of
 `old + Δ`. Enabling a stored fader group re-applies each member cell's
