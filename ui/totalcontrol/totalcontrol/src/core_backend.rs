@@ -10962,18 +10962,32 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     if !Self::fader_follows(moved_mask, candidate, enabled_stored, free_allowed) {
                         continue;
                     }
-                    let old = self.cell(block, index, target).level;
+                    // The candidate leaf is the stored leaf: a
+                    // linked pair stores under its base member at
+                    // every destination, so an odd member at a split
+                    // destination reads the base cell, never its own
+                    // hidden cell (the store never updates that one;
+                    // a pending write addressed to it lands on the
+                    // base cell with this value).
+                    let basis_index = if self.source_linked(block, index) {
+                        index & !1
+                    } else {
+                        index
+                    };
+                    let old = self.cell(block, basis_index, target).level;
                     // The fan-out delta moves every member cell,
                     // silent ones included.  A routed member
                     // (old > -130) with a large positive delta takes
-                    // the reference exception: subtract
-                    // (-65 - written_new) from the plain delta move.
+                    // the reference exception (cell_followup
+                    // 14001bf10): the new level is
+                    // `old - (-65 - written_new)`, with no delta term
+                    // — the silent mover's basis floors at -65.
                     let mut new_level = old + delta;
                     // The reference exception applies only to a direct
                     // cell write (followup flag 0); the Main-loop
                     // writes carry flag 1 and take the plain delta.
                     if dest != 0 && old > -130.0 && delta > 130.0 {
-                        new_level -= -65.0 - written_new;
+                        new_level = old - (-65.0 - written_new);
                     }
                     pending_cells.push((block, index, target, new_level));
                 }
@@ -11522,7 +11536,15 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         // A hardware send writes only its own cell.  The Main display
         // moves only on a Main cell write or on a reset.
         let fader_old = if field == 0 {
-            Some(self.cell(source_block, source, dest).level)
+            // The delta basis reads the leaf the store below writes.
+            // A linked pair stores under its base member at every
+            // destination (`store_sources`); at a split destination
+            // the addressed odd member's own cell is hidden state the
+            // store never updates, so reading it would replay the
+            // same stale basis on every drag tick and accumulate the
+            // full offset into every group follower each time.
+            let basis_source = if linked { source & !1 } else { source };
+            Some(self.cell(source_block, basis_source, dest).level)
         } else {
             None
         };
@@ -21891,6 +21913,149 @@ mod tests {
             value_f32(&records[&[0x32, 0x00, 0x00, 0x50]]),
             4.0,
             "an input cell property changed the current submix"
+        );
+    }
+
+    #[test]
+    fn a_split_destination_pair_drag_gangs_by_the_tick_delta_only() {
+        // Desk shape: AN4 (source 3, mono-odd, pair split) and the
+        // linked AN9/10 pair (sources 8/9) share Fader Group 2.
+        // The pair's strip at the split Phones destination writes
+        // both side cells per drag tick. The store holds a linked
+        // pair under its base member at every destination, so the
+        // odd member's own split-destination cells are hidden state
+        // the store never updates (-300 / -36.31 below). The fan-out
+        // delta basis and every candidate read must use the stored
+        // base leaf: reading the hidden leaf replayed the stale
+        // basis each tick and accumulated the offset into AN4.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        fn desk_backend() -> CoreBackend<MockDevice> {
+            let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+            backend
+                .device_mut()
+                .set_input_pair_linked(1, false)
+                .expect("split AN3/4");
+            backend
+                .device_mut()
+                .set_input_pair_linked(4, true)
+                .expect("link AN9/10");
+            // Split every output pair: the display order remaps
+            // pairs, and the desk Phones pair (wire dest 8/9) is split.
+            for pair in 0..backend.device().output_pair_count() {
+                backend
+                    .device_mut()
+                    .set_output_linked(pair, false)
+                    .expect("split output pair");
+            }
+            let bit = crate::groups::fader_group_bit(1) as f32;
+            for dest in 2..20usize {
+                let right_row = (dest - 2) % 2 == 1;
+                backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, dest, -20.0, 0.0, bit);
+                backend.set_cell(
+                    serialize::BLOCK_SOURCE_INPUT,
+                    8,
+                    dest,
+                    if right_row { -285.48065 } else { -20.0 },
+                    0.0,
+                    bit,
+                );
+                backend.set_cell(
+                    serialize::BLOCK_SOURCE_INPUT,
+                    9,
+                    dest,
+                    if right_row { -285.48065 } else { -20.0 },
+                    0.0,
+                    bit,
+                );
+            }
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 8, -40.0, -1.0, bit);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 9, -40.0, 0.0, bit);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 9, 8, -300.0, -1.0, bit);
+            backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 9, 9, -36.31357, 0.0, bit);
+            backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+            backend
+        }
+
+        // Both side cells per tick (the strip write for a linked
+        // pair at a split destination): the first side write's
+        // fan-out already carries the partner side cell, so the
+        // second side write's delta is zero and the pair move
+        // applies once per tick — AN4 gains one +0.5 step per tick.
+        let mut backend = desk_backend();
+        for t in 0..20 {
+            let n = -40.0 + 0.5 * t as f32;
+            backend.apply(&[
+                (cell_key(8, 8, 0, 0), f32_value(n)),
+                (cell_key(9, 9, 0, 0), f32_value(n)),
+            ]);
+        }
+        assert_eq!(
+            backend.cell(0, 3, 2).level,
+            -10.5,
+            "AN4 follows the pair drag by the tick deltas only"
+        );
+        assert_eq!(backend.cell(0, 8, 9).level, -30.5);
+
+        // One side cell per tick (a matrix crosspoint drag): the
+        // right cell reads its stored base leaf, not the hidden
+        // odd cell, so the basis advances with the drag.
+        let mut backend = desk_backend();
+        for t in 0..20 {
+            let n = -40.0 + 0.5 * t as f32;
+            backend.apply(&[(cell_key(9, 9, 0, 0), f32_value(n))]);
+        }
+        assert_eq!(backend.cell(0, 3, 2).level, -10.5);
+        assert_eq!(backend.cell(0, 8, 8).level, -30.5);
+
+        let mut backend = desk_backend();
+        for t in 0..20 {
+            let n = -40.0 + 0.5 * t as f32;
+            backend.apply(&[(cell_key(8, 8, 0, 0), f32_value(n))]);
+        }
+        assert_eq!(backend.cell(0, 3, 2).level, -10.5);
+        assert_eq!(
+            backend.cell(0, 8, 8).level,
+            -30.5,
+            "the mover cell keeps the written value, not a hidden-cell pending write"
+        );
+        assert_eq!(backend.cell(0, 8, 9).level, -30.5);
+    }
+
+    #[test]
+    fn a_rise_from_silence_floors_the_follower_basis_at_minus_65() {
+        // cell_followup exception: a routed follower (old > -130)
+        // on a direct write whose mover rises by more than 130
+        // lands at old - (-65 - written_new), with no delta term.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        backend
+            .device_mut()
+            .set_input_pair_linked(4, true)
+            .expect("link AN9/10");
+        backend
+            .device_mut()
+            .set_output_linked(3, false)
+            .expect("split Phones pair");
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 8, 8, -300.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+
+        backend.apply(&[(cell_key(8, 8, 0, 0), f32_value(-40.0))]);
+        assert_eq!(
+            backend.cell(0, 3, 2).level,
+            5.0,
+            "the follower basis floors at -65: -20 - (-65 - -40)"
         );
     }
 
