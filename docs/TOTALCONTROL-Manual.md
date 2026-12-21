@@ -2397,7 +2397,7 @@ Create a starting document with the layout preview:
 
 ```sh
 cd ui/totalcontrol
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --example ~/.config/totalcontrol/gui-layout.json
 ```
 

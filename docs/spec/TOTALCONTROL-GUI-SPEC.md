@@ -1220,15 +1220,15 @@ place to change and what follows from it:
 | per-device layout overrides | the `devices` section of `gui-layout.json` | the device template rules in this section |
 | a new element kind or placement | `ElementKind` and `ElementPlacement`, and `Grid::placement` | the schema enumerations, the template specification, the preview draw arm |
 | a visual state such as hover, active or an open panel | the strip widgets, and `draw_card` in the preview | this section |
-| the hand-drawn preview annotations | `totalcontrol-layout/src/bin/channel-preview.rs` | — |
+| the hand-drawn preview annotations | `totalcontrol-gui/src/bin/channel-preview.rs` | — |
 
 After changing values:
 
 ```sh
 cd ui/totalcontrol
 cargo test -p totalcontrol-layout
-cargo run -p totalcontrol-layout --bin channel-preview -- /tmp/layout.svg 2
-cargo run -p totalcontrol-layout --bin channel-preview -- --example /tmp/gui-layout.json
+cargo run -p totalcontrol-gui --bin channel-preview -- /tmp/layout.svg 2
+cargo run -p totalcontrol-gui --bin channel-preview -- --example /tmp/gui-layout.json
 python3 ../../scripts/check-docs.py
 ```
 
@@ -1258,9 +1258,13 @@ runtime, so a difference in geometry or composition is a defect.
 | element presence, placement and states | text metrics: the SVG baseline differs from the widget's box centring |
 | tab and minimize faces, B2 bar | meter animation, peak hold, motion, hover timing |
 | the semantic colours | slideout panel bodies: a labelled placeholder |
-| each bar's meter well, colour zones and the level labels behind them | sample names, readouts and levels |
+| each bar's meter well, colour zones and the level labels behind them | readouts and levels |
 
-The preview reads no runtime state: names, readouts and levels are samples.
+The preview reads no runtime state. Its sample names are factory names
+reused from the UCX profile in `totalcontrol-core`, one representative
+channel per template. The template sheet lays cards out as a mixer row:
+neighbouring cards stand `geometry.strip_gap` apart, and the footer
+states the gap and the content inset (`geometry.content_x`) it rendered.
 Its scale range is `0.75..3.0`.
 The runtime range is `0.375..3.0`.
 Approve structure in the preview and pixels in the window.

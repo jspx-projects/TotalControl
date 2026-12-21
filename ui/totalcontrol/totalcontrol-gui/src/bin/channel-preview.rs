@@ -1,12 +1,19 @@
 //! Render the standard channel templates to an SVG sheet.
 //!
 //! ```text
-//! cargo run -p totalcontrol-layout --bin channel-preview -- out.svg [scale]
+//! cargo run -p totalcontrol-gui --bin channel-preview -- out.svg [scale]
 //! ```
+//!
+//! The sheet lays the templates out as mixer rows: the gutter between
+//! cards is `geometry.strip_gap` from the layout document. Sample
+//! channel names are the UCX factory names from the device profile in
+//! `totalcontrol-core` (`profiles::ucx::CHANNELS`), reused directly —
+//! never copied into this tool.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use totalcontrol_core::profiles::ucx::CHANNELS;
 use totalcontrol_layout::{
     Action, ChannelKind, ChannelSide, ColorScheme, ElementKind, ElementPlacement, GuiLayoutConfig,
     LayoutTemplate, Panel, Rect, StripLayout, TemplateId, VisualTokens, MONO_BAR_RATIO, VU_LABELS,
@@ -148,7 +155,9 @@ fn sheet(scale: f32, config: &GuiLayoutConfig) -> String {
     let templates = &config.templates;
     let card_w = config.geometry.strip_w * scale;
     let card_h = config.geometry.strip_h * scale;
-    let gutter = 24.0 * scale;
+    // The sheet is a mixer row: templates stand `geometry.strip_gap`
+    // apart, like strips in the window.
+    let gutter = config.geometry.strip_gap * scale;
     let header = 48.0 * scale;
     let footer = 24.0 * scale;
     let margin = 20.0 * scale;
@@ -192,11 +201,13 @@ fn sheet(scale: f32, config: &GuiLayoutConfig) -> String {
     let footer_y = margin + header + card_h + 16.0 * scale;
     let _ = write!(
         svg,
-        r#"<text x="{x:.1}" y="{y:.1}" fill="{color}" font-family="sans-serif" font-size="{size:.1}">Geometry from totalcontrol-layout; colours from the semantic preview scheme. Dynamic states and slideouts are not shown.</text>"#,
+        r#"<text x="{x:.1}" y="{y:.1}" fill="{color}" font-family="sans-serif" font-size="{size:.1}">Geometry from totalcontrol-layout (strip_gap {gap}, content_x {cx}); cards stand one strip_gap apart. Channel names are the UCX factory names from totalcontrol-core. Colours from the semantic preview scheme. Dynamic states and slideouts are not shown.</text>"#,
         x = margin,
         y = footer_y,
         color = colors.text.secondary,
         size = 8.0 * scale,
+        gap = config.geometry.strip_gap,
+        cx = config.geometry.content_x,
     );
     let _ = write!(svg, "</svg>");
     svg
@@ -219,7 +230,7 @@ fn focus_sheet(
     let header = 56.0 * scale;
     let gap = 16.0 * scale;
     let panel = (state == PreviewState::Open).then_some(PANEL_PREVIEW_W * scale);
-    let footer = "Hover, active and open states use the semantic colours. Panel bodies and slideout geometry are not part of the layout document.";
+    let footer = "Hover, active and open states use the semantic colours. The channel name is a UCX factory name from totalcontrol-core. Panel bodies and slideout geometry are not part of the layout document.";
     let title = format!("{} — {}", template.id.label(), state.label());
     let width = (margin * 2.0 + layout.card.width + panel.map_or(0.0, |width| width + gap))
         .max(margin * 2.0 + title.chars().count() as f32 * 15.0 * scale * 0.55)
@@ -371,7 +382,7 @@ fn draw_card(
             ElementKind::Name => draw_text(
                 svg,
                 rect,
-                sample_name(template.id),
+                &sample_name(template.id),
                 &c.text.primary,
                 v.name_size * scale,
             ),
@@ -797,10 +808,12 @@ fn draw_submix(svg: &mut String, bar: Rect, c: &ColorScheme, v: &VisualTokens, s
         &c.surface.border,
         4.0 * scale,
     );
+    // The sample bus is the UCX's first hardware output pair.
+    let first_out = CHANNELS.outputs[0];
     draw_text(
         svg,
         bar,
-        "Phones 7/8",
+        &pair_label(first_out.left, first_out.right),
         &c.text.secondary,
         v.readout_size * scale,
     );
@@ -814,20 +827,59 @@ fn draw_submix(svg: &mut String, bar: Rect, c: &ColorScheme, v: &VisualTokens, s
     );
 }
 
-fn sample_name(id: TemplateId) -> &'static str {
+/// The sample name for a template: a representative UCX channel's
+/// factory name from the device profile — never a string copied into
+/// this tool. The control-room templates keep the GUI's own `MAIN`
+/// section label; it names no channel.
+fn sample_name(id: TemplateId) -> String {
+    let input = |index: usize| CHANNELS.inputs[index].name;
+    let input_pair = |index: usize| {
+        pair_label(
+            CHANNELS.inputs[index].name,
+            CHANNELS.inputs[index + 1].name,
+        )
+    };
+    let playback_pair = |index: usize| {
+        let pair = CHANNELS.playback_pairs[index];
+        pair_label(pair.left, pair.right)
+    };
+    let output_pair = |index: usize| {
+        let pair = CHANNELS.outputs[index];
+        pair_label(pair.left, pair.right)
+    };
     match id {
-        TemplateId::InputMono => "AN1",
-        TemplateId::InputStereo => "AN1/2",
-        TemplateId::InputMonoNoFx => "AN3",
-        TemplateId::InputStereoNoFx => "AN3/4",
-        TemplateId::PlaybackStereo => "SW1/2",
-        TemplateId::PlaybackStereoNoFx => "SW3/4",
-        TemplateId::OutputStereo => "OUT1/2",
-        TemplateId::OutputStereoNoFx => "OUT5/6",
-        TemplateId::OutputMono => "OUT3",
-        TemplateId::OutputMonoNoFx => "OUT7",
-        TemplateId::ControlRoom => "MAIN",
-        TemplateId::ControlRoomNoFx => "MAIN",
+        TemplateId::InputMono => input(0).to_string(),
+        TemplateId::InputStereo => input_pair(0),
+        TemplateId::InputMonoNoFx => input(2).to_string(),
+        TemplateId::InputStereoNoFx => input_pair(2),
+        TemplateId::PlaybackStereo => playback_pair(0),
+        TemplateId::PlaybackStereoNoFx => playback_pair(1),
+        TemplateId::OutputStereo => output_pair(0),
+        TemplateId::OutputStereoNoFx => output_pair(1),
+        TemplateId::OutputMono => CHANNELS.outputs[0].left.to_string(),
+        TemplateId::OutputMonoNoFx => CHANNELS.outputs[1].left.to_string(),
+        TemplateId::ControlRoom | TemplateId::ControlRoomNoFx => "MAIN".to_string(),
+    }
+}
+
+/// Join a stereo pair's factory names the way the runtime labels a
+/// linked strip (`app::pair_bus_label`): identical names once, an
+/// `… L`/`… R` pair by its stem, otherwise left name plus the right
+/// channel's number.
+fn pair_label(left: &str, right: &str) -> String {
+    if left == right {
+        return left.to_string();
+    }
+    if let Some(prefix) = left.strip_suffix(" L") {
+        if right == format!("{prefix} R") {
+            return prefix.to_string();
+        }
+    }
+    let right_num: String = right.chars().skip_while(|c| !c.is_ascii_digit()).collect();
+    if right_num.is_empty() {
+        format!("{left}/{right}")
+    } else {
+        format!("{left}/{right_num}")
     }
 }
 

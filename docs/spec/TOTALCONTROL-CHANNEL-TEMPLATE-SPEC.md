@@ -168,7 +168,7 @@ The preview renders the sheet:
 
 ```sh
 cd ui/totalcontrol
-cargo run -p totalcontrol-layout --bin channel-preview -- preview.svg 2
+cargo run -p totalcontrol-gui --bin channel-preview -- preview.svg 2
 ```
 
 The second argument is the zoom.  The SVG can be converted to PNG with
@@ -420,7 +420,7 @@ A candidate file is rendered without rebuilding:
 
 ```sh
 cd ui/totalcontrol
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --config ~/.config/totalcontrol/gui-layout.json \
     /tmp/my-layout.svg 2
 ```
@@ -430,11 +430,16 @@ The second positional argument is the zoom, clamped to `0.75..3.0`.
 its element state (`rest`, `hover`, `open` or `active`), and `--device <model>`
 renders the document with that model's override applied.
 
+The sheet is laid out as a mixer row: neighbouring cards stand
+`geometry.strip_gap` apart. Sample channel names are factory names
+reused from the UCX profile in `totalcontrol-core`, one representative
+channel per template; no name string is copied into the previewer.
+
 `--example` writes a complete starting document and the matching schema
 beside it:
 
 ```sh
-cargo run -p totalcontrol-layout --bin channel-preview -- \
+cargo run -p totalcontrol-gui --bin channel-preview -- \
     --example /tmp/gui-layout.json
 ```
 
