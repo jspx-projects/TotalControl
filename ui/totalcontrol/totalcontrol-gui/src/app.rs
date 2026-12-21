@@ -474,6 +474,9 @@ impl RmeDevice for DeviceHandle {
     fn output_display_order(&self) -> Vec<usize> {
         delegate!(self, output_display_order)
     }
+    fn factory_main_out_channel(&self) -> f32 {
+        delegate!(self, factory_main_out_channel)
+    }
     fn matrix_uses_display_order(&self) -> bool {
         delegate!(self, matrix_uses_display_order)
     }
@@ -4871,6 +4874,25 @@ fn apply_workspace(
     apply_workspace_state(state, workspace, Some(path))
 }
 
+/// Main Out always holds a pair, as in TotalMix. An adopted assignment
+/// map without Main takes the device's factory pair, so no restore or
+/// publication path leaves the Control Room without Main.
+fn ensure_main_assigned(state: &mut TotalControl) {
+    if state.assign[MAIN_DEST].is_some() || state.device.output_pair_count() == 0 {
+        return;
+    }
+    let channel = state.device.factory_main_out_channel().max(0.0);
+    let display_pair = channel.round() as usize / 2;
+    let pair = state
+        .device
+        .output_display_order()
+        .get(display_pair)
+        .copied()
+        .unwrap_or(display_pair)
+        .min(state.device.output_pair_count() - 1);
+    state.assign[MAIN_DEST] = Some(pair);
+}
+
 /// Apply the durable GUI, snapshot, group and master state of a workspace
 /// without touching the device scene.  Startup restore uses this before the
 /// device compare, so the mismatch prompt can still choose the device scene
@@ -4959,6 +4981,7 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     state.matrix_mono = workspace.view.matrix_mono;
     state.control_room = workspace.control_room.clone();
     state.assign = workspace.assign;
+    ensure_main_assigned(state);
     let cue = state.assign[CUE_DEST]
         .filter(|target| CUE_TARGETS.contains(target))
         .unwrap_or(0);
@@ -5720,6 +5743,9 @@ pub fn apply_control_room_assignments(
             }
         }
     }
+    // Main Out always holds a pair: a dropped Main takes the factory
+    // pair, so validation never leaves the Control Room without Main.
+    ensure_main_assigned(state);
     let main = state.assign.first().copied().flatten();
     if state.device.settings().main_out != main {
         state.device.set_main_out(main)?;
@@ -11115,6 +11141,10 @@ fn apply_tc_client_update(
         state.assign[4] = s.phones_3_out;
         state.assign[5] = s.phones_4_out;
         state.assign[6] = s.cue_target;
+        // The projection serves Main assigned; enforce the same law at
+        // the adoption point so a publication can never leave the
+        // Control Room without Main.
+        ensure_main_assigned(state);
         // Control Room config is served mixer state: adopt it so every
         // TC GUI holds identical config regardless of origin.
         let cr = &mut state.control_room;
@@ -28149,6 +28179,49 @@ mod tests {
     }
 
     #[test]
+    fn a_link_update_without_main_keeps_the_control_room_assigned() {
+        // The placeholder publication before the first handshake carries
+        // no Main assignment; the Control Room never shows without Main.
+        let mut state = new(true, None, None);
+        let update = crate::tc_client::TcClientUpdate {
+            scene: totalcontrol_core::Scene::new("Fireface UCX"),
+            connected: false,
+            notice: None,
+            settings: std::collections::HashMap::new(),
+            engine: None,
+            logs: Vec::new(),
+            dialog: None,
+            snapshot_names: Default::default(),
+            units: Vec::new(),
+            served: None,
+            info: None,
+            endpoint: None,
+            current_submix: None,
+            groups_fader: Default::default(),
+            groups_mute: Default::default(),
+            groups_solo: Default::default(),
+            free_group: (Vec::new(), false),
+            hidden_channels: Vec::new(),
+            layout_occupied: [false; 6],
+        };
+        apply_tc_client_update(&mut state, update);
+        assert_eq!(
+            state.assign[0],
+            Some(0),
+            "Main takes the factory pair (internal pair 0 on the UCX)"
+        );
+    }
+
+    #[test]
+    fn a_workspace_restore_without_main_keeps_the_control_room_assigned() {
+        let mut state = new(true, None, None);
+        let mut workspace = capture_workspace(&state);
+        workspace.assign = [None; 7];
+        apply_workspace_gui(&mut state, &workspace);
+        assert_eq!(state.assign[0], Some(0));
+    }
+
+    #[test]
     fn the_vertical_channel_stays_present_while_the_thumb_follows_the_metrics() {
         let mut state = new(true, None, None);
         state.view = View::Mixer;
@@ -28328,7 +28401,9 @@ mod tests {
         state.assign[3] = Some(1);
 
         apply_control_room_assignments(&mut state).unwrap();
-        assert_eq!(state.assign[0], None);
+        // Main always holds a pair: the dropped unknown Main takes the
+        // factory pair (display channel 6 = internal pair 0 on the UCX).
+        assert_eq!(state.assign[0], Some(0));
         assert_eq!(state.assign[2], Some(1));
         assert_eq!(state.assign[3], None);
     }
