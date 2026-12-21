@@ -1096,7 +1096,9 @@ height as a full strip's meter. Both meters therefore share one
 scale, and a collapsed meter can be compared with a full one at a
 glance. Each bar keeps a full strip's bar width, and a linked
 pair's bars stand a little further apart so the level lines have
-room between them. If a slideout is open on that channel, it closes first; the
+room between them. Level stripes run outward from both sides of
+the meter, the same length on a mono channel and on a linked
+pair, stopping short of the edge of the strip's content. If a slideout is open on that channel, it closes first; the
 strip narrows after the panel has slid away. The collapsed meter
 keeps the normal VU well colour: a linked pair shows two bars, a mono
 channel shows one centred bar covering the level text. A dark display face spans the bottom, so

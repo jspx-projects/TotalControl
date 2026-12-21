@@ -190,6 +190,10 @@ const BAR_GAP: f32 = 2.0;
 /// the bars; the bars themselves keep the full strip's individual
 /// width, so the collapsed column is wider by the difference.
 const COLLAPSED_BAR_GAP: f32 = 12.0;
+/// Collapsed level stripes are this fraction of the distance from
+/// the canvas edge to the meter column: shortened by 40% from
+/// reaching the content edge, starting at the bar's outer edge.
+const COLLAPSED_STRIPE_SCALE: f32 = 0.6;
 /// Width of a collapsed strip's meter column: the two full-width
 /// bars (`METER_W - BAR_GAP` in total) plus the wider gap.
 const COLLAPSED_METER_W: f32 = METER_W - BAR_GAP + COLLAPSED_BAR_GAP;
@@ -1372,6 +1376,21 @@ const RULER_TICKS: [f32; 8] = [
 ];
 const RULER_LABEL_TICKS: [f32; 6] = [-60.0, -40.0, -20.0, -10.0, -6.0, 0.0];
 
+/// Colour of one ruler tick: the +3 dB mark red, the −3 dB mark
+/// green, 0 dB bright, the rest faint. Shared by the full strip's
+/// ruler and the collapsed strip's level stripes.
+fn ruler_tick_color(db: f32) -> Color {
+    if db == METER_RED_DB {
+        theme::mred()
+    } else if db == -3.0 {
+        theme::mgreen()
+    } else if db == 0.0 {
+        Color::from_rgba8(0xff, 0xff, 0xff, 0.82)
+    } else {
+        Color::from_rgba8(0xff, 0xff, 0xff, 0.24)
+    }
+}
+
 /// `f32::clamp` panics if `lo > hi` — which a plain `min - margin, max -
 /// margin` pair can produce for a single bad frame: iced 0.14 has a layout
 /// quirk where a `Canvas` inside a horizontally-scrollable row can receive
@@ -1755,15 +1774,7 @@ fn draw_track(
         for db in RULER_TICKS {
             let value = 10f32.powf(db / 20.0);
             let y = track_value_y(r, value, range);
-            let color = if db == METER_RED_DB {
-                theme::mred()
-            } else if db == -3.0 {
-                theme::mgreen()
-            } else if db == 0.0 {
-                Color::from_rgba8(0xff, 0xff, 0xff, 0.82)
-            } else {
-                Color::from_rgba8(0xff, 0xff, 0xff, 0.24)
-            };
+            let color = ruler_tick_color(db);
             // The +3 and -3 marks are half length and right-aligned; all
             // other graduations keep the full length.
             let w = if db == METER_RED_DB || db == -3.0 {
@@ -1892,6 +1903,74 @@ fn draw_level_text(frame: &mut Frame, r: Rectangle, scale: f32) {
     }
 }
 
+/// Horizontal extents of the collapsed meter's level stripes.
+/// Every stripe starts at its bar's outer edge and runs outward
+/// by the same length: 60% of the distance from the canvas edge
+/// (the limit of the painted content, the card's side inset —
+/// the guard — staying open) to the meter column. A mono bar is
+/// centred in the column, so a stripe reaching the canvas edge
+/// would be longer on a mono channel than on a pair; deriving
+/// the length from the column keeps mono and pair stripes the
+/// same length. `r` is the centred meter column inside a canvas
+/// `canvas_w` wide; the returned rectangles carry `r`'s y and
+/// height with the stripe x-extents.
+fn level_stripe_spans(
+    r: Rectangle,
+    canvas_w: f32,
+    scale: f32,
+    second: bool,
+    bar_gap: f32,
+) -> (Rectangle, Rectangle) {
+    let (left_bar, right_bar) = meter_split(r, scale, second, bar_gap);
+    let right_edge = right_bar
+        .as_ref()
+        .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
+    let left_len = (r.x.max(0.0) * COLLAPSED_STRIPE_SCALE)
+        .min(left_bar.x.max(0.0));
+    let right_len = ((canvas_w - (r.x + r.width)).max(0.0) * COLLAPSED_STRIPE_SCALE)
+        .min((canvas_w - right_edge).max(0.0));
+    let left = Rectangle::new(
+        Point::new(left_bar.x - left_len, r.y),
+        Size::new(left_len, r.height),
+    );
+    let right = Rectangle::new(
+        Point::new(right_edge, r.y),
+        Size::new(right_len, r.height),
+    );
+    (left, right)
+}
+
+/// The collapsed strip's level stripes: one tick per ruler level on
+/// each outer side of the VU bars, from each bar's outer edge
+/// outward (see `level_stripe_spans` for the lengths). Tick
+/// colours and heights match the full strip's ruler; y positions
+/// come from the meter scale itself.
+fn draw_level_stripes(
+    frame: &mut Frame,
+    r: Rectangle,
+    canvas_w: f32,
+    scale: f32,
+    second: bool,
+    bar_gap: f32,
+) {
+    let (left, right) = level_stripe_spans(r, canvas_w, scale, second, bar_gap);
+    let line_h = (1.0 * scale).max(1.0);
+    for db in RULER_TICKS {
+        let y = meter_y(r, db);
+        let color = ruler_tick_color(db);
+        frame.fill_rectangle(
+            Point::new(left.x, y - line_h / 2.0),
+            Size::new(left.width, line_h),
+            color,
+        );
+        frame.fill_rectangle(
+            Point::new(right.x, y - line_h / 2.0),
+            Size::new(right.width, line_h),
+            color,
+        );
+    }
+}
+
 pub fn fader<'a, Message: 'a>(fader: Fader<Message>) -> Element<'a, Message>
 where
     Message: Clone,
@@ -1996,12 +2075,14 @@ impl<Message> canvas::Program<Message> for VuMeter {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        // The collapsed column is wider than the full strip's: the
-        // canvas bounds are the column, not `METER_W`.
+        // The canvas spans the collapsed content width; the meter
+        // column sits centred in it, leaving room on both outer
+        // sides for the level stripes.
         let top = meter_top_reserve(self.scale);
+        let column_w = (COLLAPSED_METER_W * self.scale).min(bounds.width);
         let meter_rect = Rectangle::new(
-            Point::new(0.0, top),
-            Size::new(bounds.width, (bounds.height - top).max(0.0)),
+            Point::new(((bounds.width - column_w) / 2.0).max(0.0), top),
+            Size::new(column_w, (bounds.height - top).max(0.0)),
         );
         let level = if self.bus.is_some() {
             state.as_ref().map(|s| s.left).unwrap_or(self.level)
@@ -2018,6 +2099,14 @@ impl<Message> canvas::Program<Message> for VuMeter {
             self.meter_bg,
             available,
             self.meter2.map(|_| self.meter2_available),
+            COLLAPSED_BAR_GAP * self.scale,
+        );
+        draw_level_stripes(
+            &mut frame,
+            meter_rect,
+            bounds.width,
+            self.scale,
+            self.meter2.is_some(),
             COLLAPSED_BAR_GAP * self.scale,
         );
         draw_level_text(&mut frame, meter_rect, self.scale);
@@ -2065,7 +2154,11 @@ pub fn vu_meter<'a, Message: 'a>(
         meter_trim,
         meter_bg,
     })
-    .width(Length::Fixed(COLLAPSED_METER_W * scale))
+    // Fill: the canvas spans the collapsed content width so the
+    // level stripes can run from the bars to the content edges;
+    // the meter column itself is centred inside (see
+    // `VuMeter::draw`).
+    .width(Length::Fill)
     .height(Length::Fixed(height))
     .into()
 }
@@ -2454,6 +2547,66 @@ mod tests {
         let (mono, _) = meter_split(collapsed_r, 1.0, false, COLLAPSED_BAR_GAP);
         assert!((mono.width - full_mono.width).abs() < f32::EPSILON);
         assert!((mono.center_x() - collapsed_r.center_x()).abs() < 0.01);
+    }
+
+    #[test]
+    fn collapsed_level_stripes_run_from_bar_edges_to_canvas_edges() {
+        // Canvas = collapsed content width (38 at scale 1); the
+        // 23-wide column is centred, leaving 7.5 px to each canvas
+        // edge. Stripes start at the outer bar edges and are
+        // shortened by 40% from reaching the canvas edge: 4.5 px
+        // on both sides, for a pair and for a mono bar alike (the
+        // guard outside the canvas stays open).
+        let canvas_w = 38.0;
+        let column_x = (canvas_w - COLLAPSED_METER_W) / 2.0;
+        let r = Rectangle::new(
+            Point::new(column_x, 10.0),
+            Size::new(COLLAPSED_METER_W, 205.0),
+        );
+        let (pair_left, pair_right) =
+            level_stripe_spans(r, canvas_w, 1.0, true, COLLAPSED_BAR_GAP);
+        let expect_len = column_x * COLLAPSED_STRIPE_SCALE;
+        assert!((pair_left.width - expect_len).abs() < f32::EPSILON);
+        assert!((pair_right.width - expect_len).abs() < f32::EPSILON);
+        assert!(pair_left.x > 0.0, "pair left stripe stops short of the edge");
+        assert!(
+            pair_right.x + pair_right.width < canvas_w,
+            "pair right stripe stops short of the edge"
+        );
+        for second in [true, false] {
+            let (left, right_s) =
+                level_stripe_spans(r, canvas_w, 1.0, second, COLLAPSED_BAR_GAP);
+            let (left_bar, right_bar) =
+                meter_split(r, 1.0, second, COLLAPSED_BAR_GAP);
+            let right_edge = right_bar
+        .as_ref()
+        .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
+            assert!(
+                (left.x + left.width - left_bar.x).abs() < f32::EPSILON,
+                "left stripe ends at the left bar"
+            );
+            assert!(
+                (right_s.x - right_edge).abs() < f32::EPSILON,
+                "right stripe starts at the right bar"
+            );
+            assert!(
+                (left.width - pair_left.width).abs() < f32::EPSILON,
+                "mono and pair left stripes have the same length"
+            );
+            assert!(
+                (right_s.width - pair_right.width).abs() < f32::EPSILON,
+                "mono and pair right stripes have the same length"
+            );
+            assert!(left.width > 0.0 && right_s.width > 0.0);
+            assert!(left.x >= 0.0 && right_s.x + right_s.width <= canvas_w);
+        }
+        // Pair stripes are symmetric.
+        assert!((pair_left.width - pair_right.width).abs() < f32::EPSILON);
+        // Every ruler level lands inside the meter height.
+        for db in RULER_TICKS {
+            let y = meter_y(r, db);
+            assert!(y >= r.y && y <= r.y + r.height, "{db} dB tick at {y}");
+        }
     }
 
     #[test]
