@@ -952,12 +952,16 @@ TotalControl is open, make the window smaller first; closing it to the tray
 stops the drawing entirely (see
 [16. Running in the background](#16-running-in-the-background)).
 
-The mixer always fills the window height.
-Dragging the window taller or shorter rescales the strips to match, in
-both the two-row and three-row layouts.
+When unzoomed, the mixer fills the window height.
+Dragging a window edge rescales the strips live, up and down, in both
+the two-row and three-row layouts.
+Ctrl+wheel over the mixer zooms the content in steps.
+Zoomed content keeps its size when the window is resized smaller; the
+page scrolls instead.
+Growing the window until it fits the zoomed content absorbs the zoom:
+from then on the content follows the window size again.
+Zooming out stops at the fit size of the current window.
 There is no separate zoom control.
-Ctrl+wheel over the mixer zooms in from the fit size; zooming out
-stops at the fit size.
 Ctrl+wheel over the right sidebar zooms the sidebar alone, in finer
 steps.
 The sidebar width is fixed and cannot be dragged wider or narrower.

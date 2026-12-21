@@ -915,25 +915,34 @@ the card edge.  The collapsed strip is a separate narrow layout.
 
 Every dimension, font size and gap is multiplied by the UI scale;
 the aspect ratio is invariant.
-The UI scale is derived from the window height and the row mode.
-The derived scale makes the mixer rows fill the available vertical
-space exactly.
-The derivation is clamped to `0.375..3.0`.
+The fit scale is derived from the window height and the row mode.
+The fit scale makes the mixer rows fill the available vertical space
+exactly.
+The fit scale is clamped to `0.375..3.0`.
 Below the clamped minimum the mixer page scrolls vertically.
 There is no manual zoom control.
-Ctrl+wheel multiplies the derived scale by a factor of at least 1.
-Zooming out by Ctrl+wheel stops at the derived scale.
+Ctrl+wheel over the mixer steps the content scale by a factor of 1.05.
+Ctrl+wheel zoom sets the zoom floor: an absolute content scale,
+clamped to `0.375..3.0`.
+The UI scale is the larger of the fit scale and the zoom floor.
+An unzoomed mixer has no zoom floor.
+The fit scale then follows every window resize live, up and down.
+A resize never shrinks content below the zoom floor.
+The page scrolls while the window is smaller than the content.
+When a growing window's fit scale reaches the zoom floor, the zoom is
+absorbed: the floor clears and the content follows the fit scale.
+No empty vertical space is visible at any window size.
+Zooming out by Ctrl+wheel stops at the fit scale of the current window.
 The Ctrl state is read from the X server keymap when one answers.
 Wheel zoom therefore also works while the window is unfocused.
-The vertical fill therefore holds at every window size, and a
-zoomed-in mixer scrolls instead of overflowing silently.
+A zoomed-in mixer scrolls instead of overflowing silently.
 The right sidebar draws at its own scale.
 Only Ctrl+wheel over the sidebar changes the sidebar scale.
 A window resize never changes the sidebar scale.
 The sidebar width is fixed at 170 logical pixels times its scale.
 It has no resize drag.
 The workspace, Options and Assign popup menus draw at the fit
-scale without any Ctrl+wheel factor.
+scale without the zoom floor.
 Wheel over a fader track, a knob, the pitch slider, a matrix cell
 or an EQ handle adjusts that control.
 Wheel over the strip dB readout adjusts nothing.

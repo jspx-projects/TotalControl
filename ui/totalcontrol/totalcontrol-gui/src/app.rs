@@ -2310,8 +2310,8 @@ pub enum Message {
     ConfirmGeometry(Option<(f32, f32)>, u8),
     /// The compositor's answer to `ConfirmGeometry`: the live logical size.
     GeometryFetched(iced::Size, Option<(f32, f32)>, u8),
-    /// Ctrl+wheel over the window: zoom in from the fit size. Zooming
-    /// out stops at the fit size (`zoom_factor` floor 1).
+    /// Ctrl+wheel over the window: zoom the mixer content in steps.
+    /// Zooming out stops at the fit size of the current window.
     WheelZoom(f32),
     /// The window moved to a new logical position.
     WindowMoved(i32, i32),
@@ -3024,15 +3024,16 @@ pub struct TotalControl {
     /// away, then starts the width tween.
     pending_collapse: Option<Vec<ChannelId>>,
     /// UI scale for every view — every text size and widget dimension
-    /// is multiplied by this. Derived from the window height and the
-    /// mixer row mode (`mixer_fit_scale`) so the mixer fills the
-    /// available vertical space, times `zoom_factor`.
+    /// is multiplied by this. The larger of the fit scale (window height
+    /// and row mode, `mixer_fit_scale`) and the zoom floor, so the mixer
+    /// fills the available vertical space whenever fit is the larger.
     /// `SCALE_DEFAULT` is the value before the first window-size event.
     pub ui_scale: f32,
-    /// Ctrl+wheel zoom-in factor over the derived scale. At least 1:
-    /// zooming out stops at the fit size, so the vertical fill holds.
-    /// Reset to 1 on every window-size event and row-mode change.
-    pub zoom_factor: f32,
+    /// The absolute scale floor set by Ctrl+wheel zoom; 0 means no zoom.
+    /// The UI scale is `max(fit, zoom_floor)`. A resize never shrinks
+    /// zoomed content. When a growing window's fit scale reaches the
+    /// floor, the zoom is absorbed and the floor clears.
+    pub zoom_floor: f32,
     /// F11 state: the window is currently fullscreen. Kept in sync with
     /// `Message::ToggleFullscreen`; the WM can still change the mode on
     /// its own, in which case this only affects the next F11 toggle.
@@ -4002,7 +4003,7 @@ fn new_with_device_handle(
         pending_flyout: None,
         pending_collapse: None,
         ui_scale: theme::SCALE_DEFAULT,
-        zoom_factor: 1.0,
+        zoom_floor: 0.0,
         fullscreen: false,
         // Matches `window::Settings::size` in main.rs — updated for real
         // as soon as the first `Opened`/`Resized` event arrives.
@@ -4973,7 +4974,7 @@ fn apply_workspace_gui(state: &mut TotalControl, workspace: &Workspace) {
     // covers the frames before the first window-size event.
     if let Some((_, h)) = state.window_size {
         if h > 0.0 {
-            state.zoom_factor = 1.0;
+            state.zoom_floor = 0.0;
             state.ui_scale = mixer_fit_scale(h, state.row_mode);
         }
     }
@@ -12722,10 +12723,9 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
         }
         Message::WheelZoom(y) => {
             // Only zoom on Ctrl+wheel; plain wheel keeps scrolling the
-            // hovered scrollable (which iced handles on its own). The
-            // factor floors at 1, so zooming out stops at the fit size
-            // and the vertical fill holds; zooming in grows the content
-            // past the window and the page scrolls.
+            // hovered scrollable (which iced handles on its own). Zooming
+            // out stops at the fit size of the current window; zooming in
+            // grows the content past the window and the page scrolls.
             let tracked_ctrl = state.modifiers.contains(keyboard::Modifiers::CTRL);
             let x11_ctrl = x11_ctrl_down();
             if log_wheel() {
@@ -12743,10 +12743,10 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             // immediately to the left of the panel.  Only the user's own
             // ToggleSidebar may collapse it.
             state.window_size = Some((w, h));
-            if h > 0.0 {
-                state.zoom_factor = 1.0;
-                state.ui_scale = mixer_fit_scale(h, state.row_mode);
-            }
+            // The max law applies live during the drag: unzoomed content
+            // follows the window height, zoomed content keeps its size
+            // until a growing window absorbs the zoom.
+            refresh_mixer_scale(state);
             return update(state, Message::WindowResized(w));
         }
         Message::WindowMoved(x, y) => state.window_position = Some((x, y)),
@@ -14957,7 +14957,7 @@ pub fn update(state: &mut TotalControl, message: Message) -> Task<Message> {
             state.row_mode = mode;
             if let Some((_, h)) = state.window_size {
                 if h > 0.0 {
-                    state.zoom_factor = 1.0;
+                    state.zoom_floor = 0.0;
                     state.ui_scale = mixer_fit_scale(h, mode);
                 }
             }
@@ -22036,10 +22036,10 @@ pub(crate) fn sidebar_scale(state: &TotalControl) -> f32 {
     state.sidebar_zoom
 }
 
-/// The scale menus draw at: the fit scale without any Ctrl+wheel
-/// factor. Menus neither grow nor shrink with wheel zoom; they still
-/// follow the window-fit scale. A user font setting replaces this
-/// derivation later.
+/// The scale menus draw at: the fit scale without the zoom floor.
+/// Menus neither grow nor shrink with wheel zoom; they still follow
+/// the window-fit scale. A user font setting replaces this derivation
+/// later.
 pub(crate) fn menu_scale(state: &TotalControl) -> f32 {
     match state.window_size {
         Some((_, h)) if h > 0.0 => mixer_fit_scale(h, state.row_mode),
@@ -22104,11 +22104,29 @@ fn x11_ctrl_down() -> bool {
     false
 }
 
+/// The mixer UI scale is the larger of the fit scale and the zoom floor.
+/// The fit scale fills the window height, so an unzoomed mixer follows
+/// every resize live. Zoomed content keeps its absolute size while the
+/// window is smaller than the content. When a growing window's fit scale
+/// reaches the floor, the zoom is absorbed: the floor clears and the
+/// content follows the fit scale again. No empty vertical space shows at
+/// any window size.
+fn refresh_mixer_scale(state: &mut TotalControl) {
+    if let Some((_, h)) = state.window_size {
+        if h > 0.0 {
+            let fit = mixer_fit_scale(h, state.row_mode);
+            if state.zoom_floor > 0.0 && fit >= state.zoom_floor {
+                state.zoom_floor = 0.0;
+            }
+            state.ui_scale = fit.max(state.zoom_floor);
+        }
+    }
+}
+
 /// One Ctrl+wheel step, with the Ctrl state passed in explicitly so
 /// tests do not depend on the physical keyboard. Over the sidebar it
-/// zooms the sidebar only; elsewhere it zooms the mixer from its fit
-/// size. The mixer factor floors at 1, so zooming out stops at the
-/// fit size and the vertical fill holds.
+/// zooms the sidebar only; elsewhere it steps the mixer's absolute
+/// scale. Zooming out stops at the fit scale of the current window.
 fn apply_wheel_zoom(state: &mut TotalControl, y: f32, ctrl: bool) {
     if !ctrl {
         return;
@@ -22121,18 +22139,19 @@ fn apply_wheel_zoom(state: &mut TotalControl, y: f32, ctrl: bool) {
         };
         state.sidebar_zoom = zoom.clamp(theme::SCALE_MIN, theme::SCALE_MAX);
     } else {
-        let factor = if y > 0.0 {
-            state.zoom_factor * 1.05
-        } else {
-            state.zoom_factor / 1.05
+        let step = if y > 0.0 { 1.05 } else { 1.0 / 1.05 };
+        let next = (state.ui_scale * step).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
+        let fit = match state.window_size {
+            Some((_, h)) if h > 0.0 => mixer_fit_scale(h, state.row_mode),
+            _ => next,
         };
-        state.zoom_factor = factor.clamp(1.0, 3.0);
-        if let Some((_, h)) = state.window_size {
-            if h > 0.0 {
-                let fit = mixer_fit_scale(h, state.row_mode);
-                state.ui_scale =
-                    (fit * state.zoom_factor).clamp(theme::SCALE_MIN, theme::SCALE_MAX);
-            }
+        if next <= fit {
+            // At or below fit: no zoom floor, the content fills.
+            state.zoom_floor = 0.0;
+            state.ui_scale = fit;
+        } else {
+            state.zoom_floor = next;
+            state.ui_scale = next;
         }
     }
 }
@@ -28951,16 +28970,59 @@ mod tests {
         assert!((state.ui_scale - 1.0).abs() < 1e-6);
         super::apply_wheel_zoom(&mut state, 1.0, true);
         assert!((state.ui_scale - 1.05).abs() < 1e-6, "{}", state.ui_scale);
+        assert!((state.zoom_floor - 1.05).abs() < 1e-6);
         for _ in 0..5 {
             super::apply_wheel_zoom(&mut state, -1.0, true);
         }
         assert!((state.ui_scale - 1.0).abs() < 1e-6, "out stops at fit");
-        assert_eq!(state.zoom_factor, 1.0);
-        // A resize resets the factor.
+        assert_eq!(state.zoom_floor, 0.0);
+        // A growing window absorbs the zoom once fit reaches the floor.
         super::apply_wheel_zoom(&mut state, 1.0, true);
         let _ = update(&mut state, Message::WindowSize(1600.0, 2362.0));
-        assert_eq!(state.zoom_factor, 1.0);
-        assert!((state.ui_scale - 2.0).abs() < 1e-6);
+        assert_eq!(state.zoom_floor, 0.0);
+        assert!((state.ui_scale - 2.0).abs() < 1e-6, "{}", state.ui_scale);
+        // Zooming out at fit changes nothing.
+        super::apply_wheel_zoom(&mut state, -1.0, true);
+        assert_eq!(state.zoom_floor, 0.0);
+        assert!((state.ui_scale - 2.0).abs() < 1e-6, "{}", state.ui_scale);
+    }
+
+    #[test]
+    fn resize_follows_fit_and_zoom_is_a_floor() {
+        let mut state = new(true, None, None);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
+        // Unzoomed: the fit scale follows the window live, up and down.
+        let _ = update(&mut state, Message::WindowSize(1600.0, 2362.0));
+        assert_eq!(state.zoom_floor, 0.0);
+        assert!((state.ui_scale - 2.0).abs() < 1e-6, "{}", state.ui_scale);
+        let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
+        // Zoom in past fit so the content overflows.
+        let _ = update(&mut state, Message::WindowSize(1600.0, 2362.0));
+        super::apply_wheel_zoom(&mut state, 1.0, true);
+        let zoomed = state.ui_scale;
+        assert!((zoomed - 2.1).abs() < 1e-6, "{zoomed}");
+        assert!((state.zoom_floor - zoomed).abs() < 1e-6);
+        // A width-only resize keeps the content size; only the scrollbars
+        // adjust.
+        let _ = update(&mut state, Message::WindowSize(2000.0, 2362.0));
+        assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
+        // Shrinking never scales zoomed content down.
+        let _ = update(&mut state, Message::WindowSize(2000.0, 1213.0));
+        assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
+        // Growing while fit stays below the floor keeps the content size.
+        let _ = update(&mut state, Message::WindowSize(2000.0, 2362.0));
+        assert!((state.ui_scale - zoomed).abs() < 1e-6, "{}", state.ui_scale);
+        // Growing past the floor absorbs the zoom: fit takes over and the
+        // floor clears.
+        let _ = update(&mut state, Message::WindowSize(2000.0, 2500.0));
+        assert_eq!(state.zoom_floor, 0.0);
+        let fit = super::mixer_fit_scale(2500.0, state.row_mode);
+        assert!(fit > zoomed);
+        assert!((state.ui_scale - fit).abs() < 1e-6, "{}", state.ui_scale);
+        // After absorption a shrink follows fit down again.
+        let _ = update(&mut state, Message::WindowSize(2000.0, 1213.0));
+        assert!((state.ui_scale - 1.0).abs() < 1e-6, "{}", state.ui_scale);
     }
 
     #[test]
@@ -31609,7 +31671,8 @@ mod tests {
         super::apply_wheel_zoom(&mut state, 1.0, true);
         assert!((state.sidebar_zoom - 1.05).abs() < 1e-6, "{}", state.sidebar_zoom);
         assert_eq!(state.ui_scale, 1.75, "mixer scale untouched");
-        // A window resize resets the mixer factor, never the sidebar zoom.
+        // A window resize keeps the sidebar zoom; the unzoomed mixer
+        // follows the fit scale live.
         let _ = update(&mut state, Message::WindowSize(1600.0, 1213.0));
         assert!((state.sidebar_zoom - 1.05).abs() < 1e-6);
         assert!((state.ui_scale - 1.0).abs() < 1e-6);
