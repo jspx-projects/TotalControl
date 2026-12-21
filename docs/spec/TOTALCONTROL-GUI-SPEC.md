@@ -222,8 +222,10 @@ A full strip contains:
 - the channel's active panel, when open.
 
 Every full strip has the same height. A collapsed strip uses that same
-height: the meter absorbs the space that the fader and controls no longer
-use. A Settings, EQ, Dynamics, Trim or Route panel opens beside the strip at
+height, and its rows line up with the full strip's rows: the mute button
+sits on the button row, the second button on the readout row below it,
+and the meter starts at the same y with the same height as the full
+strip's fader canvas. A Settings, EQ, Dynamics, Trim or Route panel opens beside the strip at
 that same height. The standard height is 350 px at scale 1.0.
 
 ### 1.1 Options menu
@@ -1212,7 +1214,15 @@ The collapsed strip is a separate narrow layout: rotated name, `M`, `S` or
 does not use the T/M/B grid.  Collapsed state is per-GUI presentation.  It is
 never synchronized between clients.  The face is short, spans the collapsed card
 width, and uses the normal button face shape and colour; it carries no
-control yet.  It puts the `+` button on the B1 line.  The VU element keeps
+control yet.  Its rows line up with the full strip's rows.  The `M`
+button sits on the full strip's button row, at that row's height and
+width.  The `S` or `CUE` button sits directly under it on the full
+strip's numeric-readout row, at that row's height.  The VU element
+starts at the same y as the full strip's fader canvas and has the
+same height, so both meters share one scale and can be compared
+visually.  Each individual bar keeps the full strip's bar width;
+a linked pair's bars stand further apart than in the full strip,
+leaving room for the level lines between them.  It puts the `+` button on the B1 line.  The VU element keeps
 the normal well colour: a linked pair shows two bars, a mono or split
 channel shows one centred bar covering the level text, and the labels stay
 centred in the element.

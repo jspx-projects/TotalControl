@@ -1087,10 +1087,18 @@ anything, and it does not affect the stored fader groups `1`–`4` in the
 before the `M`, and after the `S`.
 
 Every strip has the same height. A collapse button in the readout row under
-the fader folds a strip so only its channel name and meter remain, and the
-meter grows to fill the space. If a slideout is open on that channel, it
-closes first; the strip narrows after the panel has slid away. The collapsed
-meter keeps the normal VU well colour: a linked pair shows two bars, a mono
+the fader folds a strip so only its channel name and meter remain. The
+collapsed strip's rows line up with the full strip's rows: the `M`
+button sits at the same height and size as on a full strip, the `S`
+(or `CUE`) button sits directly under it where the numeric readout
+would be, and the meter starts at the same height and has the same
+height as a full strip's meter. Both meters therefore share one
+scale, and a collapsed meter can be compared with a full one at a
+glance. Each bar keeps a full strip's bar width, and a linked
+pair's bars stand a little further apart so the level lines have
+room between them. If a slideout is open on that channel, it closes first; the
+strip narrows after the panel has slid away. The collapsed meter
+keeps the normal VU well colour: a linked pair shows two bars, a mono
 channel shows one centred bar covering the level text. A dark display face spans the bottom, so
 the `+` button sits at the same height as the full strip's collapse button;
 the face is reserved for future information.

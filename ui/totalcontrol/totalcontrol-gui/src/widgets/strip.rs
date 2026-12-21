@@ -59,26 +59,105 @@ fn db_of(linear: f32) -> f32 {
         (20.0 * linear.log10()).clamp(-65.0, 6.0)
     }
 }
-/// Collapsed strips need to stand the same total height as a full strip
-/// (see `collapsed_strip`'s own doc comment) despite having far fewer
-/// rows — name/M/S/meter/expand vs. the full strip's
-/// header/pan/M-S/fader/dB/route. The meter is what absorbs the
-/// difference. Was `76.0`, re-tuned down after the name label became a
-/// tall rotated canvas (see `ROTATED_LABEL_LEN`) instead of one short
-/// text line — that canvas already eats most of the vertical slack the
-/// old flat offset existed to add. Empirically measured the same way the
-/// original number was (pixel-measuring a collapsed and an adjacent full
-/// strip side by side in a live screenshot), not derived on paper.
-/// Fixed chrome of a collapsed strip: top padding, the five row gaps, the
-/// rotated name, the mute, solo and expand rows, and the unused bottom slot
-/// that matches B2.  The meter absorbs the rest, so the expand button lands
-/// on B1 and the strip keeps the full strip's `STRIP_H`.
-const COLLAPSED_CHROME_H: f32 = theme::SPACE_SM
-    + SUBMIX_H
-    + theme::SPACE_HAIRLINE * 5.0
-    + ROTATED_LABEL_LEN
-    + ICON_BTN_H * 3.0;
-const COLLAPSED_METER_H: f32 = STRIP_H - COLLAPSED_CHROME_H;
+/// Geometry of a collapsed strip, derived from the same resolved
+/// `StripLayout` the full strip renders from. Rows line up with the
+/// full strip's rows at the same y:
+///
+/// - the M button sits on the full strip's button row, at its height;
+/// - the S (or CUE) button sits directly under it, on the full
+///   strip's numeric-readout row, at that row's height;
+/// - the VU element starts right below, at exactly the same y and
+///   with exactly the same height as the full strip's fader canvas,
+///   so a collapsed meter and an expanded meter read on the same
+///   scale and can be compared visually;
+/// - the expand button sits on the full strip's level-readout row.
+///
+/// The rotated name occupies the header/pan space above the M
+/// button; a spacer between the name and M absorbs whatever is left
+/// so M lands exactly on the button row.
+struct CollapsedGeometry {
+    /// Card-top padding above the rotated name: the full layout's
+    /// content y.
+    top_pad: f32,
+    /// Gap between stacked rows: the full layout's row gap.
+    gap: f32,
+    /// Height of the M button (full button row) and of the second
+    /// button (full readout row), and their shared width.
+    button_h: f32,
+    second_h: f32,
+    button_w: f32,
+    /// Height of the expand button: the full layout's level row.
+    expand_h: f32,
+    /// Filler between the rotated name and the M button so M starts
+    /// exactly on the full strip's button row.
+    spacer_h: f32,
+    /// Side padding that leaves exactly `button_w` for the buttons.
+    side_pad: f32,
+    /// The meter's y from the card top and its height: the full
+    /// strip's fader canvas rect.
+    meter_top: f32,
+    meter_h: f32,
+}
+
+fn collapsed_geometry(layout: &StripLayout, scale: f32) -> CollapsedGeometry {
+    let canvas = layout.fader_canvas;
+    let button = layout.rect(ElementPlacement::ButtonLeft);
+    let button_h = button.map_or(ICON_BTN_H * scale, |r| r.height);
+    let button_w = button.map_or(0.0, |r| r.width);
+    let second_h = layout
+        .rect(ElementPlacement::ReadoutLeft)
+        .map_or(button_h, |r| r.height);
+    let expand_h = layout
+        .face(ElementPlacement::Minimize)
+        .or_else(|| layout.rect(ElementPlacement::Level))
+        .map_or(ICON_BTN_H * scale, |r| r.height);
+    let gap = layout
+        .rect(ElementPlacement::Level)
+        .map_or(theme::SPACE_HAIRLINE * scale, |level| {
+            (level.y - canvas.bottom()).max(0.0)
+        });
+    let top_pad = layout.content.y;
+    // Rows above M, top to bottom: rotated name, spacer, M — a gap
+    // on each side of the spacer. The spacer takes whatever the
+    // button row's full-strip y leaves.
+    let above_mute = top_pad + ROTATED_LABEL_LEN * scale + 2.0 * gap;
+    let button_top = button.map_or(above_mute, |r| r.y);
+    CollapsedGeometry {
+        top_pad,
+        gap,
+        button_h,
+        second_h,
+        button_w,
+        expand_h,
+        spacer_h: (button_top - above_mute).max(0.0),
+        side_pad: ((COLLAPSED_W * scale - button_w) / 2.0).max(0.0),
+        meter_top: canvas.y,
+        meter_h: canvas.height,
+    }
+}
+
+/// The resolved layout for one strip: the user document's template
+/// when it loads, otherwise the built-in template for the same id
+/// with the document's geometry, otherwise the standard composition.
+/// Both the full strip and the collapsed strip read their geometry
+/// from this one resolution.
+fn strip_layout(p: &StripParams) -> StripLayout {
+    let kind = match p.cid {
+        ChannelId::Input(_) => ChannelKind::Input,
+        ChannelId::Playback(_) => ChannelKind::Playback,
+        ChannelId::Output(_) => ChannelKind::Output,
+    };
+    let template_id = TemplateId::for_channel(kind, p.stereo_linked, p.connection_features);
+    let built_in = TEMPLATES
+        .iter()
+        .find(|spec| spec.id == template_id)
+        .map(|spec| LayoutTemplate::from_spec(*spec));
+    p.layout
+        .template(template_id)
+        .or(built_in.as_ref())
+        .and_then(|template| p.layout.layout(template, p.scale).ok())
+        .unwrap_or_else(|| StripLayout::for_kind(kind, p.scale, p.connection_features))
+}
 /// Collapsed strips are a glance-only readout: name, Mute/Solo (kept
 /// live — see this function's own doc comment), and a VU meter; no
 /// fader, no pan, no route. Width is set by the header (name + expand
@@ -991,14 +1070,25 @@ fn header_row<'a>(
 fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let cid = p.cid;
     let scale = p.scale;
-    let btn_h = ICON_BTN_H * scale;
+    // The meter, the M/second buttons and the expand button all take
+    // their geometry from the full strip's resolved layout (see
+    // `collapsed_geometry`): the meter keeps the full strip's y and
+    // height, the buttons keep the full strip's size.
+    let geo = collapsed_geometry(&strip_layout(&p), scale);
+    let btn_h = geo.button_h;
+    let second_h = geo.second_h;
+    let expand_h = geo.expand_h;
 
     let mute_bright = mute_circled_bright(&p);
     let mute_paused = p.mute_armed && !mute_bright && p.mute_draft.is_none();
     let mute_btn = hint(
         button(centered_master_label(
             mute_face_label(&p),
-            theme::TEXT_XS * scale,
+            if p.mute_draft.is_some() || mute_paused {
+                theme::TEXT_XS * scale
+            } else {
+                theme::TEXT_SM * scale
+            },
             scale,
             theme::mute_color(),
             mute_paused,
@@ -1026,14 +1116,18 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let solo_btn = hint(
         button(centered_master_label(
             if p.pfl { "PFL" } else { solo_face_label(&p) },
-            theme::TEXT_XS * scale,
+            if p.pfl || solo_paused || p.solo_draft.is_some() {
+                theme::TEXT_XS * scale
+            } else {
+                theme::TEXT_SM * scale
+            },
             scale,
             theme::solo_color(),
             solo_paused,
             false,
         ))
         .width(Length::Fill)
-        .height(btn_h)
+        .height(second_h)
         .padding(0)
         .style(theme::armed_outline_toggle(
             solo_button_lit(&p),
@@ -1060,7 +1154,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
         button(centered_label_fixed("+", theme::TEXT_SM * scale))
             .padding(0)
             .width(Length::Fill)
-            .height(btn_h)
+            .height(expand_h)
             .style(theme::toggle_button(false, theme::ACCENT))
             .on_press(Message::ToggleCollapse(cid)),
         "Expand",
@@ -1070,9 +1164,9 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     // Inputs and software playbacks keep S; outputs keep CUE. Both occupy
     // the same second slot, so the collapsed cards stay aligned.
     let cue_btn = hint(
-        button(centered_label_fixed("CUE", theme::TEXT_XS * scale))
+        button(centered_label_fixed("CUE", theme::TEXT_SM * scale))
             .width(Length::Fill)
-            .height(btn_h)
+            .height(second_h)
             .padding(0)
             .style(theme::cue_button(p.cue))
             .on_press(Message::CueChanged(cid, !p.cue)),
@@ -1082,9 +1176,9 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
     let second_slot: Element<'a, Message> = if matches!(cid, ChannelId::Output(_)) {
         match p.speaker_b_link {
             Some(linked) => hint(
-                button(centered_label_fixed("LINK", theme::TEXT_XS * scale))
+                button(centered_label_fixed("LINK", theme::TEXT_SM * scale))
                     .width(Length::Fill)
-                    .height(btn_h)
+                    .height(second_h)
                     .padding(0)
                     .style(theme::stereo_button(linked))
                     .on_press(Message::SpeakerBLinked(!linked)),
@@ -1095,7 +1189,7 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             // No cue capability on this backend: the slot stays empty.
             None if !p.cue_supported => container(iced::widget::Space::new())
                 .width(Length::Fill)
-                .height(btn_h)
+                .height(second_h)
                 .into(),
             None => cue_btn.into(),
         }
@@ -1119,13 +1213,14 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
                 theme::text_sec()
             },
         ),
+        iced::widget::Space::new().height(Length::Fixed(geo.spacer_h)),
         mute_btn,
         second_slot,
         container(vu_meter(
             p.meter,
             p.meter2,
             p.meter2_available,
-            COLLAPSED_METER_H * scale,
+            geo.meter_h,
             scale,
             p.meter_available,
             p.meter_bus.clone().zip(p.meter_slot),
@@ -1140,16 +1235,16 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             .center_x(Length::Fill),
         expand_btn,
     ]
-    .spacing(theme::SPACE_HAIRLINE)
+    .spacing(geo.gap)
     .width(Length::Fill)
     .align_x(iced::Alignment::Center);
 
     let content = container(rows)
         .padding(iced::Padding {
-            top: theme::SPACE_SM * p.scale,
-            right: theme::SPACE_MD * p.scale,
+            top: geo.top_pad,
+            right: geo.side_pad,
             bottom: 0.0,
-            left: theme::SPACE_MD * p.scale,
+            left: geo.side_pad,
         })
         .width(Length::Fill)
         .height(Length::Fixed((STRIP_H - SUBMIX_H) * p.scale));
@@ -1218,20 +1313,10 @@ fn full_strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
         ChannelId::Playback(_) => ChannelKind::Playback,
         ChannelId::Output(_) => ChannelKind::Output,
     };
-    let template_id = TemplateId::for_channel(kind, p.stereo_linked, p.connection_features);
     // A user document that omits the no-FX template still renders the
     // supported shape: fall back to the built-in template for the same id
-    // with the document's geometry.
-    let built_in = TEMPLATES
-        .iter()
-        .find(|spec| spec.id == template_id)
-        .map(|spec| LayoutTemplate::from_spec(*spec));
-    let layout = p
-        .layout
-        .template(template_id)
-        .or(built_in.as_ref())
-        .and_then(|template| p.layout.layout(template, scale).ok())
-        .unwrap_or_else(|| StripLayout::for_kind(kind, scale, p.connection_features));
+    // with the document's geometry (see `strip_layout`).
+    let layout = strip_layout(&p);
     let card = layout.card;
     let btn_h = layout
         .rect(ElementPlacement::ButtonLeft)
@@ -1844,9 +1929,71 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_strip_fills_the_standard_strip_height() {
-        assert!((COLLAPSED_METER_H + COLLAPSED_CHROME_H - STRIP_H).abs() < f32::EPSILON);
-        assert!(COLLAPSED_METER_H > 0.0);
+    fn collapsed_rows_line_up_with_the_full_strip_rows() {
+        // The collapsed meter starts at the full fader canvas's y
+        // with its height, M sits on the button row, S on the
+        // readout row below it, and the expand button on the level
+        // row — at every zoom and for every channel kind.
+        for kind in [ChannelKind::Input, ChannelKind::Playback, ChannelKind::Output] {
+            for scale in [1.0f32, 1.5, 2.0] {
+                let full = StripLayout::for_kind(kind, scale, Features::default());
+                let geo = collapsed_geometry(&full, scale);
+                let close =
+                    |a: f32, b: f32, what: &str| assert!((a - b).abs() < 1e-4, "{kind:?} x{scale} {what}: {a} vs {b}");
+                close(geo.meter_top, full.fader_canvas.y, "meter top");
+                close(geo.meter_h, full.fader_canvas.height, "meter h");
+                let buttons = full.rect(ElementPlacement::ButtonLeft).expect("buttons");
+                close(geo.button_h, buttons.height, "M h");
+                close(geo.button_w, buttons.width, "M w");
+                let readout = full.rect(ElementPlacement::ReadoutLeft).expect("readout");
+                close(geo.second_h, readout.height, "S h");
+                // Rendered stack: name, spacer, M, S, meter, expand.
+                let mute_top = geo.top_pad
+                    + ROTATED_LABEL_LEN * scale
+                    + geo.gap
+                    + geo.spacer_h
+                    + geo.gap;
+                close(mute_top, buttons.y, "M top");
+                close(mute_top + geo.button_h + geo.gap, readout.y, "S top");
+                let meter_top = readout.y + geo.second_h + geo.gap;
+                close(meter_top, geo.meter_top, "rendered meter top");
+                let level = full.rect(ElementPlacement::Level).expect("level");
+                close(
+                    geo.meter_top + geo.meter_h + geo.gap,
+                    level.y,
+                    "expand top",
+                );
+                close(geo.expand_h, level.height, "expand h");
+                let bottom = level.y + geo.expand_h + geo.gap + SUBMIX_H * scale;
+                close(bottom, STRIP_H * scale, "card bottom");
+            }
+        }
+    }
+
+    #[test]
+    fn collapsed_geometry_follows_custom_layout_metrics() {
+        // A layout document that moves the meter also moves the
+        // collapsed meter, the buttons and the expand button.
+        let mut m = totalcontrol_layout::LayoutMetrics::default();
+        m.button_h = 16.0;
+        m.readout_h = 20.0;
+        m.middle_h = 190.0;
+        m.row_gap = 2.0;
+        let full = StripLayout::for_metrics(ChannelKind::Input, 1.0, Features::default(), &m);
+        let geo = collapsed_geometry(&full, 1.0);
+        let close = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 1e-4, "{what}: {a} vs {b}");
+        close(geo.meter_top, full.fader_canvas.y, "meter top");
+        close(geo.meter_h, 190.0, "meter h");
+        close(geo.button_h, 16.0, "M h");
+        close(geo.second_h, 20.0, "S h");
+        close(geo.gap, 2.0, "row gap");
+        let buttons = full.rect(ElementPlacement::ButtonLeft).expect("buttons");
+        let mute_top =
+            geo.top_pad + ROTATED_LABEL_LEN + geo.gap + geo.spacer_h + geo.gap;
+        close(mute_top, buttons.y, "M top");
+        let readout = full.rect(ElementPlacement::ReadoutLeft).expect("readout");
+        close(mute_top + geo.button_h + geo.gap, readout.y, "S top");
+        close(readout.y + geo.second_h + geo.gap, geo.meter_top, "meter top");
     }
 
     #[test]
@@ -1882,22 +2029,14 @@ mod tests {
     #[test]
     fn collapsed_expand_button_sits_on_the_full_strip_b1_line() {
         let full = StripLayout::for_kind(ChannelKind::Input, 1.0, Features::default());
-        let plus_y = theme::SPACE_SM
-            + ROTATED_LABEL_LEN
-            + theme::SPACE_HAIRLINE
-            + ICON_BTN_H * 2.0
-            + theme::SPACE_HAIRLINE * 2.0
-            + COLLAPSED_METER_H
-            + theme::SPACE_HAIRLINE;
+        let geo = collapsed_geometry(&full, 1.0);
+        let plus_y = geo.meter_top + geo.meter_h + geo.gap;
         let level = full
             .rect(ElementPlacement::Level)
             .expect("the built-in layout has a level readout");
-        assert!((plus_y - level.y).abs() < f32::EPSILON);
-        let bottom = plus_y
-            + ICON_BTN_H
-            + theme::SPACE_HAIRLINE
-            + SUBMIX_H;
-        assert!((bottom - STRIP_H).abs() < f32::EPSILON);
+        assert!((plus_y - level.y).abs() < 1e-4);
+        let bottom = plus_y + geo.expand_h + geo.gap + SUBMIX_H;
+        assert!((bottom - STRIP_H).abs() < 1e-4);
     }
 
     #[test]

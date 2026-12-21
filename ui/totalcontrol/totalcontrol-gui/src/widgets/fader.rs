@@ -182,6 +182,17 @@ impl MeterFrame {
 /// level marks, which run from this column's right edge.
 const METER_W: f32 = 13.0;
 const METER_RULER_W: f32 = METER_W;
+/// Gap between the two bars of a linked pair in the full strip's
+/// meter column.
+const BAR_GAP: f32 = 2.0;
+/// Gap between the two bars in a collapsed strip's meter. Wider
+/// than the full strip's gap so the level lines have room between
+/// the bars; the bars themselves keep the full strip's individual
+/// width, so the collapsed column is wider by the difference.
+const COLLAPSED_BAR_GAP: f32 = 12.0;
+/// Width of a collapsed strip's meter column: the two full-width
+/// bars (`METER_W - BAR_GAP` in total) plus the wider gap.
+const COLLAPSED_METER_W: f32 = METER_W - BAR_GAP + COLLAPSED_BAR_GAP;
 /// Space between the VU column and the fader track.  The horizontal level
 /// marks cross it; a narrower VU therefore gives longer marks.
 const GAP: f32 = 13.0;
@@ -1182,6 +1193,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                     self.meter_bg,
                     available,
                     meter2.map(|_| meter2_available),
+                    BAR_GAP * self.scale,
                 );
                 draw_level_text(frame, meter_rect, self.scale);
             }));
@@ -1208,6 +1220,7 @@ impl<Message> canvas::Program<Message> for Fader<Message> {
                         meter2_ovr,
                     )
                 }),
+                BAR_GAP * self.scale,
             );
         }
         if let Some(label) = &self.label {
@@ -1418,20 +1431,29 @@ const FILL_ALPHA: f32 = 1.0;
 /// placed edge to edge (user-confirmed against the reference, having
 /// caught this session's own earlier gap where a linked pair silently
 /// only ever showed its left/even channel's level).
-/// Splits the meter column into one full-width bar, or two thin bars for a
-/// linked stereo pair.
-fn meter_split(r: Rectangle, scale: f32, second: bool) -> (Rectangle, Option<Rectangle>) {
+/// Splits the meter column into one bar, or two bars for a linked
+/// stereo pair. An individual bar's width is the full strip's: a mono
+/// bar is `METER_W * MONO_BAR_RATIO` wide wherever the column is,
+/// and a stereo pair's bars share the column minus `gap_w`. The
+/// caller supplies the gap: the full strip's small one, or the
+/// collapsed strip's wider one, which only widens the column.
+fn meter_split(
+    r: Rectangle,
+    scale: f32,
+    second: bool,
+    gap_w: f32,
+) -> (Rectangle, Option<Rectangle>) {
     // A mono bar is centred and just covers the level text; a linked pair
     // uses the full VU width split into two bars with a small gap.
     if !second {
-        let width = r.width * MONO_BAR_RATIO;
+        let width = (METER_W * MONO_BAR_RATIO * scale).min(r.width);
         let left = Rectangle::new(
             Point::new(r.x + (r.width - width) / 2.0, r.y),
             Size::new(width, r.height),
         );
         return (left, None);
     }
-    let gap = 2.0 * scale;
+    let gap = gap_w;
     let half_w = ((r.width - gap) / 2.0).max(0.0);
     let left = Rectangle::new(r.position(), Size::new(half_w, r.height));
     (
@@ -1453,8 +1475,9 @@ fn draw_meter_chrome(
     meter_bg: Color,
     available: bool,
     second_available: Option<bool>,
+    bar_gap: f32,
 ) {
-    let (left, right) = meter_split(r, scale, second_available.is_some());
+    let (left, right) = meter_split(r, scale, second_available.is_some(), bar_gap);
     draw_meter_bar_chrome(frame, left, scale, meter_bg, available);
     if let (Some(r2), Some(available2)) = (right, second_available) {
         draw_meter_bar_chrome(frame, r2, scale, meter_bg, available2);
@@ -1502,8 +1525,9 @@ fn draw_meter(
     available: bool,
     ovr: Option<bool>,
     right: Option<(f32, f32, bool, Option<bool>)>,
+    bar_gap: f32,
 ) {
-    let (left, right_rect) = meter_split(r, scale, right.is_some());
+    let (left, right_rect) = meter_split(r, scale, right.is_some(), bar_gap);
     draw_meter_bar(frame, left, level, peak, scale, available, ovr);
     if let (Some(r2), Some((level2, peak2, available2, ovr2))) = (right_rect, right) {
         draw_meter_bar(frame, r2, level2, peak2, scale, available2, ovr2);
@@ -1972,7 +1996,13 @@ impl<Message> canvas::Program<Message> for VuMeter {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let (meter_rect, _) = meter_column(0.0, bounds.height, self.scale);
+        // The collapsed column is wider than the full strip's: the
+        // canvas bounds are the column, not `METER_W`.
+        let top = meter_top_reserve(self.scale);
+        let meter_rect = Rectangle::new(
+            Point::new(0.0, top),
+            Size::new(bounds.width, (bounds.height - top).max(0.0)),
+        );
         let level = if self.bus.is_some() {
             state.as_ref().map(|s| s.left).unwrap_or(self.level)
         } else {
@@ -1988,6 +2018,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
             self.meter_bg,
             available,
             self.meter2.map(|_| self.meter2_available),
+            COLLAPSED_BAR_GAP * self.scale,
         );
         draw_level_text(&mut frame, meter_rect, self.scale);
         draw_meter(
@@ -2006,6 +2037,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
                     None,
                 )
             }),
+            COLLAPSED_BAR_GAP * self.scale,
         );
         vec![frame.into_geometry()]
     }
@@ -2033,7 +2065,7 @@ pub fn vu_meter<'a, Message: 'a>(
         meter_trim,
         meter_bg,
     })
-    .width(Length::Fixed(METER_RULER_W * scale))
+    .width(Length::Fixed(COLLAPSED_METER_W * scale))
     .height(Length::Fixed(height))
     .into()
 }
@@ -2380,7 +2412,7 @@ mod tests {
     #[test]
     fn stereo_meter_bars_never_touch() {
         let r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
-        let (left, right) = meter_split(r, 1.0, true);
+        let (left, right) = meter_split(r, 1.0, true, BAR_GAP);
         let right = right.expect("a stereo meter has a right bar");
         assert!(
             right.x >= left.x + left.width + 1.0,
@@ -2392,13 +2424,36 @@ mod tests {
     #[test]
     fn mono_meter_bar_is_centred_and_text_sized() {
         let r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
-        let (mono, _) = meter_split(r, 1.0, false);
+        let (mono, _) = meter_split(r, 1.0, false, BAR_GAP);
         assert!((mono.width - r.width * MONO_BAR_RATIO).abs() < 0.01);
         assert!((mono.center_x() - r.center_x()).abs() < 0.01);
-        let (stereo_left, stereo_right) = meter_split(r, 1.0, true);
+        let (stereo_left, stereo_right) = meter_split(r, 1.0, true, BAR_GAP);
         let stereo_right = stereo_right.expect("a stereo meter has a right bar");
         assert!(stereo_left.width < mono.width);
         assert!((stereo_left.width - stereo_right.width).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn collapsed_bars_keep_full_width_with_a_wider_gap() {
+        // Individual bars match the full strip's widths; only the
+        // gap between a pair grows, in a column wider by the same
+        // amount. Mono keeps its full width in the wider column.
+        let full_r = Rectangle::new(Point::new(10.0, 20.0), Size::new(METER_W, 200.0));
+        let (full_l, full_r2) = meter_split(full_r, 1.0, true, BAR_GAP);
+        let full_r2 = full_r2.expect("a stereo meter has a right bar");
+        let (full_mono, _) = meter_split(full_r, 1.0, false, BAR_GAP);
+        let collapsed_r =
+            Rectangle::new(Point::new(10.0, 20.0), Size::new(COLLAPSED_METER_W, 200.0));
+        let (left, right) = meter_split(collapsed_r, 1.0, true, COLLAPSED_BAR_GAP);
+        let right = right.expect("a stereo meter has a right bar");
+        assert!((left.width - full_l.width).abs() < f32::EPSILON);
+        assert!((right.width - full_r2.width).abs() < f32::EPSILON);
+        let gap = right.x - (left.x + left.width);
+        assert!((gap - COLLAPSED_BAR_GAP).abs() < f32::EPSILON);
+        assert!(gap > BAR_GAP, "the collapsed gap leaves room for the lines");
+        let (mono, _) = meter_split(collapsed_r, 1.0, false, COLLAPSED_BAR_GAP);
+        assert!((mono.width - full_mono.width).abs() < f32::EPSILON);
+        assert!((mono.center_x() - collapsed_r.center_x()).abs() < 0.01);
     }
 
     #[test]
