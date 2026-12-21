@@ -2444,7 +2444,8 @@ channel and creates no Control Room slot. The target is host-side and stored
 with the GUI preferences.
 
 The menu opens immediately left of the bottom `assign` button and covers the
-section's channels while it is open.
+section's channels while it is open. The second level opens to the left of the
+first level.
 
 Control Room slots run left to right: `Phones 1`, `Phones 2`, `Phones 3`,
 `Phones 4`, `Speaker B`, `Main`. `Main` is beside the buttons. There are no

@@ -26685,8 +26685,19 @@ fn mixer_view(
             .width(Length::Fixed(fx_block_w))
             .into();
         if !matches!(state.assign_menu, AssignMenu::Closed) {
+            // The assign menu opens to the left of the Control Room button
+            // column: the destination list with the output list beside it.
+            // The block alone, less the menu's right inset, is only about
+            // one card wide, so a row confined to it clamps the second card
+            // into the first. Give the menu the full wrapper width and keep
+            // the Control Room itself right-aligned within it.
             block_el = iced::widget::Stack::new()
-                .push(block_el)
+                .width(Length::Fill)
+                .push(
+                    container(block_el)
+                        .width(Length::Fill)
+                        .align_x(iced::Alignment::End),
+                )
                 .push(assign_menu_layer(state))
                 .into();
         }

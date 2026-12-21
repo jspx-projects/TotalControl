@@ -1758,8 +1758,9 @@ cancel. `default` restores the default values.
 `assign` opens the destination menu. The first level lists the destinations
 — the same names as the Control Room channels — plus `Cue/PFL to`, which
 chooses which output carries your cue/PFL signal and never reassigns
-hardware. The second level lists the hardware channels as their predetermined
-names (`None`, then every hardware output, current choice in bold). Choosing
+hardware. The second level opens to the left of the first. It lists the
+hardware channels as their predetermined names (`None`, then every hardware
+output, current choice in bold). Choosing
 `None` clears a destination. Main Out always holds a pair — it defaults to
 AN 1/2 and has no `None` — so Speaker B can never be left as the only Control
 Room channel.
