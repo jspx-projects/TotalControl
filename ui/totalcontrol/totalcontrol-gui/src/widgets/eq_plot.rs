@@ -1,12 +1,14 @@
 //! Interactive frequency-response editor for the hardware EQ: the three
 //! parametric bands plus the low cut, drawn on a log-frequency axis.
 //!
-//! The curve is a visual model, not a bit-exact copy of the device's own
-//! fixed-point coefficients: the bands use the standard RBJ biquads at the
-//! current sample rate, and the low cut is a Butterworth high-pass of
-//! order `slope / 6`. That is enough to see the shape and where a band
-//! sits, which is what a mixer's EQ plot is for; the device still does the
-//! real filtering.
+//! The curve draws the standard RBJ biquads at the current sample rate:
+//! bell, low-shelf and high-shelf bands through the shelf/bell equations
+//! with `alpha = sin(w0) / (2Q)` from each band's own Q, the low-pass
+//! band as an RBJ low pass, and the low cut as a Butterworth high-pass
+//! of order `slope / 6`. The one approximation left is coefficient
+//! rounding: the device runs fixed-point coefficients, so its response
+//! can differ from this floating-point curve by a small fraction of a
+//! dB near the band edges.
 //!
 //! Drag a band handle to set its frequency and gain at the same time,
 //! scroll over a handle to change its Q, and double-click a handle to
@@ -809,7 +811,6 @@ fn band_coeffs(band: &EqBand, rate: f32) -> ([f32; 3], [f32; 3]) {
         ),
         EqBandType::LowShelf => {
             let sqrt_a = a.sqrt();
-            let alpha = sin / 2.0 * 2f32.sqrt();
             (
                 [
                     a * ((a + 1.0) - (a - 1.0) * cos + 2.0 * sqrt_a * alpha),
@@ -825,7 +826,6 @@ fn band_coeffs(band: &EqBand, rate: f32) -> ([f32; 3], [f32; 3]) {
         }
         EqBandType::HighShelf => {
             let sqrt_a = a.sqrt();
-            let alpha = sin / 2.0 * 2f32.sqrt();
             (
                 [
                     a * ((a + 1.0) + (a - 1.0) * cos + 2.0 * sqrt_a * alpha),
@@ -892,6 +892,51 @@ mod tests {
         let eq = bell(12.0);
         let db = response_db(&eq, 1_000.0, 48_000.0);
         assert!((db - 12.0).abs() < 0.2, "bell at 1 kHz read {db} dB");
+    }
+
+    fn shelf(kind: EqBandType, gain_db: f32, freq_hz: u16, q: f32) -> InputEq {
+        let mut eq = InputEq::default();
+        eq.bands[0] = EqBand {
+            band_type: kind,
+            freq_hz,
+            q,
+            gain_db,
+        };
+        eq
+    }
+
+    #[test]
+    fn low_shelf_reaches_its_gain_on_the_plateau_and_half_at_centre() {
+        // The desk settings: -5.2 dB low shelf at 98 Hz, Q 1.69.
+        let eq = shelf(EqBandType::LowShelf, -5.2, 98, 1.69);
+        let plateau = response_db(&eq, 10.0, 48_000.0);
+        assert!((plateau + 5.2).abs() < 0.2, "low shelf at 10 Hz read {plateau} dB");
+        let centre = response_db(&eq, 98.0, 48_000.0);
+        assert!((centre + 2.6).abs() < 0.2, "low shelf at 98 Hz read {centre} dB");
+    }
+
+    #[test]
+    fn high_shelf_reaches_its_gain_on_the_plateau_and_half_at_centre() {
+        let eq = shelf(EqBandType::HighShelf, -9.9, 3_700, 1.0);
+        let plateau = response_db(&eq, 18_000.0, 48_000.0);
+        assert!((plateau + 9.9).abs() < 0.5, "high shelf at 18 kHz read {plateau} dB");
+        let centre = response_db(&eq, 3_700.0, 48_000.0);
+        assert!((centre + 4.95).abs() < 0.2, "high shelf at 3.7 kHz read {centre} dB");
+    }
+
+    #[test]
+    fn shelf_q_changes_the_transition() {
+        // Half an octave below the centre a high-Q shelf is already
+        // near its plateau while a low-Q shelf is still in transition.
+        // The old fixed-slope shelf ignored Q and drew one curve for both.
+        let soft = shelf(EqBandType::LowShelf, -5.2, 98, 0.7);
+        let hard = shelf(EqBandType::LowShelf, -5.2, 98, 3.0);
+        let soft_db = response_db(&soft, 49.0, 48_000.0);
+        let hard_db = response_db(&hard, 49.0, 48_000.0);
+        assert!(
+            hard_db < soft_db - 1.0,
+            "Q 3 shelf at 49 Hz read {hard_db} dB, Q 0.7 read {soft_db} dB"
+        );
     }
 
     #[test]
