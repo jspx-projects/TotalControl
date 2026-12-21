@@ -1149,10 +1149,14 @@ and every output fader whose leaf shares a selected bit. The right
 destination row of a linked output pair is skipped; the pair mirror
 carries it. The written cell and its linked partner cell at the written
 destination are skipped as candidates. Output members move their output
-fader level. The delta is the written cell's level change in dB, applied
-verbatim with no clamp at any point: a silent member at −300 lands at
-−300−Δ, a routed member can land above +6 or below −65 in the leaf, and
-the device clamp applies only at the hardware write. An output fader's
+fader level. The delta is the written cell's level change in dB. Both
+endpoints clamp into the mover leaf's range (the cell off level −300 dB to
+the cell's own maximum) before the difference, so an in-range drag is
+unchanged and an out-of-range leaf cannot fan out a corrupt delta. The
+resulting delta is applied verbatim with no further clamp: a silent member
+at −300 lands at −300−Δ, a routed member can land above +6 or below −65 in
+the leaf, and the device clamp applies only at the hardware write. A pan
+write clamps the stored pan leaf into [−1, 1]. An output fader's
 leaf range is −65 to +6, so a silent output candidate is not skipped:
 its −300 device reading counts as the −65 floor, and an output mover's
 delta is read from the same floor, so two silent outputs dragged
