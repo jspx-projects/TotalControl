@@ -1227,6 +1227,12 @@ level, leaving the card's side inset (the guard) open.  Every
 stripe has the same length on a mono channel and on a linked
 pair.  Each stripe starts a little way out from its bar's outer
 edge, leaving a small gap to the bar.
+The bottom face has the height of the full strip's submix selector rect.
+Collapsing and expanding animate the strip width.
+During the animation the row occupies the tweened width.
+During the animation the full strip's content is shown, clipped or revealed at the tweened right edge.
+Every width tween lasts at least 160 ms.
+A wider move keeps the fixed speed of one unit per millisecond.
 It puts the `+` button on the B1 line.  The VU element keeps
 the normal well colour: a linked pair shows two bars, a mono or split
 channel shows one centred bar covering the level text, and the labels stay

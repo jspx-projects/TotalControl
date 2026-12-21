@@ -97,6 +97,10 @@ struct CollapsedGeometry {
     /// strip's fader canvas rect.
     meter_top: f32,
     meter_h: f32,
+    /// Height of the bottom display face: the full strip's submix
+    /// selector rect, so the collapsed footer band is exactly as
+    /// tall as the selector it stands in for.
+    submix_h: f32,
 }
 
 fn collapsed_geometry(layout: &StripLayout, scale: f32) -> CollapsedGeometry {
@@ -133,6 +137,9 @@ fn collapsed_geometry(layout: &StripLayout, scale: f32) -> CollapsedGeometry {
         side_pad: ((COLLAPSED_W * scale - button_w) / 2.0).max(0.0),
         meter_top: canvas.y,
         meter_h: canvas.height,
+        submix_h: layout
+            .rect(ElementPlacement::Submix)
+            .map_or(SUBMIX_H * scale, |r| r.height),
     }
 }
 
@@ -232,6 +239,10 @@ pub(crate) fn full_width(_cid: ChannelId) -> f32 {
 /// wide panels slide visibly faster than narrow ones; a fixed speed keeps
 /// the motion even.
 const COLLAPSE_SPEED_PX_PER_MS: f32 = 1.0;
+/// Shortest any width tween runs. A strip's collapse covers only
+/// ~40 units — 40 ms at the fixed speed, a blink — so small moves
+/// take this long instead; wide panels keep the fixed speed.
+const COLLAPSE_MIN_MS: f32 = 160.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CollapseAnim {
@@ -242,7 +253,11 @@ pub struct CollapseAnim {
 
 impl CollapseAnim {
     fn duration_ms(&self) -> f32 {
-        (self.value - self.prev).abs() / COLLAPSE_SPEED_PX_PER_MS
+        let dist = (self.value - self.prev).abs();
+        if dist <= f32::EPSILON {
+            return 0.0;
+        }
+        (dist / COLLAPSE_SPEED_PX_PER_MS).max(COLLAPSE_MIN_MS)
     }
 
     pub fn at(&self, now: Instant) -> f32 {
@@ -1247,13 +1262,13 @@ fn collapsed_strip<'a>(p: StripParams<'a>, w: f32) -> Element<'a, Message> {
             left: geo.side_pad,
         })
         .width(Length::Fill)
-        .height(Length::Fixed((STRIP_H - SUBMIX_H) * p.scale));
+        .height(Length::Fixed(STRIP_H * p.scale - geo.submix_h));
     // B2-sized display face: spans the collapsed card exactly like the
     // normal channel's submix selector, but carries no control yet.
     let footer = container(iced::widget::Space::new())
         .style(theme::display_face)
         .width(Length::Fill)
-        .height(Length::Fixed(SUBMIX_H * p.scale));
+        .height(Length::Fixed(geo.submix_h));
     let card = column![content, footer]
         .width(Length::Fill)
         .height(Length::Fixed(STRIP_H * p.scale));
@@ -1298,7 +1313,26 @@ pub fn strip<'a>(p: StripParams<'a>) -> Element<'a, Message> {
     };
 
     if show_full {
-        full_strip(p)
+        // Mid-transition the full strip is drawn at the tweened
+        // width: the row allocates only `w`, and the clip reveals
+        // or cuts the full content at that moving right edge. This
+        // is what makes the collapse/expand read as motion instead
+        // of a one-frame swap at the settled width.
+        let settling = p.collapse_anim.is_some_and(|a| a.is_settling(now));
+        let scale = p.scale;
+        let card_h = strip_layout(&p).card.height;
+        let full = full_strip(p);
+        if settling {
+            container(full)
+                .width(Length::Fixed(w * scale))
+                .height(Length::Fixed(card_h))
+                .align_x(iced::Alignment::Start)
+                .align_y(iced::Alignment::Start)
+                .clip(true)
+                .into()
+        } else {
+            full
+        }
     } else {
         collapsed_strip(p, w)
     }
@@ -1964,7 +1998,7 @@ mod tests {
                     "expand top",
                 );
                 close(geo.expand_h, level.height, "expand h");
-                let bottom = level.y + geo.expand_h + geo.gap + SUBMIX_H * scale;
+                let bottom = level.y + geo.expand_h + geo.gap + geo.submix_h;
                 close(bottom, STRIP_H * scale, "card bottom");
             }
         }
@@ -1979,6 +2013,7 @@ mod tests {
         m.readout_h = 20.0;
         m.middle_h = 190.0;
         m.row_gap = 2.0;
+        m.submix_h = 22.0;
         let full = StripLayout::for_metrics(ChannelKind::Input, 1.0, Features::default(), &m);
         let geo = collapsed_geometry(&full, 1.0);
         let close = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 1e-4, "{what}: {a} vs {b}");
@@ -1986,6 +2021,14 @@ mod tests {
         close(geo.meter_h, 190.0, "meter h");
         close(geo.button_h, 16.0, "M h");
         close(geo.second_h, 20.0, "S h");
+        // The collapsed footer band follows the layout's submix
+        // selector height, not a fixed constant.
+        close(geo.submix_h, 22.0, "submix h");
+        close(
+            geo.submix_h,
+            full.rect(ElementPlacement::Submix).expect("submix").height,
+            "submix h vs full strip",
+        );
         close(geo.gap, 2.0, "row gap");
         let buttons = full.rect(ElementPlacement::ButtonLeft).expect("buttons");
         let mute_top =
@@ -2035,7 +2078,7 @@ mod tests {
             .rect(ElementPlacement::Level)
             .expect("the built-in layout has a level readout");
         assert!((plus_y - level.y).abs() < 1e-4);
-        let bottom = plus_y + geo.expand_h + geo.gap + SUBMIX_H;
+        let bottom = plus_y + geo.expand_h + geo.gap + geo.submix_h;
         assert!((bottom - STRIP_H).abs() < 1e-4);
     }
 
@@ -2115,11 +2158,20 @@ mod tests {
 
     #[test]
     fn slideout_speed_does_not_depend_on_panel_width() {
-        let small = CollapseAnim { prev: 0.0, value: 90.0, since: Instant::now() };
-        let large = CollapseAnim { prev: 0.0, value: 180.0, since: Instant::now() };
+        let small = CollapseAnim { prev: 0.0, value: 180.0, since: Instant::now() };
+        let large = CollapseAnim { prev: 0.0, value: 360.0, since: Instant::now() };
         assert!(
             (large.duration_ms() / small.duration_ms() - 2.0).abs() < 1e-4,
             "a panel twice as wide must take twice as long"
         );
+    }
+
+    #[test]
+    fn a_strip_collapse_tween_is_long_enough_to_see() {
+        // The full-to-collapsed move covers ~40 units; at the fixed
+        // speed alone it would finish inside one or two frames.
+        let a = CollapseAnim { prev: STRIP_W, value: COLLAPSED_W, since: Instant::now() };
+        assert!(a.duration_ms() >= COLLAPSE_MIN_MS && a.duration_ms() < 200.0);
+        assert!(a.is_settling(a.since + Duration::from_millis(80)));
     }
 }

@@ -1099,7 +1099,9 @@ meter exactly, centred in the strip. Level stripes run outward
 from both sides of the meter bars, the same length on a mono
 channel and on a linked pair, starting a little way out from
 the bars. If a slideout is open on that channel, it closes first; the
-strip narrows after the panel has slid away. The collapsed meter
+strip narrows after the panel has slid away. Collapsing and expanding
+are animated: the strip width tweens, showing the full strip clipped
+or revealed at the moving edge. The collapsed meter
 keeps the normal VU well colour: a linked pair shows two bars, a mono
 channel shows one centred bar covering the level text. A dark display face spans the bottom, so
 the `+` button sits at the same height as the full strip's collapse button;
