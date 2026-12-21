@@ -837,6 +837,10 @@ The OVR sample count is a TCS setting (1–15, default three), not a dB
 threshold and not a per-channel value. The device's OVR count field spans
 0–15; TotalControl exposes 1–15, while the host application exposes only 1–10.
 There is no configurable hold time.
+The OVR flag itself is one generic law applied unconditionally by every
+meter producer, on every device and backend: the device's own over feed
+when the backend carries one, or a peak at or above -0.1 dBFS. No producer
+gates the law on the device; a backend supplies only its feed value.
 If the device disconnects, the meters fall to silence with the normal
 release instead of freezing at their last reading.
 
@@ -1814,6 +1818,12 @@ output. The EQ trigger appears on both rows; playback strips have no EQ.
 - The three band frequencies are always present, including when a band is off.
 - The three gain knobs carry their band colour on the arc. Frequency and Q
   knobs use the white default.
+- The plotted response is the sum of the bands' RBJ biquad responses in dB
+  at the current sample rate, plus the low cut. Bell and both shelves use
+  `alpha = sin(w0) / (2Q)` with the band's own Q, so a shelf reaches its
+  gain on its plateau and half its gain at its centre frequency, and Q
+  changes the transition width. The low-pass band is an RBJ low pass.
+  The low cut is a Butterworth high-pass of order `slope / 6`.
 
 ### 4.2 Bands
 

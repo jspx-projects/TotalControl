@@ -1172,9 +1172,10 @@ follows the device's input over word.
 The RMS bar is mathematically correct RMS: a full-scale sine reads about
 -3 dB on it. TotalControl does not apply an RMS +3 dB display shift.
 
-The meters use a fixed two-second peak hold. The OVR trigger is a TCS setting:
-a count of consecutive full-scale samples, three by default. OVR is a sample
-count, not a dB threshold.
+The meters use a fixed two-second peak hold. The OVR block lights on the
+device's own over feed where it carries one, and on any peak within
+0.1 dB of full scale. The device over trigger is a TCS setting: a count
+of consecutive full-scale samples, three by default.
 
 The meters show the level as it arrives at the interface. If the host
 (PipeWire) volume is below 0 dB, a full-scale recording reaches the
