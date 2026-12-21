@@ -9533,7 +9533,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .or_else(|| self.device.meters().map(single_reading))
             .unwrap_or_default();
         for (slot, (rms, peak, over)) in inputs.iter().take(meter::BANK_SLOTS).enumerate() {
-            words[slot] = meter::word(linear_to_db(*rms), linear_to_db(*peak), *over);
+            words[slot] = meter::word(linear_to_db(*rms), linear_to_db(*peak), reading_over(*peak, *over));
         }
 
         let playback = self
@@ -9543,7 +9543,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
             .unwrap_or_default();
         for (slot, (rms, peak, over)) in playback.iter().take(meter::BANK_SLOTS).enumerate() {
             words[meter::BANK_SLOTS + slot] =
-                meter::word(linear_to_db(*rms), linear_to_db(*peak), *over);
+                meter::word(linear_to_db(*rms), linear_to_db(*peak), reading_over(*peak, *over));
         }
 
         let outputs = self
@@ -9565,7 +9565,7 @@ impl<D: RmeDevice + Send> Backend for CoreBackend<D> {
 fn fill_output_meters(words: &mut [u32; meter::SLOTS], outputs: &[MeterReading]) {
     for (slot, (rms, peak, over)) in outputs.iter().take(meter::BANK_SLOTS).enumerate() {
         words[2 * meter::BANK_SLOTS + slot] =
-            meter::word(linear_to_db(*rms), linear_to_db(*peak), *over);
+            meter::word(linear_to_db(*rms), linear_to_db(*peak), reading_over(*peak, *over));
     }
 }
 
@@ -15424,6 +15424,15 @@ fn linear_to_db(linear: f32) -> f32 {
     }
 }
 
+/// The over flag one meter word carries for a reading.  This law is
+/// generic over every backend: the device's own over OR the shared
+/// peak threshold (`meter::OVR_PEAK_DB`), with no device branch.  Every
+/// bank goes through it, so a backend with no over word still lights
+/// OVR at full scale and a backend with an over feed keeps its gate.
+fn reading_over(peak_linear: f32, device_over: bool) -> bool {
+    meter::meter_over(linear_to_db(peak_linear), device_over)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -15560,6 +15569,18 @@ mod tests {
                 meter::peak_db(word)
             );
         }
+    }
+
+    #[test]
+    fn reading_over_is_the_generic_peak_law_or_the_device_over() {
+        // No device over word: a full-scale peak still lights OVR.
+        assert!(reading_over(db_to_linear(0.0), false));
+        assert!(reading_over(db_to_linear(-0.1), false));
+        assert!(!reading_over(db_to_linear(-0.2), false));
+        assert!(!reading_over(db_to_linear(-20.0), false));
+        // A device over feed lights OVR below the peak threshold.
+        assert!(reading_over(db_to_linear(-20.0), true));
+        assert!(!reading_over(0.0, false));
     }
 
     #[test]

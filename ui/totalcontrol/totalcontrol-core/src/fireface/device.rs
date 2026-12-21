@@ -10521,10 +10521,25 @@ impl RmeDevice for Fireface {
     fn playback_meter_readings(&self) -> Option<Vec<MeterReading>> {
         let rms = Fireface::playback_meters(self)?;
         let peak = self.playback_peaks()?;
+        // The device's own over gate (its consecutive-over count against
+        // the default gate) when the backend carries an over feed; with
+        // no feed this reports false and the caller's shared
+        // peak-threshold law decides.
+        let over = self
+            .playback_over_runs()
+            .map(|runs| runs.iter().map(|run| *run >= protocol::UC_OVR_RUN_GATE).collect::<Vec<_>>())
+            .or_else(|| self.playback_ovr());
         Some(
             rms.into_iter()
                 .zip(peak)
-                .map(|(rms, peak)| (rms, peak, false))
+                .enumerate()
+                .map(|(i, (rms, peak))| {
+                    let over = over
+                        .as_ref()
+                        .and_then(|flags| flags.get(i).copied())
+                        .unwrap_or(false);
+                    (rms, peak, over)
+                })
                 .collect(),
         )
     }
@@ -10532,10 +10547,21 @@ impl RmeDevice for Fireface {
     fn output_meter_readings(&self, post: bool) -> Option<Vec<MeterReading>> {
         let rms = Fireface::output_meters(self, post)?;
         let peak = self.output_peaks(post)?;
+        let over = self
+            .output_over_runs()
+            .map(|runs| runs.iter().map(|run| *run >= protocol::UC_OVR_RUN_GATE).collect::<Vec<_>>())
+            .or_else(|| self.output_ovr());
         Some(
             rms.into_iter()
                 .zip(peak)
-                .map(|(rms, peak)| (rms, peak, false))
+                .enumerate()
+                .map(|(i, (rms, peak))| {
+                    let over = over
+                        .as_ref()
+                        .and_then(|flags| flags.get(i).copied())
+                        .unwrap_or(false);
+                    (rms, peak, over)
+                })
                 .collect(),
         )
     }

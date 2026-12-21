@@ -23,6 +23,31 @@ use crate::device_service::{Mirror, Snapshot};
 pub const READ_ONLY_NOTICE: &str =
     "Connected to TCS — mixer controls are live. Settings and dialogs arrive in slice 4.";
 
+/// Meter frame rate this client asks TCS for.  The device publishes
+/// its meter banks at about 30 Hz per bank, so 30 Hz sampling keeps
+/// the client's peak readings at the device's own cadence; the link
+/// default of 15 Hz could miss a transient between polls.
+const CLIENT_METER_HZ: u32 = 30;
+
+/// One handshake hello at this client's meter rate.
+fn hello() -> Hello {
+    let mut hello = Hello::new(instance_id());
+    hello.meter_hz = CLIENT_METER_HZ;
+    hello
+}
+
+/// The served model's measured ballistics, by model name.  Only the
+/// UC has its own measurement; every other served model uses the UCX
+/// reference, matching the direct backend's choice.
+fn ballistics_for_model(model: &str) -> crate::widgets::fader::MeterBallistics {
+    use crate::widgets::fader::MeterBallistics;
+    if model == "Fireface UC" {
+        MeterBallistics::TOTALMIX_UC
+    } else {
+        MeterBallistics::TOTALMIX_UCX
+    }
+}
+
 struct Shared {
     scene: Scene,
     generation: u64,
@@ -267,7 +292,7 @@ fn connect_raw(
     let mut last_err = String::new();
     let deadline = Instant::now() + Duration::from_secs(3);
     let (mut session, hello_ack) = loop {
-        let hello = Hello::new(instance_id());
+        let hello = hello();
         match connect_session(target, hello) {
             Ok(s) => {
                 let ack = s.hello_ack.clone();
@@ -711,17 +736,31 @@ fn write_meters(
     bus: &Arc<Mutex<crate::device_service::MeterSnapshot>>,
     frame: &totalcontrol_link::payload::MeterFrame,
     order: &totalcontrol_link::addressing::DisplayOrder,
+    peak_at: &mut [[(Instant, f32); 18]; 3],
+    ballistics_base: crate::widgets::fader::MeterBallistics,
 ) {
+    use totalcontrol_link::payload::meter_over;
     let mut snap = bus.lock().unwrap();
     let peak = |i: usize| frame.channels.get(i).map(|c| db_to_linear(c.peak_db)).unwrap_or(0.0);
     let rms = |i: usize| frame.channels.get(i).map(|c| db_to_linear(c.rms_db)).unwrap_or(0.0);
-    let over = |i: usize| frame.channels.get(i).map(|c| c.over).unwrap_or(false);
+    // The generic over law, unconditional on the model: the frame's
+    // own over OR the shared peak threshold.  Publishing the frame
+    // flag alone suppressed every OVR whose producer carried no over
+    // word, because the fader's peak fallback only fires on `None`.
+    let over = |i: usize| {
+        frame
+            .channels
+            .get(i)
+            .map(|c| meter_over(c.peak_db, c.over))
+            .unwrap_or(false)
+    };
     let was_active = snap.active;
+    let mut fresh_peaks = [[0.0f32; 18]; 3];
     for i in 0..18 {
         snap.inputs[i] = rms(i);
-        snap.input_peaks[i] = peak(i);
+        fresh_peaks[0][i] = peak(i);
         snap.playbacks[i] = rms(18 + i);
-        snap.playback_peaks[i] = peak(18 + i);
+        fresh_peaks[1][i] = peak(18 + i);
         // Frame outputs are in display (TotalMix row) order; the
         // bus slots are internal channels, like the device
         // service writes.  Without the remap the AN 1/2 strip
@@ -729,7 +768,7 @@ fn write_meters(
         let internal = order.internal_channel(i);
         if internal < 18 {
             snap.outputs[internal] = rms(36 + i);
-            snap.output_peaks[internal] = peak(36 + i);
+            fresh_peaks[2][internal] = peak(36 + i);
         }
     }
     if let Some(fx) = frame.channels.get(54) {
@@ -738,6 +777,18 @@ fn write_meters(
     if let Some(fx) = frame.channels.get(55) {
         snap.fx[1] = db_to_linear(fx.rms_db);
     }
+    // One ballistics law for both producers: the served model's
+    // measured rates with the user's VU-release choice applied, and
+    // the same peak hold the device service runs (hold, then fall).
+    let ballistics = crate::device_service::effective_ballistics(
+        ballistics_base,
+        snap.vu_release_db_s,
+    );
+    snap.ballistics = ballistics;
+    let now = Instant::now();
+    crate::device_service::hold_peaks(&mut snap.input_peaks, &fresh_peaks[0], &mut peak_at[0], ballistics, now);
+    crate::device_service::hold_peaks(&mut snap.playback_peaks, &fresh_peaks[1], &mut peak_at[1], ballistics, now);
+    crate::device_service::hold_peaks(&mut snap.output_peaks, &fresh_peaks[2], &mut peak_at[2], ballistics, now);
     snap.input_ovr = Some(std::array::from_fn(|i| over(i)));
     snap.playback_ovr = Some(std::array::from_fn(|i| over(18 + i)));
     snap.output_ovr = Some(std::array::from_fn(|internal| over(36 + order.display_channel(internal))));
@@ -745,8 +796,11 @@ fn write_meters(
     // -60 dB in linear amplitude is 0.001.  The FX slots ride at
     // channels 54 and 55 and carry silence when TCS has no FX
     // readings, so they never hold the bus active on their own.
-    snap.active = snap.inputs.iter().chain(&snap.playbacks).chain(&snap.outputs).any(|v| *v > 0.001);
-    snap.at = Some(Instant::now());
+    // Held peaks keep the bus live while they fall, as in the
+    // device service's activity rule.
+    snap.active = snap.inputs.iter().chain(&snap.playbacks).chain(&snap.outputs).any(|v| *v > 0.001)
+        || snap.input_peaks.iter().chain(&snap.playback_peaks).chain(&snap.output_peaks).any(|v| *v > 0.0005);
+    snap.at = Some(now);
     let now_active = snap.active;
     drop(snap);
     if now_active && !was_active {
@@ -788,6 +842,8 @@ fn session_loop(
     let mut last_ping = Instant::now();
     let mut last_rx = Instant::now();
     let meter_order = totalcontrol_link::addressing::DisplayOrder::for_model(&model);
+    let meter_ballistics = ballistics_for_model(&model);
+    let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
     let mut publish_dirty = false;
     let mut last_publish = Instant::now() - Duration::from_millis(16);
     loop {
@@ -800,6 +856,7 @@ fn session_loop(
             // dead or half-open. Reconnect; the snapshot re-syncs.
             session.shutdown();
             session = reconnect(&path, &shared);
+            peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
             adopt_hello(&shared, &session.hello_ack.clone(), &model);
             last_rx = Instant::now();
             last_ping = Instant::now();
@@ -862,7 +919,9 @@ fn session_loop(
             Ok(ClientEvent::Ack(ack)) => {
                 handle_ack(&mut records, &shared, &model, &mut writes, &ack);
             }
-            Ok(ClientEvent::Meters(frame)) => write_meters(&meters, &frame, &meter_order),
+            Ok(ClientEvent::Meters(frame)) => {
+                write_meters(&meters, &frame, &meter_order, &mut peak_at, meter_ballistics)
+            }
             Ok(ClientEvent::SettingsResult(result)) => {
                 if result.ok {
                     if let Some(data) = result.data {
@@ -999,7 +1058,7 @@ fn mark_disconnected(shared: &Arc<Mutex<Shared>>) {
 fn reconnect(target: &str, shared: &Arc<Mutex<Shared>>) -> Session {
     let mut announced = false;
     loop {
-        let hello = Hello::new(instance_id());
+        let hello = hello();
         if let Ok(s) = connect_session(target, hello) {
             return s;
         }
@@ -1365,7 +1424,14 @@ mod tests {
         channels[42].rms_db = -20.0;
         let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
-        write_meters(&bus, &frame, &order);
+        let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
+        write_meters(
+            &bus,
+            &frame,
+            &order,
+            &mut peak_at,
+            crate::widgets::fader::MeterBallistics::TOTALMIX_UCX,
+        );
         let snap = bus.lock().unwrap();
         assert!((snap.inputs[0] - 0.5012).abs() < 0.001, "input 0 linear");
         assert_eq!(snap.input_peaks[0], 1.0);
@@ -1376,6 +1442,51 @@ mod tests {
         assert!((snap.outputs[2] - 0.2512).abs() < 0.001, "AN1 left at internal 2");
         assert!((snap.outputs[0] - 0.1).abs() < 0.001, "Phones left at internal 0");
         assert!(snap.active, "a live level holds the bus active");
+        // Channel 0 peaked at 0.0 dBFS: the generic over law lights
+        // its OVR even though the frame carried no over flag.
+        assert_eq!(snap.input_ovr.map(|flags| flags[0]), Some(true));
+        assert_eq!(snap.playback_ovr.map(|flags| flags[0]), Some(false));
+    }
+
+    #[test]
+    fn client_peaks_hold_instead_of_falling_with_the_level() {
+        // The device service holds peaks for two seconds; client mode
+        // goes through the same hold, so a peak followed immediately
+        // by silence still draws the peak line.
+        let bus = Arc::new(Mutex::new(crate::device_service::MeterSnapshot::default()));
+        let silent = |peak_db: f32| {
+            let mut channels: Vec<totalcontrol_link::payload::MeterChannel> =
+                (0..56).map(|_| totalcontrol_link::payload::MeterChannel::default()).collect();
+            for c in &mut channels {
+                c.rms_db = -200.0;
+                c.peak_db = -200.0;
+            }
+            channels[0].peak_db = peak_db;
+            channels[0].rms_db = peak_db;
+            totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels }
+        };
+        let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
+        let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
+        let ballistics = crate::widgets::fader::MeterBallistics::TOTALMIX_UCX;
+        write_meters(&bus, &silent(0.0), &order, &mut peak_at, ballistics);
+        write_meters(&bus, &silent(-200.0), &order, &mut peak_at, ballistics);
+        let snap = bus.lock().unwrap();
+        assert_eq!(snap.input_peaks[0], 1.0, "peak holds through the silence");
+        assert!(snap.active, "a held peak keeps the bus live");
+    }
+
+    #[test]
+    fn client_ballistics_follow_the_served_model_and_vu_release() {
+        assert_eq!(
+            ballistics_for_model("Fireface UC"),
+            crate::widgets::fader::MeterBallistics::TOTALMIX_UC
+        );
+        assert_eq!(
+            ballistics_for_model("Fireface UCX"),
+            crate::widgets::fader::MeterBallistics::TOTALMIX_UCX
+        );
+        assert_eq!(hello().meter_hz, CLIENT_METER_HZ);
+        assert_eq!(CLIENT_METER_HZ, 30);
     }
 
     #[test]

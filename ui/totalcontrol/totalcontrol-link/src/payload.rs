@@ -348,6 +348,20 @@ pub struct MeterChannel {
     pub over: bool,
 }
 
+/// A peak at or above this level (dBFS) is an overload when the device
+/// carries no over feed of its own.  This is the one threshold every
+/// meter producer shares: the server's meter words, the GUI client's
+/// meter frame and the fader's direct-mode fallback all read it here.
+pub const OVR_PEAK_DB: f32 = -0.1;
+
+/// The over flag for one meter channel: the device's own over when it
+/// carries one, otherwise the shared peak threshold above.  A backend
+/// with no over word reports `device_over == false`, so the peak law
+/// decides; a backend with an over feed keeps its own gate.
+pub fn meter_over(peak_db: f32, device_over: bool) -> bool {
+    device_over || peak_db >= OVR_PEAK_DB
+}
+
 /// Meter frame payload: epoch, sequence, count, then per channel
 /// RMS f32, peak f32, over u8.  Channel order is inputs, playbacks,
 /// outputs, then the two FX buses (CLIENT-SPEC §7).
@@ -420,6 +434,17 @@ mod tests {
         let records = vec![([9, 0, 0, 0xd0], crate::record::f32_value(7.0))];
         let bytes = encode_delta(1, 10, 11, 0, &records);
         assert_eq!(decode_delta(&bytes), Some((1, 10, 11, 0, records)));
+    }
+
+    #[test]
+    fn meter_over_is_the_generic_peak_law_or_the_device_over() {
+        // One law for every producer and every device: the frame's
+        // own over, or a peak within 0.1 dB of full scale.
+        assert!(meter_over(0.0, false));
+        assert!(meter_over(OVR_PEAK_DB, false));
+        assert!(!meter_over(OVR_PEAK_DB - 0.1, false));
+        assert!(meter_over(-20.0, true));
+        assert!(!meter_over(-200.0, false));
     }
 
     #[test]

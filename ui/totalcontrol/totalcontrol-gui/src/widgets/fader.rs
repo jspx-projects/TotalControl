@@ -1329,7 +1329,9 @@ pub(crate) fn meter_top_reserve(_scale: f32) -> f32 {
 /// mark is the red ruler tick between the 0 dB and +6 dB ends.
 const METER_RED_DB: f32 = 3.0;
 /// TotalMix treats a peak within 0.1 dB of full scale as an overload.
-const OVR_DB: f32 = -0.1;
+/// The one definition lives in the link payload, shared with the
+/// server meter words and the TCS client.
+const OVR_DB: f32 = totalcontrol_link::payload::OVR_PEAK_DB;
 /// Scale tick lines shown in the ruler column, bottom to top.  −3 dB is
 /// the green calibration tick for a full-scale sine's RMS reading; it has
 /// no number.  The numbered ticks are in `RULER_LABEL_TICKS`.
