@@ -773,9 +773,11 @@ fn write_meters(
     }
     if let Some(fx) = frame.channels.get(54) {
         snap.fx[0] = db_to_linear(fx.rms_db);
+        snap.fx_overload[0] = over(54);
     }
     if let Some(fx) = frame.channels.get(55) {
         snap.fx[1] = db_to_linear(fx.rms_db);
+        snap.fx_overload[1] = over(55);
     }
     // One ballistics law for both producers: the served model's
     // measured rates with the user's VU-release choice applied, and
@@ -1422,6 +1424,11 @@ mod tests {
         channels[18].rms_db = -20.0;
         channels[36].rms_db = -12.0;
         channels[42].rms_db = -20.0;
+        channels[54].rms_db = -20.0;
+        channels[54].peak_db = 0.0;
+        channels[55].rms_db = -20.0;
+        channels[55].peak_db = -20.0;
+        channels[55].over = true;
         let frame = totalcontrol_link::payload::MeterFrame { epoch: 1, seq: 1, channels };
         let order = totalcontrol_link::addressing::DisplayOrder::for_model("Fireface UCX");
         let mut peak_at = [[(Instant::now(), 0.0f32); 18]; 3];
@@ -1446,6 +1453,9 @@ mod tests {
         // its OVR even though the frame carried no over flag.
         assert_eq!(snap.input_ovr.map(|flags| flags[0]), Some(true));
         assert_eq!(snap.playback_ovr.map(|flags| flags[0]), Some(false));
+        // Both FX bars carry their overload through the same law:
+        // In by the peak threshold, Out by the frame's own flag.
+        assert_eq!(snap.fx_overload, [true, true]);
     }
 
     #[test]

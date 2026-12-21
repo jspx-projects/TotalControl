@@ -2016,28 +2016,61 @@ impl<Message> canvas::Program<Message> for VuMeter {
                     let snapshot = *bus.lock().unwrap();
                     let active = snapshot.active;
                     let trim = trim_factor(self.meter_trim);
-                    let (left, peak, ovr, _) = bus_levels(&snapshot, *slot, false);
+                    // Both bars advance from the bus exactly as on the
+                    // full strip's fader: a linked pair's right level,
+                    // held peak and overload come from the next bus
+                    // slot, never from the view-fed fallback frame.
+                    let (left, peak, ovr, mut right) =
+                        bus_levels(&snapshot, *slot, self.meter2.is_some());
                     let left = left * trim;
                     let peak = peak * trim;
+                    if let Some((value, rpeak, _)) = right.as_mut() {
+                        *value *= trim;
+                        *rpeak *= trim;
+                    }
+                    let right_ovr = right.and_then(|(_, _, o)| o);
                     let entry = state.get_or_insert_with(|| BusState {
                         left: MeterFrame::still(left),
-                        right: None,
+                        right: right.map(|(v, _, _)| MeterFrame::still(v)),
                         ovr,
-                        right_ovr: None,
+                        right_ovr,
                     });
                     entry.ovr = ovr;
+                    entry.right_ovr = right_ovr;
                     let before = entry.left;
+                    let release = snapshot.ballistics.bar_release_db_s;
                     entry.left = advance_bus(
                         entry.left,
                         left,
                         peak,
                         snapshot.connected,
-                        snapshot.ballistics.bar_release_db_s,
+                        release,
                         *now,
                     );
-                    let moving = paint_moved(before.value, entry.left.value)
+                    let mut moving = paint_moved(before.value, entry.left.value)
                         || paint_moved(before.peak, entry.left.peak)
                         || entry.left.is_settling(*now);
+                    if let Some((value, rpeak, _)) = right {
+                        match &mut entry.right {
+                            Some(frame) => {
+                                let rbefore = *frame;
+                                *frame = advance_bus(
+                                    *frame,
+                                    value,
+                                    rpeak,
+                                    snapshot.connected,
+                                    release,
+                                    *now,
+                                );
+                                moving |= paint_moved(rbefore.value, frame.value)
+                                    || paint_moved(rbefore.peak, frame.peak)
+                                    || frame.is_settling(*now);
+                            }
+                            None => entry.right = Some(MeterFrame::still(value)),
+                        }
+                    } else {
+                        entry.right = None;
+                    }
                     return active.then(|| {
                         let ms = if moving {
                             METER_FRAME_MS
@@ -2077,10 +2110,16 @@ impl<Message> canvas::Program<Message> for VuMeter {
             Point::new(((bounds.width - column_w) / 2.0).max(0.0), top),
             Size::new(column_w, (bounds.height - top).max(0.0)),
         );
-        let level = if self.bus.is_some() {
-            state.as_ref().map(|s| s.left).unwrap_or(self.level)
+        // With a bus, both bars draw the frames the update advanced
+        // from it (the right bar included); the view-fed frames are
+        // only the direct-backend fallback, as on the full strip.
+        let (level, right_frame, right_ovr) = if self.bus.is_some() {
+            match state.as_ref() {
+                Some(s) => (s.left, s.right, s.right_ovr),
+                None => (self.level, self.meter2, None),
+            }
         } else {
-            self.level
+            (self.level, self.meter2, None)
         };
         let (top, peak) = (level.shown(Instant::now()), level.peak);
         let available = self.available || self.bus.is_some();
@@ -2091,7 +2130,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
             self.scale,
             self.meter_bg,
             available,
-            self.meter2.map(|_| self.meter2_available),
+            right_frame.map(|_| self.meter2_available),
             BAR_GAP * self.scale,
         );
         draw_level_stripes(
@@ -2099,7 +2138,7 @@ impl<Message> canvas::Program<Message> for VuMeter {
             meter_rect,
             bounds.width,
             self.scale,
-            self.meter2.is_some(),
+            right_frame.is_some(),
             BAR_GAP * self.scale,
         );
         draw_level_text(&mut frame, meter_rect, self.scale);
@@ -2111,12 +2150,12 @@ impl<Message> canvas::Program<Message> for VuMeter {
             self.scale,
             available,
             ovr,
-            self.meter2.map(|m| {
+            right_frame.map(|m| {
                 (
                     m.shown(Instant::now()),
                     m.peak,
                     self.meter2_available,
-                    None,
+                    right_ovr,
                 )
             }),
             BAR_GAP * self.scale,
