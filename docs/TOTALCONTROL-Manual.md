@@ -1006,6 +1006,12 @@ A channel strip shows, left to right:
   (dynamics), when the unit provides them;
 - a **thin FX fader** at the top of that column, when the unit has an FX bus.
 
+![Channel strip widths](channel-strip-widths.svg)
+
+The strip is 90 units wide at zoom 1. The content box inside it is 78 wide.
+The two buttons and their gap fill the content box exactly: 38 + 2 + 38.
+Neighbouring strips stand 3 units apart.
+
 The `T`, gear, `EQ` and `D` tabs show only their glyphs at rest. Hovering
 gives them a slightly darker face; an open slideout keeps a dark face behind
 its tab.
