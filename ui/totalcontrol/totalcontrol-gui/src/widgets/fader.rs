@@ -191,9 +191,13 @@ const BAR_GAP: f32 = 2.0;
 /// width, so the collapsed column is wider by the difference.
 const COLLAPSED_BAR_GAP: f32 = 12.0;
 /// Collapsed level stripes are this fraction of the distance from
-/// the canvas edge to the meter column: shortened by 40% from
-/// reaching the content edge, starting at the bar's outer edge.
-const COLLAPSED_STRIPE_SCALE: f32 = 0.6;
+/// the canvas edge to the meter column. At 0.42 the stripes stop
+/// well short of the content edge (successive shortenings from
+/// reaching it: first by 40%, then by a further 30%).
+const COLLAPSED_STRIPE_SCALE: f32 = 0.42;
+/// Gap between a collapsed stripe's inner end and the VU bar's
+/// outer edge, at scale 1: stripes start a little off the bar.
+const COLLAPSED_STRIPE_GAP: f32 = 1.5;
 /// Width of a collapsed strip's meter column: the two full-width
 /// bars (`METER_W - BAR_GAP` in total) plus the wider gap.
 const COLLAPSED_METER_W: f32 = METER_W - BAR_GAP + COLLAPSED_BAR_GAP;
@@ -1904,14 +1908,15 @@ fn draw_level_text(frame: &mut Frame, r: Rectangle, scale: f32) {
 }
 
 /// Horizontal extents of the collapsed meter's level stripes.
-/// Every stripe starts at its bar's outer edge and runs outward
-/// by the same length: 60% of the distance from the canvas edge
-/// (the limit of the painted content, the card's side inset —
-/// the guard — staying open) to the meter column. A mono bar is
-/// centred in the column, so a stripe reaching the canvas edge
-/// would be longer on a mono channel than on a pair; deriving
-/// the length from the column keeps mono and pair stripes the
-/// same length. `r` is the centred meter column inside a canvas
+/// Every stripe has the same length on a mono channel and on a
+/// linked pair: `COLLAPSED_STRIPE_SCALE` of the distance from
+/// the canvas edge (the limit of the painted content, the card's
+/// side inset — the guard — staying open) to the meter column.
+/// A mono bar is centred in the column, so a stripe reaching the
+/// canvas edge would be longer on a mono channel than on a pair;
+/// deriving the length from the column keeps them equal. Each
+/// stripe starts `COLLAPSED_STRIPE_GAP` out from its bar's outer
+/// edge. `r` is the centred meter column inside a canvas
 /// `canvas_w` wide; the returned rectangles carry `r`'s y and
 /// height with the stripe x-extents.
 fn level_stripe_spans(
@@ -1925,24 +1930,25 @@ fn level_stripe_spans(
     let right_edge = right_bar
         .as_ref()
         .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
+    let gap = COLLAPSED_STRIPE_GAP * scale;
     let left_len = (r.x.max(0.0) * COLLAPSED_STRIPE_SCALE)
-        .min(left_bar.x.max(0.0));
+        .min((left_bar.x - gap).max(0.0));
     let right_len = ((canvas_w - (r.x + r.width)).max(0.0) * COLLAPSED_STRIPE_SCALE)
-        .min((canvas_w - right_edge).max(0.0));
+        .min((canvas_w - right_edge - gap).max(0.0));
     let left = Rectangle::new(
-        Point::new(left_bar.x - left_len, r.y),
+        Point::new(left_bar.x - gap - left_len, r.y),
         Size::new(left_len, r.height),
     );
     let right = Rectangle::new(
-        Point::new(right_edge, r.y),
+        Point::new(right_edge + gap, r.y),
         Size::new(right_len, r.height),
     );
     (left, right)
 }
 
 /// The collapsed strip's level stripes: one tick per ruler level on
-/// each outer side of the VU bars, from each bar's outer edge
-/// outward (see `level_stripe_spans` for the lengths). Tick
+/// each outer side of the VU bars, starting a little out from
+/// each bar's outer edge (see `level_stripe_spans`). Tick
 /// colours and heights match the full strip's ruler; y positions
 /// come from the meter scale itself.
 fn draw_level_stripes(
@@ -2550,12 +2556,12 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_level_stripes_run_from_bar_edges_to_canvas_edges() {
+    fn collapsed_level_stripes_are_equal_and_detached_from_bars() {
         // Canvas = collapsed content width (38 at scale 1); the
         // 23-wide column is centred, leaving 7.5 px to each canvas
-        // edge. Stripes start at the outer bar edges and are
-        // shortened by 40% from reaching the canvas edge: 4.5 px
-        // on both sides, for a pair and for a mono bar alike (the
+        // edge. Stripes are 42% of that distance (3.15 px) on both
+        // sides, for a pair and for a mono bar alike, and start
+        // COLLAPSED_STRIPE_GAP out from the bars' outer edges (the
         // guard outside the canvas stays open).
         let canvas_w = 38.0;
         let column_x = (canvas_w - COLLAPSED_METER_W) / 2.0;
@@ -2582,12 +2588,13 @@ mod tests {
         .as_ref()
         .map_or(left_bar.x + left_bar.width, |b| b.x + b.width);
             assert!(
-                (left.x + left.width - left_bar.x).abs() < f32::EPSILON,
-                "left stripe ends at the left bar"
+                (left_bar.x - (left.x + left.width) - COLLAPSED_STRIPE_GAP).abs()
+                    < f32::EPSILON,
+                "left stripe ends a little off the left bar"
             );
             assert!(
-                (right_s.x - right_edge).abs() < f32::EPSILON,
-                "right stripe starts at the right bar"
+                (right_s.x - right_edge - COLLAPSED_STRIPE_GAP).abs() < f32::EPSILON,
+                "right stripe starts a little off the right bar"
             );
             assert!(
                 (left.width - pair_left.width).abs() < f32::EPSILON,
