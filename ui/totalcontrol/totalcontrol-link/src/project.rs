@@ -565,9 +565,21 @@ fn apply_cells(scene: &mut Scene, order: &crate::addressing::DisplayOrder, cells
                             totalcontrol_core::scene::MatrixOverride { source: src, block, gain },
                         );
                         let slot = src - base;
-                        if slot < 2 && mono_level[slot].is_none() {
-                            mono_level[slot] = Some(gain);
-                            mono_pan[slot] = Some(p);
+                        if slot < 2 {
+                            // At a linked destination the two rows are
+                            // one pair send (folded even row, parity
+                            // row): the slot level is the pair level,
+                            // the maximum of the rows. At a split
+                            // destination the first row in wire order
+                            // is this source's own side.
+                            let take = match mono_level[slot] {
+                                None => true,
+                                Some(prev) => !dest_split && gain > prev,
+                            };
+                            if take {
+                                mono_level[slot] = Some(gain);
+                                mono_pan[slot] = Some(p);
+                            }
                         }
                     }
                 }
@@ -954,6 +966,28 @@ mod tests {
         let split = (crate::payload::channel_record(2, 6, 0x0000, 0.0).0, f32_value(0.0));
         let split_scene = records_to_scene("Fireface UCX", &[split, fader]);
         assert!((split_scene.outputs[0].volume - want).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_mono_odd_source_slot_is_its_parity_row_level() {
+        // AN4 (input 3) split from AN3, sending into display pair 0
+        // (internal pair 1) at a linked destination: the even row
+        // holds the folded pair value (-168 dB, silent), the odd
+        // parity row holds the send (-14 dB). The strip slot is the
+        // pair level, taken from the parity row.
+        let records = vec![
+            (key(0x0000, 0, 2), f32_value(0.0)),
+            crate::payload::channel_record(2, 0, 0x0000, 1.0),
+            crate::payload::cell_level_record(0, 3, false, -168.0),
+            crate::payload::cell_level_record(1, 3, false, -14.0),
+        ];
+        let scene = records_to_scene("Fireface UCX", &records);
+        let want = 10f32.powf(-14.0 / 20.0);
+        assert!(
+            (scene.inputs[3].volumes[1] - want).abs() < 1e-4,
+            "AN4 slot must read the parity row, got {:?}",
+            scene.inputs[3].volumes
+        );
     }
 
     #[test]

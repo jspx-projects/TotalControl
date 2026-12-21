@@ -5140,8 +5140,28 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         sources
     }
 
+    /// Whether this cell is the parity send of a mono odd source into
+    /// a linked destination pair (AN4 into a stereo output pair):
+    /// the odd source's own row, which carries its send while the
+    /// even row carries the folded pair value.
+    fn mono_odd_parity_row(&self, source_block: u8, source: usize, dest: usize) -> bool {
+        if dest < HARDWARE_DESTINATION_BASE || source % 2 == 0 {
+            return false;
+        }
+        if self.source_linked(source_block, source) {
+            return false;
+        }
+        let offset = dest - HARDWARE_DESTINATION_BASE;
+        if offset % 2 == 0 {
+            return false;
+        }
+        let internal = display_to_internal(self.device.as_device(), offset);
+        self.device.output_linked(internal / 2)
+    }
+
     /// Whether the host serves one cell record.  The source odd side of a
-    /// linked pair and the odd side of a linked output pair are hidden.
+    /// linked pair and the odd side of a linked output pair are hidden,
+    /// except a mono odd source's parity row, which is its send cell.
     fn cell_displayed(&self, source_block: u8, source: usize, dest: usize) -> bool {
         if source % 2 == 1 {
             let linked = match source_block {
@@ -5152,6 +5172,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
             if linked {
                 return false;
             }
+        }
+        if self.mono_odd_parity_row(source_block, source, dest) {
+            return true;
         }
         self.destination_displayed(dest)
     }
@@ -7294,10 +7317,9 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         };
         for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
             // The fan-out loop skips the hidden odd row of a linked output
-            // pair (model_setter 0x14001ecb5..0x14001ecec).
-            if !self.destination_displayed(dest) {
-                continue;
-            }
+            // pair (model_setter 0x14001ecb5..0x14001ecec). A mono
+            // odd source's parity row (below) is its send cell and
+            // shifts with it.
             // NoTrim outputs contribute nothing to a Main shift
             // (reference gate: output strip field 0x12 < 0.5).
             let internal =
@@ -7311,6 +7333,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 continue;
             }
             for &src in &sources {
+                if !self.destination_displayed(dest)
+                    && !self.mono_odd_parity_row(block, src, dest)
+                {
+                    continue;
+                }
                 let cell = self.cell(block, src, dest);
                 if cell.level <= -200.0 {
                     continue;
@@ -7667,12 +7694,20 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     }
 
     /// Copy one source member's cells to its pair partner at every
-    /// hardware destination (the join mirror direction).
+    /// hardware destination (the join mirror direction). Level, pan
+    /// and the non-group flag bits follow the written member; group
+    /// membership bits union, so a membership held by either member
+    /// while split survives the join whichever member was addressed.
     fn mirror_pair_cells(&mut self, block: u8, from: usize, to: usize) {
         let outputs = self.device.outputs().len();
         for dest in HARDWARE_DESTINATION_BASE..HARDWARE_DESTINATION_BASE + outputs {
             let cell = self.cell(block, from, dest);
-            self.set_cell(block, to, dest, cell.level, cell.pan, cell.flags);
+            let target = self.cell(block, to, dest);
+            let from_flags = cell.flags.round() as i64 as u32;
+            let group_bits = (from_flags | target.flags.round() as i64 as u32)
+                & crate::groups::GROUP_LEAF_MASK;
+            let flags = (from_flags & !crate::groups::GROUP_LEAF_MASK) | group_bits;
+            self.set_cell(block, to, dest, cell.level, cell.pan, flags as f32);
         }
     }
 
@@ -10712,6 +10747,11 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
     /// move with the host store. Targets are precomputed from the
     /// pre-move leaves, so a linked pair's two halves receive the
     /// same absolute level once, never a doubled delta.
+    ///
+    /// A Main-row move (`dest` 0) is the reference setter's
+    /// per-destination shift loop: the caller passes the union of
+    /// the mover's hardware leaves, the mover source is skipped at
+    /// every destination, and the rise exception does not apply.
     fn group_fader_law(
         &mut self,
         family: Family,
@@ -10745,6 +10785,21 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
         if !stored_hit && !free_hit {
             return;
         }
+        // The reference follow-up scans once per call, for the first
+        // qualifying group in FaderGroup1..4, Free order
+        // (14001c163: the scan-entry flag is consumed by the first
+        // scan). A direct hardware write therefore gangs one group
+        // only. The Main loop re-enters per routed send with the
+        // handled mask accumulated, so every qualifying group scans
+        // once there.
+        let moved_mask = if dest == 0 {
+            moved_mask
+        } else if stored_hit {
+            let first = (moved_mask & enabled_stored & 0xf000).trailing_zeros();
+            moved_mask & (1u32 << first)
+        } else {
+            moved_mask & crate::groups::FREE_FADER_BIT
+        };
         let destinations = HARDWARE_DESTINATION_BASE + self.device.outputs().len();
         let written_linked = matches!(family, Family::Input | Family::Playback)
             && self.source_linked(source_block, source);
@@ -10765,19 +10820,27 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                 for target in HARDWARE_DESTINATION_BASE..destinations {
                     // The written cell and its linked partner cell at
                     // the written destination are skipped; the same
-                    // source at other destinations is a candidate.
+                    // source at other destinations is a candidate. A
+                    // Main-row move (dest 0) is the reference setter's
+                    // per-destination loop: the mover's own cells are
+                    // shifted by that loop, so the mover source and its
+                    // linked partner are skipped at every destination.
                     if matches!(family, Family::Input | Family::Playback)
                         && block == source_block
-                        && target == dest
+                        && (target == dest || dest == 0)
                         && (index == source || (written_linked && index == (source ^ 1)))
                     {
                         continue;
                     }
                     // Row gate: the right destination row of a
                     // linked output pair is mirror-owned, never
-                    // scanned (linked output's Stereo leaf).
+                    // scanned (linked output's Stereo leaf), except
+                    // a mono odd candidate's parity row, which carries
+                    // that candidate's own send.
                     let offset = target - HARDWARE_DESTINATION_BASE;
-                    if offset % 2 == 1 {
+                    if offset % 2 == 1
+                        && !self.mono_odd_parity_row(block, index, target)
+                    {
                         let internal =
                             display_to_internal(self.device.as_device(), offset);
                         if self.device.output_linked(internal / 2) {
@@ -10793,9 +10856,12 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     // silent ones included.  A routed member
                     // (old > -130) with a large positive delta takes
                     // the reference exception: subtract
-                    // (-65 - written_old) from the plain delta move.
+                    // (-65 - written_new) from the plain delta move.
                     let mut new_level = old + delta;
-                    if old > -130.0 && delta > 130.0 {
+                    // The reference exception applies only to a direct
+                    // cell write (followup flag 0); the Main-loop
+                    // writes carry flag 1 and take the plain delta.
+                    if dest != 0 && old > -130.0 && delta > 130.0 {
                         new_level -= -65.0 - written_new;
                     }
                     pending_cells.push((block, index, target, new_level));
@@ -11177,10 +11243,19 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     };
                 }
                 let old = self.main_cell(source_block, source as u8, 0);
-                // Group follow-up site 1 runs before the Main
-                // shift: the dest-0 leaf's own mask gates it.
-                let dest0_leaf =
-                    self.cell(source_block, addressed_source, 0).flags.round() as i64 as u32;
+                // Group follow-up site 1 runs before the Main shift.
+                // The reference setter shifts every routed hardware
+                // send and runs its follow-up per send, each gated by
+                // that send's own leaf; the dest-0 leaf is zeroed by
+                // the reference resolver and never carries the bit.
+                // The union of the addressed source's hardware leaves
+                // is the same membership.
+                let hw_leaf_union = (HARDWARE_DESTINATION_BASE
+                    ..HARDWARE_DESTINATION_BASE + self.device.outputs().len())
+                    .fold(0u32, |acc, dest| {
+                        acc | (self.cell(source_block, addressed_source, dest).flags.round()
+                            as i64 as u32)
+                    });
                 let family = if source_block == serialize::BLOCK_SOURCE_INPUT {
                     Family::Input
                 } else {
@@ -11193,7 +11268,7 @@ impl<D: RmeDevice + Send> CoreBackend<D> {
                     0,
                     number - old,
                     number,
-                    Some(dest0_leaf),
+                    Some(hw_leaf_union),
                 );
                 self.apply_main_delta(channel, number - old);
             }
@@ -21033,6 +21108,316 @@ mod tests {
         assert_eq!(backend.cell(0, 0, 2).level, -6.0, "AN1 follows AN4's drag");
         assert_eq!(backend.cell(0, 2, 2).level, -6.0, "AN3 follows via mirror");
         assert_eq!(backend.cell(0, 3, 2).level, -6.0, "AN4's cell holds the drag");
+    }
+
+    #[test]
+    fn a_mono_odd_member_drags_its_group_by_its_own_leaf() {
+        // AN4 (input 3) is mono: pair AN3/4 is split, so AN4 is its
+        // own strip. Its cell carries Fader Group 2; AN3's does not.
+        // Dragging AN4 gangs the group, and AN3 stays put.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4 (mono AN4)");
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(2, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(3, 2, 0, 0), f32_value(-20.0)),
+        ]);
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 2, -20.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+
+        backend.apply(&[(cell_key(3, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 3, 2).level, -6.0, "AN4 holds the drag");
+        assert_eq!(backend.cell(0, 0, 2).level, -6.0, "AN1 follows AN4");
+        assert_eq!(
+            backend.cell(0, 2, 2).level,
+            -20.0,
+            "AN3 is not a member and not a partner"
+        );
+    }
+
+    #[test]
+    fn a_mono_odd_member_follows_another_members_drag_on_its_parity_row() {
+        // AN4 (input 3, mono) carries Fader Group 2 on both rows of
+        // display pair 0: the even row holds the folded pair value,
+        // the odd row its parity send. Dragging another member moves
+        // both rows by the same delta; the parity row is not skipped
+        // as a hidden row.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4 (mono AN4)");
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-20.0))]);
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 2, -168.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 3, -20.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(
+            backend.cell(0, 3, 3).level,
+            -6.0,
+            "AN4's parity row follows by the same delta"
+        );
+        assert_eq!(
+            backend.cell(0, 3, 2).level,
+            -154.0,
+            "AN4's folded even row follows by the same delta"
+        );
+        // The parity row is served: it is the mono odd source's send.
+        let blob = backend.blob();
+        let records = decode_records(&blob);
+        assert!(
+            records
+                .iter()
+                .any(|(key, _)| *key == cell_key(3, 3, 0, 0)),
+            "the served blob carries AN4's parity row record"
+        );
+    }
+
+    #[test]
+    fn splitting_a_linked_group_pair_keeps_both_halves_in_the_group() {
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(8, 2, 0, 0), f32_value(-20.0)),
+        ]);
+        let members = group_members(&backend, Family::Input, &[0, 8]);
+        backend.set_group_members(GroupKind::Fader, 1, members);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+        backend.mirror_linked_source_cells();
+
+        backend.write_link(serialize::BLOCK_SOURCE_INPUT, 8, false);
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        assert_eq!(backend.cell(0, 9, 2).flags, bit, "odd half keeps the bit");
+        assert_eq!(backend.cell(0, 8, 2).flags, bit, "even half keeps the bit");
+
+        // Dragging the newly split odd half gangs the even half and
+        // the other group member.
+        backend.apply(&[(cell_key(9, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 9, 2).level, -6.0, "odd half holds the drag");
+        assert_eq!(backend.cell(0, 8, 2).level, -6.0, "even half follows");
+        assert_eq!(backend.cell(0, 0, 2).level, -6.0, "AN1 follows");
+    }
+
+    #[test]
+    fn joining_a_pair_whose_odd_member_is_in_the_group_gangs_the_pair() {
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(2, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(3, 2, 0, 0), f32_value(-20.0)),
+        ]);
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 2, -20.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+
+        // Join addressed to AN4 (the odd member, sole group member).
+        backend.write_link(serialize::BLOCK_SOURCE_INPUT, 3, true);
+        assert!(backend.device.input_pair_linked(1), "pair is joined");
+        assert_eq!(
+            backend.cell(0, 2, 2).flags, bit,
+            "AN3's leaf gained the group bit on the join"
+        );
+        assert_eq!(backend.cell(0, 3, 2).flags, bit, "AN4 keeps the bit");
+
+        // Dragging the joined pair (even representative) gangs AN1.
+        backend.apply(&[(cell_key(2, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 0, 2).level, -6.0, "AN1 follows the pair");
+        assert_eq!(
+            backend.cell(0, 3, 2).level,
+            -6.0,
+            "the hidden odd cell mirrors the pair move"
+        );
+    }
+
+    #[test]
+    fn joining_a_pair_addressed_to_the_non_member_keeps_the_odd_members_bit() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(2, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(3, 2, 0, 0), f32_value(-20.0)),
+        ]);
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 3, 2, -20.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+
+        // Join addressed to AN3 (the even member, not in the group):
+        // AN4's membership must survive onto the pair.
+        backend.write_link(serialize::BLOCK_SOURCE_INPUT, 2, true);
+        assert!(backend.device.input_pair_linked(1), "pair is joined");
+        assert_eq!(
+            backend.cell(0, 2, 2).flags, bit,
+            "the even leaf gained the odd member's bit by union"
+        );
+        assert_eq!(backend.cell(0, 3, 2).flags, bit, "AN4 keeps the bit");
+
+        backend.apply(&[(cell_key(2, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 0, 2).level, -6.0, "AN1 follows the pair");
+    }
+
+    #[test]
+    fn joining_a_pair_addressed_to_the_odd_non_member_keeps_the_even_members_bit() {
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        backend
+            .device_mut()
+            .set_input_pair_linked(1, false)
+            .expect("split AN3/4");
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(2, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(3, 2, 0, 0), f32_value(-20.0)),
+        ]);
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        // AN3 (even) carries the bit; AN4 (odd) does not.
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -20.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+
+        // Join addressed to AN4 (the odd member, not in the group):
+        // AN3's membership must survive onto the pair.
+        backend.write_link(serialize::BLOCK_SOURCE_INPUT, 3, true);
+        assert!(backend.device.input_pair_linked(1), "pair is joined");
+        assert_eq!(
+            backend.cell(0, 2, 2).flags, bit,
+            "the even leaf keeps its group bit"
+        );
+        assert_eq!(
+            backend.cell(0, 3, 2).flags, bit,
+            "the odd leaf gains the group bit by union"
+        );
+
+        backend.apply(&[(cell_key(2, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 0, 2).level, -6.0, "AN1 follows the pair");
+    }
+
+    #[test]
+    fn a_main_row_drag_gangs_a_stored_fader_group() {
+        // The dest-0 leaf never carries the group bit (a stored
+        // assignment at Main writes no record). A Main fader drag
+        // gangs through the routed hardware sends' own leaves, once
+        // per member, with no doubled move on the mover.
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0, 1] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+        }
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(2, 2, 0, 0), f32_value(-20.0)),
+        ]);
+        let bit = crate::groups::fader_group_bit(1) as f32;
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 0, 2, -20.0, 0.0, bit);
+        backend.set_cell(serialize::BLOCK_SOURCE_INPUT, 2, 2, -20.0, 0.0, bit);
+        backend.apply(&[(crate::serialize::block3_key(0x000c), f32_value(1.0))]);
+        assert_eq!(
+            backend.cell(0, 0, 0).flags, 0.0,
+            "the dest-0 leaf carries no group bit"
+        );
+        let old_main = backend.main_cell(serialize::BLOCK_SOURCE_INPUT, 0, 0);
+        let delta = -6.0 - old_main;
+
+        backend.apply(&[(cell_key(0, 0, 0, 0), f32_value(-6.0))]);
+        assert_eq!(
+            backend.cell(0, 2, 2).level,
+            -20.0 + delta,
+            "the member follows the Main drag by the same delta"
+        );
+        assert_eq!(
+            backend.cell(0, 0, 2).level,
+            -20.0 + delta,
+            "the mover's own send moves once, not twice"
+        );
+    }
+
+    #[test]
+    fn a_direct_write_scans_one_fader_group_only() {
+        // The reference follow-up scans once per direct cell write,
+        // for the first qualifying group (FaderGroups 1-4, then the
+        // free group). A mover in both an enabled stored group and
+        // the free group gangs the stored group only; a free-only
+        // peer does not move on the direct write.
+        use crate::groups::GroupKind;
+        use crate::record::f32_value;
+        use crate::state_map::cell_key;
+        use totalcontrol_core::RmeDevice as _;
+
+        let mut backend = CoreBackend::new(MockDevice::open_ucx().expect("mock opens"));
+        for pair in [0, 1, 2] {
+            backend
+                .device_mut()
+                .set_input_pair_linked(pair, false)
+                .expect("split input pair");
+        }
+        backend.apply(&[
+            (cell_key(0, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(2, 2, 0, 0), f32_value(-20.0)),
+            (cell_key(4, 2, 0, 0), f32_value(-20.0)),
+        ]);
+        let stored = group_members(&backend, Family::Input, &[0, 2]);
+        backend.set_group_members(GroupKind::Fader, 0, stored);
+        backend.apply(&[(crate::serialize::block3_key(0x000b), f32_value(1.0))]);
+        let profile = mixer_profile::for_device(backend.device());
+        let input0 = mixer_projection::family_id(profile, Family::Input, 0).expect("input 0");
+        let input4 = mixer_projection::family_id(profile, Family::Input, 4).expect("input 4");
+        backend.toggle_global_fader_member(input0);
+        backend.toggle_global_fader_member(input4);
+
+        backend.apply(&[(cell_key(0, 2, 0, 0), f32_value(-6.0))]);
+        assert_eq!(backend.cell(0, 2, 2).level, -6.0, "stored peer follows");
+        assert_eq!(
+            backend.cell(0, 4, 2).level,
+            -20.0,
+            "free-only peer does not move on the same direct write"
+        );
     }
 
     #[test]

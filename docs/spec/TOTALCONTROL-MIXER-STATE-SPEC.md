@@ -775,8 +775,10 @@ leaves. The model is reconciled from those leaves after the transition.
 A linked source pair stores both mono source columns; the odd side mirrors the
 even side. A split output pair stores both mono destination rows. A join writes
 the folded cell to the even row only. The odd row keeps its stored level, pan
-and flags. The read projection hides the odd row while the pair is linked. A
-later split reveals the stored odd leaves again. The split body rewrites the
+and flags. The read projection hides the odd row while the pair is linked,
+except a mono odd source's parity row, which is served as that source's
+send cell. A
+later split reveals all stored odd leaves again. The split body rewrites the
 row levels and preserves the row pans.
 
 A split destination has one mono cell per side. The served key names the
@@ -854,7 +856,11 @@ state:
   cell.
 
 The fan-out destination loop skips the hidden odd row of a linked output
-pair. The hidden row keeps its stored level and pan until a later split.
+pair, except a mono odd source's parity row, which carries that
+source's send. The hidden row otherwise keeps its stored level and pan
+until a later split. A mono odd source's parity row is served; the
+client projection reads a mono source's pair level at a linked
+destination as the maximum of its two rows.
 
 The scan set is the present output pairs at the device sample rate. The UCX
 scans nine pairs at 1x, seven at 2x and six at 4x, so the wire boundary moves
@@ -1152,8 +1158,14 @@ above −130, the member lands at `old − (−65 − written_new)` instead of
 `old + Δ`. Enabling a stored fader group re-applies each member cell's
 level as `min(level, +6)`, with any result at or below −200 rewritten to
 −300, at every destination row including Main; unchanged levels emit no
-record. A Main-row write enters the same fan-out through its
-destination-0 leaf.
+record. A Main-row write shifts every routed hardware send of the
+source and enters the same fan-out once per group through each shifted
+send's own leaf, the mover's own cells excluded. The destination-0
+leaf carries no group bit and gates nothing. The large-rise exception
+above applies only to a direct hardware cell write. A direct hardware
+write scans one group only, the first qualifying group in Fader Group
+1..4, free order. A Main-row write scans each qualifying group once,
+through its per-send loop.
 
 The shift-click global fader group is a host selection. Shift-click toggles a
 channel's membership. The first member turns the global `F` master on; `F`

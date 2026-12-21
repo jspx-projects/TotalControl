@@ -7382,6 +7382,26 @@ fn set_channel_volume(state: &mut TotalControl, cid: ChannelId, out: usize, v: f
         None
     };
     if matches!(cid, ChannelId::Input(_) | ChannelId::Playback(_)) {
+        // A mono source into a linked destination pair addresses the
+        // pair channel of the source's own parity (GUI spec B1): AN4
+        // (odd, split from AN3) writes the right cell, whose level the
+        // fader shows. Writing the left cell instead would leave the
+        // audible send untouched while the server's fader-group delta
+        // is read from that silent cell.
+        if !pair_linked(state, cid)
+            && !state.device.outputs_one_per_pair()
+            && bound.is_some_and(|pair| state.device.output_linked(pair))
+        {
+            let pair = bound.unwrap();
+            if let Some(block) = output_block_for_pair(
+                &state.device.output_display_order(),
+                pair,
+                channel_parity(cid),
+            ) {
+                let _ = state.device.set_matrix_cell(cid, block, send);
+                return;
+            }
+        }
         // A linked (or single-channel) output has no sided block: the strip
         // then edits the whole pair through the per-submix model, which is
         // how TotalMix's stereo routings behave.
@@ -34129,6 +34149,41 @@ mod tests {
 
         let _ = update(&mut state, Message::VolumeChanged(cid, 0, 0.5));
         assert_eq!(super::channel_pan(&state, cid, 0), 60);
+    }
+
+    #[test]
+    fn a_mono_strip_fader_writes_its_parity_cell_at_a_linked_pair() {
+        // GUI spec B1: a mono source into a linked destination pair
+        // addresses the pair channel of its own parity. AN4 (odd,
+        // split from AN3) writes the right block; AN3 (even) the left.
+        let mut state = new(true, None, None);
+        let order = state.device.output_display_order();
+        let left_block = super::output_block_for_pair(&order, 0, 0).unwrap();
+        let right_block = super::output_block_for_pair(&order, 0, 1).unwrap();
+
+        let an4 = ChannelId::Input(3);
+        let _ = update(&mut state, Message::StereoLinkChanged(an4, false));
+        assert!(!state.device.input_pair_linked(1));
+        assert!(state.device.output_linked(0));
+        let an4_volume_before = state.device.inputs()[3].volumes[0];
+        let _ = update(&mut state, Message::VolumeChanged(an4, 0, 0.5));
+        assert_eq!(
+            state.device.matrix_cell(an4, right_block),
+            Some(0.5),
+            "AN4 writes the right (odd parity) cell"
+        );
+        assert_eq!(
+            state.device.inputs()[3].volumes[0], an4_volume_before,
+            "the pair volume is untouched by a parity cell write"
+        );
+
+        let an3 = ChannelId::Input(2);
+        let _ = update(&mut state, Message::VolumeChanged(an3, 0, 0.25));
+        assert_eq!(
+            state.device.matrix_cell(an3, left_block),
+            Some(0.25),
+            "AN3 writes the left (even parity) cell"
+        );
     }
 
     #[test]
